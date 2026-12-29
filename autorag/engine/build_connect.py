@@ -150,6 +150,13 @@ class ConnectedGroup:
         return sum(m.period is not None for m in self.members) >= 2
 
 
+def stated_meanings(code: str, text: str) -> str | None:
+    """`B = business`, `B: business`, `B means business` in a comment or a passage."""
+    match = re.search(rf"(?<![\w]){re.escape(code)}(?![\w])[\"']?\s*(?:=|:|\bmeans\b|\bstands for\b)\s*[\"']?([^,;.\"'\n]+)",
+                      text)
+    return match[1].strip() if match else None
+
+
 def members_of(packages: Mapping[str, Envelope], ids: Sequence[str]) -> tuple[Member, ...]:
     found = [Member(packages[i], parse_period(packages[i].payload.table.name).value) for i in ids]
     return tuple(sorted(found, key=lambda m: (m.period is None, m.period or "", m.name, m.id)))
@@ -381,6 +388,28 @@ class _Connector:
                                                 canonical.members[before_table].resource.id, proposal.source_column_id,
                                                 "not seen in the values", "as the AI reads it", float(proposal.scale)))
 
+    # ---- what looks different although nothing explains it
+    def looks(self, differs: Mapping[str, str]) -> None:
+        """A column that was read again because its values look different, or a renamed one whose numbers jump by a
+        factor that is no known unit: the admin is asked whether it still means the same."""
+        ratio = float(self.work.settings["reread_ratio"])
+        for canonical in self.canonicals:
+            if canonical.private:
+                continue
+            explained = {c.after_table for c in canonical.changes if c.kind in ("unit", "codes", "type")}
+            previous = None
+            for table_id, column in canonical.members.items():
+                why = differs.get(column.resource.id)
+                if why is None and previous and previous[1].resource.name != column.resource.name:
+                    old, new = self.numbers_of([previous]), self.numbers_of([(table_id, column)])
+                    if old and new and median(old) > 0 and not 1 / ratio <= median(new) / median(old) <= ratio:
+                        why = "size"
+                if why and previous and table_id not in explained and not self.is_key(table_id, column.resource.id):
+                    canonical.changes.append(Change("differs", previous[0], table_id, previous[1].resource.id,
+                                                    column.resource.id, why, ""))
+                    break
+                previous = (table_id, column)
+
     # ---- the AI's comparison
     def compare(self, member: Member, items) -> dict[str, tuple[Proposal, str | None]]:
         result: dict[str, tuple[Proposal, str | None]] = {}
@@ -481,16 +510,21 @@ class _Connector:
                 if transform is not None:
                     states.append(cited(item, item.transform, transform.scale))
                 validation = "unsupported" if "unsupported" in states else "unknown" if "unknown" in states else "supported"
+                said = " ".join(c.comment or "" for m in self.members for c in m.package.payload.columns
+                                if c.resource.id in (columns.get(h) for h in (detail[item.item][0], *detail[item.item][1])))
+                stated = tuple((c.source, c.target) for c in (transform.codes if transform else ())
+                               if c.source == c.target or stated_meanings(c.source, said) == c.target)
                 proposal = Proposal(source, item.relation, meaning if isinstance(meaning, str) else None,
                                     transform.scale if transform else None, transform.offset if transform else None,
-                                    tuple((c.source, c.target) for c in transform.codes) if transform else (),
+                                    stated,
                                     validation, item.reason)
                 target = ids.get(item.target) if item.target and validation != "unsupported" else None
                 result[source] = (proposal, target)
 
 
 def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[str], facts: Facts,
-            claims: Mapping[str, Mapping[str, str]], identity_claims: Mapping[str, tuple[str, ...]]) -> ConnectedGroup:
+            claims: Mapping[str, Mapping[str, str]], identity_claims: Mapping[str, tuple[str, ...]],
+            differs: Mapping[str, str] | None = None) -> ConnectedGroup:
     """One group: every member is walked in the order of its period.
 
     `claims`: column id -> {field: supported text}; `identity_claims`: table id -> column ids the AI proposed."""
@@ -499,6 +533,7 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     walker.walk()
     walker.join_by_unit()
     walker.units()
+    walker.looks(differs or {})
     canonicals = tuple(walker.canonicals)
     of_column = {column.resource.id: c for c in canonicals for column in c.members.values()}
     names = {p.resource_id: p.payload.table.name for p in packages.values()}

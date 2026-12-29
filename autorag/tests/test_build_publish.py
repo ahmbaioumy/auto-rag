@@ -2,7 +2,6 @@
 questions through the engine the app builds for the chat. The model is scripted; nothing is written by hand."""
 from __future__ import annotations
 
-import datetime as dt
 import os
 import shutil
 import sqlite3
@@ -17,27 +16,24 @@ import pytest
 from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import build_layer
+from autorag.engine import build_run
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
 from autorag.engine import finished_layer
 from autorag.engine import layer_publish
 from autorag.engine.audit import AuditStore
-from autorag.engine.build_contract import Answer
-from autorag.engine.build_decide import decide, verify
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_prompts import Instructions, settings
 from autorag.engine.build_read import Work
+from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.build_runner import ModelFailure, Stats, build_chain
 from autorag.engine.config import ConfigService
-from autorag.engine.copy_writer import CopyBuilder, copy_from_connector
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
-from autorag.engine.mapped_reconcile import reconcile
-from autorag.engine.mapped_relation import materialize
 from autorag.engine.model_adapter import CancelToken
 from autorag.engine.rights import AuthPolicySource
-from autorag.engine.source_registry import SourceRegistry
-from autorag.engine.sql_package_adapter import copy_columns, copy_template, package_snapshot
+from autorag.engine.sql_package_adapter import package_snapshot
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_topic_publish as published
 from autorag.tests import topic_calls as tc
@@ -78,41 +74,21 @@ def opening(snapshot, **given):
 
 
 def build(sources, *, svc, data):
-    """Connect and Build as build_layer does, with the complete copy the questions are computed from.
-    To be replaced by the app's own Build once the pages branch (which wires the copy) is joined."""
-    registry = SourceRegistry(data / "build_ids.sqlite")
-    with pytest.MonkeyPatch.context() as patched:  # build_layer has no way yet to hand on what the admin opened
-        patched.setattr(build_layer, "package_snapshot", opening)
-        looked = [(source, build_layer.source_packages(source, svc=svc, config=svc.load(), registry=registry))
-                  for source in sources]
-    packages = [p for _source, mine in looked for p in mine]
-    copy = data / "build_copy.sqlite"
-
-    def setting(key):
-        return svc.engine_setting("copy_writer", key)
-
-    closed = set()
-    with CopyBuilder(copy, batch_size=int(setting("batch_size")), largest_copy_bytes=int(setting("largest_copy_bytes")),
-                     max_sqlite_columns=int(setting("max_sqlite_columns"))) as builder:
-        for source, mine in looked:
-            reader = source.connect([p.payload.table.name for p in mine])
-            assert mine and reader.test_connection().ok
-            for package in mine:
-                columns = copy_columns(package, unsupported_types=frozenset(setting("unsupported_types")))
-                closed |= {c.id for c in columns if c.private or c.reason}
-                template = copy_template(package, columns, data_time_id=package.resource_id).model_copy(
-                    update={"table_id": package.resource_id})
-                copy_from_connector(builder, connector=reader, schema="main", table=package.payload.table.name,
-                                    table_id=package.resource_id, columns=columns, timeout_sec=60.0,
-                                    change_retries=int(setting("change_retries")), copy_table_template=template,
-                                    name=package.resource_id)
-            getattr(reader, "close", lambda: None)()
-        builder.finish()
-    facts = CopyFacts(copy, frozenset(closed))
+    """The app's own Build (connect, complete copy, read, connect, ask) with the scripted model."""
+    data.mkdir(exist_ok=True)
     adapter = Scripted()
-    outcome = build_chain(work_of(data / "build_journal.sqlite", adapter), tuple(packages), facts)
-    return SimpleNamespace(outcome=outcome, calls=adapter.seen, packages=tuple(packages), copy=copy, facts=facts,
-                           source_ids=tuple(sorted(s.source_id for s in sources)))
+    with pytest.MonkeyPatch.context() as patched:  # the app has no page yet on which a new Build's columns are opened
+        patched.setattr(build_layer, "package_snapshot", opening)
+        made = build_layer.build_layer(sources, svc=svc, config=svc.load(), data_root=data, adapter=adapter,
+                                       token=CancelToken())
+    packages = build_run.load_packages(data, svc)
+    facts = CopyFacts(build_run.file_of(data, svc, "copy_file"), build_run.private_columns(packages))
+    return SimpleNamespace(outcome=made.outcome, calls=adapter.seen, packages=packages, facts=facts)
+
+
+def carried(data):
+    """A copy of the run directory: the second Build knows the first one's answers and leaves what is published alone."""
+    return Path(shutil.copytree(data, data.parent / "again_with_answers"))
 
 
 def work_of(journal_file, adapter, stopped=lambda: False):
@@ -121,29 +97,35 @@ def work_of(journal_file, adapter, stopped=lambda: False):
                 tokenizer=lambda text: range(len(text) // 3), stats=Stats(), stopped=stopped)
 
 
-def answered(journal_file):
-    """The admin's answers as the journal holds them."""
-    journal = BuildJournal(journal_file)
-    with journal._connect() as db:  # noqa: SLF001
-        rows = db.execute("SELECT answer_id,question_id,proposal_hash,actor_id,verbatim,choice_id,answered_at FROM answers "
-                          "WHERE suspended=0 ORDER BY rowid").fetchall()
-    return {question: Answer(id=answer_id, question_id=question, proposal_hash=proposal, actor_id=actor,
-                             time=dt.datetime.fromisoformat(at), choice_id=choice, verbatim=words,
-                             confirmed_patch_hash=sha256_hex(words), decision_ids=())
-            for answer_id, question, proposal, actor, words, choice, at in rows}
+def answer_on_the_pages(service, made):
+    """A decisive admin, through the same calls the question pages make."""
+    columns = {c.resource.id: (p.resource_id, c.resource.name) for p in made.packages for c in p.payload.columns}
+    admin = scripted.ScriptedAdmin(SimpleNamespace(column_name=columns))
+    for question in made.outcome.questions:
+        choice = admin.answer(question)
+        entries = service._entries(question)  # noqa: SLF001 - a list the admin ticks
+        if entries:
+            kept = [e["key"] for e in entries] if choice == "yes" else []
+            result = service.confirm_list("admin", question.id, question.proposal_hash, kept)
+        else:
+            result, _shown = service.answer("admin", question.id, question.proposal_hash, choice, {}, False)
+            if result == "confirm":
+                result, _shown = service.answer("admin", question.id, question.proposal_hash, choice, {}, True)
+        assert result == "saved", (question.kind, question.wording, choice, result)
 
 
-def publish(made, answers, *, svc, data, store, egress):
-    approved = decide(made.outcome, answers, made.packages, made.facts, actor="admin", at=dt.datetime.now(dt.timezone.utc))
-    verify(approved, made.packages)
-    ready = data / "build_ready.sqlite"
-    shutil.copyfile(made.copy, ready)
-    materialize(ready, approved, service=svc)
-    report = reconcile(ready, approved, service=svc)
-    assert report.ok, report.failures[:5]
-    return approved, layer_publish.publish_layer(
-        approved, ready, statements=made.outcome.statements, source_ids=made.source_ids, svc=svc,
-        data_root=data, store=store, egress=egress, actor="admin", packages=made.packages)
+def confirm_figures(store, ident, shown):
+    """The admin's own yes to the figures, on the page the app already has; publishing gives none."""
+    def model():
+        hidden = kb.read_hidden_names(store, store.active_generation())
+        return gm.current_build(store, ident, config_service=shown, pack={}, hidden_names=hidden)
+
+    assert not [p for p in gm.list_proposals(model()) if p.decision], "publishing must not confirm a figure"
+    gm.confirm_all_clear(store, model(), by="admin")
+    for proposal in gm.list_proposals(model()):
+        if not proposal.decision and gm.OP_SUM in proposal.allowed:
+            gm.confirm_one(store, model(), proposal.subject, gm.OP_SUM, by="admin")
+    return {p.subject: p.decision for p in gm.list_proposals(model()) if p.decision}
 
 
 @pytest.fixture(scope="module")
@@ -158,19 +140,27 @@ def built(tmp_path_factory):
                                      last_block_path=folder / "block.json")
     sources = [layer_publish.reading(name, lambda path=path: path, svc, None, egress)  # noqa: SLF001 - a file as a source
                for name, path in databases.items()]
-    data.mkdir()
     made = build(sources, svc=svc, data=data)
 
-    columns = {c.resource.id: (p.resource_id, c.resource.name) for p in made.packages for c in p.payload.columns}
-    admin = scripted.ScriptedAdmin(SimpleNamespace(column_name=columns))
-    journal = BuildJournal(data / "build_journal.sqlite")
-    for question in made.outcome.questions:
-        choice = admin.answer(question)
-        journal.submit_answer(question.id, question.proposal_hash, "admin", choice, choice)
-    answers = answered(data / "build_journal.sqlite")
-
     store = KnowledgeStore(dataclasses_replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
-    approved, (source, shown) = publish(made, answers, svc=svc, data=data, store=store, egress=egress)
+    service = BuildReviewService(data, svc=svc)
+    served = {}
+
+    def publisher(actor):
+        served["layer"] = layer_publish.publish_run(data, svc=svc, store=store, egress=egress, actor=actor)
+
+    service.publisher = publisher
+    service.served = lambda: str((layer_publish.served_record(store) or {}).get("map", ""))
+    assert service.publish("admin") == "stale"  # nothing is prepared yet
+    answer_on_the_pages(service, made)
+    assert service.finish("admin") == "saved"
+    assert service.overview()["screen"] == "ready" and not service.overview()["published"]
+    assert service.publish("admin") == "saved"
+    assert service.overview()["published"]
+    source, shown = served["layer"]
+    decisions = confirm_figures(store, source.source_id, shown)
+    _outcome, _packages, approved = build_run.approve(data, svc)
+    columns = {c.resource.id: (p.resource_id, c.resource.name) for p in made.packages for c in p.payload.columns}
     auth = tr._auth(case)  # noqa: SLF001
     auth.grant_resource("analyst", [source.source_id])
     gate = af.make_gate(shown, AuthPolicySource(auth))
@@ -194,7 +184,8 @@ def built(tmp_path_factory):
                 if hand in behind:
                     names[hand] = column.name
     yield {"engine": Renamed(engine, approved.table_name, names), "made": made, "store": store, "source": source,
-           "auth": auth, "databases": databases, "svc": svc, "data": data,
+           "auth": auth, "databases": databases, "svc": svc, "data": data, "service": service, "decisions": decisions,
+           "egress": egress,
            "names": names, "wanted": {r["id"]: r for r in expected.build_expected(calls_per_month=SIZE)}}
     case.doCleanups()
 
@@ -265,9 +256,44 @@ def test_a_build_over_a_new_month_leaves_the_published_layer_answering(built, tm
         db.commit()
     sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
                for name, path in changed.items()]
-    again = build(sources, svc=built["svc"], data=built["data"])
+    again = build(sources, svc=built["svc"], data=built["data"].parent / "again")
     assert any("queue_wait_min" in q.wording for q in again.outcome.questions)
     assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001 - nothing was published
+
+
+def test_a_unit_changed_in_an_old_month_is_asked_again_and_the_layer_goes_on(built, tmp_path):
+    before = published._answer(built["engine"], "wait_2025")  # noqa: SLF001
+    changed = {name: shutil.copyfile(path, tmp_path / f"{name}.sqlite") for name, path in built["databases"].items()}
+    with closing(sqlite3.connect(changed["call_lab_2025"])) as db:
+        db.execute("UPDATE calls_2025_09 SET wait_minutes = wait_minutes / 60.0")
+        db.commit()
+    sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
+               for name, path in changed.items()]
+    again = build(sources, svc=built["svc"], data=carried(built["data"]))
+    old = {(q.id, q.proposal_hash) for q in built["made"].outcome.questions}
+    asked = [q for q in again.outcome.questions if (q.id, q.proposal_hash) not in old]
+    assert asked and {q.kind for q in asked} <= {"unit", "mapping"}, [  # mapping: the clear list without it
+        (q.kind, q.wording) for q in asked]
+    assert any("September 2025" in q.wording for q in asked)
+    assert published._answer(built["engine"], "wait_2025") == before  # noqa: SLF001 - nothing was published
+
+
+def test_publishing_again_keeps_what_the_admin_confirmed_and_one_answer_reads_one_publication(built):
+    before = published._answer(built["engine"], "calls_complete")  # noqa: SLF001
+    first = built["store"].active_generation()
+    assert built["service"].publish("admin") == "saved"  # the same prepared figures once more
+    second = built["store"].active_generation()
+    assert second != first
+    pinned = built["source"].connect([built["engine"].table])
+    pinned.pin(first)
+    old = pinned._connector()  # noqa: SLF001
+    pinned.pin(second)
+    assert pinned._connector() is not old  # noqa: SLF001
+    record = layer_publish.published(built["store"], built["svc"], None, built["egress"])
+    model = gm.current_build(built["store"], record[0].source_id, config_service=record[1], pack={},
+                             hidden_names=kb.read_hidden_names(built["store"], second))
+    assert {p.subject: p.decision for p in gm.list_proposals(model) if p.decision} == built["decisions"]
+    assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001
 
 
 def test_the_data_page_is_fed_from_the_published_map(built):

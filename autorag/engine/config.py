@@ -32,6 +32,7 @@ from autorag.engine import core_options
 from autorag.tools.config_loader import load_proof_config, own_copy, shared_proof_config, shared_yaml
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
+SETTINGS_FILE = _G1_PATHS_CONFIG  # the one settings file, for readers of a whole section
 
 # The one lock every settings write holds (and the answer release step holds while it reads the hide list): once a save
 # returns, no later release uses the old settings, and a release in progress finishes first. Every entry point that

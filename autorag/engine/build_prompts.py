@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping
 import yaml
 
 from autorag.engine.build_contract import ColumnReply, QuestionWording, TableReply, TextLinkReply, TextReply
+from autorag.engine.config import SETTINGS_FILE
 
 KINDS = ("read_table", "read_text", "connect_columns", "connect_text", "question_wording")
 COMMON = "common"
@@ -18,7 +19,7 @@ COMMON = "common"
 
 @cache
 def _config() -> dict[str, Any]:
-    text = files("autorag").joinpath("config", "g1_config.yaml").read_text(encoding="utf-8")
+    text = SETTINGS_FILE.read_text(encoding="utf-8")
     return yaml.safe_load(text)["build"]
 
 
@@ -118,6 +119,8 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
     defs = result["$defs"]
     items, evidence = list(call["items"]), list(call["evidence"])
     result["properties"]["slice"] = _enum([call["slice"]])
+    if kind in ("read_table", "connect_columns"):  # the line is named by its handle; repeating its text costs time
+        defs["EvidenceQuote"]["properties"]["quote"] = {"type": "null"}
     result["properties"]["remaining"] = {"type": "array", "items": _enum(items), "maxItems": len(items)}
     defs["EvidenceQuote"]["properties"]["ref"] = _enum(evidence)
     for name in ("Assertion", "TransformAssertion"):
@@ -146,8 +149,10 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
             elif field == "row_kind":
                 value = _enum(["event", "snapshot", "cumulative"])
             else:
-                value = {"type": "string", "maxLength": 200}
+                value = {"type": "string", "maxLength": 120}
             assertion["properties"]["value"] = {"anyOf": [value, {"type": "null"}]}
+            if subject in call["columns"]:  # one line says what a column is; the same handle again costs time
+                assertion["properties"]["evidence"]["maxItems"] = 1
             props["assertion"] = assertion
         elif kind == "connect_columns":
             source, targets = call["detail"][handle]
@@ -159,6 +164,8 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
             props["statement"], props["target"] = _enum([statement]), _enum([target])
         variants.append(one)
     if kind == "connect_columns":
+        # what a code stands for is read by the app from the data itself, never proposed here
+        defs["Transform"]["properties"]["codes"] = {"type": "array", "items": {"$ref": "#/$defs/TransformCode"}, "maxItems": 0}
         # one place per column, in order: a model cannot answer a column twice (once per candidate) or leave one out
         result["properties"]["items"] = {"type": "array", "prefixItems": variants, "minItems": len(items), "maxItems": len(items)}
         result["properties"]["remaining"] = {"type": "array", "items": _enum(items), "maxItems": 0}

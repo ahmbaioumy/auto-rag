@@ -415,7 +415,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
 def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Answers,
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
-               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None) -> FastAPI:
+               publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
+               build_review: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -438,6 +439,18 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         publish_readiness = guarded_readiness
     app.state.publish_state = publish_state
     app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
+    if build_review is None and getattr(sources, "data_root", None) is not None:  # the pages of the new Build read its run directory
+        from autorag.engine.build_review_service import BuildReviewService
+        def examples_shown() -> int:
+            found = _ui_setting(config_service, "build_review", "example_count")  # the proposal file gives the whole entry
+            return int(found["default"] if isinstance(found, dict) else found)
+
+        build_review = BuildReviewService(
+            sources.data_root, svc=config_service, example_count=examples_shown,
+            knowledge=lambda: app.state.admin_context.knowledge,
+            copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
+            running=lambda: sources.state().get("state") == "running")
+    app.state.build_review = build_review
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -1327,6 +1340,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     model_pages.register(app, admin_context)
     from autorag.ui import understood_pages
     understood_pages.register(app, admin_context)
+    from autorag.ui import build_review_pages
+    build_review_pages.register(app, admin_context)
     return app
 
 
@@ -1425,6 +1440,13 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return states
 
 
+def _new_build(config: Any) -> bool:
+    try:
+        return bool(config.engine_setting("build_route", "new_build"))
+    except (KeyError, ConfigError):
+        return False
+
+
 def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
            states: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
@@ -1441,6 +1463,9 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
                  for (key, href), s in zip(step_links, states or step_states({}))]
         links.append({"href": "/admin/users", "label": _text(config, "UI-ADMIN-USERS"),
                       "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
+        if _new_build(config):
+            links.append({"href": "/admin/build-review", "label": _text(config, "BUILD-REVIEW-MENU"),
+                          "title": _text(config, "BUILD-REVIEW-MENU"), "current": current.startswith("/admin/build-review")})
         links.insert(0, {"href": "/admin", "label": _text(config, "w2.screen.home"),
                          "title": _text(config, "w2.screen.home"), "icon": "home", "current": current == "/admin"})
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},

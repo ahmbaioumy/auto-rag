@@ -14,6 +14,14 @@ web:
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
+build_review:
+  example_count:
+    name: "Examples shown for each month"
+    default: 3
+    recommended: 3
+    range: [1, 3]
+    topic: "Build review"
+    help: "Show this many public example values beside each month. Private columns never show values."
 copy_writer:
   batch_size:
     name: "Rows written per copy batch"
