@@ -119,13 +119,24 @@ def tesseract(made: list) -> dict:
 
 
 def rapid(made: list, language: str) -> dict:
-    from rapidocr import LangRec, OCRVersion, RapidOCR
+    from rapidocr import LangRec, ModelType, OCRVersion, RapidOCR
 
     params = {"Rec.lang_type": getattr(LangRec, language)}
-    if language == "ARABIC":  # the newest default model has no Arabic; this generation has one
-        params["Rec.ocr_version"] = OCRVersion.PPOCRV5
-    engine = RapidOCR(params=params)
-    result = {"pages": {}}
+    if language != "ARABIC":
+        engine, used = RapidOCR(params=params), "default"
+    else:  # the newest default model has no Arabic; take the first older generation that starts
+        refused = []
+        for generation in ("PPOCRV5", "PPOCRV4"):
+            try:
+                engine = RapidOCR(params={**params, "Rec.ocr_version": getattr(OCRVersion, generation),
+                                          "Rec.model_type": ModelType.MOBILE})
+                used = generation
+                break
+            except Exception as exc:
+                refused.append(f"{generation}: {type(exc).__name__}: {exc}"[:300])
+        else:
+            raise RuntimeError("; ".join(refused))
+    result = {"model": used, "pages": {}}
     for name, path, truth in made:
         started = time.perf_counter()
         output = engine(str(path))
