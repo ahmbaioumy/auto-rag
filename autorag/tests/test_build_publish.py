@@ -19,6 +19,7 @@ from autorag.engine import build_layer
 from autorag.engine import build_run
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
+from autorag.engine import finished_layer
 from autorag.engine import layer_publish
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_facts import CopyFacts
@@ -293,3 +294,15 @@ def test_publishing_again_keeps_what_the_admin_confirmed_and_one_answer_reads_on
                              hidden_names=kb.read_hidden_names(built["store"], second))
     assert {p.subject: p.decision for p in gm.list_proposals(model) if p.decision} == built["decisions"]
     assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001
+
+
+def test_the_data_page_is_fed_from_the_published_map(built):
+    found = finished_layer.load(built["svc"].settings_file())
+    assert found is not None and found["period"], found
+    by_name = {c["name"]: c for c in found["columns"]}
+    assert all(len(c["months"]) == 24 for c in found["columns"]), {n: len(c["months"]) for n, c in by_name.items()}
+    said = [m for c in found["columns"] for m in c["months"] if m["there"]]
+    real = {c.resource.name for p in built["made"].packages for c in p.payload.columns}
+    assert said and {m["source"] for m in said} <= real
+    assert any(m["by"] == "admin" for m in said) and any(m["factor"] != "1" for m in said)
+    assert not set(found["private"]) & set(by_name)

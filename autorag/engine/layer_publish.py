@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from autorag.engine import build_run
+from autorag.engine import finished_layer
 from autorag.engine import knowledge_build as kb
 from autorag.engine import package_publish, topic_answers
 from autorag.engine.build_cards import make_cards
@@ -105,7 +106,7 @@ class LayerSettings:
 
 def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
-                  audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
+                  audit: Any = None, packages: Sequence[Any] = ()) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
@@ -133,6 +134,8 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
                                 extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
     finally:
         shutil.rmtree(folder, ignore_errors=True)
+    if svc.settings_file() is not None:  # what the data page says about the table now in use
+        finished_layer.save(svc.settings_file(), finished_layer.facts(approved, readiness, packages))
 
     return _served(ident, store, svc, audit, egress)
 
@@ -180,11 +183,11 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                 audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
     """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
     root = Path(root)
-    outcome, _packages, approved = build_run.approve(root, svc)
+    outcome, packages, approved = build_run.approve(root, svc)
     ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
     if ready is None or ready[0] != approved.map.hash:
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
-                         audit=audit)
+                         audit=audit, packages=packages)

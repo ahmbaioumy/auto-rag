@@ -20,7 +20,7 @@ from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.build_prompts import Instructions, settings
+from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, Stats, build_chain
 from autorag.engine.copy_writer import NOT_ONE_MOMENT
@@ -61,9 +61,18 @@ def not_one_moment(root: Path, svc: Any) -> bool:
         return db.execute("SELECT 1 FROM copy_tables WHERE consistency_basis=?", (NOT_ONE_MOMENT,)).fetchone() is not None
 
 
-def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[str], Any], stopped, stats) -> Work:
-    return Work(run_id=run_id, journal=journal, model=model, instructions=Instructions(), settings=settings(),
-                tokenizer=tokenizer, stats=stats, stopped=stopped)
+def _set_by_admin(svc: Any) -> dict[str, Any]:
+    """The Build's settings and instruction texts as they are now; kept with the run, so a replay asks the same."""
+    instructions = Instructions(prompt_loader=svc.load_prompt)
+    return {"settings": {key: svc.engine_setting("build", key) for key in settings()},
+            "prompts": {f"build_{kind}_prompt": instructions.get(kind) for kind in KINDS if kind != COMMON}}
+
+
+def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[str], Any], stopped, stats,
+          used: Mapping[str, Any]) -> Work:
+    return Work(run_id=run_id, journal=journal, model=model,
+                instructions=Instructions(prompt_loader=used["prompts"].__getitem__),
+                settings=settings(used["settings"]), tokenizer=tokenizer, stats=stats, stopped=stopped)
 
 
 def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, tokenizer: Callable[[str], Any], *,
@@ -82,11 +91,12 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     stats = Stats()
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
-    outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats), packages, facts)
+    used = _set_by_admin(svc)
+    outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts)
     file_of(root, svc, "packages_file").write_text(
         "".join(p.model_dump_json() + "\n" for p in packages), encoding="utf-8")
     file_of(root, svc, "run_file").write_text(
-        json.dumps({**(inputs or {}), "run_id": run_id, "tokens": counted}), encoding="utf-8")
+        json.dumps({**(inputs or {}), **used, "run_id": run_id, "tokens": counted}), encoding="utf-8")
     journal.set_figures(_conversion_figures(outcome, facts, svc))
     return outcome, stats
 
@@ -112,7 +122,7 @@ def replay(root: Path, svc: Any) -> BuildOutcome:
         again = Path(folder) / journal_file.name
         shutil.copyfile(journal_file, again)
         facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
-        outcome = build_chain(_work(run["run_id"], BuildJournal(again), _Silent(), tokens, lambda: False, Stats()),
+        outcome = build_chain(_work(run["run_id"], BuildJournal(again), _Silent(), tokens, lambda: False, Stats(), run),
                               packages, facts)
     held = {(q["id"], q["proposal_hash"]) for q in (json.loads(p) for p, _s in BuildJournal(journal_file).questions())}
     if held != {(q.id, q.proposal_hash) for q in outcome.questions}:

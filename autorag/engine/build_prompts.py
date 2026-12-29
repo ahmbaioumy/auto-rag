@@ -6,7 +6,7 @@ import json
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import yaml
 
@@ -42,8 +42,9 @@ class Instructions:
     """Start values are files; the admin's own wording is kept in one JSON file and `reset` removes it.
     The checks of the app are code and cannot be changed here."""
 
-    def __init__(self, override_file: Path | None = None):
+    def __init__(self, override_file: Path | None = None, prompt_loader: Callable[[str], str] | None = None):
         self.override_file = Path(override_file) if override_file is not None else None
+        self.prompt_loader = prompt_loader
 
     def _own(self) -> dict[str, str]:
         if self.override_file is None or not self.override_file.is_file():
@@ -57,6 +58,10 @@ class Instructions:
         return files("autorag").joinpath("config", "prompts", f"build_{kind}.md").read_text(encoding="utf-8").strip()
 
     def get(self, kind: str) -> str:
+        if self.prompt_loader is not None and kind != COMMON:
+            if kind not in KINDS:
+                raise ValueError("unknown_instruction")
+            return self.prompt_loader("build_" + kind + "_prompt")
         start = self.start_value(kind)
         return self._own().get(kind) or start
 
