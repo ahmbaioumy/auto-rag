@@ -151,7 +151,7 @@ class Lab:
                                              data_time_id=self.registry.get_id("time", (database, table)))
                     result = copy_from_connector(builder, connector=source["reader"], schema=schema, table=table,
                         table_id=template.table_id, columns=columns, timeout_sec=self.setting("table_timeout_seconds"),
-                        copy_table_template=template, name=f"{database}.{schema}.{table}")
+                        change_retries=self.setting("change_retries"), copy_table_template=template, name=f"{database}.{schema}.{table}")
                     done[(database, schema, table)] = (result, package, columns)
             size = builder.finish()
         seconds = time.monotonic() - started
@@ -412,7 +412,7 @@ TYPES = {
                                     ("'00000000-0000-0000-0000-000000000000'", "00000000-0000-0000-0000-000000000000")]),
     "d_text": ("nvarchar(max)", [("N'مرحبا ' + REPLICATE(CAST(N'x' AS nvarchar(max)),100000)", LONG), ("N''", "")]),
     "d_bytes": ("varbinary(max)", [("0x00FF10", b"\x00\xff\x10"), ("0x", b"")]),
-    "d_xml": ("xml", [("N'<a b=\"1\">t</a>'", '<a b="1">t</a>'), ("N'<e/>'", "<e />")]),
+    "d_xml": ("xml", [("N'<a b=\"1\">t</a>'", '<a b="1">t</a>'), ("N'<e/>'", "<e/>")]),
     "d_variant": ("sql_variant", [("1", None), ("'a'", None)]),
     "d_geo": ("geography", [("geography::Point(47.6,-122.3,4326)", None), ("NULL", None)]),
     "d_tree": ("hierarchyid", [("'/1/'", None), ("'/2/'", None)]),

@@ -415,6 +415,9 @@ class FakeTsql:
     @staticmethod
     def _page(rows: list[dict[str, Any]], sql: str, key: str) -> list[dict[str, Any]]:
         top = int(re.search(r"TOP (\d+)", sql).group(1))  # type: ignore[union-attr]
+        rest = re.search(r"object_id = (\d+) AND c\.column_id > (\d+)", sql)  # the rest of one wide table
+        if rest:
+            return [r for r in rows if r[key] == int(rest[1]) and r["cid"] > int(rest[2])][:top]
         cur = int(re.search(r"(?:object_id|major_id) > (\d+)", sql).group(1))  # type: ignore[union-attr]
         return [r for r in rows if r[key] > cur][:top]
 
@@ -634,12 +637,14 @@ class SqlServerCatalogTests(unittest.TestCase):
         for sql in fake.statements:
             validate_and_bound_sql(sql, allowed_tables=allowed, config=self.cfg, dialect="tsql", config_service=_SVC)
 
-    def test_truncation_flag_when_one_object_fills_a_page(self) -> None:
+    def test_every_column_is_read_when_one_table_is_wider_than_a_page(self) -> None:
         fake = _tsql_world()
         fake.columns[10] = [(f"c{i}", "int", i + 1) for i in range(12)]
         fake.data["orders"] = [{f"c{i}": r for i in range(12)} for r in range(1, 5)]
         snap = _tsql_scan(fake, self.cfg, catalog_page_rows=5)
-        self.assertIn("scan_possibly_incomplete", {b.reason_id for b in snap.blind_spots})
+        orders = next(t for t in snap.tables if t.name == "orders")
+        self.assertEqual([c.name for c in orders.columns], [f"c{i}" for i in range(12)])
+        self.assertNotIn("catalog_query_denied", {b.reason_id for b in snap.blind_spots})
 
     def test_paging_does_not_lose_objects(self) -> None:
         fake = _tsql_world()

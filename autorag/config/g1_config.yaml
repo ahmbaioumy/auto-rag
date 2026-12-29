@@ -75,6 +75,65 @@ copy_writer:
   max_sqlite_columns: 2000
   # SQL Server types the reader cannot bring over exactly: the column is named as not copied.
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
+  # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
+  change_retries: 2
+
+# The one table of an approved topic group (MATERIALIZE).
+topic_table:
+  batch_size: 2000            # rows written at once (100 to 100000)
+  build_cache_kib: 262144     # memory of the database while building, in KiB (2048 to 4194304)
+  max_indexes: 6              # indexes "dimension + period" (0 to 20)
+  distinct_by_value_days: 92  # "how many different" over more days walks the values, not the days (1 to 100000)
+  index_columns: []           # further canonical column ids that get an index
+  # a change of the typical value by one of these factors from one table to the next is taken as a unit that was not converted
+  unit_jump_factors: [60, 100, 1000, 3600]
+  unit_jump_tolerance: 1.25   # how near the factor counts (1.01 to 2)
+  unit_jump_min_values: 30    # values needed per table before it is judged
+  unit_jump_sample_step: 1    # every n-th row is looked at
+  # after conversion the tables of a column are compared with each other; "far" asks the admin a second time
+  conversion_min_values: 30     # values (without zeros) a table needs to be compared (5 to 100000)
+  conversion_min_distinct: 20   # fewer different values (marks, small counts): not comparable (2 to 1000)
+  conversion_far_ratio: 1.5     # typical values further apart than this factor are far (1.1 to 10)
+  conversion_better_margin: 1.25  # how much better another usual factor must fit to be named (1.01 to 3)
+  conversion_spread_limit: 3    # a spread this many times different is "not comparable" (1.2 to 100)
+  conversion_usual_factors: [60, 100, 1000, 3600]
+  texts:
+    group_open: "The group {group} is not approved yet."
+    grain_open: "It is not decided what one row of {group} stands for."
+    identity_open: "It is not decided how the same event is recognised in {group}."
+    correction_open: "It is not decided how later corrections are treated in {group}."
+    date_open: "It is not decided which date of {group} counts."
+    column_open: "The meaning of {column} is not approved yet."
+    encoding_open: "It is not decided how the decimal places of {column} are kept."
+    member_period_open: "The period of the table {table} is not decided."
+    member_open: "The table {table} ({start}) is not approved yet."
+    table_missing: "The table {table} ({start}) is not in the copy."
+    column_absent: "{column} is not recorded in the table from {start}."
+    presence_open: "It is not decided whether {column} is in the table from {start}."
+    mapping_open: "The column for {column} in the table from {start} is not approved."
+    source_column_missing: "The column for {column} in the table from {start} is not in the copy."
+    coverage_open: "It is not known whether {column} is complete from {start}."
+    link_open: "The link that brings in {column} is not approved."
+    link_list_missing: "The list that names {column} is missing for the data from {start}."
+    link_not_one: "The list that names {column} has one key twice; it is not used."
+    link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
+    values_not_converted: "{count} values of {column} from {start} could not be converted."
+    rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
+    conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
+    marker_missing: "{count} events from {start} have a delivery without the correction mark."
+    identity_repeats: "{count} events stand twice {start}."
+    conversion_far: "{column}: the typical value of the data from {start} is {ratio} times that of the other tables. Check the conversion and confirm it a second time."
+    conversion_better: "{column}: the data from {start} would fit the others with the factor {better} instead of {applied}. Check the conversion and confirm it a second time."
+    unit_jump: "{column} changes by the factor of a unit around {start}; check the unit of every table."
+    code_set_differs: "{column} shows other codes around {start} under the same meaning list; check the codes by period."
+    code_not_defined: "The meaning {value} of {column} does not exist in the whole period."
+    column_not_in_table: "{column} is not available for questions."
+    period_not_recorded: "The data does not cover the whole period {start} to {end}."
+    number_too_large: "The number is larger than the app can add up exactly."
+    other_map: "The table was built with an older approval."
+    rows_not_accounted: "The rows of {table} do not add up."
+    rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
+    sum_differs: "The sum of {column} differs for {table}."
 
 tds_tls:
   conn_timeout_sec: 5.0
@@ -1106,6 +1165,17 @@ answer:
   # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
+  # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
+  dialog_friendly_replies: "on"
+  # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the
+  # AI. Editable phrases. A sentence counts only when it is made of these phrases alone. Used while the AI chat is off.
+  friendly_greeting_phrases: ["hello", "hi", "hey", "hi there", "hello there", "good morning", "good afternoon", "good evening"]
+  friendly_capability_phrases: ["what can you do", "what can you do for me", "what can i ask", "what can i ask you",
+    "what do you do", "how can you help", "how can you help me", "what can you help me with", "help"]
+  friendly_date_phrases: ["what is the date", "what is today's date", "what's today's date", "what day is it",
+    "what day is today", "what time is it", "what is the time"]
+  friendly_model_phrases: ["what is your name", "what's your name", "who are you", "what ai are you", "which ai are you",
+    "what model are you", "which model do you use"]
   # Plain name: "Longest list the leading AI reads (tokens)". Default 5000, recommended 5000, range 600-20000. Over it: the
   # entries the question names with what they depend on; never a cut text.
   dialog_list_tokens: 5000
@@ -1120,6 +1190,8 @@ answer:
     "see", "go", "goes", "ever", "anyone", "offer", "offers"]
   # Plain name: "Replies that say yes". Editable phrases.
   dialog_yes_words: ["yes", "yes please", "yes i do", "that is right", "correct", "yes that one", "that one", "yes exactly"]
+  # Topic: answers. Plain name: "Words that choose the first date in a date question". Default and recommended: ["first", "first one"]. Range: editable phrase list.
+  dialog_first_choice_words: ["first", "first one"]
   # Plain name: "The presets of the AI profiles". The admin picks one on the AI page and may change its times and length
   # there. reads_first: code = the model only without a complete code reading; model = it reads every question. calls: 2 =
   # one repair round after a failed check. Range: seconds 5-600, out_tokens 64-512, calls 1-2.
@@ -1130,6 +1202,10 @@ answer:
   # Plain name: "Replies of today's own way that the leading AI never takes over". Range: message ids.
   dialog_code_final: ["CAT-REFUSE-PROTECTED", "PLAN-SAY-PROTECTED", "PLAN-SAY-PERSONAL", "PLAN-SAY-NO-BOTTOM",
     "PLAN-SAY-NO-EXCLUDE", "PLAN-SAY-NO-PRICE", "PLAN-SAY-NO-PERIOD", "PLAN-SAY-CHANGED", "MSG-SEM-05", "MSG-SEM-115"]
+  # Topic: answers. Plain name: "Proven examples shown when the AI cannot answer talk". Default and recommended: 3. Range: 1-6.
+  w2_chat_examples: 3
+  # Topic: answers. Plain name: "Longest friendly reply". Default and recommended: 2 sentences. Range: 1-4.
+  w2_chat_sentences: 2
   # Topic: answers. Plain name: "Read the whole question as one calculation request". Default off, recommended off, range on | off.
   read_whole_sentence: "off"
   # Topic: answers. Plain name: "Read the list of tables once, not with every question". The list stands first and the model
@@ -2437,6 +2513,13 @@ build:
     range: "64..4096"
     help: "Tokens of document text in one call."
     topic: "build"
+  unit_sizes:
+    name: "Units the app can convert between, with their size"
+    default: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    recommended: {millisecond: 0.001, milliseconds: 0.001, ms: 0.001, second: 1, seconds: 1, sec: 1, s: 1, minute: 60, minutes: 60, min: 60, hour: 3600, hours: 3600, h: 3600}
+    range: "unit name to size, all sizes of one kind measured in the same base"
+    help: "When a renamed column is read in another unit, the app asks to convert by these sizes."
+    topic: "build"
   connect_items:
     name: "Columns compared in one call"
     default: 4
@@ -2541,6 +2624,34 @@ build:
     recommended: 3
     range: "1..12"
     help: "Months a column may be gone and still come back under another name."
+    topic: "build"
+  code_length:
+    name: "A column whose values are all at most this long is asked for their meaning"
+    default: 3
+    recommended: 3
+    range: "1..10"
+    help: "A column whose values are all at most this long is asked for their meaning."
+    topic: "build"
+  list_rows:
+    name: "Largest list the app reads to find what a value stands for"
+    default: 5000
+    recommended: 5000
+    range: "10..100000"
+    help: "Largest list the app reads to find what a value stands for."
+    topic: "build"
+  list_columns:
+    name: "Most columns such a list may have"
+    default: 8
+    recommended: 8
+    range: "2..40"
+    help: "Most columns such a list may have."
+    topic: "build"
+  partial_gap_days:
+    name: "Days missing at the end of a month before the app asks whether it is recorded in full"
+    default: 3
+    recommended: 3
+    range: "0..15"
+    help: "Days missing at the end of a month before the app asks whether it is recorded in full."
     topic: "build"
   period_tables_min:
     name: "Members from which a group is a series over time"

@@ -34,6 +34,11 @@ def _single(words: tuple[str, ...]) -> tuple[str, ...]:
     return plan_list.stems(" ".join(words))
 
 
+def inside(said: str, value: str) -> bool:
+    """Whether the value needs words the person did not type."""
+    return len(_words(said)) < len(_words(value))
+
+
 def _level(span: tuple[str, ...], value: tuple[str, ...], all_unknown: bool, slip_letters: int, part_letters: int) -> int:
     """How loosely the span names the value; 0: not at all. Lower is nearer."""
     if span == value:

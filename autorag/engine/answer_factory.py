@@ -28,6 +28,7 @@ from sqlglot import expressions as exp
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
+from autorag.engine import topic_answers
 from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_model as km
@@ -688,6 +689,23 @@ class GenerationModels:
         return catalogue
 
 
+def _with_topic(models: Callable[[int], ae.Catalogue], store: KnowledgeStore) -> Callable[[int], ae.Catalogue]:
+    """A generation that holds a topic table: its catalogue also says what is proven in it."""
+    held: dict[int, Any] = {}
+
+    def catalogue_for(generation: int) -> ae.Catalogue:
+        catalogue = models(generation)
+        path = store.gen_dir(generation) / topic_answers.FACTS_NAME
+        if not path.is_file():
+            return catalogue
+        if generation not in held:
+            held.clear()
+            held[generation] = topic_answers.facts(path)
+        return dataclasses.replace(catalogue, topic=held[generation])
+
+    return catalogue_for
+
+
 def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], source_id: str, store: KnowledgeStore,
                  connector: ReadOnlySqlConnector, egress: EgressGuard, audit: AuditStore, gate: pg.PolicyGate,
                  entrypoint: rc.AnswerEntrypoint, model: mg.Model | None = None, hidden_names: Sequence[str] = (),
@@ -710,6 +728,9 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
                                           confirmations=confirmations, hidden_names_reader=hidden_names_reader,
                                           confirm_groups=confirm_groups)
         catalogue = per_generation.empty()
+    catalogue_for = per_generation
+    if per_generation is not None:
+        catalogue_for = _with_topic(per_generation, store)
     live: Callable[[], Collection[str]] | None = None
     if per_generation is not None:
         models = per_generation
@@ -725,4 +746,4 @@ def build_engine(*, config_service: ConfigService, pack: Mapping[str, Any], sour
         live = _live
     return ae.AnswerEngine(gate=gate, cache=pg.AnswerCache(), entrypoint=entrypoint, store=store, connector=connector, egress=egress,
                            audit=audit, config=config_service.load(), catalogue=catalogue, today=today,
-                           catalogue_for=per_generation, config_service=config_service, hidden_names_reader=live)
+                           catalogue_for=catalogue_for, config_service=config_service, hidden_names_reader=live)

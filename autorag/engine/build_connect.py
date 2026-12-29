@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from statistics import median
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -291,6 +292,45 @@ class _Connector:
                 if proposal is not None:
                     candidates[0].proposals.append(proposal)
 
+    def unit_size(self, columns) -> float | None:
+        """The size of the unit the AI read for these (table, column) pairs, newest first; only listed units count."""
+        sizes = {str(k).casefold(): float(v) for k, v in self.work.settings["unit_sizes"].items()}
+        for _table, column in reversed(list(columns)):
+            unit = self.claims.get(column.resource.id, {}).get("unit")
+            if unit and unit.strip().casefold() in sizes:
+                return sizes[unit.strip().casefold()]
+        return None
+
+    def numbers_of(self, columns) -> tuple[float, ...]:
+        return tuple(v for t, c in columns if _family(c.type.kind) == "number"
+                     for v in self.facts.numbers(t, c.resource.id))
+
+    # ---- one column went, one came, and they are counted in another unit
+    def join_by_unit(self) -> None:
+        """Whatever the AI said: kept apart, the admin could confirm "the same thing" and no unit would be asked.
+        So the app proposes the join itself; the join and the unit are both still asked."""
+        order = [m.id for m in self.members]
+        for canonical in tuple(self.canonicals):
+            for change in tuple(canonical.changes):
+                if change.kind != "possible_rename" or canonical not in self.canonicals:
+                    continue
+                other = next((c for c in self.canonicals if c is not canonical
+                              and any(col.resource.id == change.after_column for col in c.members.values())), None)
+                if other is None or canonical.private or other.private or set(canonical.members) & set(other.members):
+                    continue
+                left, right = self.unit_size(canonical.members.items()), self.unit_size(other.members.items())
+                differ = left is not None and right is not None and left != right
+                if not differ and not detect_unit_jump(self.numbers_of(canonical.members.items()),
+                                                       self.numbers_of(other.members.items()), self.jump).flagged:
+                    continue
+                both = {**canonical.members, **other.members}
+                canonical.members = {t: both[t] for t in order if t in both}
+                canonical.names += [n for n in other.names if n not in canonical.names]
+                canonical.changes = [replace(c, kind="rename") if c == change else c for c in canonical.changes] + other.changes
+                canonical.proposals += other.proposals
+                canonical.codes |= other.codes
+                self.canonicals.remove(other)
+
     # ---- units
     def units(self) -> None:
         """A segment is a run of members with one column name; the values of the two sides of each boundary are
@@ -305,11 +345,17 @@ class _Connector:
                 if not segments or segments[-1][-1][1].resource.name.casefold() != column.resource.name.casefold():
                     segments.append([])
                 segments[-1].append((table_id, column))
-            values = lambda part: tuple(v for t, c in part for v in self.facts.numbers(t, c.resource.id))
+            values = self.numbers_of
             changed: set[str] = set()
             for before, after in zip(segments, segments[1:]):
                 flag = detect_unit_jump(values(before), values(after), self.jump)
-                if flag.flagged:
+                left, right = self.unit_size(before), self.unit_size(after)
+                if left is not None and right is not None and left != right:  # the read units count before the sizes
+                    changed.add(after[0][0])
+                    typical = [f"{median(v):g}" if v else "?" for v in (values(before), values(after))]
+                    canonical.changes.append(Change("unit", before[-1][0], after[0][0], before[-1][1].resource.id,
+                                                    after[0][1].resource.id, *typical, right / left))
+                elif flag.flagged:
                     changed.add(after[0][0])
                     canonical.changes.append(Change("unit", before[-1][0], after[0][0], before[-1][1].resource.id,
                                                     after[0][1].resource.id, f"{flag.left_median:g}",
@@ -451,6 +497,7 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     members = members_of(packages, group_ids)
     walker = _Connector(work, members, facts, claims)
     walker.walk()
+    walker.join_by_unit()
     walker.units()
     canonicals = tuple(walker.canonicals)
     of_column = {column.resource.id: c for c in canonicals for column in c.members.values()}

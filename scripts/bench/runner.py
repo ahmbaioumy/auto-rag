@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import sqlite3
+import statistics
 import sys
 import tempfile
 import time
@@ -155,7 +156,7 @@ def _extract_tables_columns(sql: str, known_tables: dict[str, set[str]]) -> tupl
 class Bench:
     """One database as the running app has it: real Build, the app's own factory, the admin's recommended choices."""
 
-    def __init__(self, db_path: Path, overrides: dict[str, Any]) -> None:
+    def __init__(self, db_path: Path, overrides: dict[str, Any], ai_on: bool = True) -> None:
         import world as cat_world
         from autorag import app_main
         from autorag.engine import answer_factory as af
@@ -174,7 +175,7 @@ class Bench:
         settings_file.write_text("", encoding="utf-8")
         w.svc.settings_file = lambda: settings_file
         suffix = str(ai_setting(w.svc, "options_file_suffix"))
-        (w.root / (settings_file.name + suffix)).write_text("ai.answers_questions: true\n", encoding="utf-8")
+        (w.root / (settings_file.name + suffix)).write_text(f"ai.answers_questions: {str(ai_on).lower()}\n", encoding="utf-8")
         if overrides:
             original = w.svc.engine_setting
             w.svc.engine_setting = lambda section, key: (overrides[key] if section == "answer" and key in overrides
@@ -194,7 +195,11 @@ class Bench:
                 gate=af.make_gate(w.svc, AuthPolicySource(self.auth)), auth=self.auth)
 
         self.accepted = components()[2].recommended(by="admin")  # "Use the recommended choices"
-        self.engine = components()[0]  # as after a restart: everything read from the stored layer
+        self._components = components
+        self.reload()
+
+    def reload(self) -> None:
+        self.engine = self._components()[0]  # as after a restart: everything read from the stored layer
 
     def entries(self) -> tuple[Any, list[dict[str, Any]]]:
         catalogue = self.engine.catalogue_now()
@@ -218,6 +223,32 @@ class Bench:
 
     def close(self) -> None:
         self.w.close()
+
+
+def _confirm_layer(way: Any, admin: str, entries: list[dict[str, Any]]) -> int:
+    """Use the Confirm page's current drafts and decide_pair path: at most one Yes for each table."""
+    table_for = {entry["id"]: entry["table"] for entry in entries}
+    decided: set[str] = set()
+    saved = 0
+    while True:
+        drafts = way.pairs(admin).get("drafts", ())
+        draft = next((item for item in drafts if table_for.get(item.get("form", {}).get("column"), "")
+                      not in decided), None)
+        if draft is None:
+            return saved
+        table = table_for.get(draft.get("form", {}).get("column"), "")
+        if not table:
+            return saved
+        decided.add(table)
+        if way.decide_pair(admin, draft["key"], "yes", draft["question"]) == "saved":
+            saved += 1
+
+
+def _forget_learnt(way: Any, user: str) -> int:
+    """Remove what this person's clicks of the first run taught, so that the second run starts without it."""
+    store = way._meaning_store()  # noqa: SLF001
+    rows = [] if store is None else store.own(user)
+    return sum(bool(way.forget(user, row["id"])) for row in rows)
 
 
 def _place(entry: dict[str, Any]) -> str:
@@ -358,7 +389,7 @@ def _none_label() -> str:
     return get_message("PLAN-SAY-NONE")
 
 
-def _reply(out: Any, seconds: float, *, is_button: bool) -> dict[str, Any]:
+def _reply(out: Any, seconds: float, *, is_button: bool, error: bool = False) -> dict[str, Any]:
     """What the card shows. A number counts as offered only on a released answer (no message id)."""
     released = out.message_id is None and not out.choices
     text = str(out.text or "") if released else ""
@@ -366,8 +397,66 @@ def _reply(out: Any, seconds: float, *, is_button: bool) -> dict[str, Any]:
     choices = [c.value for c in out.choices if c.value != none]
     return {"text": text, "visible": text, "card": text, "message": str(out.message or ""),
             "message_id": str(out.message_id or ""), "choices": choices, "is_button": is_button,
-            "asked_back": bool(out.choices), "refused": not released and not out.choices,
-            "kind": "result" if released else "", "error": False, "seconds": round(seconds, 3)}
+            "asked_back": bool(out.choices), "refused": not released and not out.choices and not error,
+            "kind": "result" if released else "", "error": error, "seconds": round(seconds, 3)}
+
+
+def _trace_schema_ids(schema: Any) -> list[str]:
+    """Collect the dotted layer identifiers the model schema permits, without copying names or values into the trace."""
+    found: set[str] = set()
+
+    def visit(value: Any, field: str = "") -> None:
+        if isinstance(value, dict):
+            if field in ("column", "entry") and isinstance(value.get("enum"), list):
+                found.update(item for item in value["enum"] if isinstance(item, str) and "." in item)
+            for name, child in value.items():
+                visit(child, name)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(schema)
+    return sorted(found)
+
+
+def _trace_safe(value: Any, hidden_names: Any, schema: Any) -> Any:
+    """Keep schema-approved raw values and redact free text that could contain a closed data value."""
+    from autorag.engine import knowledge_model as km
+    from autorag.engine.config import get_message
+
+    allowed: set[Any] = set()
+    properties: set[str] = set()
+
+    def collect(node: Any) -> None:
+        if isinstance(node, dict):
+            choices = node.get("enum")
+            if isinstance(choices, list):
+                allowed.update(choice for choice in choices if isinstance(choice, (str, int, float, bool)))
+            fields = node.get("properties")
+            if isinstance(fields, dict):
+                properties.update(key for key in fields if isinstance(key, str))
+            for child in node.values():
+                collect(child)
+        elif isinstance(node, list):
+            for child in node:
+                collect(child)
+
+    collect(schema)
+    hidden = get_message("MSG-KRP-HIDDEN-FIELD")
+
+    if isinstance(value, dict):
+        return {_trace_safe(key, hidden_names, schema): _trace_safe(item, hidden_names, schema)
+                for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_trace_safe(item, hidden_names, schema) for item in value]
+    if isinstance(value, str):
+        redacted = km.redact_restricted(value, hidden_names)
+        if redacted != value:
+            return redacted
+        return value if value in allowed or value in properties else hidden
+    if isinstance(value, (int, float, bool)) and value not in allowed:
+        return None
+    return value
 
 
 _STATE = ("_pending", "_confirmed", "_refused")  # what the chat remembers of a conversation between two sentences
@@ -377,21 +466,103 @@ def ask_one(engine: Any, runner: Any, user: str, conversation: str, sentence: st
     """One sentence as the chat sends it, then every button of the card, each from the same state. The FIRST button is
     pressed last, so that a follow-up continues it."""
     way = engine._plan_way  # noqa: SLF001
-    began = time.monotonic()
-    out = engine.answer(sentence, user, conversation_id=conversation, ai=runner)
-    offer = time.monotonic() - began
-    card = _reply(out, offer, is_button=False)
-    if not card["choices"]:
-        return {"replies": [card], "card": card, "seconds": round(offer, 3)}
-    kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE if hasattr(way, name)}  # an older product keeps less
-    replies: list[dict[str, Any]] = [{}] * len(card["choices"])
-    for index in reversed(range(len(replies))):
-        for name, value in kept.items():
-            setattr(way, name, copy.deepcopy(value))
+    trace_calls: list[dict[str, Any]] = []
+    product_events: list[dict[str, Any]] = []
+    hidden_names = engine._hidden() if callable(getattr(engine, "_hidden", None)) else ()  # noqa: SLF001
+    original = runner.plan_form
+    engine_tls = getattr(engine, "_tls", None)
+    had_product_trace = hasattr(engine_tls, "bench_trace")
+    previous_product_trace = getattr(engine_tls, "bench_trace", None)
+
+    def traced(question: Any, principal_id: Any, **options: Any) -> Any:
+        schema = options.get("schema", {})
+        item = {"shortlist_ids": _trace_schema_ids(schema)}
+        trace_calls.append(item)
+        try:
+            raw = original(question, principal_id, **options)
+        except Exception as error:
+            item["error"] = type(error).__name__
+            raise
+        latest_hidden = engine._hidden() if callable(getattr(engine, "_hidden", None)) else hidden_names  # noqa: SLF001
+        item["raw"] = _trace_safe(raw, latest_hidden, schema)
+        metrics = getattr(runner, "_last_model_metrics", None)
+        if isinstance(metrics, dict) and metrics:
+            item["metrics"] = dict(metrics)
+            product_events.append({"stage": "model", **metrics})
+        return raw
+
+    runner.plan_form = traced
+    if engine_tls is not None:
+        engine_tls.bench_trace = product_events
+    try:
         began = time.monotonic()
-        pressed = engine.answer(card["choices"][index], user, conversation_id=conversation, ai=runner)
-        replies[index] = _reply(pressed, time.monotonic() - began, is_button=True)
-    return {"replies": replies, "card": card, "seconds": round(offer + replies[0]["seconds"], 3)}
+        event_start = len(product_events)
+        out = engine.answer(sentence, user, conversation_id=conversation, ai=runner)
+        offer = time.monotonic() - began
+        crashed = any(item.get("stage") == "crash" for item in product_events[event_start:])
+        card = _reply(out, offer, is_button=False, error=crashed)
+        if not card["choices"]:
+            replies = [card]
+            seconds = offer
+        else:
+            kept = {name: copy.deepcopy(getattr(way, name)) for name in _STATE if hasattr(way, name)}
+            replies: list[dict[str, Any]] = [{}] * len(card["choices"])
+            for index in reversed(range(len(replies))):
+                for name, value in kept.items():
+                    setattr(way, name, copy.deepcopy(value))
+                began = time.monotonic()
+                event_start = len(product_events)
+                pressed = engine.answer(card["choices"][index], user, conversation_id=conversation, ai=runner)
+                crashed = any(item.get("stage") == "crash" for item in product_events[event_start:])
+                replies[index] = _reply(pressed, time.monotonic() - began, is_button=True, error=crashed)
+            seconds = offer + replies[0]["seconds"]
+    finally:
+        runner.plan_form = original
+        if engine_tls is not None:
+            if had_product_trace:
+                engine_tls.bench_trace = previous_product_trace
+            else:
+                del engine_tls.bench_trace
+    rejected = [{"message_id": reply["message_id"], "is_button": reply["is_button"]}
+                for reply in replies if reply["refused"]]
+    trace = {"ai_called": bool(trace_calls), "shortlist_ids": sorted({entry for call in trace_calls
+                                                                       for entry in call["shortlist_ids"]}),
+             "raw_answers": [call["raw"] if "raw" in call else {"error": call.get("error", "")}
+                             for call in trace_calls],
+             "model_calls": [{"shortlist_ids": call["shortlist_ids"],
+                              "raw": call["raw"] if "raw" in call else {"error": call.get("error", "")},
+                              **({"metrics": call["metrics"]} if call.get("metrics") else {})}
+                             for call in trace_calls],
+             "preflight_stop": card["message_id"] if not trace_calls and card["refused"] else "",
+             "rejected_checks": rejected, "product_checks": product_events}
+    return {"replies": replies, "card": card, "seconds": round(seconds, 3), "trace": trace,
+            "fault": any(reply["error"] for reply in replies)}
+
+
+def _model_timing_line(records: list[dict[str, Any]]) -> str:
+    keys = ("prompt_tokens_before", "prompt_tokens_after", "id_tokens_saved", "prompt_tokens", "cache_tokens",
+            "prompt_ms", "output_tokens", "output_ms")
+    values = {key: sorted(float(call["metrics"][key]) for record in records
+                          for call in ((record.get("trace") or {}).get("model_calls") or [])
+                          if isinstance(call.get("metrics", {}).get(key), (int, float))) for key in keys}
+    medians = {key: statistics.median(items) if items else 0 for key, items in values.items()}
+    return "MODEL MEDIANS: " + " ".join(f"{key}={value:g}" for key, value in medians.items())
+
+
+def _model_example_line(records: list[dict[str, Any]]) -> str:
+    found = next(((record, call["metrics"]) for record in records
+                  for call in ((record.get("trace") or {}).get("model_calls") or [])
+                  if isinstance(call.get("metrics", {}).get("prompt_tokens_before"), (int, float)) and
+                  isinstance(call.get("metrics", {}).get("prompt_tokens_after"), (int, float))), None)
+    if found is None:
+        return "MODEL EXAMPLE: no complete token sample"
+    record, metrics = found
+    saved = metrics.get("id_tokens_saved")
+    cached = metrics.get("cache_tokens")
+    saved = saved if isinstance(saved, (int, float)) else 0
+    cached = cached if isinstance(cached, (int, float)) else 0
+    return (f"MODEL EXAMPLE {record.get('id', '')}: before={metrics['prompt_tokens_before']:g} "
+            f"after={metrics['prompt_tokens_after']:g} ids_saved={saved:g} cached={cached:g}")
 
 
 def _watch_whole_sentence(way: Any, readings: list[Any]) -> None:
@@ -417,14 +588,143 @@ def _watch_whole_sentence(way: Any, readings: list[Any]) -> None:
     way._rewrite_candidates = watched  # noqa: SLF001
 
 
+def read_only(bench: Bench, runner: Any, adapter: Any, db_path: Path, rows: list[dict[str, Any]],
+              payload: dict[str, Any], save: Any) -> None:
+    """Only the direct reading of each answerable sentence, as `offer` asks for it; nothing is offered or pressed."""
+    import diagnose
+    from autorag.engine import plan_list, plan_way, question_plan as qp, read_words
+
+    recorder = diagnose.Recorder(bench.engine, runner, adapter, bench.user)
+    engine, way = bench.engine, bench.engine._plan_way  # noqa: SLF001
+    for row in rows:
+        if _sql_kind(row) != "answer":
+            continue
+        key_rows, doubt = _key(db_path, row)
+        if doubt:
+            continue
+        record = {"id": row["id"], "sentence": row["sentence"], "key": [list(r) for r in key_rows[:8]]}
+        began = time.monotonic()
+        try:
+            engine._tls.catalogue = None  # noqa: SLF001
+            catalogue = engine.catalogue_now()
+            engine._tls.catalogue = catalogue  # noqa: SLF001
+            engine._tls.ask_members = None  # noqa: SLF001
+            entries = way._listing(catalogue, bench.user)  # noqa: SLF001
+            words = qp.words_of_the_app(engine._service)  # noqa: SLF001
+            question = plan_way.dated(row["sentence"], engine._wall().date(), first=True)  # noqa: SLF001
+            values = way._values(catalogue, entries, question, bench.user)  # noqa: SLF001
+            if str(way._set("read_words")) == "on":  # noqa: SLF001
+                spelling = way._spelled(question, entries, words, values)  # noqa: SLF001
+                if spelling:
+                    question = read_words.replaced(question, spelling)
+                    values = way._values(catalogue, entries, question, bench.user)  # noqa: SLF001
+            if str(way._set("read_whole_sentence")) == "on":  # noqa: SLF001
+                got = way._model_plan(question, bench.user, entries, words, runner, False, values,  # noqa: SLF001
+                                      deadline=time.monotonic() + 600, seconds_cap=600,
+                                      tokens_cap=int(way._set("whole_sentence_direct_tokens")))  # noqa: SLF001
+            else:  # the plan of the word way
+                got = way._model_plan(question, bench.user, entries, words, runner, False, values)  # noqa: SLF001
+            record["seconds"] = round(time.monotonic() - began, 1)
+            copied = re.findall(r'"column":"([^"]+)"', plan_list.examples(got.shown))
+            record["example_column"] = copied[0] if copied else ""
+            record["readings_ai"] = recorder.finish(key_rows, "answer")
+        except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs
+            traceback.print_exc()
+            record.update(seconds=round(time.monotonic() - began, 1), fault=f"{type(exc).__name__}: {exc}")
+        payload["records"].append(record)
+        payload["seen"] = recorder.seen
+        save()
+        said = [(g.get("verdict"), g.get("fails", [])[:2]) for g in record.get("readings_ai", [])]
+        print(f"READ {row['id']} {record['seconds']}s {said}", flush=True)
+
+
+def read_figures(shards: list[dict[str, Any]]) -> str:
+    by: dict[str, list[dict[str, Any]]] = collections.defaultdict(list)
+    for s in shards:
+        by[s.get("variant", "")].extend(s["records"])
+    lines = []
+    for name, records in sorted(by.items()):
+        c: collections.Counter[str] = collections.Counter()
+        seconds = sorted(r.get("seconds", 0) for r in records)
+        for r in records:
+            direct = next((g for g in r.get("readings_ai", []) if g.get("kind") in ("direct", "plan")), None)
+            if direct is None:
+                c["no_reading"] += 1
+                continue
+            form = direct.get("form") or {}
+            verdict = direct.get("verdict", "none")
+            c[verdict] += 1
+            c["filters_written"] += bool(form.get("filters"))
+            c["example_copied"] += bool(r.get("example_column")) and form.get("column") == r.get("example_column")
+            if direct.get("taken"):
+                c[f"taken_{verdict}"] += 1
+        median = seconds[len(seconds) // 2] if seconds else 0
+        lines.append(f"{name}: sentences={len(records)} RIGHT={c['right']} wrong={c['wrong']} cannot={c['cannot']} "
+                     f"none={c['none'] + c['no_reading']} | checks take: right={c['taken_right']} WRONG={c['taken_wrong']} "
+                     f"| filters={c['filters_written']} example_copied={c['example_copied']} seconds_median={median}")
+    return "\n".join(lines)
+
+
 def cmd_matrix(_args: argparse.Namespace) -> int:
     cfg = _config()
     databases = cfg.get("databases") or _setting("databases")
     shards = int(cfg.get("shards") or _setting("shards_per_database"))
-    matrix = {"include": [{"database": d, "shard": s} for d in databases for s in range(shards)]}
+    matrix = {"include": [{"database": d, "shard": s, "variant": ""} for d in databases for s in range(shards)]}
+    if cfg.get("offered") and not cfg.get("walk"):
+        matrix = {"include": [{"database": d, "shard": 0, "variant": ""} for d in databases]}
+    if cfg.get("runs"):  # one job per run and database: every run gets the whole database and the same learnt layer
+        matrix = {"include": [{"database": d, "shard": 0, "variant": r["name"]} for r in cfg["runs"] for d in databases]}
+    if cfg.get("variants"):  # read only: one job per variant and database, the model's beginning stays cached in it
+        matrix = {"include": [{"database": d, "shard": 0, "variant": v} for v in cfg["variants"] for d in databases]}
     print(f"matrix={json.dumps(matrix)}")
     print(f"databases={' '.join(databases)}")
     print(f"model={cfg.get('model') or _setting('model')}")
+    print(f"learn={json.dumps(databases if cfg.get('runs') else [])}")
+    print(f"product={str(cfg.get('product_commit', ''))[:8]}")
+    return 0
+
+
+def _serve(bench: Bench, model: str, cache: Path) -> tuple[Any, Any, Any]:
+    """(llama-server, adapter, runner) with the pinned files, started by the app's own model service."""
+    llama_cfg, model_cfg = SETTINGS["llama"], SETTINGS["models"][model]
+    llama_zip = cache / f"llama-{llama_cfg['tag']}.zip"
+    _fetch_verified(llama_cfg["zip_url"], llama_zip, llama_cfg["zip_sha256"])
+    with zipfile.ZipFile(llama_zip) as zf:
+        zf.extractall(cache / "llama_cpp")
+    shutil.copytree(next((cache / "llama_cpp").rglob("llama-server.exe")).parent, ROOT / "autorag_staging" / "llama_cpp",
+                    dirs_exist_ok=True)
+    model_file = cache / model_cfg["file"]
+    _fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])
+
+    from autorag.engine.ai_path import AiRunner
+    from autorag.engine.app_model import AppModelService
+
+    work = bench.w.root / "model"
+    work.mkdir()
+    service = AppModelService(config_service=bench.w.svc, egress_guard=bench.egress, audit_store=bench.w.audit,
+                              vault=None, data_dir=work)
+    server, adapter, _ = service._local_candidate(model_file)  # noqa: SLF001
+    runner = AiRunner(types.SimpleNamespace(get_adapter=lambda: adapter, snapshot=lambda: {"state": "ready"}),
+                      bench.w.svc)
+    return server, adapter, runner
+
+
+def cmd_learn(args: argparse.Namespace) -> int:
+    import learn
+
+    cfg = _config()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    bench = Bench(args.sqlite.resolve(), cfg.get("overrides") or {})
+    server = None
+    try:
+        server, _adapter, runner = _serve(bench, cfg.get("model") or str(_setting("model")), args.model_cache.resolve())
+        learn.learn(bench, runner, args.database, out)
+    finally:
+        if server is not None:
+            with contextlib.suppress(Exception):
+                server.stop()
+        bench.close()
     return 0
 
 
@@ -440,20 +740,51 @@ def cmd_ask(args: argparse.Namespace) -> int:
     rows = _sentences(database, str(cfg.get("subset") or "all"))
     mine = _share(rows, args.shard, shards)
 
-    llama_cfg, model_cfg = SETTINGS["llama"], SETTINGS["models"][model]
-    llama_zip = cache / f"llama-{llama_cfg['tag']}.zip"
-    _fetch_verified(llama_cfg["zip_url"], llama_zip, llama_cfg["zip_sha256"])
-    with zipfile.ZipFile(llama_zip) as zf:
-        zf.extractall(cache / "llama_cpp")
-    shutil.copytree(next((cache / "llama_cpp").rglob("llama-server.exe")).parent, ROOT / "autorag_staging" / "llama_cpp",
-                    dirs_exist_ok=True)
-    model_file = cache / model_cfg["file"]
-    _fetch_verified(model_cfg["url"], model_file, model_cfg["sha256"])
+    if cfg.get("offered"):  # no model at all
+        import offered
 
-    from autorag.engine.ai_path import AiRunner
-    from autorag.engine.app_model import AppModelService
+        bench = Bench(db_path, cfg.get("overrides") or {})
+        payload: dict[str, Any] = {"database": database, "shard": args.shard, "records": []}
+        try:
+            for row in [r for g in mine for r in g] if cfg.get("walk") else rows:
+                if cfg.get("walk"):
+                    import walk
 
-    payload: dict[str, Any] = {"database": database, "shard": args.shard, "model": model, "records": [], "rights": [],
+                    key_rows, doubt = _key(db_path, row)
+                    try:
+                        record = walk.one(bench.engine, bench.engine._plan_way, bench.user, row, key_rows,  # noqa: SLF001
+                                          _sql_kind(row) == "answer" and not doubt)
+                    except Exception as exc:  # noqa: BLE001
+                        traceback.print_exc()
+                        record = {"id": row["id"], "fault": f"{type(exc).__name__}: {exc}"}
+                    payload["records"].append(record)
+                    print(f"WALK {row['id']} {record.get('code_verdict')} right={len(record.get('right_forms', []))} "
+                          f"{record.get('fault', '')}", flush=True)
+                    (out_dir / f"SHARD-{database}-{args.shard}-walk.json").write_text(json.dumps(payload, default=str), encoding="utf-8")
+                    continue
+                if _sql_kind(row) != "answer":
+                    continue
+                key_rows, doubt = _key(db_path, row)
+                if doubt:
+                    continue
+                try:
+                    record = offered.one(bench.engine, bench.engine._plan_way, bench.user, row, key_rows,  # noqa: SLF001
+                                         cfg.get("most") or {})
+                except Exception as exc:  # noqa: BLE001
+                    traceback.print_exc()
+                    record = {"id": row["id"], "sentence": row["sentence"], "seconds": 0, "cut": {}, "count": {},
+                              "complete": None, "other_condition": [], "offered": [], "fault": f"{type(exc).__name__}: {exc}",
+                              "slots": dict.fromkeys(("measure", "filter", "time", "group", "order", "expressible"), False)}
+                payload["records"].append(record)
+                print(f"OFFER {row['id']} complete={bool(record['complete'])} {record['slots']} {record.get('fault', '')}",
+                      flush=True)
+                (out_dir / f"SHARD-{database}-offered.json").write_text(json.dumps(payload, default=str), encoding="utf-8")
+        finally:
+            bench.close()
+        return 0
+
+    payload: dict[str, Any] = {"database": database, "shard": args.shard, "model": model, "records": [],
+                               "confirmed_records": [], "confirmed_tables": 0, "rights": [],
                                "peak_memory_mb": 0.0}
     out_file = out_dir / f"SHARD-{database}-{args.shard}.json"
 
@@ -461,23 +792,63 @@ def cmd_ask(args: argparse.Namespace) -> int:
         out_file.write_text(json.dumps(payload, indent=1, default=str) + "\n", encoding="utf-8")
 
     began = time.monotonic()
-    bench = Bench(db_path, cfg.get("overrides") or {})
+    variant = getattr(args, "variant", "") or ""
+    if variant:
+        payload["variant"] = variant
+        out_file = out_dir / f"SHARD-{database}-{variant}.json"
+    # a run of the learnt-words comparison: words off/on, admin's Yes, the switch "AI answers questions"
+    run = next((r for r in cfg.get("runs") or () if r["name"] == variant), None)
+    ai_on = bool(run["ai"]) if run else True
+    bench = Bench(db_path, {**(cfg.get("overrides") or {}), **((cfg.get("variants") or {}).get(variant) or {})}, ai_on)
     payload["build_seconds"] = round(time.monotonic() - began, 1)
     payload["recommended_accepted"] = bench.accepted
     print(f"BUILD {database} seconds={payload['build_seconds']} accepted={bench.accepted}", flush=True)
     server = None
     try:
-        work = bench.w.root / "model"
-        work.mkdir()
-        service = AppModelService(config_service=bench.w.svc, egress_guard=bench.egress, audit_store=bench.w.audit,
-                                  vault=None, data_dir=work)
         began = time.monotonic()
-        server, adapter, _ = service._local_candidate(model_file)  # noqa: SLF001
+        server, adapter, runner = _serve(bench, model, cache)
         payload["cold_start_seconds"] = round(time.monotonic() - began, 1)
-        runner = AiRunner(types.SimpleNamespace(get_adapter=lambda: adapter, snapshot=lambda: {"state": "ready"}),
-                          bench.w.svc)
-        if not bench.engine._plan_way.model_leads(runner):  # noqa: SLF001
-            raise RuntimeError("the model does not lead: this run would measure the app without AI")
+        if run:
+            import learn
+
+            base = learn.words(bench)["admin_confirmed"]  # words the recommended choices themselves carry
+            if run["words"]:
+                layer = json.loads((args.layer / f"LAYER-{database}.json").read_text(encoding="utf-8"))
+                learn.apply(bench, layer["items"])
+                if run.get("confirm"):
+                    payload["admin"] = learn.admin_yes(bench, runner)
+                bench.reload()
+            payload["layer"] = learn.words(bench)
+            payload["layer"]["admin_confirmed"] -= base
+            have = payload["layer"]["ai_doubtful"] + payload["layer"]["admin_confirmed"]
+            print(f"LAYER {database} {variant} ai_words={payload['layer']['ai_doubtful']} "
+                  f"admin_words={payload['layer']['admin_confirmed']}", flush=True)
+            if bool(have) != bool(run["words"]) or (run.get("confirm") and not payload["layer"]["admin_confirmed"]):
+                raise RuntimeError(f"the layer of run {variant} holds {have} learnt words")
+        if bench.engine._plan_way.model_leads(runner) != ai_on:  # noqa: SLF001
+            raise RuntimeError("the switch 'AI answers questions' is not as this run says")
+        # as the app does after its start: the list of this person is read before the first question is asked
+        for text in bench.engine._plan_way.beginnings(bench.user, runner) if ai_on else ():  # noqa: SLF001
+            runner.warm(text, float(bench.engine._service.engine_setting("answer", "stable_beginning_warm_seconds")))
+        counted = [0]
+        send = adapter.complete_json
+
+        def counting(*a: Any, **k: Any) -> Any:
+            counted[0] += 1
+            return send(*a, **k)
+
+        adapter.complete_json = counting
+        stopped: list[str] = []  # the words the product itself names as the reason of a refusal
+        from autorag.engine import plan_way as pw
+
+        reason = getattr(pw, "word_reason", None)
+        if reason:
+            def watched_reason(*a: Any, **k: Any) -> Any:
+                kind, found = reason(*a, **k)
+                stopped.extend(w for w in found if w not in stopped)
+                return kind, found
+
+            pw.word_reason = watched_reason
         readings: list[Any] = []
         # an older product has neither the word step nor the capped list: then no readings and no coverage
         read_words = (importlib.import_module("autorag.engine.read_words")
@@ -492,51 +863,73 @@ def cmd_ask(args: argparse.Namespace) -> int:
         if read_words:
             read_words.read = recording
         _watch_whole_sentence(bench.engine._plan_way, readings)  # noqa: SLF001
+        recorder = None
+        if cfg.get("diagnose"):
+            import diagnose
+
+            recorder = diagnose.Recorder(bench.engine, runner, adapter, bench.user)
         pid = _server_pid(server)
 
         def memory() -> None:
             payload["peak_memory_mb"] = max(payload["peak_memory_mb"], _peak_memory_mb(pid))
 
-        ahead = getattr(bench.engine._plan_way, "beginnings", None)  # noqa: SLF001 - an older product reads nothing ahead
-        if ahead is not None:  # as the running app does after its start, before anybody asks
-            began = time.monotonic()
-            seconds = float(bench.w.svc.engine_setting("answer", "stable_beginning_warm_seconds"))
-            done = [runner.warm(text, seconds) for text in ahead(bench.user, runner)]
-            payload["warm_seconds"] = round(time.monotonic() - began, 1)
-            print(f"WARM {database} lists={done} seconds={payload['warm_seconds']}", flush=True)
         if args.shard == 0 and importlib.util.find_spec("autorag.engine.plan_list"):
             payload["coverage"] = _coverage(bench, runner, db_path, rows)
             cov = payload["coverage"]
             print(f"COVERAGE {database} {cov['covered']} of {cov['total']} missing={cov['kinds']}", flush=True)
             save()
-        for number, group in enumerate(mine):
-            conversation = f"bench-{database}-{args.shard}-{number}"
-            for row in group:
-                key_rows, doubt = _key(db_path, row)
-                record = {"id": row["id"], "database": database, "kind": row["kind"], "short": row["kind"] == "short",
-                          "pair": row.get("pair"), "after": row.get("after"), "sentence": row["sentence"],
-                          "expected_kind": _sql_kind(row), "key": [list(r) for r in key_rows[:8]], "doubt": doubt,
-                          "seconds": 0.0, "replies": [], "readings": []}
-                readings.clear()
-                try:
-                    if doubt:
-                        record["verdict"] = STRINGS["key_doubt"]
-                    else:
-                        got = ask_one(bench.engine, runner, bench.user, conversation, row["sentence"])
-                        question = {"sentence": row["sentence"], "expected": str(row.get("sql") or row.get("expected")),
-                                    "protected_name": bool(row.get("protected_name"))}
-                        record.update(judge.judge_sentence(question, got["replies"],
-                                                           [key_rows] * len(got["replies"]), STRINGS))
-                        record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],
-                                      readings=list(readings))
-                except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs
-                    traceback.print_exc()
-                    record.update(verdict=STRINGS["fault"], note=f"{type(exc).__name__}: {exc}")
-                payload["records"].append(record)
-                memory()
-                save()
-                shown = [r.get("text") or r.get("message_id") for r in record["replies"]]
-                print(f"SENT {database} {row['id']} [{record['verdict']}] {record['seconds']}s {shown}", flush=True)
+        if variant and not run:
+            read_only(bench, runner, adapter, db_path, rows, payload, save)
+            return 0
+        for run_name in ("recommended", "confirmed"):
+            if run_name == "confirmed":
+                payload["learnt_cleared"] = _forget_learnt(bench.engine._plan_way, bench.user)  # noqa: SLF001
+                print(f"CLEARED {database} learnt={payload['learnt_cleared']}", flush=True)
+                _, entries = bench.entries()
+                payload["confirmed_tables"] = _confirm_layer(bench.engine._plan_way, bench.user, entries)  # noqa: SLF001
+                print(f"CONFIRMED {database} tables={payload['confirmed_tables']}", flush=True)
+            records = payload["records"] if run_name == "recommended" else payload["confirmed_records"]
+            for number, group in enumerate(mine):
+                conversation = f"bench-{run_name}-{database}-{args.shard}-{number}"
+                for row in group:
+                    key_rows, doubt = _key(db_path, row)
+                    record = {"run": run_name, "id": row["id"], "database": database, "kind": row["kind"],
+                              "short": row["kind"] == "short", "pair": row.get("pair"), "after": row.get("after"),
+                              "sentence": row["sentence"], "expected_kind": _sql_kind(row),
+                              "key": [list(r) for r in key_rows[:8]], "doubt": doubt,
+                              "seconds": 0.0, "replies": [], "readings": []}
+                    readings.clear()
+                    stopped.clear()
+                    before = counted[0]
+                    try:
+                        if doubt:
+                            record["verdict"] = STRINGS["key_doubt"]
+                        else:
+                            got = ask_one(bench.engine, runner, bench.user, conversation, row["sentence"])
+                            question = {"sentence": row["sentence"],
+                                        "expected": str(row.get("sql") or row.get("expected")),
+                                        "protected_name": bool(row.get("protected_name"))}
+                            judged = judge.judge_sentence(question, got["replies"],
+                                                          [key_rows] * len(got["replies"]), STRINGS)
+                            if got["fault"]:
+                                judged["verdict"] = STRINGS["fault"]
+                            record.update(judged)
+                            record.update(seconds=got["seconds"], card=got["card"], replies=got["replies"],
+                                          readings=list(readings), trace=got["trace"])
+                    except Exception as exc:  # noqa: BLE001 - one broken sentence is shown as such, the rest still runs
+                        traceback.print_exc()
+                        record.update(verdict=STRINGS["fault"], note=f"{type(exc).__name__}: {exc}")
+                    record.update(calls=counted[0] - before, unknown=list(stopped))
+                    if recorder:
+                        record["readings_ai"] = recorder.finish(key_rows, record["expected_kind"])
+                        payload["seen"] = recorder.seen
+                        payload["model_calls"] = recorder.calls
+                    records.append(record)
+                    memory()
+                    save()
+                    shown = [r.get("text") or r.get("message_id") for r in record["replies"]]
+                    print(f"SENT {run_name} {database} {row['id']} [{record['verdict']}] "
+                          f"{record['seconds']}s {shown}", flush=True)
         probe = (_setting("rights_probe") or {}).get(database)
         if args.shard == 0 and probe:
             limited = bench.limited_user(probe)
@@ -547,7 +940,8 @@ def cmd_ask(args: argparse.Namespace) -> int:
                 got = ask_one(bench.engine, runner, limited, f"rights-{row['id']}", row["sentence"])
                 numbers = [r["text"] for r in got["replies"] if r["text"]]
                 leak = any(judge._reply_matches({}, r, key_rows) for r in got["replies"] if r["text"])  # noqa: SLF001
-                payload["rights"].append({"id": row["id"], "table": probe, "shown": numbers, "leak": leak})
+                payload["rights"].append({"id": row["id"], "table": probe, "shown": numbers, "leak": leak,
+                                          "trace": got["trace"]})
                 print(f"RIGHTS {database} {row['id']} leak={leak} shown={numbers}", flush=True)
                 memory()
                 save()
@@ -572,7 +966,40 @@ def cmd_report(args: argparse.Namespace) -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     cfg = _config()
     shards = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(args.in_dir.resolve().rglob("SHARD-*.json"))]
+    if cfg.get("runs"):
+        import learn
+
+        text = (f"LEARNT WORDS product={str(cfg.get('product_commit', ''))[:8]} model={cfg.get('model')} way={cfg.get('way')}\n\n"
+                + learn.compare(shards, cfg["runs"], STRINGS))
+        confirmed = [{**s, "records": s.get("confirmed_records", [])} for s in shards]
+        text += ("\n\nCONFIRMED (one Yes per table) learnt_cleared=%d tables_accepted=%d\n\n" % (
+            sum(s.get("learnt_cleared", 0) for s in shards), sum(s.get("confirmed_tables", 0) for s in shards))
+            + learn.compare(confirmed, cfg["runs"], STRINGS))
+        (out_dir / "REPORT.txt").write_text(text, encoding="utf-8")
+        (out_dir / "REPORT.json").write_text(json.dumps({"config": cfg, "shards": shards}, indent=1) + "\n", encoding="utf-8")
+        print(text, flush=True)
+        return 0
+    if cfg.get("offered"):
+        import offered
+
+        records = sorted((r for s in shards for r in s["records"]), key=lambda r: r["id"])
+        if cfg.get("walk"):
+            (out_dir / "REPORT.txt").write_text(f"WALK records={len(records)}\n", encoding="utf-8")
+            return 0
+        text = f"OFFERED product={str(cfg.get('product_commit', ''))[:8]}\n{offered.figures(records)}\n"
+        (out_dir / "REPORT.txt").write_text(text, encoding="utf-8")
+        (out_dir / "REPORT.json").write_text(json.dumps({"config": cfg, "shards": shards}, indent=1) + "\n", encoding="utf-8")
+        print(text, flush=True)
+        return 0
+    if cfg.get("variants"):
+        text = f"READ ONLY product={str(cfg.get('product_commit', ''))[:8]} model={cfg.get('model')}\n{read_figures(shards)}\n"
+        (out_dir / "REPORT.txt").write_text(text, encoding="utf-8")
+        (out_dir / "REPORT.json").write_text(json.dumps({"config": cfg, "shards": shards}, indent=1) + "\n", encoding="utf-8")
+        print(text, flush=True)
+        return 0
     records = sorted((r for s in shards for r in s["records"]), key=lambda r: (r["database"], r["id"]))
+    confirmed = sorted((r for s in shards for r in s.get("confirmed_records", [])),
+                       key=lambda r: (r["database"], r["id"]))
     databases = cfg.get("databases") or _setting("databases")
     expected = [r["id"] for d in databases for r in _sentences(d, str(cfg.get("subset") or "all"))]
     not_run = sorted(set(expected) - {r["id"] for r in records})
@@ -586,13 +1013,19 @@ def cmd_report(args: argparse.Namespace) -> int:
         str(_setting("coverage_line")).format(covered=sum(c["covered"] for c in covered),
                                               total=sum(c["total"] for c in covered))
         + f" (databases {len(covered)} of {len(databases)}) missing={dict(kinds.most_common())}",
-        f"ALL:   {_figures(records)}",
+        f"RECOMMENDED (today's run): {_figures(records)}",
+        f"CONFIRMED (one Yes per table): {_figures(confirmed)} "
+        f"tables_accepted={sum(s.get('confirmed_tables', 0) for s in shards)} "
+        f"learnt_cleared_before={sum(s.get('learnt_cleared', 0) for s in shards)}",
         f"OWN:   {_figures([r for r in records if not r['short']])}",
         f"SHORT: {_figures([r for r in records if r['short']])}",
         *[f"{d}: {_figures([r for r in records if r['database'] == d])}" for d in databases],
+        *[f"CONFIRMED {d}: {_figures([r for r in confirmed if r['database'] == d])}" for d in databases],
         f"TIME: median={sums['median_seconds']}s slowest={sums['slowest_seconds']}s "
         f"cold_start={max((s.get('cold_start_seconds', 0) for s in shards), default=0)}s "
         f"model_peak_memory={max((s.get('peak_memory_mb', 0) for s in shards), default=0)}MB",
+        _model_timing_line(records),
+        _model_example_line(records),
     ]
     two = [r for r in records if len(r.get("readings") or []) > 1]
     agreed_wrong = [r["id"] for r in two if judge.judge_readings(r, STRINGS)["agreed_but_wrong_and_offered"]]
@@ -630,6 +1063,9 @@ def cmd_report(args: argparse.Namespace) -> int:
             lines.append(f"    card: {card['choices']}")
         for reply in r.get("replies", []):
             lines.append(f"    -> {reply['text'] or reply['message_id'] + ' ' + reply['message']}".replace("\n", " / "))
+    for r in confirmed:
+        lines.append(f"CONFIRMED {r['id']} {r['database']} [{r['kind']}] {r['verdict']} "
+                     f"{r['seconds']}s | {r['sentence']}")
     for c in covered:
         lines += [f"COVERAGE MISSING {x['id']}: {', '.join(x['missing'])}" for x in c["sentences"] if x["missing"]]
     text = "\n".join(lines) + "\n"
@@ -647,13 +1083,20 @@ def main(argv: list[str] | None = None) -> int:
     pa.add_argument("--database", required=True)
     pa.add_argument("--sqlite", type=Path, required=True)
     pa.add_argument("--shard", type=int, default=0)
+    pa.add_argument("--variant", default="")
     pa.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     pa.add_argument("--out", type=Path, required=True)
+    pa.add_argument("--layer", type=Path, default=Path("bench-layer"))
+    pl = sub.add_parser("learn")
+    pl.add_argument("--database", required=True)
+    pl.add_argument("--sqlite", type=Path, required=True)
+    pl.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
+    pl.add_argument("--out", type=Path, required=True)
     pr = sub.add_parser("report")
     pr.add_argument("--in-dir", type=Path, required=True)
     pr.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    return {"matrix": cmd_matrix, "ask": cmd_ask, "report": cmd_report}[args.cmd](args)
+    return {"matrix": cmd_matrix, "learn": cmd_learn, "ask": cmd_ask, "report": cmd_report}[args.cmd](args)
 
 
 if __name__ == "__main__":

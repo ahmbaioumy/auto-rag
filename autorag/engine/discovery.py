@@ -14,6 +14,7 @@ import os
 import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Collection
 
@@ -48,6 +49,19 @@ def _finite(value: Any) -> Any:
     if isinstance(value, (bytes, bytearray, memoryview)):
         return None
     return str(value) if isinstance(value, float) and not math.isfinite(value) else value
+
+
+# The app's own topic file keeps a decimal as a whole number (value times 10^scale) and says so in the declared type.
+_SCALED_TYPE = re.compile(r"DECIMAL_SCALED\(\d+,\s*(\d+)\)", re.IGNORECASE)
+
+
+def _as_written(type_name: str, values: Sequence[Any]) -> Sequence[Any]:
+    """The values as a person would write them: the privacy check must not read 12.5 kept as 12500000000 as a phone number."""
+    found = _SCALED_TYPE.fullmatch(str(type_name).strip())
+    if found is None:
+        return values
+    scale = int(found.group(1))
+    return [Decimal(v).scaleb(-scale).normalize() if isinstance(v, int) else v for v in values]
 
 
 class _SnapModel(BaseModel):
@@ -304,13 +318,15 @@ def _leaf(name: str) -> str:
 # SQL Server catalog statements (joins only, plain literals, exact sys.* names)
 # --------------------------------------------------------------------------------------------------
 def sqlserver_catalog_statements(
-    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None
+    page_rows: int, cursor: int = 0, config_service: ConfigService | None = None, after_column: int | None = None
 ) -> dict[str, str]:
     """The fixed catalog SELECTs, one per topic, paged by object_id (`cursor` = last object_id already read)."""
     svc = config_service or ConfigService()
     tab, view, proc = (str(svc.engine_setting("discovery_catalog", k)) for k in ("object_type_table", "object_type_view", "object_type_procedure"))
     prop = str(svc.engine_setting("discovery_catalog", "comment_property_name"))
     n, c = int(page_rows), int(cursor)
+    # `after_column`: the rest of ONE object (`cursor`) that has more columns than a page holds
+    place = f"c.object_id > {c}" if after_column is None else f"c.object_id = {c} AND c.column_id > {int(after_column)}"
     return {
         "objects": (
             f"SELECT TOP {n} o.object_id AS oid, s.name AS sch, o.name AS nm, o.type AS typ, COUNT(c.column_id) AS columns "
@@ -328,7 +344,7 @@ def sqlserver_catalog_statements(
             f"SELECT TOP {n} c.object_id AS oid, c.column_id AS cid, c.name AS nm, t.name AS tp, c.is_nullable AS nul "
             "FROM sys.columns c JOIN sys.types t ON t.user_type_id = c.user_type_id "
             "JOIN sys.objects o ON o.object_id = c.object_id "
-            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND c.object_id > {c} "
+            f"WHERE o.is_ms_shipped = 0 AND o.type IN ('{tab}', '{view}') AND {place} "
             "ORDER BY c.object_id, c.column_id"
         ),
         "indexes": (
@@ -487,9 +503,16 @@ class _Scanner:
             last = rows[-1]["oid"]
             kept = [r for r in rows if r["oid"] != last]
             if not kept:
-                raw.truncated = True
                 rows_all.extend(rows)
                 cursor = last
+                if name != "columns":
+                    raw.truncated = True
+                    continue
+                while len(rows) == n:  # one table is wider than a page: its other columns, page by page
+                    self.budget.take()
+                    rows = conn.execute_query(sqlserver_catalog_statements(
+                        n, last, self.svc, after_column=int(rows[-1]["cid"]))[name])
+                    rows_all.extend(rows)
             else:
                 rows_all.extend(kept)
                 cursor = kept[-1]["oid"]
@@ -926,7 +949,7 @@ class _Scanner:
                 continue
             c.bad_values = lost
             values[(t.schema_name, t.name, c.name)] = sample
-            verdict = self.policy.classify_column(c.name, sample)
+            verdict = self.policy.classify_column(c.name, _as_written(c.type_name, sample))
             c.checked = True
             if verdict.sensitive:
                 c.sensitive, c.sensitive_reason = True, str(verdict.reason)

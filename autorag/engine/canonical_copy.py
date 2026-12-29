@@ -191,6 +191,9 @@ def validate_copy_rows(manifest: CopyManifest, rows: tuple[CopyRow, ...]) -> Non
     for row in rows:
         if row.superseded_by is None: continue
         winner = rows_by_id.get(row.superseded_by)
-        if winner is None or winner.id == row.id or winner.provenance.table_id != row.provenance.table_id or winner.disposition != "accepted":
+        group_id = tables[row.provenance.table_id].group_id
+        same_place = winner is not None and (winner.provenance.table_id == row.provenance.table_id
+                                             or group_id is not None and tables[winner.provenance.table_id].group_id == group_id)
+        if winner is None or winner.id == row.id or not same_place or winner.disposition != "accepted":
             raise PackageError("unresolved_winner_reference")
     if not set(manifest.selected_scope + manifest.excluded_scope) <= set(resources): raise PackageError("unresolved_scope_reference")

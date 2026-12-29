@@ -1579,6 +1579,9 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
         body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}{}'.format(
             t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
         kind = "ask-back"
+    elif message_id == "W2-CHAT-TALK" and not source:  # a friendly reply is no refusal
+        body = '<h2 class="sr-only">{}</h2><p class="answer-text">{}</p>{}'.format(t("UI-ANSWER"), _escape(text), notes_html)
+        kind = "result"
     elif message_id and not source:
         said = (_no_data_html(config, is_admin) if message_id in _NO_DATA_IDS
                 else '<p class="answer-text">{}</p>'.format(_escape(text)))

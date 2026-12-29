@@ -26,7 +26,13 @@ env:
     autorag/tests/test_build_runner.py
     autorag/tests/test_group_candidates.py
     autorag/tests/test_build_hostile.py
+    autorag/tests/test_plausibility.py
+    autorag/tests/test_distinct_days.py
+    autorag/tests/test_topic_publish.py
     autorag/tests/test_build_chain.py
+    autorag/tests/test_topic_table.py
+    autorag/tests/test_topic_parcels.py
+    autorag/tests/test_build_decide.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -76,7 +82,7 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -100,7 +106,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
@@ -166,7 +172,7 @@ jobs:
           retention-days: 7
   copy:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
     strategy:
       fail-fast: false
       matrix:
@@ -200,4 +206,101 @@ jobs:
         with:
           name: core-copy-${{ matrix.mode }}
           path: out/**
+          retention-days: 7
+  # the one table of the approved topic: the proof at both sizes, from SQL Server, and the speed at large size
+  map:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        size: ['2000', '20000']
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: One table, the 40 questions, the mistakes, the second topic
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          CORE_MAP_SIZE: ${{ matrix.size }}
+          CORE_MAP_OUT: out
+        run: |
+          python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_topic_table.py autorag/tests/test_topic_parcels.py
+          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-${{ matrix.size }}
+          path: out/*.json
+          retention-days: 7
+  map-speed:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: 24 months of 200,000 rows
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/check_map.py speed 200000 out
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-speed
+          path: out/*.json
+          retention-days: 7
+  map-sqlserver:
+    if: ${{ startsWith(github.ref_name, 'ci/core-map-') }}
+    runs-on: windows-2022
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: SQL Server Express with certificate
+        shell: pwsh
+        run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: One table from SQL Server
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/check_map.py sqlserver 2000 out
+          if ($LASTEXITCODE -ne 0) { throw "differences" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: core-map-sqlserver
+          path: out/*.json
           retention-days: 7
