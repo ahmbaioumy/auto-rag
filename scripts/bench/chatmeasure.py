@@ -101,6 +101,14 @@ class Asked:
         return str((got or {}).get("verdict", ""))
 
 
+def made_up(folder: Path) -> None:
+    """The invented repair business of the tests, as one file."""
+    from autorag.tests.test_confirm_way import _make
+
+    folder.mkdir(parents=True, exist_ok=True)
+    _make(folder / "repairs.sqlite")
+
+
 def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
     """The 40 questions on the 24 month tables, on the layer published from the test helper's approved map."""
     from autorag.engine.mapped_relation import materialize
@@ -152,6 +160,11 @@ def run(args: argparse.Namespace) -> int:
         if args.set == "topic":
             names = A.SETS["hard"][:1]
             rows, engine, _case = topic_questions(args.out.resolve() / "work")
+        elif args.set == "third":
+            data = json.loads((Path(__file__).parent / "third_questions.json").read_text(encoding="utf-8"))
+            names, rows = ("repairs",), data
+            args.sqlite_dir = args.out.resolve() / "work"
+            made_up(args.sqlite_dir)
         else:
             data = json.loads(args.sentences.read_text(encoding="utf-8"))
             names = A.SETS[args.set]
@@ -222,7 +235,7 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure the chat with confirmation")
-    parser.add_argument("--set", choices=[*sorted(A.SETS), "topic"], required=True)
+    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic"], required=True)
     parser.add_argument("--sqlite-dir", type=Path, required=True)
     parser.add_argument("--sentences", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
