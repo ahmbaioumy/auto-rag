@@ -267,3 +267,19 @@ def test_a_build_over_a_new_month_leaves_the_published_layer_answering(built, tm
     again = build(sources, svc=built["svc"], data=built["data"])
     assert any("queue_wait_min" in q.wording for q in again.outcome.questions)
     assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001 - nothing was published
+
+
+def test_a_unit_changed_in_an_old_month_is_asked_again_and_the_layer_goes_on(built, tmp_path):
+    before = published._answer(built["engine"], "wait_2025")  # noqa: SLF001
+    changed = {name: shutil.copyfile(path, tmp_path / f"{name}.sqlite") for name, path in built["databases"].items()}
+    with closing(sqlite3.connect(changed["call_lab_2025"])) as db:
+        db.execute("UPDATE calls_2025_09 SET wait_minutes = wait_minutes / 60.0")
+        db.commit()
+    sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
+               for name, path in changed.items()]
+    again = build(sources, svc=built["svc"], data=built["data"])
+    old = {(q.id, q.proposal_hash) for q in built["made"].outcome.questions}
+    asked = [q for q in again.outcome.questions if (q.id, q.proposal_hash) not in old]
+    assert asked and all(q.kind == "unit" for q in asked), [(q.kind, q.wording) for q in asked]
+    assert any("September 2025" in q.wording for q in asked)
+    assert published._answer(built["engine"], "wait_2025") == before  # noqa: SLF001 - nothing was published
