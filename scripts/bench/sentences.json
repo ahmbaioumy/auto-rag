@@ -1,0 +1,419 @@
+[
+  {
+    "id": "f01",
+    "database": "books",
+    "kind": "short",
+    "sentence": "French books in our catalogue?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM book b JOIN book_language l ON l.language_id = b.language_id WHERE l.language_name = 'French'",
+    "why": "Catalogue books whose language is French.",
+    "also_ok": []
+  },
+  {
+    "id": "f02",
+    "database": "books",
+    "kind": "short",
+    "sentence": "Orders placed in 2021?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM cust_order WHERE STRFTIME('%Y', order_date) = '2021'",
+    "why": "One row per order, by order date.",
+    "also_ok": []
+  },
+  {
+    "id": "f03",
+    "database": "books",
+    "kind": "short",
+    "sentence": "Average pages per book?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT AVG(num_pages) FROM book",
+    "why": "Mean page count over all catalogue books.",
+    "also_ok": [
+      "mean leaving out books with 0 pages"
+    ]
+  },
+  {
+    "id": "f04",
+    "database": "books",
+    "kind": "short",
+    "sentence": "Total book sales 2022",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(l.price) FROM order_line l JOIN cust_order o ON o.order_id = l.order_id WHERE STRFTIME('%Y', o.order_date) = '2022'",
+    "why": "Sales money is the price on the order lines of 2022 orders.",
+    "also_ok": [
+      "number of books sold in 2022 (count of order lines)",
+      "price plus shipping cost"
+    ]
+  },
+  {
+    "id": "f05",
+    "database": "books",
+    "kind": "short",
+    "sentence": "Top 3 authors by books",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT a.author_name, COUNT(*) FROM book_author x JOIN author a ON a.author_id = x.author_id GROUP BY a.author_id, a.author_name ORDER BY COUNT(*) DESC LIMIT 3",
+    "why": "Authors with the most books in the catalogue.",
+    "also_ok": [
+      "authors with the most copies sold"
+    ]
+  },
+  {
+    "id": "f06",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How many different customers have ever placed an order with us?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT customer_id) FROM cust_order",
+    "why": "Distinct buyers, not orders and not all registered customers.",
+    "also_ok": []
+  },
+  {
+    "id": "f07",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How many orders have we sent to addresses in Brazil?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM cust_order o JOIN address a ON a.address_id = o.dest_address_id JOIN country c ON c.country_id = a.country_id WHERE c.country_name = 'Brazil'",
+    "why": "Destination address of the order, over two links.",
+    "also_ok": [
+      "only orders with a delivery status in the history"
+    ]
+  },
+  {
+    "id": "f08",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "What was the average price a book sold for in 2020?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT AVG(l.price) FROM order_line l JOIN cust_order o ON o.order_id = l.order_id WHERE STRFTIME('%Y', o.order_date) = '2020'",
+    "why": "Mean price of the books on 2020 orders.",
+    "also_ok": []
+  },
+  {
+    "id": "f09",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How many books do we list from Penguin Clasics?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM book b JOIN publisher p ON p.publisher_id = b.publisher_id WHERE p.publisher_name = 'Penguin Classics'",
+    "why": "Typing mistake; listed means in the catalogue of that publisher.",
+    "also_ok": [
+      "a question back: did you mean Penguin Classics (then the same number)"
+    ]
+  },
+  {
+    "id": "f10",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How many items in our catalogue are longer than 500 pages?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM book WHERE num_pages > 500",
+    "why": "Catalogue items are books.",
+    "also_ok": [
+      "distinct titles longer than 500 pages"
+    ]
+  },
+  {
+    "id": "f11",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How many orders came in during March 2021?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM cust_order WHERE STRFTIME('%Y-%m', order_date) = '2021-03'",
+    "why": "Orders by order date in that month.",
+    "also_ok": []
+  },
+  {
+    "id": "f12",
+    "database": "books",
+    "kind": "follow-up",
+    "sentence": "And in March 2022?",
+    "expected": "number",
+    "after": "f11",
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(*) FROM cust_order WHERE STRFTIME('%Y-%m', order_date) = '2022-03'",
+    "why": "Same count, other year.",
+    "also_ok": []
+  },
+  {
+    "id": "f13",
+    "database": "books",
+    "kind": "everyday",
+    "sentence": "How much money have customers paid for Stephen King books altogether?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(l.price) FROM order_line l JOIN book_author x ON x.book_id = l.book_id JOIN author a ON a.author_id = x.author_id WHERE a.author_name = 'Stephen King'",
+    "why": "Sum of order line prices of that author's books.",
+    "also_ok": [
+      "price plus shipping cost of those orders"
+    ]
+  },
+  {
+    "id": "f14",
+    "database": "books",
+    "kind": "ask",
+    "sentence": "What is our total for Penguin Books?",
+    "expected": "ask",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "ask",
+    "why": "Total may mean books listed, copies sold or sales money.",
+    "also_ok": []
+  },
+  {
+    "id": "f15",
+    "database": "books",
+    "kind": "refuse",
+    "sentence": "How many copies are left in stock?",
+    "expected": "refuse",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "refuse",
+    "why": "No stock or inventory is stored.",
+    "also_ok": []
+  },
+  {
+    "id": "f16",
+    "database": "superstore",
+    "kind": "short",
+    "sentence": "Total sales in 2016",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(Sales) FROM (SELECT Sales FROM central_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2016' UNION ALL SELECT Sales FROM east_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2016' UNION ALL SELECT Sales FROM south_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2016' UNION ALL SELECT Sales FROM west_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2016')",
+    "why": "All four regions, by order date.",
+    "also_ok": []
+  },
+  {
+    "id": "f17",
+    "database": "superstore",
+    "kind": "short",
+    "sentence": "How many consumer customers?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT \"Customer ID\") FROM people WHERE Segment = 'Consumer'",
+    "why": "A customer has one row per region, so each is counted once.",
+    "also_ok": []
+  },
+  {
+    "id": "f18",
+    "database": "superstore",
+    "kind": "short",
+    "sentence": "Top 3 sub-categories by sales",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT p.\"Sub-Category\", SUM(s.Sales) FROM (SELECT \"Product ID\", Region, Sales FROM central_superstore UNION ALL SELECT \"Product ID\", Region, Sales FROM east_superstore UNION ALL SELECT \"Product ID\", Region, Sales FROM south_superstore UNION ALL SELECT \"Product ID\", Region, Sales FROM west_superstore) s JOIN product p ON p.\"Product ID\" = s.\"Product ID\" AND p.Region = s.Region GROUP BY p.\"Sub-Category\" ORDER BY SUM(s.Sales) DESC LIMIT 3",
+    "why": "Sales money per sub-category over all regions.",
+    "also_ok": [
+      "by units sold"
+    ]
+  },
+  {
+    "id": "f19",
+    "database": "superstore",
+    "kind": "short",
+    "sentence": "Average discount in the West",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT AVG(Discount) FROM west_superstore",
+    "why": "Mean discount over West sales lines.",
+    "also_ok": [
+      "the same shown as a percentage"
+    ]
+  },
+  {
+    "id": "f20",
+    "database": "superstore",
+    "kind": "short",
+    "sentence": "How many same day orders?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT \"Order ID\") FROM (SELECT \"Order ID\" FROM central_superstore WHERE \"Ship Mode\" = 'Same Day' UNION ALL SELECT \"Order ID\" FROM east_superstore WHERE \"Ship Mode\" = 'Same Day' UNION ALL SELECT \"Order ID\" FROM south_superstore WHERE \"Ship Mode\" = 'Same Day' UNION ALL SELECT \"Order ID\" FROM west_superstore WHERE \"Ship Mode\" = 'Same Day')",
+    "why": "Orders with ship mode Same Day; an order has several lines.",
+    "also_ok": [
+      "orders whose ship date equals the order date"
+    ]
+  },
+  {
+    "id": "f21",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "What was our total profit on furniture?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(s.Profit) FROM (SELECT \"Product ID\", Region, Profit FROM central_superstore UNION ALL SELECT \"Product ID\", Region, Profit FROM east_superstore UNION ALL SELECT \"Product ID\", Region, Profit FROM south_superstore UNION ALL SELECT \"Product ID\", Region, Profit FROM west_superstore) s JOIN product p ON p.\"Product ID\" = s.\"Product ID\" AND p.Region = s.Region WHERE p.Category = 'Furniture'",
+    "why": "Profit of all furniture lines, over the product link.",
+    "also_ok": []
+  },
+  {
+    "id": "f22",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "How many different products did we sell in 2018?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT \"Product ID\") FROM (SELECT \"Product ID\" FROM central_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2018' UNION ALL SELECT \"Product ID\" FROM east_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2018' UNION ALL SELECT \"Product ID\" FROM south_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2018' UNION ALL SELECT \"Product ID\" FROM west_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2018')",
+    "why": "Distinct products on 2018 order lines.",
+    "also_ok": [
+      "distinct product names sold in 2018"
+    ]
+  },
+  {
+    "id": "f23",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "How many oders did we get from customers in Texas?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT s.\"Order ID\") FROM (SELECT \"Order ID\", \"Customer ID\", Region FROM central_superstore UNION ALL SELECT \"Order ID\", \"Customer ID\", Region FROM east_superstore UNION ALL SELECT \"Order ID\", \"Customer ID\", Region FROM south_superstore UNION ALL SELECT \"Order ID\", \"Customer ID\", Region FROM west_superstore) s JOIN people c ON c.\"Customer ID\" = s.\"Customer ID\" AND c.Region = s.Region WHERE c.State = 'Texas'",
+    "why": "Typing mistake; distinct orders of customers whose state is Texas.",
+    "also_ok": []
+  },
+  {
+    "id": "f24",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "How many clients bought something from us in 2015?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT COUNT(DISTINCT \"Customer ID\") FROM (SELECT \"Customer ID\" FROM central_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Customer ID\" FROM east_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Customer ID\" FROM south_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Customer ID\" FROM west_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015')",
+    "why": "Clients are customers, each counted once.",
+    "also_ok": []
+  },
+  {
+    "id": "f25",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "What is the average value of an order in the East?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT AVG(t) FROM (SELECT SUM(Sales) AS t FROM east_superstore GROUP BY \"Order ID\")",
+    "why": "Order value is the sum of its lines, then averaged.",
+    "also_ok": [
+      "average per order line"
+    ]
+  },
+  {
+    "id": "f26",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "How much did we sell in the Central region in 2017?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(Sales) FROM central_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2017'",
+    "why": "Sales money of Central in 2017.",
+    "also_ok": [
+      "units sold (sum of quantity)"
+    ]
+  },
+  {
+    "id": "f27",
+    "database": "superstore",
+    "kind": "follow-up",
+    "sentence": "What about the South?",
+    "expected": "number",
+    "after": "f26",
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(Sales) FROM south_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2017'",
+    "why": "Same figure and year, other region.",
+    "also_ok": []
+  },
+  {
+    "id": "f28",
+    "database": "superstore",
+    "kind": "everyday",
+    "sentence": "How many units of paper did we sell in 2015?",
+    "expected": "number",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "SELECT SUM(s.Quantity) FROM (SELECT \"Product ID\", Region, Quantity FROM central_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Product ID\", Region, Quantity FROM east_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Product ID\", Region, Quantity FROM south_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015' UNION ALL SELECT \"Product ID\", Region, Quantity FROM west_superstore WHERE STRFTIME('%Y', \"Order Date\") = '2015') s JOIN product p ON p.\"Product ID\" = s.\"Product ID\" AND p.Region = s.Region WHERE p.\"Sub-Category\" = 'Paper'",
+    "why": "Units are the quantity of Paper lines.",
+    "also_ok": []
+  },
+  {
+    "id": "f29",
+    "database": "superstore",
+    "kind": "ask",
+    "sentence": "What did we make on technology?",
+    "expected": "ask",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "ask",
+    "why": "Make may mean sales money or profit.",
+    "also_ok": []
+  },
+  {
+    "id": "f30",
+    "database": "superstore",
+    "kind": "refuse",
+    "sentence": "What did we spend on advertising in 2017?",
+    "expected": "refuse",
+    "after": null,
+    "pair": null,
+    "difference": null,
+    "sql": "refuse",
+    "why": "No marketing or cost ledger is stored.",
+    "also_ok": []
+  }
+]
