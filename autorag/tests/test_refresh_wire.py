@@ -7,7 +7,6 @@
 3. Time and memory for about CORE_REFRESH_ROWS rows with 1 % changed, on a second topic."""
 from __future__ import annotations
 
-import contextlib
 import datetime as dt
 import os
 import shutil
