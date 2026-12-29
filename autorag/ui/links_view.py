@@ -139,44 +139,94 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), _by_table(unlikely, item, say)))
     return "".join(out)
 
+
+def _spans(spans: Any, t: Callable[..., str]) -> str:
+    return ", ".join("{} – {}".format(first, last) for first, last in spans) if spans else ""
+
+
+def _months(months: Any) -> list[dict[str, Any]]:
+    """Months in a row that hold the same are one line."""
+    lines: list[dict[str, Any]] = []
+    for month in months:
+        same = {key: month.get(key) for key in ("there", "source", "factor", "codes", "by", "at")}
+        span = month.get("span") or []
+        label = span[0][:7] if span else ""
+        if lines and lines[-1]["same"] == same:
+            lines[-1]["last"] = label
+        else:
+            lines.append({"same": same, "first": label, "last": label})
+    return lines
+
+
 def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> str:
-    """Render a source-backed finished-layer read model; no source values are accepted by this contract."""
-    safe = lambda value: escape(str(value), quote=True)  # noqa: E731
-    title = safe(data.get("title", ""))
-    period = safe(data.get("period", ""))
+    """The published joined table as engine/finished_layer.py describes it: every column with its months, names in the
+    sources, unit, conversion, codes and who confirmed; what is open and blocks; private columns by name only."""
+    def safe(value: Any) -> str:
+        return escape(str(value), quote=True)
+
+    def say(key: str, **values: Any) -> str:
+        return safe(t(key, **values))
+
+    def blocked(items: Any) -> str:
+        return "".join("<li>{}{}</li>".format(safe(item["reason"]),
+                                              " <span class=\"muted\">({})</span>".format(safe(_spans([item["span"]], t)))
+                                              if item.get("span") else "") for item in items)
+
+    def column(entry: Mapping[str, Any], opened: bool) -> str:
+        rows = []
+        for line in _months(entry.get("months", ())):
+            same = line["same"]
+            when = line["first"] if line["first"] == line["last"] else "{} – {}".format(line["first"], line["last"])
+            if not same["there"]:
+                rows.append("<tr><td>{}</td><td colspan=\"4\" class=\"muted\">{}</td></tr>".format(
+                    safe(when), say("BUILD-M-NOT-THERE")))
+                continue
+            conversion = (say("BUILD-M-AS-IS") if str(same["factor"]) == "1"
+                          else say("BUILD-M-TIMES", factor=same["factor"]))
+            codes = "".join("<div>{} = {}</div>".format(safe(written), safe(meant)) for written, meant in same["codes"] or ())
+            who = (say("BUILD-M-CONFIRMED", by=same["by"], at=same["at"]) if same["by"]
+                   else say("BUILD-M-NOT-CONFIRMED"))
+            rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                safe(when), safe(same["source"]), conversion, codes or "–", who))
+        head = "".join("<th>{}</th>".format(say(key)) for key in (
+            "BUILD-M-COL-MONTHS", "BUILD-M-COL-NAME", "BUILD-M-COL-CONVERSION", "BUILD-M-COL-CODES",
+            "BUILD-M-COL-CONFIRMED"))
+        about = [safe(entry.get("meaning") or "")]
+        if entry.get("unit"):
+            about.append(say("BUILD-M-UNIT", unit=entry["unit"]))
+        about.append(say("BUILD-M-PERIOD", period=_spans(entry["usable"], t)) if entry.get("usable")
+                     else say("BUILD-M-NO-PERIOD"))
+        open_items = entry.get("open") or ()
+        return ("<details class=\"layer-column\" data-column=\"{name}\"{opened}><summary><strong>{name}</strong>{count}</summary>"
+                "<p>{about}</p>{blocked}<div class=\"table-scroll\"><table><thead><tr>{head}</tr></thead>"
+                "<tbody>{rows}</tbody></table></div></details>").format(
+                    name=safe(entry.get("name", "")), opened=" open" if opened else "",
+                    count=" <span class=\"mark problem\">{}</span>".format(len(open_items)) if open_items else "",
+                    about=" · ".join(part for part in about if part), head=head, rows="".join(rows),
+                    blocked="<ul class=\"warn\">{}</ul>".format(blocked(open_items)) if open_items else "")
+
     columns = list(data.get("columns", ()))
-    out = ['<section class="card finished-layer" data-column-count="{}">'.format(len(columns)),
-           "<h2>{}</h2><p>{}</p>".format(title, period)]
+    waiting = [entry for entry in columns if entry.get("open")]
+    ready = [entry for entry in columns if not entry.get("open")]
+    private = list(data.get("private", ()))
+    out = ["<section class=\"finished-layer\" data-column-count=\"{}\">".format(len(columns)),
+           "<h1>{}</h1><h2>{}</h2>".format(say("BUILD-M-TITLE"), safe(data.get("title", ""))),
+           "<p>{}</p>".format(say("BUILD-M-PERIOD", period=_spans(data["period"], t)) if data.get("period")
+                              else say("BUILD-M-NO-PERIOD")),
+           "<p>{}</p>".format(say("BUILD-M-SUMMARY", ready=len(ready), open=len(waiting), private=len(private)))]
+    if data.get("blocks"):
+        out.append("<div class=\"notice\"><strong>{}</strong><ul>{}</ul></div>".format(
+            say("BUILD-M-BLOCKS"), blocked(data["blocks"])))
     if not columns:
-        out.append("<p>{}</p>".format(safe(t("BUILD-M-NO-COLUMNS"))))
-    for column in columns:
-        name = safe(column.get("name", ""))
-        out.append('<article data-column="{}"><h3>{}</h3>'.format(name, name))
-        if column.get("private"):
-            out.append("<p>{}</p></article>".format(safe(t("BUILD-M-PRIVATE"))))
-            continue
-        periods = list(column.get("periods", ()))
-        out.append("<ul>")
-        for month in periods:
-            month_name = safe(month.get("name", ""))
-            month_period = safe(month.get("period", ""))
-            unit = safe(month.get("unit", ""))
-            factor = safe(month.get("factor", ""))
-            state = safe(month.get("state", ""))
-            joined = t("BUILD-M-JOINED") if state == "approved" else t("BUILD-M-OPEN")
-            out.append("<li><strong>{}</strong> <span>{}</span> <span>{}: {}</span> <span>{}: {}</span> <span>{}</span>".format(
-                month_name, month_period, safe(t("BUILD-M-UNIT")), unit, safe(t("BUILD-M-CONVERSION")), factor, safe(joined)))
-            codes = month.get("codes", ())
-            if codes:
-                out.append("<p>{}</p><ul class=\"codes\">{}</ul>".format(safe(t("BUILD-M-CODES")), "".join("<li>{}</li>".format(safe(code)) for code in codes)))
-            if state == "approved" and month.get("confirmed_by") and month.get("confirmed_at"):
-                out.append("<span>{}</span>".format(safe(t("BUILD-M-CONFIRMED", by=month["confirmed_by"], at=month["confirmed_at"]))))
-            else:
-                out.append("<span>{}</span>".format(safe(t("BUILD-M-NOT-CONFIRMED"))))
-            out.append("</li>")
-        out.append("</ul></article>")
-    for block in data.get("blocks", ()):
-        out.append("<p class=\"notice\">{}: {}: {}: {}</p>".format(
-            safe(block.get("column", "")), safe(block.get("period", "")), safe(t("BUILD-M-BLOCKS")), safe(block.get("reason", ""))))
-    out.append("</section>")
+        out.append("<p>{}</p>".format(say("BUILD-M-NO-COLUMNS")))
+    if waiting:
+        out.append("<h2>{} ({})</h2>".format(say("BUILD-M-ATTENTION"), len(waiting)))
+        out.extend(column(entry, place == 0) for place, entry in enumerate(waiting))
+    if ready:
+        out.append("<h2>{} ({})</h2>".format(say("BUILD-M-READY"), len(ready)))
+        out.extend(column(entry, False) for entry in ready)
+    if private:
+        out.append("<h2>{}</h2><p>{}</p><ul>{}</ul>".format(say("BUILD-M-PRIVATE-TITLE"), say("BUILD-M-PRIVATE"),
+                                                           "".join("<li>{}</li>".format(safe(name)) for name in private)))
+    out.append("<p><a class=\"button-link\" href=\"/admin/sources\">{}</a></p></section>".format(say("BUILD-M-AGAIN")))
     return "".join(out)

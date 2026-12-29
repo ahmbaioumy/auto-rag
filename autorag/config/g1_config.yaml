@@ -28,6 +28,13 @@ paths:
     range: "a file ending"
     topic: "build"
     help: "The app stores core settings in a separate file beside your settings file."
+  finished_layer_suffix:
+    default: ".finished-layer.json"
+    name: "Joined table description file ending"
+    recommended: ".finished-layer.json"
+    range: "a file ending"
+    topic: "build"
+    help: "The data page reads what was published from a file beside your settings file."
   build_read_table_prompt:
     default: "autorag/config/prompts/build_read_table.md"
     name: "Read tables and columns"

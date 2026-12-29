@@ -19,6 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import finished_layer
 from autorag.engine.ai_path import admin_choice, save_choices, setting_entry
 from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
@@ -327,6 +328,16 @@ def _complete_box(ctx: AdminContext, request: Request) -> str:
     return '<h2 id="complete">{}</h2>{}{}{}'.format(_t(ctx, "UI-COMPLETE-HEADING"), _new_since(ctx, request), body, setting)
 
 
+def _layer_body(ctx: AdminContext) -> str:
+    """The new way: what was published, once something was; "" otherwise."""
+    base = getattr(ctx.config, "settings_file", lambda: None)()
+    if base is None or not ctx.config.engine_setting("build_route", "new_build"):
+        return ""
+    found = finished_layer.load(base)
+    return "" if found is None else links_view.finished_layer_section(
+        found, lambda key, **values: _text(ctx.config, key, **values))
+
+
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
@@ -619,7 +630,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         principal, token, _ = checked
-        result = ctx.page(await run_in_threadpool(_data_body, ctx, request, principal), 200)
+        body = await run_in_threadpool(_layer_body, ctx) or await run_in_threadpool(_data_body, ctx, request, principal)
+        result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
 

@@ -17,6 +17,7 @@ import pytest
 from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import build_layer
+from autorag.engine import finished_layer
 from autorag.engine import layer_publish
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_contract import Answer
@@ -142,7 +143,7 @@ def publish(made, answers, *, svc, data, store, egress):
     assert report.ok, report.failures[:5]
     return approved, layer_publish.publish_layer(
         approved, ready, statements=made.outcome.statements, source_ids=made.source_ids, svc=svc,
-        data_root=data, store=store, egress=egress, actor="admin")
+        data_root=data, store=store, egress=egress, actor="admin", packages=made.packages)
 
 
 @pytest.fixture(scope="module")
@@ -267,3 +268,15 @@ def test_a_build_over_a_new_month_leaves_the_published_layer_answering(built, tm
     again = build(sources, svc=built["svc"], data=built["data"])
     assert any("queue_wait_min" in q.wording for q in again.outcome.questions)
     assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001 - nothing was published
+
+
+def test_the_data_page_is_fed_from_the_published_map(built):
+    found = finished_layer.load(built["svc"].settings_file())
+    assert found is not None and found["period"], found
+    by_name = {c["name"]: c for c in found["columns"]}
+    assert all(len(c["months"]) == 24 for c in found["columns"]), {n: len(c["months"]) for n, c in by_name.items()}
+    said = [m for c in found["columns"] for m in c["months"] if m["there"]]
+    real = {c.resource.name for p in built["made"].packages for c in p.payload.columns}
+    assert said and {m["source"] for m in said} <= real
+    assert any(m["by"] == "admin" for m in said) and any(m["factor"] != "1" for m in said)
+    assert not set(found["private"]) & set(by_name)
