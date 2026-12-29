@@ -138,3 +138,45 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     out.append(_fold(say("UI-LINKS-IN-USE", count=len(in_use)), _by_table(in_use, item, say)))
     out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), _by_table(unlikely, item, say)))
     return "".join(out)
+
+def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> str:
+    """Render a source-backed finished-layer read model; no source values are accepted by this contract."""
+    safe = lambda value: escape(str(value), quote=True)  # noqa: E731
+    title = safe(data.get("title", ""))
+    period = safe(data.get("period", ""))
+    columns = list(data.get("columns", ()))
+    out = ['<section class="card finished-layer" data-column-count="{}">'.format(len(columns)),
+           "<h2>{}</h2><p>{}</p>".format(title, period)]
+    if not columns:
+        out.append("<p>{}</p>".format(safe(t("BUILD-M-NO-COLUMNS"))))
+    for column in columns:
+        name = safe(column.get("name", ""))
+        out.append('<article data-column="{}"><h3>{}</h3>'.format(name, name))
+        if column.get("private"):
+            out.append("<p>{}</p></article>".format(safe(t("BUILD-M-PRIVATE"))))
+            continue
+        periods = list(column.get("periods", ()))
+        out.append("<ul>")
+        for month in periods:
+            month_name = safe(month.get("name", ""))
+            month_period = safe(month.get("period", ""))
+            unit = safe(month.get("unit", ""))
+            factor = safe(month.get("factor", ""))
+            state = safe(month.get("state", ""))
+            joined = t("BUILD-M-JOINED") if state == "approved" else t("BUILD-M-OPEN")
+            out.append("<li><strong>{}</strong> <span>{}</span> <span>{}: {}</span> <span>{}: {}</span> <span>{}</span>".format(
+                month_name, month_period, safe(t("BUILD-M-UNIT")), unit, safe(t("BUILD-M-CONVERSION")), factor, safe(joined)))
+            codes = month.get("codes", ())
+            if codes:
+                out.append("<p>{}</p><ul class=\"codes\">{}</ul>".format(safe(t("BUILD-M-CODES")), "".join("<li>{}</li>".format(safe(code)) for code in codes)))
+            if state == "approved" and month.get("confirmed_by") and month.get("confirmed_at"):
+                out.append("<span>{}</span>".format(safe(t("BUILD-M-CONFIRMED", by=month["confirmed_by"], at=month["confirmed_at"]))))
+            else:
+                out.append("<span>{}</span>".format(safe(t("BUILD-M-NOT-CONFIRMED"))))
+            out.append("</li>")
+        out.append("</ul></article>")
+    for block in data.get("blocks", ()):
+        out.append("<p class=\"notice\">{}: {}: {}: {}</p>".format(
+            safe(block.get("column", "")), safe(block.get("period", "")), safe(t("BUILD-M-BLOCKS")), safe(block.get("reason", ""))))
+    out.append("</section>")
+    return "".join(out)

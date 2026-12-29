@@ -127,8 +127,9 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     model = AppBuildModel(adapter, token, on_call)
     run_id = "layer-" + hashlib.sha256("|".join(sorted(s.source_id for s in sources)).encode("utf-8")).hexdigest()[:16]
     stats = Stats()
+    build_settings = {key: svc.engine_setting("build", key) for key in settings()}
     work = Work(run_id=run_id, journal=BuildJournal(Path(data_root) / str(svc.engine_setting(SECTION, "journal_file"))),
-                model=model, instructions=Instructions(), settings=settings(), tokenizer=tokens, stats=stats,
+                model=model, instructions=Instructions(prompt_loader=svc.load_prompt), settings=settings(build_settings), tokenizer=tokens, stats=stats,
                 stopped=stopped)
     outcome = build_chain(work, tuple(packages))
     return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread))

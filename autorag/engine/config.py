@@ -563,12 +563,39 @@ class ConfigService:
             raise ConfigError(self.get_message("MSG-CFG-21", section="refresh_capture", key="hidden_salt_bytes"))
 
     def engine_setting(self, section: str, key: str) -> Any:
-        """Return an operational engine setting from autorag/config/g1_config.yaml."""
+        """Return a core setting, including a validated admin override when one is saved."""
         g1_cfg = shared_proof_config(_G1_PATHS_CONFIG)
         sec = g1_cfg.get(section)
         if not isinstance(sec, dict) or key not in sec:
             raise ConfigError(self.get_message("MSG-CFG-21", section=section, key=key))
-        return own_copy(sec[key])
+        entry = sec[key]
+        default = entry.get("default") if isinstance(entry, dict) and "default" in entry else entry
+        core_sections = {"build", "build_route", "topic_table", "copy_writer", "generated_measures", "answer",
+                         "update", "doc_ingest", "doc_retrieval"}
+        if section not in core_sections or self.user_config_path is None:
+            return own_copy(default if section == "build" else entry)
+        path_spec = g1_cfg.get("paths", {}).get("core_options_suffix", "")
+        suffix = path_spec.get("default", "") if isinstance(path_spec, dict) else path_spec
+        options = Path(str(self.user_config_path) + str(suffix))
+        if not options.is_file():
+            return own_copy(default if section == "build" else entry)
+        try:
+            saved = self._read_yaml_dict(options, "core options")
+        except ConfigError:
+            return own_copy(default if section == "build" else entry)
+        group = saved.get(section, {})
+        if not isinstance(group, dict) or key not in group:
+            return own_copy(default if section == "build" else entry)
+        value = group[key]
+        from autorag.ui.build_settings_pages import setting_row, value_allowed
+        row = setting_row(section, key)
+        if row is None or not value_allowed(row, value):
+            return own_copy(default if section == "build" else entry)
+        if section == "build":
+            return own_copy(value)
+        if isinstance(entry, dict) and "default" in entry:
+            return own_copy({**entry, "default": value})
+        return own_copy(value)
 
     def load_prompt(self, prompt_key: str) -> str:
         """Load a prompt template from autorag/config/prompts/ via g1_config.yaml paths."""
@@ -582,7 +609,26 @@ class ConfigService:
             raise ConfigError(
                 self.get_message("MSG-CFG-23", prompt_key=prompt_key, path=prompt_path)
             )
-        return prompt_path.read_text(encoding="utf-8").strip()
+        default_text = prompt_path.read_text(encoding="utf-8").strip()
+        if prompt_key not in {"build_read_table_prompt", "build_read_text_prompt", "build_connect_columns_prompt",
+                              "build_connect_text_prompt", "build_question_wording_prompt"} or self.user_config_path is None:
+            return default_text
+        suffix_spec = g1_cfg.get("paths", {}).get("core_options_suffix", "")
+        suffix = suffix_spec.get("default", "") if isinstance(suffix_spec, dict) else suffix_spec
+        options = Path(str(self.user_config_path) + str(suffix))
+        if not options.is_file():
+            return default_text
+        try:
+            saved = self._read_yaml_dict(options, "core options")
+        except ConfigError:
+            return default_text
+        prompts = saved.get("prompts", {})
+        replacement = prompts.get(prompt_key) if isinstance(prompts, dict) else None
+        if not isinstance(replacement, str) or not replacement.strip():
+            return default_text
+        required = set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", default_text))
+        supplied = set(re.findall(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", replacement))
+        return replacement.strip() if required <= supplied else default_text
 
     def _validate_proof_overrides(self) -> dict[str, Any]:
         if self.proof_override_path is None:
