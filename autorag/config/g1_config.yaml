@@ -2406,3 +2406,146 @@ numbers:
     recommended: 131072
     range: [1024, 1048576]
     topic: "model"
+
+# The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+build:
+  read_columns:
+    name: "Columns of one table in one call to the AI"
+    default: 4
+    recommended: 4
+    range: "1..16"
+    help: "Columns of one table in one call to the AI."
+    topic: "build"
+  read_fields:
+    name: "What the AI proposes for each column"
+    default: ["meaning", "unit"]
+    recommended: ["meaning", "unit"]
+    range: "from meaning, unit, alias"
+    help: "What the AI proposes for each column."
+    topic: "build"
+  read_max_items:
+    name: "Items in one reply"
+    default: 8
+    recommended: 8
+    range: "1..8"
+    help: "Items in one reply."
+    topic: "build"
+  read_text_tokens:
+    name: "Tokens of document text in one call"
+    default: 512
+    recommended: 512
+    range: "64..4096"
+    help: "Tokens of document text in one call."
+    topic: "build"
+  connect_items:
+    name: "Columns compared in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Columns compared in one call."
+    topic: "build"
+  connect_variants:
+    name: "Candidate columns offered for one comparison"
+    default: 6
+    recommended: 6
+    range: "1..6"
+    help: "Candidate columns offered for one comparison."
+    topic: "build"
+  text_link_pairs:
+    name: "Statement and column pairs in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Statement and column pairs in one call."
+    topic: "build"
+  examples:
+    name: "Example values shown for one column"
+    default: 3
+    recommended: 3
+    range: "0..3"
+    help: "Example values shown for one column."
+    topic: "build"
+  instruction_tokens:
+    name: "Room for instructions"
+    default: 1280
+    recommended: 1280
+    range: "256..4096"
+    help: "Room for instructions."
+    topic: "build"
+  evidence_tokens:
+    name: "Room for evidence"
+    default: 4096
+    recommended: 4096
+    range: "256..16384"
+    help: "Room for evidence."
+    topic: "build"
+  output_tokens:
+    name: "Room for the reply to tables and columns"
+    default: 2048
+    recommended: 2048
+    range: "256..8192"
+    help: "Room for the reply to tables and columns."
+    topic: "build"
+  text_output_tokens:
+    name: "Room for the reply to document text"
+    default: 1536
+    recommended: 1536
+    range: "256..8192"
+    help: "Room for the reply to document text."
+    topic: "build"
+  reserve_tokens:
+    name: "Room kept free"
+    default: 768
+    recommended: 768
+    range: "0..4096"
+    help: "Room kept free."
+    topic: "build"
+  context_tokens:
+    name: "Context of the Build AI"
+    default: 8192
+    recommended: 8192
+    range: "2048..131072"
+    help: "Context of the Build AI."
+    topic: "build"
+  timeout_seconds:
+    name: "Waiting time for one answer of the Build AI"
+    default: 900
+    recommended: 900
+    range: "30..3600"
+    help: "Waiting time for one answer of the Build AI."
+    topic: "build"
+  max_no_progress:
+    name: "Replies without progress before a unit is given up"
+    default: 2
+    recommended: 2
+    range: "1..5"
+    help: "Replies without progress before a unit is given up."
+    topic: "build"
+  max_codes:
+    name: "A text column with at most this many different values is treated as a code list"
+    default: 12
+    recommended: 12
+    range: "2..100"
+    help: "A text column with at most this many different values is treated as a code list."
+    topic: "build"
+  identity_unique_share:
+    name: "Share of different values from which a column can identify a row"
+    default: 0.9
+    recommended: 0.9
+    range: "0.5..1"
+    help: "Share of different values from which a column can identify a row."
+    topic: "build"
+  rename_gap:
+    name: "Months a column may be gone and still come back under another name"
+    default: 3
+    recommended: 3
+    range: "1..12"
+    help: "Months a column may be gone and still come back under another name."
+    topic: "build"
+  period_tables_min:
+    name: "Members from which a group is a series over time"
+    default: 2
+    recommended: 2
+    range: "1..100"
+    help: "Members from which a group is a series over time."
+    topic: "build"
