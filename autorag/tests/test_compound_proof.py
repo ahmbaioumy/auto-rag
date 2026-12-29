@@ -26,11 +26,11 @@ def _make(path: Path, seed: int) -> None:
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE shops (shop_id INTEGER PRIMARY KEY, shop_name TEXT NOT NULL)")
         db.executemany("INSERT INTO shops VALUES (?,?)", [(i + 1, f"{name} Bakery") for i, name in enumerate(SHOPS)])
-        for table in ("north_bakes", "south_bakes"):
+        for table, start in (("north_bakes", 1), ("south_bakes", 100001)):  # numbers apart: no link between the parts
             db.execute(f"CREATE TABLE {table} (bake_id INTEGER PRIMARY KEY, shop_id INTEGER NOT NULL REFERENCES shops, "
                        "kind TEXT NOT NULL, baked DATE NOT NULL, loaves INTEGER NOT NULL)")
             db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?)", [
-                (i + 1, rng.randrange(len(SHOPS)) + 1, rng.choice(KINDS),
+                (start + i, rng.randrange(len(SHOPS)) + 1, rng.choice(KINDS),
                  f"{rng.choice(YEARS)}-{rng.randrange(12) + 1:02d}-{rng.randrange(28) + 1:02d}", rng.randrange(1, 90))
                 for i in range(rng.randrange(300, 700))])
         db.commit()
@@ -128,7 +128,7 @@ def test_a_table_kept_in_parts_is_put_together_as_the_database_would(bakery):
     path, _engine, _user, rng = bakery
     both = "(SELECT * FROM north_bakes UNION ALL SELECT * FROM south_bakes)"
     for _ in range(ROUNDS):
-        figure = rng.choice(("COUNT(*)", "SUM(b.loaves)", "MIN(b.loaves)", "MAX(b.loaves)"))
+        figure = rng.choice(("COUNT(*)", "SUM(b.loaves)", "MIN(b.loaves)", "MAX(b.loaves)", "AVG(b.loaves)"))
         condition = _condition(rng)
         grouped = rng.random() < 0.4
         column = "b.kind, " if grouped else ""
@@ -138,7 +138,8 @@ def test_a_table_kept_in_parts_is_put_together_as_the_database_would(bakery):
         if rows is None:  # nothing there: the app says so and gives no zero sum
             assert all(row[-1] in (None, 0) for row in expected), (condition, why)
             continue
-        assert {tuple(l): float(v) for l, v in rows} == {tuple(r[:-1]): float(r[-1]) for r in expected}, (figure, condition)
+        assert {tuple(l): float(v) for l, v in rows} == pytest.approx(
+            {tuple(r[:-1]): float(r[-1]) for r in expected}), (figure, condition)
 
 
 def test_an_id_is_shown_with_its_name(bakery):
@@ -152,7 +153,6 @@ def test_an_id_is_shown_with_its_name(bakery):
 
 @pytest.mark.parametrize("statement", [
     "SELECT COUNT(*) FROM north_bakes b UNION ALL SELECT SUM(b.loaves) FROM north_bakes b",
-    "SELECT AVG(b.loaves) FROM bakes b",
     "SELECT COUNT(DISTINCT b.kind) FROM bakes b",
     "SELECT COUNT(*) FROM north_bakes b WHERE b.kind = 'rye' UNION ALL SELECT COUNT(*) FROM north_bakes b "
     "WHERE b.loaves > 3",

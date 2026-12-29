@@ -295,9 +295,9 @@ class Layer:
         examples: dict[str, list[str]] = {}
         names = {d.id: f"{d.table}.{d.column}" for d in self.catalogue.model.dimensions}
         for dimension, value in self.values:
-            found = examples.setdefault(names.get(dimension, dimension), [])
-            if len(value) <= 30 and len(found) < 4:
-                found.append(value)
+            if len(value) <= 30:
+                examples.setdefault(names.get(dimension, dimension), []).append(value)
+        examples = {column: sorted(set(found))[:4] for column, found in examples.items()}
         score = {t: 0.0 for t in self.tables}
         for entry in self.entries:
             if entry["table"] in score:
@@ -682,6 +682,15 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _may_hold(layer: Layer, form: Mapping[str, Any]) -> bool:
+    """False: a value the plan asks for is not stored in that column of this part, so the part adds nothing."""
+    for item in form["filters"]:
+        stored = layer.stored(item["column"])
+        if item.get("op", "=") == "=" and stored and item["value"].casefold() not in {v.casefold() for v in stored}:
+            return False
+    return True
+
+
 def _all_named(layer: Layer) -> bool:
     """Every word of the question is a name of a table or column, or a stored value."""
     words = [w for w in _TOKEN.findall(layer.question) if len(w) >= 3]
@@ -706,7 +715,9 @@ def _explained(layer: Layer, statements: Sequence[tuple[Mapping[str, Any], Any]]
                 said |= set(name_stems(identifier))
                 said |= {stem(w) for w in _TOKEN.findall(str(layer.shown.get(identifier, {}).get("name", "")))}
         said |= {stem(w) for f in form["filters"] for w in _TOKEN.findall(f["value"])}
-    return all(stem(word) in said for word in closed)
+    compacts = [layer.table_compacts[t] for form, _ in statements for t in used_tables(layer, form)
+                if t in layer.table_compacts]
+    return all(stem(word) in said or (len(stem(word)) >= 4 and any(stem(word) in c for c in compacts)) for word in closed)
 
 
 def _reseated(layer: Layer, statement: str) -> str:
@@ -901,6 +912,15 @@ class ConfirmWay:
                                      "CONFIRM-NOTE-CHANGE")
         else:  # one table kept in parts
             operation = reading.form["operation"]
+            if operation == gm.OP_AVG:
+                half = len(exact) // 2
+                sums: dict[tuple, Decimal] = {}
+                counts: dict[tuple, Decimal] = {}
+                for averages, rows_of in zip(exact[:half], exact[half:]):
+                    for labels, value in averages.items():
+                        sums[labels] = sums.get(labels, Decimal(0)) + value * rows_of[labels]
+                        counts[labels] = counts.get(labels, Decimal(0)) + rows_of[labels]
+                exact = [{labels: total / counts[labels] for labels, total in sums.items() if counts[labels]}]
             joined: dict[tuple, Decimal] = {}
             take = {gm.OP_MIN: min, gm.OP_MAX: max}.get(operation, lambda a, b: a + b)
             for values in exact:
@@ -1048,8 +1068,14 @@ class ConfirmWay:
             found.append((_form(translated.plan), translated.joins))
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
             return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
-        if taken.kind == compound.PARTS and found[0][0]["operation"] not in (gm.ROWS, gm.OP_SUM, gm.OP_MIN, gm.OP_MAX):
-            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+        if taken.kind == compound.PARTS:
+            found = [part for part in found if _may_hold(layer, part[0])] or found
+            if len(found) == 1:  # the condition stands in one part only: that table, asked like any other
+                return "plan", compound.ONE, found, ""
+            operation, entry = found[0][0]["operation"], layer.raw.get(found[0][0]["column"])
+            if operation not in (gm.ROWS, gm.OP_SUM, gm.OP_MIN, gm.OP_MAX) \
+                    and not (operation == gm.OP_AVG and entry is not None and not entry.nullable):
+                return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
         group = next((name for name, members in groups.items() if len(found) == len(members)
                       and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
         return "plan", taken.kind, found, group
@@ -1152,6 +1178,10 @@ class ConfirmWay:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
         reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
                           tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
+        if kind == compound.PARTS and forms[0]["operation"] == gm.OP_AVG:  # each average is weighed by its rows
+            counted = tuple(({**form, "operation": gm.ROWS, "column": layer.table_of(form["column"])}, joins)
+                            for form, joins in reading.parts)
+            reading = replace(reading, parts=(*reading.parts, *counted))
         if not marks:
             return self._figure(principal_id, key, question, reading, reply)
         return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"))
@@ -1168,10 +1198,13 @@ class ConfirmWay:
         narrowed = []
         for identifier in layer.shown:  # a yes/no column the question names: the rows that say yes
             found_entry = layer.raw.get(identifier)
-            if found_entry is None or found_entry.kind != gm.COLUMN or found_entry.role != gm.R_YESNO \
-                    or not layer.names_column(identifier):
+            if found_entry is None or found_entry.kind != gm.COLUMN or not layer.names_column(identifier):
                 continue
-            yes = next((v for v in layer.stored(identifier) if v.casefold() in ("1", "true", "y", "yes", "t")), "1")
+            stored = layer.stored(identifier)
+            says_yes = bool(stored) and {v.casefold() for v in stored} <= _YES_NO
+            if found_entry.role != gm.R_YESNO and not says_yes:
+                continue
+            yes = next((v for v in stored if v.casefold() in ("1", "true", "y", "yes", "t")), "1")
             narrowed.append({"operation": gm.ROWS, "column": found_entry.table, **blank,
                              "filters": [{"column": identifier, "value": yes, "op": "="}]})
         for form in forms:
