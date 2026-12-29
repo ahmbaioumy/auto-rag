@@ -294,6 +294,7 @@ class TransformCode(StrictModel):
     source: str
     target: str
     meaning: str
+_DECIMAL = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
 class Transform(StrictModel):
     cast: Literal["identity", "exact"]
     scale: str
@@ -302,8 +303,11 @@ class Transform(StrictModel):
     unknown_code: Literal["block"]
     @model_validator(mode="after")
     def _exact_values(self):
-        decimal = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
-        if not re.fullmatch(decimal, self.scale) or not re.fullmatch(decimal, self.offset): raise ValueError("invalid_affine_value")
+        # a model writes a mark like ":" where nothing is to be converted: read as "0", which drops the conversion only
+        for name in ("scale", "offset"):
+            if not re.search(r"\d", getattr(self, name)): object.__setattr__(self, name, "0")
+        if self.scale == "0": object.__setattr__(self, "cast", "exact")
+        if not re.fullmatch(_DECIMAL, self.scale) or not re.fullmatch(_DECIMAL, self.offset): raise ValueError("invalid_affine_value")
         sources = tuple(item.source for item in self.codes)
         if len(set(sources)) != len(sources): raise ValueError("duplicate_code_source")
         if self.cast == "identity" and (self.scale != "1" or self.offset != "0" or self.codes): raise ValueError("invalid_identity_transform")
