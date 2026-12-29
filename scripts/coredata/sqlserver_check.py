@@ -134,7 +134,9 @@ def read_back(output: dict, svc: ConfigService, audit: AuditStore) -> None:
                 continue
             if info.row_count != table["rows"]:
                 wrong(f"{database}.{name}: discovery says {info.row_count} rows, {table['rows']} written")
-            columns = [(c.name, c.type_name.split("(")[0].lower()) for c in sorted(info.columns, key=lambda c: c.ordinal)]
+            # a text column holding only dates is reported as "date"; the server's own type stays in declared_type_name
+            columns = [(c.name, (c.declared_type_name or c.type_name).split("(")[0].lower())
+                       for c in sorted(info.columns, key=lambda c: c.ordinal)]
             written = [(c, kind.split("(")[0].lower()) for c, kind in table["columns"]]
             if columns != written:
                 wrong(f"{database}.{name}: columns or types differ: {sorted(set(columns) ^ set(written))[:6]}")
@@ -144,8 +146,16 @@ def read_back(output: dict, svc: ConfigService, audit: AuditStore) -> None:
             if nullable != set(table["primary_key"]):
                 wrong(f"{database}.{name}: NOT NULL columns {sorted(nullable)}")
         say(f"{database}: {len(expected_tables)} tables, {rows_read} rows counted through the app's connector")
-        hidden = sorted({c.name for t in snapshot.tables for c in t.columns if c.sensitive})
-        say(f"{database}: columns discovery hides: {hidden[:20]}")
+        as_dates = sum(c.declared_type_name is not None and c.type_name == "date" for t in snapshot.tables for c in t.columns)
+        say(f"{database}: text columns that discovery reads as dates: {as_dates}")
+        hidden: dict[tuple[str, str], list[str]] = {}
+        for t in snapshot.tables:
+            group = "tiny tables" if t.name.startswith(make_data.SMALL_TABLE_PREFIX) else "other tables"
+            for c in t.columns:
+                if c.sensitive:
+                    hidden.setdefault((group, f"{c.name} [{c.sensitive_reason}]"), []).append(t.name)
+        for (group, what), tables in sorted(hidden.items()):
+            say(f"{database}: hidden in {len(tables)} {group}: {what}, e.g. {tables[0]}")
 
 
 def one_size(size: int, folder: Path, svc: ConfigService) -> None:
