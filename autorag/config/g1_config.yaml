@@ -42,6 +42,12 @@ paths:
     recommended: "autorag/config/prompts/layer_choose.md"
     range: "a text file; the model gets one entry and its candidate names with it"
     topic: "answers"
+  chat_notation_prompt:
+    name: "Instructions for the chat model that writes the calculation"
+    default: "autorag/config/prompts/chat_notation.md"
+    recommended: "autorag/config/prompts/chat_notation.md"
+    range: "a text file; the model gets it with the tables the person may see"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
