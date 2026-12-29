@@ -1,104 +1,185 @@
-"""The review service reads the actual Build journal and invented source packages."""
+"""The review service on a real journal file, the questions of the scripted Build and the packages of invented data."""
 from __future__ import annotations
 
+import datetime as dt
 import json
-import unittest
-from types import SimpleNamespace
+import sqlite3
+from contextlib import closing
 
+import pytest
+
+from autorag.engine import build_run
+from autorag.engine.build_contract import Answer
+from autorag.engine.build_decide import decide
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.build_runner import build_chain
-from autorag.tests.test_build_chain import work
 from autorag.engine.build_review_service import BuildReviewService
-from autorag.engine.source_package import package_hash
+from autorag.engine.config import ConfigService
 from scripts.coredata import step2_scripted as scripted
-from scripts.coredata import step2_world
-from autorag.tests.test_app8_admin_users import AdminWorld
+
+WHEN = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+SVC = ConfigService()
 
 
-def test_review_service_uses_saved_questions_and_package_evidence(tmp_path):
-    world = step2_world.World(tmp_path / "invented-freight", 100, months=("2024-12", "2025-01", "2025-02"))
-    run = work(tmp_path, scripted.GoodModel(), name="review-run")
-    packages = list(world.packages)
-    original = packages[0]
-    columns = list(original.payload.columns)
-    columns[0] = columns[0].model_copy(update={"privacy": "private"})
-    profiles = [profile.model_copy(update={"method": "none", "examined_rows": 0, "population_rows": None,
-                 "truncated": False, "null_count": None, "distinct_count": None, "minimum": None,
-                 "maximum": None, "examples": ()}) if profile.column_id == columns[0].resource.id else profile
-                for profile in original.payload.profiles]
-    payload = original.payload.model_copy(update={"columns": tuple(columns), "profiles": tuple(profiles)})
-    changed = original.model_copy(update={"payload": payload})
-    packages[0] = changed.model_copy(update={"package_hash": package_hash(changed)})
-    packages = tuple(packages)
-    outcome = build_chain(run, packages, world)
-    far_figures = SimpleNamespace(result="far", typical=100, typical_others=1)
-    service = BuildReviewService(run.journal, packages=packages,
-                                 settings=lambda name: {"example_count": 3}[name],
-                                 figures_for_question=lambda question: far_figures if question.kind == "unit" else None)
-
-    page = service.review_page("admin")
-
-    assert len(page["questions"]) == len(outcome.questions)
-    assert page["questions"]
-    assert page["questions"][0]["choices"]
-    conversions = [question for question in page["questions"] if question.get("typical")]
-    assert conversions
-    assert conversions[0]["typical"] == {"converted": 100, "other_months": 1, "far": True,
-                                          "not_comparable": False, "near": False}
-    assert page["click_count"] == 0
-    with run.journal._connect() as db:
-        stored_click_count = db.execute("SELECT payload FROM claims WHERE claim_id=?",
-                                        ("build-review-click-count",)).fetchone()
-    assert json.loads(stored_click_count[0]) == {"count": 0}
-    private = [column for question in page["questions"] for column in question.get("columns", ())
-               if column["private"]]
-    assert all(not column["values"] for column in private)
-    public = [column for question in page["questions"] for column in question.get("columns", ())
-              if not column["private"]]
-    assert all(len(column["values"]) <= 3 for column in public)
-    assert page["clear_matches"]
-    clear_question_id = page["clear_matches"][0]["question_id"]
-    selected_target_id = page["clear_matches"][0]["target_id"]
-    assert service.confirm_clear_matches("admin", clear_question_id, (selected_target_id,)) == "saved"
-    with run.journal._connect() as db:
-        selected_answer = db.execute("SELECT choice_id,verbatim FROM answers WHERE question_id=? AND suspended=0",
-                                     (clear_question_id,)).fetchone()
-    assert selected_answer[0] == "yes"
-    assert json.loads(selected_answer[1]) == {"selected_subject_ids": [selected_target_id]}
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    world = scripted.truth.World(tmp_path_factory.mktemp("world"))
+    _report, outcome = scripted.run(world, tmp_path_factory.mktemp("build"), "good", scripted.GoodModel())
+    return world, outcome
 
 
-def test_answer_is_saved_once_and_stale_hash_is_asked_again(tmp_path):
-    journal = BuildJournal(tmp_path / "review.sqlite")
-    journal.store_question("q", "a" * 64, json.dumps({"id": "q", "proposal_hash": "a" * 64,
-        "kind": "membership", "subject_ids": [], "scope": {"subject_ids": [], "period_start": None,
-        "period_end": None}, "choices": [{"id": "yes", "label": "Yes", "consequence": "Keep it.",
-        "effect": {"kind": "approve", "target_ids": [], "values": []}}], "evidence": [], "dependencies": [],
-        "wording": "Check this.", "state": "open"}))
-    service = BuildReviewService(journal, packages=())
-
-    assert service.answer("admin", "q", "a" * 64, "yes", "", False) == "saved"
-    assert service.answer("admin", "q", "a" * 64, "yes", "", False) == "saved"
-    assert journal.answer_count("q") == 1
-    assert service.answer("admin", "q", "b" * 64, "yes", "", False) == "stale"
+def run_dir(root, world, questions):
+    """The run directory as a finished Build leaves it, without the copy."""
+    build_run.file_of(root, SVC, "packages_file").write_text(
+        "".join(p.model_dump_json() + "\n" for p in world.packages), encoding="utf-8")
+    journal = BuildJournal(build_run.file_of(root, SVC, "journal_file"))
+    journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
+    return journal, BuildReviewService(root, svc=SVC)
 
 
-def test_private_column_uses_existing_rights_and_keeps_actor_and_time(tmp_path):
-    case = unittest.TestCase()
-    world = AdminWorld(case, extra_sql=(
-        "ALTER TABLE customers ADD COLUMN weight_class TEXT",
-        "UPDATE customers SET weight_class = CASE WHEN id % 2 = 0 THEN 'Zulufeather' ELSE 'Zuluheavy' END"))
-    source = step2_world.World(tmp_path / "invented-freight", 100, months=("2024-12", "2025-01", "2025-02"))
-    run = work(tmp_path, scripted.GoodModel(), name="private-review")
-    build_chain(run, source.packages, source)
-    service = BuildReviewService(run.journal, packages=source.packages, knowledge=world.knowledge,
-        settings=lambda name: {"example_count": 3}[name])
-    from autorag.engine import generated_measures as gm
-    assert world.knowledge.choose("customers.weight_class", gm.HIDDEN, by="ada", name="", words=(), time_column="") == "saved"
+def given(journal):
+    return {key: Answer(decision_ids=(), **{**r, "verbatim": r["verbatim"] or r["choice_id"]})
+            for key, r in journal.answer_records().items()}
 
-    assert service.set_private_open("ada", "customers.weight_class", True) == "saved"
-    opened = next(column for column in service.review_page("ada")["private_columns"]
-                  if column["id"] == "customers.weight_class")
-    assert opened["open"] is True
-    assert opened["last_opened_by"] == "ada"
-    assert opened["last_opened_at"]
-    assert service.set_private_open("ada", "customers.weight_class", False) == "saved"
+
+def fields_of(item):
+    other = item.get("other") or {}
+    if other.get("type") == "factor":
+        return {"factor": "60"}
+    if other.get("type") == "codes":
+        return {f"code:{n}": meaning or "written " + code for n, (code, meaning) in enumerate(other["codes"])}
+    return {"words": "as written"}
+
+
+def answer_all(world, outcome, service, keep=lambda entries: [e["key"] for e in entries]):
+    """As the admin clicks: screen after screen until none is left."""
+    admin, by_id, seen = scripted.ScriptedAdmin(world), {q.id: q for q in outcome.questions}, []
+    while (data := service.page())["screen"] == "question":
+        item = data["question"]
+        assert not item["stale"], item["title"]
+        assert item["id"] not in seen, item["title"]
+        seen.append(item["id"])
+        question = by_id[item["id"]]
+        if item.get("entries"):
+            assert service.confirm_list("ada", item["id"], item["proposal_hash"], keep(item["entries"])) == "saved"
+            continue
+        choice = admin.answer(question)
+        fields = fields_of(item) if choice == "other" else {}
+        result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, False)
+        if result == "confirm":
+            result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, True)
+        assert result == "saved", (item["title"], choice, fields, result)
+    return data, seen
+
+
+def test_every_question_of_the_build_can_be_answered(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    data, seen = answer_all(world, outcome, service)
+    assert data["screen"] == "finish", data
+    assert seen and data["clicks"] <= 25
+
+
+def test_a_column_taken_out_of_the_list_is_not_joined(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    taken: list = []
+
+    def all_but_one(entries):
+        entry = next(e for e in entries if e["name"] == "talk_seconds")
+        taken.extend(entry["ids"])
+        return [e["key"] for e in entries if e is not entry]
+
+    answer_all(world, outcome, service, all_but_one)
+    assert taken
+    listed = next(a for a in journal.answer_records().values() if a["selected_ids"] is not None)
+    assert not set(taken) & set(listed["selected_ids"])
+    approved = decide(outcome, given(journal), world.packages, world, actor="ada", at=WHEN)
+    joined: dict = {}
+    for mapping in approved.map.group.mappings:
+        joined.setdefault(mapping.canonical_column_id, set()).add(mapping.source_column_id)
+    assert all(len(columns & set(taken)) <= 1 for columns in joined.values())
+
+
+def test_what_the_pages_keep_is_not_a_statement_of_the_ai(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    answer_all(world, outcome, service)
+    journal.note_copy("changed", "build")
+    journal.note_opening("column", "ada")
+    service.copy_again = lambda accept: None
+    assert service.build_again("ada", True) == "saved"
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+    assert journal.clicks() > 0
+    assert [e[:2] for e in journal.copy_events()] == [("changed", "build"), ("accepted", "ada")]
+    assert journal.openings()["column"][0] == "ada"
+
+
+def test_reading_the_pages_writes_nothing(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    before = journal.path.read_bytes()
+    service.overview()
+    for at in range(len(outcome.questions)):
+        service.page(at)
+    assert journal.path.read_bytes() == before
+
+
+def test_a_changed_answer_reopens_what_depends_on_it_in_one_step(built, tmp_path, monkeypatch):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    answer_all(world, outcome, service)
+    first = next(q for q in outcome.questions if q.kind == "membership")
+    held = journal.answers()
+    dependents = [q.id for q in outcome.questions if any(d.id == first.id for d in q.dependencies) and q.id in held]
+    assert dependents
+
+    def stop():
+        raise RuntimeError("the app stops in between")
+
+    monkeypatch.setattr(BuildJournal, "_now", staticmethod(stop))
+    with pytest.raises(RuntimeError):
+        service.answer("ada", first.id, first.proposal_hash, "separate", {}, False)
+    monkeypatch.undo()
+    assert journal.answers() == held
+    assert service.answer("ada", first.id, first.proposal_hash, "separate", {}, False)[0] == "saved"
+    now = journal.answers()
+    assert now[first.id] == "separate" and not set(dependents) & set(now)
+
+
+def test_a_conversion_without_figures_is_confirmed_a_second_time(built, tmp_path):
+    world, outcome = built
+    unit = next(q for q in outcome.questions if "yes" in {c.id for c in q.choices} and q.kind == "unit")
+    alone = unit.model_copy(update={"dependencies": ()})
+    journal, service = run_dir(tmp_path, world, [alone])
+    item = service.page(0)["question"]
+    assert item["conversion"]["result"] == "missing"
+    result, found = service.answer("ada", alone.id, alone.proposal_hash, "yes", {}, False)
+    assert result == "confirm" and found["conversion"]["result"] == "missing"
+    assert service.answer("ada", alone.id, alone.proposal_hash, "yes", {}, True)[0] == "saved"
+    assert journal.answers() == {alone.id: "yes"}
+
+
+def test_nothing_of_a_private_column_leaves_the_service(built, tmp_path):
+    world, outcome = built
+    private = next(iter(sorted(world.private)))
+    package, column = next((p, c) for p in world.packages for c in p.payload.columns if c.resource.id == private)
+    assert column.privacy != "public"
+    source = next(q for q in outcome.questions if q.evidence)
+    evidence = source.evidence[0].model_copy(update={"content_id": private, "content_hash": package.package_hash,
+                                                     "quote": "PRIVATE_SENTINEL"})
+    question = source.model_copy(update={"evidence": (evidence,), "dependencies": ()})
+    _journal, service = run_dir(tmp_path, world, [question])
+    data = service.page(0)
+    assert data["question"]["columns"][0]["private"]
+    assert "PRIVATE_SENTINEL" not in json.dumps(data) and "invented-line" not in json.dumps(data)
+
+
+def test_the_months_come_from_the_tables_not_from_the_time_of_reading(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    columns = {c.resource.id: (p.payload.table.name, c, None) for p in world.packages for c in p.payload.columns}
+    wanted = next(i for i, (table, _c, _p) in columns.items() if table == "calls_2024_03")
+    evidence = next(q for q in outcome.questions if q.evidence).evidence[0].model_copy(update={"content_id": wanted})
+    question = next(q for q in outcome.questions if q.evidence).model_copy(update={"evidence": (evidence,)})
+    assert [c["month"] for c in service._examples(question, columns)] == ["March 2024"]

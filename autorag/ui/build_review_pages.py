@@ -1,8 +1,7 @@
-"""Admin routes for reviewing saved Build questions and related safeguards.
+"""Admin routes for reviewing the questions of a Build and related safeguards.
 
-The Build service is supplied as ``app.state.build_review``. Its records are
-the persisted journal questions, not request supplied page facts.
-"""
+The service is `app.state.build_review`. Its records are the persisted journal, never facts sent with a request.
+A GET changes nothing."""
 from __future__ import annotations
 
 from typing import Any
@@ -15,71 +14,92 @@ from autorag.ui import build_review_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
 from autorag.ui.server import _text
 
-PATH = "/admin/build-review"
-
-
-def _service(app: FastAPI) -> Any:
-    return getattr(app.state, "build_review", None)
+PATH = build_review_view.PATH
+_FIELDS = ("factor", "day", "words")
+_NUMBERED = ("code:", "name:")
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
     def say(key: str, **values: Any) -> str:
         return _text(ctx.config, key, **values)
 
-    @app.get(PATH)
-    async def review(request: Request) -> Response:
+    def shown(request: Request, token: str, body: str) -> Response:
+        response = ctx.page(body, 200)
+        ctx.keep_session(response, token)
+        return response
+
+    async def read(request: Request):
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
         admin, token, _ = checked
-        service = _service(app)
+        service = getattr(app.state, "build_review", None)
         if service is None:
             return refused(ctx, request, token, "BUILD-REVIEW-NOT-READY", 503)
-        data = await run_in_threadpool(service.review_page, admin)
-        wanted = request.query_params.get("question", "")
-        index = next((n for n, item in enumerate(data.get("questions", ())) if item.get("id") == wanted), 0)
-        response = ctx.page(build_review_view.page(data, say, request.cookies.get("csrf", ""), index=index), 200)
-        ctx.keep_session(response, token)
-        return response
+        return admin, token, service
+
+    @app.get(PATH)
+    async def review(request: Request) -> Response:
+        checked = await read(request)
+        if isinstance(checked, Response):
+            return checked
+        _admin, token, service = checked
+        wanted = request.query_params.get("at", "")
+        data = await run_in_threadpool(service.page, int(wanted) if wanted.isdecimal() else None)
+        return shown(request, token, build_review_view.page(data, say, request.cookies.get("csrf", "")))
+
+    @app.get(PATH + "/private")
+    async def private_page(request: Request) -> Response:
+        checked = await read(request)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, service = checked
+        columns = await run_in_threadpool(service.private_columns, admin)
+        return shown(request, token, build_review_view.private(columns, say, request.cookies.get("csrf", "")))
 
     async def act(request: Request, name: str, operation: Any) -> Response:
         checked = await guard(ctx, request, post=True)
         if isinstance(checked, Response):
             return checked
         admin, token, form = checked
-        service = _service(app)
+        service = getattr(app.state, "build_review", None)
         if service is None:
             return refused(ctx, request, token, "BUILD-REVIEW-NOT-READY", 503)
         result = await run_in_threadpool(operation, service, admin, form)
+        found = None
+        if isinstance(result, tuple):
+            result, found = result
+        if result == "confirm":
+            return shown(request, token, build_review_view.confirm(found, form, say, request.cookies.get("csrf", "")))
         if result == "stale":
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
+        if result == "failed":
+            return refused(ctx, request, token, "BUILD-REVIEW-FAILED", 409)
         if result != "saved":
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
         ctx.auth.audit_admin_action(admin, name, form.get("question_id") or form.get("column_id") or "build")
-        return done(ctx, token, PATH)
+        return done(ctx, token, PATH + ("/private" if name == "build_review_private" else ""))
 
-    def answer(service: Any, admin: str, form: dict[str, str]) -> str:
-        if set(form) - {"csrf_token", "question_id", "proposal_hash", "choice", "verbatim", "plausibility_confirmed"}:
+    def answer(service: Any, admin: str, form: dict[str, str]):
+        fields = {k: v for k, v in form.items() if k in _FIELDS or k.startswith(_NUMBERED)}
+        if set(form) - set(fields) - {"csrf_token", "question_id", "proposal_hash", "choice", "confirmed"}:
             return "invalid"
-        if "plausibility_confirmed" in form and form["plausibility_confirmed"] != "yes":
+        if form.get("confirmed", "yes") != "yes":
             return "invalid"
-        question_id = form.get("question_id", "")
-        choice_id = form.get("choice", "")
-        if not question_id or not form.get("proposal_hash") or not choice_id:
+        if not (form.get("question_id") and form.get("proposal_hash") and form.get("choice")):
             return "invalid"
-        return service.answer(admin, question_id, form["proposal_hash"], choice_id, form.get("verbatim", ""),
-                              form.get("plausibility_confirmed") == "yes")
+        return service.answer(admin, form["question_id"], form["proposal_hash"], form["choice"], fields,
+                              "confirmed" in form)
 
     def batch(service: Any, admin: str, form: dict[str, str]) -> str:
-        if any(key not in {"csrf_token", "question_id"} and not key.startswith("include:") for key in form):
+        kept = [k[len("include:"):] for k in form if k.startswith("include:")]
+        if set(form) - {"csrf_token", "question_id", "proposal_hash"} - {"include:" + k for k in kept}:
             return "invalid"
-        question_id = form.get("question_id", "")
-        selected = tuple(key[len("include:"):] for key, value in form.items()
-                         if key.startswith("include:") and value == "yes")
-        if not question_id or any(not key[len("include:"):] or value != "yes" for key, value in form.items()
-                               if key.startswith("include:")):
+        if not (form.get("question_id") and form.get("proposal_hash")):
             return "invalid"
-        return service.confirm_clear_matches(admin, question_id, selected)
+        if any(form["include:" + k] != "yes" for k in kept):
+            return "invalid"
+        return service.confirm_list(admin, form["question_id"], form["proposal_hash"], kept)
 
     def private(service: Any, admin: str, form: dict[str, str]) -> str:
         if set(form) - {"csrf_token", "column_id", "action", "acknowledged"}:
@@ -89,21 +109,20 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return "invalid"
         return service.set_private_open(admin, column_id, action == "open")
 
-    def retry(service: Any, admin: str, _form: dict[str, str]) -> str:
-        if set(_form) != {"csrf_token"}:
-            return "invalid"
-        return service.retry_copy(admin)
+    def plain(operation: Any):
+        def run(service: Any, admin: str, form: dict[str, str]) -> str:
+            return operation(service, admin) if set(form) == {"csrf_token"} else "invalid"
+        return run
 
-    def inconsistent(service: Any, admin: str, _form: dict[str, str]) -> str:
-        if set(_form) != {"csrf_token"}:
-            return "invalid"
-        return service.accept_inconsistent_copy(admin)
-
-    for route, action_name, operation in (("answer", "build_review_answer", answer),
-                                           ("batch", "build_review_batch", batch),
-                                           ("private", "build_review_private", private),
-                                           ("retry", "build_review_retry", retry),
-                                           ("use-anyway", "build_review_inconsistent", inconsistent)):
-        async def endpoint(request: Request, _name: str = action_name, _operation: Any = operation) -> Response:
-            return await act(request, _name, _operation)
-        app.add_api_route(PATH + "/" + route, endpoint, methods=["POST"], name="build_review_" + route)
+    for route, action_name, operation in (
+            ("answer", "build_review_answer", answer), ("batch", "build_review_batch", batch),
+            ("private", "build_review_private", private),
+            ("finish", "build_review_finish", plain(lambda service, admin: service.finish(admin))),
+            ("retry", "build_review_retry", plain(lambda service, admin: service.build_again(admin, False))),
+            ("use-anyway", "build_review_inconsistent", plain(lambda service, admin: service.build_again(admin, True)))):
+        def endpoint_for(name: str, run: Any):
+            async def endpoint(request: Request) -> Response:
+                return await act(request, name, run)
+            return endpoint
+        app.add_api_route(PATH + "/" + route, endpoint_for(action_name, operation), methods=["POST"],
+                          name="build_review_" + route)

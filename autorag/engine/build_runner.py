@@ -294,6 +294,5 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
 
     findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements)
     questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
-    for question in questions:
-        work.journal.store_question(question.id, question.proposal_hash, question.model_dump_json())
+    work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
     return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)

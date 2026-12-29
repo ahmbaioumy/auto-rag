@@ -103,6 +103,7 @@ class SourcesController:
         self.publish_state = None
         self.model_service: Any = None  # the new Build asks the app's tested model
         self._build_token: Any = None
+        self._accept_unaligned = False  # the admin's own choice for one Build: a table that keeps changing is taken
         self.data_root = Path(data_root) if data_root is not None else (Path(store.root).parent if store is not None else Path.cwd())
         self.protected_roots = tuple(Path(path) for path in protected_roots)
         self._verified: dict[str, bool] = {}
@@ -987,7 +988,7 @@ class SourcesController:
                 self._state = previous
                 raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-SAVE-FAILED", exc) from exc
 
-    def start_build(self, admin_id: str = "") -> None:
+    def start_build(self, admin_id: str = "", accept_unaligned: bool = False) -> None:
         with self._lock:
             entries = self._connections()
             active_id = str(entries[0].get("id") or "") if entries else ""
@@ -1004,6 +1005,7 @@ class SourcesController:
             raise RuntimeError("build_already_running")
         try:
             self._stop.clear()
+            self._accept_unaligned = accept_unaligned
             with self._lock:
                 self._merge_saved_pdf_state()
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
@@ -1061,6 +1063,7 @@ class SourcesController:
         from autorag.engine import build_layer as layer
         from autorag.engine.build_model_lease import LEASE
         from autorag.engine.build_runner import ModelFailure
+        from autorag.engine.copy_writer import CopyWriteError
         from autorag.engine.model_adapter import CancelToken
 
         def tell(**values: Any) -> None:
@@ -1100,7 +1103,11 @@ class SourcesController:
                            for entry in entries]
                 built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
                                           token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
-                                          files=files, on_call=lambda calls: tell(calls=calls))
+                                          files=files, on_call=lambda calls: tell(calls=calls),
+                                          accept_unaligned=self._accept_unaligned)
+        except CopyWriteError as failure:
+            return failed("UI-SOURCE-BUILD-CHANGED" if failure.reason == "source_changed_during_copy"
+                          else "UI-SOURCE-BUILD-COPY-FAILED")
         except ModelFailure as failure:
             if failure.reason != "cancelled":
                 return failed("UI-SOURCE-BUILD-FAILED")

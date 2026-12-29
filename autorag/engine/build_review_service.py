@@ -1,370 +1,426 @@
-"""Read and record the admin decisions for one resumable Build run."""
+"""Read and record the admin's decisions about one Build run.
+
+Reading a page never writes. Nothing of a column that is not public leaves this service."""
 from __future__ import annotations
 
-import json
 import datetime as dt
+import json
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
+from autorag.engine import build_run
 from autorag.engine.build_contract import Question
+from autorag.engine.build_facts import CopyFacts
+from autorag.engine.build_findings import month_span
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.build_questions import count_clicks
-from autorag.engine.source_package import Envelope
-from autorag.engine.copy_writer import NOT_ONE_MOMENT
+from autorag.engine.build_questions import question_states
+from autorag.engine.group_candidates import parse_period
+from autorag.engine.knowledge_model import sha256_hex
+from autorag.engine.plausibility import NEAR
 
-# Supplied by the app-coreone branch. The copy engine owns the figure calculation.
-from autorag.engine.plausibility import FAR, NEAR, NOT_COMPARABLE, Figures
+_MONTHS = ("January February March April May June July August September October November December").split()
+_COLUMNS_SHOWN = 4  # monthly columns side by side on one question page
+_OWN_WORDS = ("other", "dont_know")
+_NO_FIGURES = {"period": "", "before": None}
 
-_COPY_DECISION_ID = "build-review-copy-consistency"
-_PRIVATE_AUDIT_ID = "build-review-private-audit"
-_CLICK_COUNT_ID = "build-review-click-count"
+
+def month_name(period: str) -> str:
+    return "{} {}".format(_MONTHS[int(period[5:7]) - 1], period[:4])
 
 
 class BuildReviewService:
-    """The journal is authoritative; packages and the existing admin rights service supply supporting facts."""
+    """The journal of the run directory is authoritative; the packages and the admin rights service supply the facts.
 
-    def __init__(self, journal: BuildJournal, *, packages: Sequence[Envelope] = (), knowledge: Any = None,
-                 run_dir: Path | None = None, settings: Callable[[str], Any] | None = None,
-                 figures_for_question: Callable[[Question], Figures | None] | None = None,
-                 retry_copy: Callable[..., Any] | None = None,
-                 copy_note: Callable[[], str | None] | None = None):
-        self.journal = journal
-        self.packages = tuple(packages)
-        self.knowledge = knowledge
-        self.run_dir = Path(run_dir) if run_dir is not None else journal.path.parent
-        self.settings = settings
-        self.figures_for_question = figures_for_question
-        self.copy_runner = retry_copy
-        self.copy_note_reader = copy_note
+    `settings`: (section, key) reader that also opens the run directory's file names (a ConfigService).
+    `knowledge`: () -> the app's AdminKnowledge or None. `copy_again`: (accept_unaligned) -> None, starts a Build.
+    `running`: () -> a Build is running now."""
 
-    @classmethod
-    def from_run_dir(cls, run_dir: Path, *, packages: Sequence[Envelope], **services: Any) -> "BuildReviewService":
-        """Open the live Build journal in its run directory; callers pass its package and app services."""
-        root = Path(run_dir)
-        journals = tuple(path for path in root.glob("*.sqlite") if path.is_file())
-        if len(journals) != 1:
-            raise ValueError("build_journal_not_unique")
-        return cls(BuildJournal(journals[0]), packages=packages, run_dir=root, **services)
+    def __init__(self, root: Path, *, svc: Any, example_count: Callable[[], int] = lambda: 3,
+                 knowledge: Callable[[], Any] = lambda: None, copy_again: Callable[[bool], None] | None = None,
+                 running: Callable[[], bool] = lambda: False):
+        self.root, self.svc, self.example_count = Path(root), svc, example_count
+        self.knowledge, self.copy_again, self.running = knowledge, copy_again, running
 
-    def _question_rows(self) -> tuple[tuple[Question, str], ...]:
-        with self.journal._connect() as db:
-            rows = db.execute("SELECT payload,state FROM questions ORDER BY question_id").fetchall()
-        return tuple((Question.model_validate_json(payload), state) for payload, state in rows)
+    # ---- reading
+    def journal(self, create: bool = False) -> BuildJournal | None:
+        path = build_run.file_of(self.root, self.svc, "journal_file")
+        return BuildJournal(path) if create or path.is_file() else None
 
-    def _answers(self) -> dict[str, str]:
-        return self.journal.answers()
+    def _load(self) -> tuple[BuildJournal | None, list[Question], dict[str, str], dict[str, str]]:
+        """journal, the questions (what a question depends on comes before it), their states, the answers that hold."""
+        journal = self.journal()
+        if journal is None:
+            return None, [], {}, {}
+        by_id = {q.id: q for q in (Question.model_validate_json(payload) for payload, _state in journal.questions())}
+        order: dict[str, Question] = {}
+
+        def place(question: Question) -> None:
+            if question.id in order:
+                return
+            for needed in question.dependencies:
+                if needed.id in by_id:
+                    place(by_id[needed.id])
+            order[question.id] = question
+
+        for question in by_id.values():
+            place(question)
+        answers = {key: value for key, value in journal.answers().items() if key in order}
+        return journal, list(order.values()), question_states(list(order.values()), answers), answers
+
+    def _columns(self) -> dict[str, tuple[str, Any, Any]]:
+        """column id -> (table name, column, profile)."""
+        found = {}
+        for package in build_run.load_packages(self.root, self.svc):
+            if package.payload_kind != "TABLE":
+                continue
+            profiles = {p.column_id: p for p in package.payload.profiles}
+            for column in package.payload.columns:
+                found[column.resource.id] = (package.payload.table.name, column, profiles.get(column.resource.id))
+        return found
+
+    def _hashes(self) -> set[str]:
+        return {value for p in build_run.load_packages(self.root, self.svc)
+                for value in (p.package_hash, p.content_fingerprint)}
+
+    def overview(self) -> dict[str, Any]:
+        """What the next screen is about; no writes."""
+        if self.running():
+            return {"screen": "running"}
+        journal, questions, states, answers = self._load()
+        events = journal.copy_events() if journal is not None else ()
+        if events and events[-1][0] == "changed":
+            return {"screen": "copy"}
+        if not questions:
+            return {"screen": "none"}
+        left = sum(1 for state in states.values() if state in ("open", "waiting"))
+        common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
+                  "unaligned": build_run.not_one_moment(self.root, self.svc),
+                  "answered": [{"at": n, "title": q.wording.split("\n")[0],
+                                "answer": next((c.label for c in q.choices if c.id == answers.get(q.id)), "")}
+                               for n, q in enumerate(questions) if states[q.id] in ("answered", "deferred")]}
+        ready = journal.ready()
+        if ready is not None:
+            return {"screen": "ready", "blocked": ready[1], **common}
+        first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)
+        if first is None:
+            return {"screen": "finish", **common}
+        return {"screen": "question", "at": first, **common}
+
+    def page(self, at: int | None = None) -> dict[str, Any]:
+        data = self.overview()
+        if data["screen"] in ("running", "copy", "none"):
+            return data
+        _journal, questions, states, _answers = self._load()
+        if at is None:
+            if data["screen"] != "question":
+                return data
+            at = data["at"]
+        if not 0 <= at < len(questions) or states[questions[at].id] in ("waiting", "not_needed"):
+            return data
+        return {**data, "screen": "question", "at": at, "question": self._question(at, questions, states)}
+
+    def _question(self, at: int, questions: list[Question], states: Mapping[str, str]) -> dict[str, Any]:
+        question = questions[at]
+        journal = self.journal()
+        answers = journal.answer_records()
+        columns = self._columns()
+        hashes = self._hashes()
+        lines = [line for line in question.wording.split("\n") if line.strip()]
+        earlier = [n for n in range(at) if states[questions[n].id] in ("open", "answered", "deferred")]
+        item: dict[str, Any] = {
+            "id": question.id, "proposal_hash": question.proposal_hash, "kind": question.kind,
+            "title": lines[0] if lines else "", "lines": lines[1:],
+            "stale": any(e.content_hash not in hashes for e in question.evidence),
+            "answer": answers.get(question.id, {}).get("choice_id") or "",
+            "choices": [{"id": c.id, "label": c.label, "consequence": c.consequence}
+                        for c in question.choices if c.id not in _OWN_WORDS],
+            "unknown_consequence": next((c.consequence for c in question.choices if c.id == "dont_know"), ""),
+            "previous": earlier[-1] if earlier else None}
+        entries = self._entries(question)
+        if entries:
+            item["entries"] = entries
+        else:
+            item["columns"] = self._examples(question, columns)
+            item["other"] = self._own_fields(question)
+        figures = journal.figures(question.id)
+        if figures is None and any(c.effect.kind == "set_unit" for c in question.choices):
+            item["conversion"] = self._conversion(_NO_FIGURES, "1", None)
+        elif figures is not None:
+            found = json.loads(figures)
+            yes = next(c for c in question.choices if c.effect.kind == "set_unit")
+            factor = yes.effect.values[0].value
+            item["conversion"] = self._conversion(found, factor, found["by_factor"].get(factor))
+        return item
 
     @staticmethod
-    def _clear_match_question(question: Question) -> bool:
-        yes = next((choice for choice in question.choices if choice.id == "yes"), None)
-        return (question.kind == "mapping" and not question.evidence and question.scope.period_start is None
-                and yes is not None and yes.effect.kind == "set_mapping"
-                and tuple(yes.effect.target_ids) == tuple(question.subject_ids))
-
-    @staticmethod
-    def _conversion_question(question: Question) -> bool:
-        return question.kind == "unit" and any(choice.effect.kind == "set_unit" for choice in question.choices)
-
-    def _clear_match_rows(self, question: Question) -> list[dict[str, str]]:
-        columns = {column.resource.id: (package, column)
-                   for package in self.packages if package.payload_kind == "TABLE"
-                   for column in package.payload.columns}
-        result = []
-        yes = next(choice for choice in question.choices if choice.id == "yes")
-        for target_id in yes.effect.target_ids:
-            found = columns.get(target_id)
-            if found is None:
-                continue
-            package, column = found
-            stamp = package.data_time.snapshot_at or package.data_time.source_modified or package.data_time.read_finished
-            month = stamp.strftime("%B %Y") if stamp else package.payload.table.name
-            result.append({"question_id": question.id, "target_id": target_id,
-                           "label": "{}: {}".format(month, column.resource.name)})
-        return result
-
-    def _examples(self, question: Question) -> tuple[list[str], list[dict[str, Any]]]:
-        by_column = {column.resource.id: (package, column)
-                     for package in self.packages if package.payload_kind == "TABLE"
-                     for column in package.payload.columns}
-        months: list[str] = []
-        columns: list[dict[str, Any]] = []
-        for evidence in question.evidence:
-            found = by_column.get(evidence.content_id)
-            if found is None:
-                continue
-            package, column = found
-            stamp = package.data_time.snapshot_at or package.data_time.source_modified or package.data_time.read_finished
-            month = stamp.strftime("%B %Y") if stamp else package.payload.table.name
-            profile = next((item for item in package.payload.profiles if item.column_id == column.resource.id), None)
-            private = column.privacy != "public"
-            limit = int(self.settings("example_count")) if self.settings is not None else 0
-            values = [] if private or profile is None else [item.lexical for item in profile.examples[:limit]]
-            months.append(month)
-            columns.append({"name": column.resource.name, "private": private, "values": values})
-        return months, columns
-
-    def _typical(self, question: Question) -> dict[str, Any] | None:
-        if self.figures_for_question is None:
-            return None
-        figures = self.figures_for_question(question)
-        if figures is None:
-            return None
-        if figures.typical is None or figures.typical_others is None:
-            return None
-        return {"converted": figures.typical, "other_months": figures.typical_others,
-                "far": figures.result == FAR, "not_comparable": figures.result == NOT_COMPARABLE,
-                "near": figures.result == NEAR}
-
-    def _private_columns(self, principal: str) -> list[dict[str, Any]]:
-        if self.knowledge is None:
+    def _entries(question: Question) -> list[dict[str, Any]]:
+        """The entries of a list that is confirmed as one; each can be taken out."""
+        yes = next((c for c in question.choices if c.id == "yes"), None)
+        if question.kind != "mapping" or yes is None or yes.effect.kind != "set_mapping":
             return []
+        return [{"key": v.value[2], "table": v.value[0], "name": v.value[1], "months": len(v.value) - 2,
+                 "ids": list(v.value[2:])} for v in yes.effect.values if v.kind == "string_list"]
+
+    def _examples(self, question: Question, columns: Mapping[str, tuple]) -> list[dict[str, Any]]:
+        wanted = [e.content_id for e in question.evidence if e.content_id in columns]
+        if not wanted:
+            wanted = [i for c in question.choices for i in c.effect.target_ids if i in columns]
+        wanted = list(dict.fromkeys(wanted))
+        if len(wanted) > _COLUMNS_SHOWN:  # one per written name first, then the newest
+            first = list({columns[i][1].resource.name: i for i in reversed(wanted)}.values())[::-1]
+            wanted = list(dict.fromkeys([*first, wanted[0], wanted[-1]]))[:_COLUMNS_SHOWN]
+        shown = []
+        for column_id in wanted:
+            table, column, profile = columns[column_id]
+            period = parse_period(table).value
+            private = column.privacy != "public"
+            values = [] if private or profile is None else [v.lexical for v in profile.examples[:self.example_count()]]
+            shown.append({"month": month_name(period) if period else table, "name": column.resource.name,
+                          "private": private, "values": values})
+        return shown
+
+    @staticmethod
+    def _own_fields(question: Question) -> dict[str, Any]:
+        """What "Something else" asks for. Only words the app can read may change the map."""
+        other = next((c for c in question.choices if c.id == "other"), None)
+        if other is None:
+            return {}
+        if any(c.effect.kind == "set_unit" for c in question.choices):
+            return {"type": "factor"}
+        if question.kind == "codes":
+            meanings: dict[str, str] = {}
+            for entry in other.effect.values:
+                _table, code, meaning, _count = entry.value
+                meanings[code] = meanings.get(code) or meaning
+            return {"type": "codes", "codes": sorted(meanings.items()),
+                    "unknown": any(not meaning for meaning in meanings.values())}
+        if any(c.effect.kind == "set_coverage" and c.id == "through" for c in question.choices):
+            return {"type": "day"}
+        if question.kind == "relationship" and len(other.effect.values) == 3:
+            return {"type": "names", "names": list(other.effect.values[2].value)}
+        return {"type": "words"}
+
+    def _conversion(self, found: Mapping[str, Any], factor: str, figures: Mapping[str, Any] | None) -> dict[str, Any]:
+        before = found.get("before")
+        month = found["period"]
+        shown = {"factor": factor, "period": month_name(month) if parse_period(month).value == month and month else month,
+                 "before": _number(before), "after": _number(None if before is None else before * float(factor)),
+                 "typical": None, "typical_others": None, "result": "missing"}
+        if figures and figures.get("typical") is not None and figures.get("typical_others") is not None:
+            shown.update(typical=_number(figures["typical"]), typical_others=_number(figures["typical_others"]),
+                         result=figures["result"])
+        return shown
+
+    # ---- answering
+    def answer(self, principal: str, question_id: str, proposal_hash: str, choice_id: str,
+               fields: Mapping[str, str], confirmed: bool) -> tuple[str, dict[str, Any]]:
+        """("saved" | "stale" | "invalid" | "confirm", what the confirmation page shows)."""
+        journal, questions, states, _answers = self._load()
+        question = next((q for q in questions if q.id == question_id), None)
+        if journal is None or question is None or question.proposal_hash != proposal_hash:
+            return "stale", {}
+        if any(e.content_hash not in self._hashes() for e in question.evidence) or self.running():
+            return "stale", {}
+        if states[question_id] in ("waiting", "not_needed"):
+            return "stale", {}
+        choice = next((c for c in question.choices if c.id == choice_id), None)
+        if choice is None or self._entries(question):
+            return "invalid", {}
+        verbatim, typed = choice.label, []
+        if choice_id == "other":
+            made = self._typed(question, fields)
+            if made is None:
+                return "invalid", {}
+            verbatim, typed = made
+        elif fields:
+            return "invalid", {}
+        check = None
+        figures = journal.figures(question_id)
+        if figures is None and choice_id != "dont_know" and any(c.effect.kind == "set_unit" for c in question.choices):
+            check = self._conversion(_NO_FIGURES, "1", None)  # nothing to check against: the second confirmation says so
+        elif figures is not None and choice_id != "dont_know":
+            found = json.loads(figures)
+            factor = (choice.effect.values[0].value if choice.effect.kind == "set_unit"
+                      else json.loads(verbatim)["factor"])
+            values = found["by_factor"].get(factor)
+            if values is None:  # a factor the admin typed: compared now, over every row
+                values = build_run.compare(found["parts"], factor, self._facts(), self.svc)
+            shown = self._conversion(found, factor, values)
+            if shown["result"] != NEAR:
+                check = shown
+        if (choice_id == "other" or check is not None) and not confirmed:
+            return "confirm", {"question": question.wording.split("\n")[0], "choice": choice.label, "typed": typed,
+                               "conversion": check}
+        try:
+            journal.submit_answer(question_id, proposal_hash, principal, verbatim, choice_id, replace=True,
+                                  confirmed_hash=sha256_hex(verbatim) if choice_id == "other" else None,
+                                  clicks=2 if confirmed else 1)
+        except ValueError:
+            return "stale", {}
+        return "saved", {}
+
+    def _facts(self) -> CopyFacts:
+        return CopyFacts(build_run.file_of(self.root, self.svc, "copy_file"),
+                         build_run.private_columns(build_run.load_packages(self.root, self.svc)))
+
+    def _typed(self, question: Question, fields: Mapping[str, str]) -> tuple[str, list[tuple[str, str]]] | None:
+        """(the answer as the map reads it, what the confirmation shows), or None when the words cannot be used."""
+        wanted = self._own_fields(question)
+        kind = wanted.get("type")
+        values = {key: value.strip() for key, value in fields.items()}
+        if kind == "factor":
+            try:
+                number = Decimal(values.get("factor", "").replace(",", "."))
+            except InvalidOperation:
+                return None
+            if set(values) != {"factor"} or not number.is_finite() or number <= 0:
+                return None
+            text = format(number, "f")
+            return json.dumps({"factor": text}), [("factor", text)]
+        if kind == "codes":
+            keys = {"code:{}".format(n): code for n, (code, _meaning) in enumerate(wanted["codes"])}
+            if set(values) - set(keys) or any(not values.get(k) for k, (_c, m) in zip(keys, wanted["codes"]) if not m):
+                return None
+            meant = {keys[key]: value for key, value in values.items() if value}
+            if not meant:
+                return None
+            return json.dumps({"codes": meant}, ensure_ascii=False, sort_keys=True), sorted(meant.items())
+        if kind == "day":
+            try:
+                day = dt.date.fromisoformat(values.get("day", ""))
+            except ValueError:
+                return None
+            span = next((c for c in question.choices if c.id == "through"), None)
+            first, after = month_span(span.effect.values[0].value[:7])
+            if set(values) != {"day"} or not first <= day < after:
+                return None
+            return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]
+        if kind == "names":
+            names = [values.get("name:{}".format(n), "") for n in range(len(wanted["names"]))]
+            if len(values) != len(names) or not all(names) or len({n.casefold() for n in names}) != len(names):
+                return None
+            return json.dumps({"names": names}, ensure_ascii=False), list(zip(wanted["names"], names))
+        if set(values) != {"words"} or not values["words"]:
+            return None
+        return json.dumps({"note": values["words"]}, ensure_ascii=False), [("words", values["words"])]
+
+    def confirm_list(self, principal: str, question_id: str, proposal_hash: str, kept: Sequence[str]) -> str:
+        """One confirmation for the whole list; `kept`: the entries the admin left in it."""
+        journal, questions, states, _answers = self._load()
+        question = next((q for q in questions if q.id == question_id), None)
+        if journal is None or question is None or question.proposal_hash != proposal_hash or self.running():
+            return "stale"
+        entries = {e["key"]: e["ids"] for e in self._entries(question)}
+        if not entries or states[question_id] in ("waiting", "not_needed"):
+            return "invalid"
+        if len(set(kept)) != len(kept) or not set(kept) <= set(entries):
+            return "invalid"
+        selected = tuple(column for key in entries if key in set(kept) for column in entries[key])
+        choice = next(c for c in question.choices if c.id == ("yes" if selected else "no"))
+        try:
+            journal.submit_answer(question_id, proposal_hash, principal, choice.label, choice.id, replace=True,
+                                  selected=selected, clicks=1)
+        except ValueError:
+            return "stale"
+        return "saved"
+
+    def finish(self, principal: str) -> str:
+        journal, questions, states, _answers = self._load()
+        if journal is None or not questions or any(s in ("open", "waiting") for s in states.values()) or self.running():
+            return "stale"
+        try:
+            build_run.finish(self.root, self.svc, principal)
+        except build_run.RunError as exc:
+            return "stale" if str(exc) == "build_changed" else "failed"
+        return "saved"
+
+    # ---- the copy
+    def build_again(self, principal: str, accept_unaligned: bool) -> str:
+        if self.copy_again is None or self.running():
+            return "invalid"
+        journal = self.journal()
+        if journal is None:
+            return "invalid"
+        if accept_unaligned:
+            events = journal.copy_events()
+            if not events or events[-1][0] != "changed":
+                return "stale"
+        journal.note_copy("accepted" if accept_unaligned else "again", principal)
+        self.copy_again(accept_unaligned)
+        return "saved"
+
+    # ---- private columns
+    def private_columns(self, principal: str) -> list[dict[str, Any]] | None:
+        """Every closed (or knowingly opened) column with its reason; None while there is no knowledge layer."""
+        knowledge = self.knowledge()
+        if knowledge is None:
+            return None
         from autorag.engine import column_model, generated_measures as gm
-        found = column_model.found(self.knowledge.source_id)
+        found = column_model.found(knowledge.source_id)
         held = {subject: item for subject, item in found.items()
                 if item.get("state") in {column_model.CLOSED, column_model.OPENED}}
-        listed = self.knowledge.columns(principal)
+        listed = knowledge.columns(principal)
         names: dict[str, tuple[str, str, str, bool]] = {}
-        audit = self._read_private_audit()
-        for table, entries in listed.get("tables", ()):
+        for _table, entries in listed.get("tables", ()):
             for entry in entries:
                 proposal = entry.get("proposal")
-                if proposal is not None:
-                    personal = proposal.kind in {gm.P_PERSONAL, gm.P_NAMES}
-                    names[proposal.subject] = (proposal.table, proposal.column, proposal.reason, personal)
-                    if entry.get("choice") == gm.HIDDEN:
-                        held.setdefault(proposal.subject, {"table": proposal.table, "column": proposal.column,
-                                                            "reason": proposal.reason, "kind": proposal.kind,
-                                                            "state": column_model.CLOSED})
-                    elif proposal.kind in {gm.P_PERSONAL, gm.P_NAMES} and entry.get("choice") == gm.USE:
-                        held.setdefault(proposal.subject, {"table": proposal.table, "column": proposal.column,
-                                                            "reason": proposal.reason, "kind": proposal.kind,
-                                                            "state": column_model.OPENED})
+                if proposal is None:
+                    continue
+                personal = proposal.kind in {gm.P_PERSONAL, gm.P_NAMES}
+                names[proposal.subject] = (proposal.table, proposal.column, proposal.reason, personal)
+                if entry.get("choice") == gm.HIDDEN:
+                    held.setdefault(proposal.subject, {"table": proposal.table, "column": proposal.column,
+                                                       "reason": proposal.reason, "kind": proposal.kind,
+                                                       "state": column_model.CLOSED})
+                elif personal and entry.get("choice") == gm.USE:
+                    held.setdefault(proposal.subject, {"table": proposal.table, "column": proposal.column,
+                                                       "reason": proposal.reason, "kind": proposal.kind,
+                                                       "state": column_model.OPENED})
+        journal = self.journal()
+        opened = journal.openings() if journal is not None else {}
         result = []
         for subject, item in sorted(held.items()):
             table, column, reason, strong = names.get(
                 subject, (str(item.get("table", "")), str(item.get("column", "")),
                           str(item.get("reason", "")), item.get("kind") in {gm.P_PERSONAL, gm.P_NAMES}))
-            last = audit.get(subject, {})
-            result.append({"id": subject, "name": column, "reason": reason,
-                           "open": item.get("state") == column_model.OPENED,
-                           "strong_warning": strong,
-                           "last_opened_by": str(last.get("who", "")),
-                           "last_opened_at": str(last.get("when", ""))})
+            who, when = opened.get(subject, ("", ""))
+            result.append({"id": subject, "table": table, "name": column, "reason": reason,
+                           "open": item.get("state") == column_model.OPENED, "strong_warning": strong,
+                           "last_opened_by": who, "last_opened_at": when[:16].replace("T", " ")})
         return result
 
-    def _read_private_audit(self) -> dict[str, dict[str, str]]:
-        with self.journal._connect() as db:
-            row = db.execute("SELECT payload FROM claims WHERE claim_id=?", (_PRIVATE_AUDIT_ID,)).fetchone()
-        try:
-            value = json.loads(row[0]) if row is not None else {}
-        except (TypeError, ValueError):
-            return {}
-        return value if isinstance(value, dict) else {}
-
-    def review_page(self, principal: str) -> dict[str, Any]:
-        rows = self._question_rows()
-        answers = self._answers()
-        questions = []
-        clear_matches = []
-        for question, state in rows:
-            if self._clear_match_question(question):
-                if state == "open" and not self._is_stale(question):
-                    matches = self._clear_match_rows(question)
-                    if matches:
-                        clear_matches.extend(matches)
-                        continue
-            months, columns = self._examples(question)
-            answer = answers.get(question.id, "")
-            stale = self._is_stale(question)
-            item = {"id": question.id, "proposal_hash": question.proposal_hash, "state": state, "stale": stale,
-                    "wording": question.wording, "choices": [{"id": choice.id, "label": choice.label,
-                    "consequence": choice.consequence} for choice in question.choices], "months": months,
-                    "columns": columns, "answer": answer, "editable": state in {"answered", "deferred"},
-                    "why": "", "evidence": [{"private": self._evidence_private(evidence.content_id),
-                    "quote": evidence.quote or ""} for evidence in question.evidence]}
-            if self._conversion_question(question):
-                typical = self._typical(question)
-                if typical is not None:
-                    item["typical"] = typical
-                else:
-                    item["typical_missing"] = True
-            questions.append(item)
-        click_count = count_clicks([question for question, _state in rows], answers)
-        self._store_click_count(click_count)
-        pending_count = sum(1 for item in questions if item["state"] == "open" or item["stale"] is True
-                            or item["state"] == "answered" and item["editable"] is True)
-        pending_count += len({item["question_id"] for item in clear_matches})
-        with self.journal._connect() as db:
-            run = db.execute("SELECT run_id FROM runs ORDER BY rowid DESC LIMIT 1").fetchone()
-            claims = tuple(row[0] for row in db.execute(
-                "SELECT c.payload FROM claims c JOIN units u ON u.unit_id=c.unit_id "
-                "WHERE u.run_id=? AND c.claim_id NOT IN (?,?,?) ORDER BY c.claim_id",
-                (run[0], _COPY_DECISION_ID, _PRIVATE_AUDIT_ID, _CLICK_COUNT_ID))) if run is not None else ()
-        return {"questions": questions, "click_count": click_count, "pending_count": pending_count,
-                "clear_matches": clear_matches,
-                "claims": claims, "checks": (), "private_columns": self._private_columns(principal),
-                "copy_consistency": self._copy_consistency()}
-
-    def _store_click_count(self, click_count: int) -> None:
-        with self.journal._connect() as db:
-            unit = db.execute("SELECT unit_id FROM units ORDER BY rowid DESC LIMIT 1").fetchone()
-            if unit is None:
-                return
-            db.execute("INSERT OR REPLACE INTO claims(claim_id,unit_id,payload) VALUES (?,?,?)",
-                       (_CLICK_COUNT_ID, unit[0], json.dumps({"count": click_count})))
-
-    def _evidence_private(self, content_id: str) -> bool:
-        found = next((column for package in self.packages if package.payload_kind == "TABLE"
-                      for column in package.payload.columns if column.resource.id == content_id), None)
-        return found is None or found.privacy != "public"
-
-    def _is_stale(self, question: Question) -> bool:
-        for evidence in question.evidence:
-            matching = next((package for package in self.packages if package.payload_kind == "TABLE"
-                             and any(column.resource.id == evidence.content_id for column in package.payload.columns)), None)
-            if matching is not None:
-                if evidence.content_hash != matching.package_hash:
-                    return True
-                continue
-            matching_text = next((package for package in self.packages if package.payload_kind == "TEXT"
-                                  and any(span.id == evidence.content_id for span in package.payload.spans)), None)
-            if matching_text is not None:
-                if evidence.content_hash != matching_text.content_fingerprint:
-                    return True
-                continue
-            related = [package for package in self.packages if package.resource_id in question.subject_ids]
-            for package in related:
-                if package.payload_kind == "TABLE" or package.payload_kind == "TEXT":
-                    return True
-            if self.packages and related:
-                return True
-        return False
-
-    def answer(self, principal: str, question_id: str, proposal_hash: str, choice_id: str, verbatim: str,
-               plausibility_confirmed: bool) -> str:
-        found = next(((question, state) for question, state in self._question_rows() if question.id == question_id), None)
-        if found is None or found[0].proposal_hash != proposal_hash:
-            return "stale"
-        question, _state = found
-        if self._is_stale(question):
-            return "stale"
-        if self._clear_match_question(question):
-            return "invalid"
-        if choice_id not in {choice.id for choice in question.choices} or not isinstance(verbatim, str):
-            return "invalid"
-        if choice_id == "other" and not verbatim.strip():
-            return "invalid"
-        if choice_id != "other" and verbatim.strip():
-            return "invalid"
-        if self._conversion_question(question):
-            typical = self._typical(question)
-            if typical is None or (typical["far"] or typical["not_comparable"]) and not plausibility_confirmed:
-                return "invalid"
-        with self.journal._connect() as db:
-            existing = db.execute("SELECT choice_id,verbatim FROM answers WHERE question_id=? AND suspended=0 "
-                                  "ORDER BY rowid DESC LIMIT 1", (question_id,)).fetchone()
-        if existing is not None and (existing[0], existing[1]) != (choice_id, verbatim):
-            with self.journal._connect() as db:
-                db.execute("UPDATE answers SET suspended=1 WHERE question_id=? AND suspended=0", (question_id,))
-                db.execute("UPDATE questions SET state='open' WHERE question_id=?", (question_id,))
-        try:
-            self.journal.submit_answer(question_id, proposal_hash, principal, verbatim, choice_id)
-        except ValueError as exc:
-            return "stale" if str(exc) in {"stale_or_unknown_question"} else "invalid"
-        return "saved"
-
-    def confirm_clear_matches(self, principal: str, question_id: str, selected_target_ids: Sequence[str]) -> str:
-        rows = dict((question.id, (question, state)) for question, state in self._question_rows())
-        found = rows.get(question_id)
-        if found is None or not self._clear_match_question(found[0]):
-            return "invalid"
-        question, state = found
-        if state != "open" or self._is_stale(question):
-            return "stale"
-        yes = next((choice for choice in question.choices if choice.id == "yes"), None)
-        no = next((choice for choice in question.choices if choice.id == "no"), None)
-        permitted = set(yes.effect.target_ids) if yes is not None else set()
-        if no is None or len(set(selected_target_ids)) != len(selected_target_ids) or not set(selected_target_ids) <= permitted:
-            return "invalid"
-        choice_id = "yes" if selected_target_ids else no.id
-        verbatim = json.dumps({"selected_subject_ids": list(selected_target_ids)}, ensure_ascii=False) if selected_target_ids else ""
-        try:
-            self.journal.submit_answer(question.id, question.proposal_hash, principal, verbatim, choice_id)
-        except ValueError:
-            return "stale"
-        return "saved"
-
     def set_private_open(self, principal: str, column_id: str, opened: bool) -> str:
-        if self.knowledge is None:
+        knowledge = self.knowledge()
+        if knowledge is None:
             return "invalid"
         from autorag.engine import column_model, generated_measures as gm
-        found = column_model.found(self.knowledge.source_id).get(column_id)
-        current = next((item for item in self._private_columns(principal) if item["id"] == column_id), None)
+        found = column_model.found(knowledge.source_id).get(column_id)
+        current = next((item for item in self.private_columns(principal) if item["id"] == column_id), None)
         if current is None or current["open"] == opened:
             return "stale"
         try:
             if opened:
                 if found is not None and found.get("state") == column_model.CLOSED:
                     from autorag.ui import understood_pages
-                    result = understood_pages.look_at(self.knowledge, principal, str(found.get("table", "")),
+                    result = understood_pages.look_at(knowledge, principal, str(found.get("table", "")),
                                                       column_model.CLOSED, "open")
                 else:
-                    result = self.knowledge.choose(column_id, gm.USE, by=principal, name="", words=(), time_column="")
+                    result = knowledge.choose(column_id, gm.USE, by=principal, name="", words=(), time_column="")
                 if result != "saved":
                     return "invalid"
-                audit = self._read_private_audit()
-                audit[column_id] = {"who": principal, "when": dt.datetime.now(dt.timezone.utc).isoformat()}
-                self._store_private_audit(audit)
+                self.journal(create=True).note_opening(column_id, principal)
             else:
-                self.knowledge.close_column(column_id)
+                knowledge.close_column(column_id)
         except (ValueError, PermissionError):
             return "invalid"
         return "saved"
 
-    def _store_private_audit(self, audit: dict[str, dict[str, str]]) -> None:
-        with self.journal._connect() as db:
-            unit = db.execute("SELECT unit_id FROM units ORDER BY rowid DESC LIMIT 1").fetchone()
-            if unit is None:
-                return
-            db.execute("INSERT OR REPLACE INTO claims(claim_id,unit_id,payload) VALUES (?,?,?)",
-                       (_PRIVATE_AUDIT_ID, unit[0], json.dumps(audit, ensure_ascii=False)))
 
-    def _copy_consistency(self) -> dict[str, Any] | None:
-        with self.journal._connect() as db:
-            row = db.execute("SELECT payload FROM claims WHERE claim_id=?", (_COPY_DECISION_ID,)).fetchone()
-        record = json.loads(row[0]) if row is not None else {}
-        note = record.get("basis") if isinstance(record, dict) else None
-        if not note and self.copy_note_reader is not None:
-            note = self.copy_note_reader()
-        unstable = note == NOT_ONE_MOMENT
-        if note == NOT_ONE_MOMENT:
-            note = "BUILD-REVIEW-COPY-INCONSISTENT-NOTE"
-        return {"unstable": unstable, "note": str(note or "")} if unstable or note else None
-
-    def retry_copy(self, principal: str) -> str:
-        if self.copy_runner is None:
-            return "invalid"
-        return "saved" if self._store_copy_decision(self.copy_runner(accept_unaligned=False)) else "invalid"
-
-    def accept_inconsistent_copy(self, principal: str) -> str:
-        if self.copy_runner is None:
-            return "invalid"
-        with self.journal._connect() as db:
-            unit = db.execute("SELECT unit_id,state,input_hash,output_hash FROM units ORDER BY rowid DESC LIMIT 1").fetchone()
-        if unit is None:
-            return "invalid"
-        result = self.copy_runner(accept_unaligned=True)
-        return "saved" if self._store_copy_decision(result, unit_id=unit[0]) else "invalid"
-
-    def _store_copy_decision(self, result: Any, unit_id: str | None = None) -> bool:
-        if unit_id is None:
-            with self.journal._connect() as db:
-                unit = db.execute("SELECT unit_id FROM units ORDER BY rowid DESC LIMIT 1").fetchone()
-            if unit is None:
-                return False
-            unit_id = unit[0]
-        basis = str(getattr(result, "consistency_basis", ""))
-        with self.journal._connect() as db:
-            db.execute("INSERT OR REPLACE INTO claims(claim_id,unit_id,payload) VALUES (?,?,?)",
-                       (_COPY_DECISION_ID, unit_id, json.dumps({"basis": basis})))
-        return True
+def _number(value: float | None) -> str | None:
+    """A figure as a person writes it: no more than three significant places after the point."""
+    if value is None:
+        return None
+    if value == int(value) or abs(value) >= 100:
+        return "{:,.0f}".format(value)
+    return "{:.3g}".format(value)

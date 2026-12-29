@@ -2488,6 +2488,10 @@ build_route:
   new_build: false
   journal_file: build_journal.sqlite
   registry_file: build_ids.sqlite
+  copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
+  packages_file: build_packages.jsonl   # what the Build read about the tables
+  run_file: build_run.json
+  ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
   file_max_bytes: 100000000

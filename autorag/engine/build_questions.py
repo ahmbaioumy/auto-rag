@@ -121,11 +121,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
         scope = build.span(tables, [m.period for m in group.members if m.period])
         kinds = Counter(claims.get(t, {}).get("row_kind") for t in tables)
         kinds.pop(None, None)
-        proposed = ", ".join(f"{k} {n}" for k, n in kinds.most_common())
+        rows = {"event": "BUILD-A-EVENT", "snapshot": "BUILD-A-SNAPSHOT", "cumulative": "BUILD-A-CUMULATIVE"}
+        proposed = ", ".join(_t("BUILD-M-PROPOSED", kind=_t(rows[k]), count=n) for k, n in kinds.most_common() if k in rows)
         dated = ""
         if number == 0 and len(findings.date_columns) == 1:
             dated = _t("BUILD-M-DATE", column=next(c.name for c in group.canonicals if c.id == findings.date_columns[0]))
-        build.add("grain", tables, _t("BUILD-Q-GRAIN") + (f" ({proposed})" if proposed else "") + dated, scope,
+        build.add("grain", tables, _t("BUILD-Q-GRAIN") + (f"\n{proposed}" if proposed else "") + dated, scope,
                   (("event", "BUILD-A-EVENT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("event"),)),
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
@@ -168,7 +169,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                          tuple(x.resource.id for x in c.members.values()), ()) for n, c in enumerate(dates)), after=base)
 
     # the clear matches of all groups as one list
-    clear, lines = [], []
+    clear, lines, listed = [], [], []
     for group in groups:
         found = []
         for canonical in group.canonicals:
@@ -176,12 +177,14 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             if (len(canonical.members) > 1 and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
                     and canonical.id not in findings.code_pages):
                 clear += ids
+                # one entry of the list the admin can take out: its name, the lists it stands in, its columns
+                listed.append(StringListValue(kind="string_list", value=(group.members[0].name, canonical.name, *ids)))
                 found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})')
         if found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
     if clear:
         build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)), build.span(clear, []),
-                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, ()),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)),
                    ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", clear, ())), after=base)
 
     # renamed, then units, codes and types of each column
