@@ -38,6 +38,7 @@ env:
     autorag/tests/test_build_review_pages.py
     autorag/tests/test_sources_page.py
     autorag/tests/test_w2flow_first_build.py
+    autorag/tests/test_build_publish.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
