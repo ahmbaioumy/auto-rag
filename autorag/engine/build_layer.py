@@ -9,7 +9,7 @@ import hashlib
 import json
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_run, discovery
 from autorag.engine.build_journal import BuildJournal
@@ -54,7 +54,7 @@ def _rights(source_id: str) -> Rights:
 
 def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry: SourceRegistry, audit: Any = None,
                     captured_at: dt.datetime | None = None, copy: CopyBuilder | None = None,
-                    accept_unaligned: bool = False) -> tuple[Envelope, ...]:
+                    accept_unaligned: bool = False, selected: Sequence[str] | None = None) -> tuple[Envelope, ...]:
     """The chosen tables of one source as packages; a column the privacy check hides carries no value. With `copy`,
     every row of the tables goes into the one local copy, without the hidden columns."""
     catalog = source.connect(list(source.catalog_tables))
@@ -63,7 +63,9 @@ def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry:
         if not status.ok:
             raise RuntimeError("source_not_reachable")
         snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=svc, config=config,
-                                  audit_store=audit, selected_tables=config.get("sources.selected_tables") or None,
+                                  audit_store=audit,
+                                  selected_tables=(list(selected) if selected is not None
+                                                   else config.get("sources.selected_tables")) or None,
                                   write_output=False)
     finally:
         getattr(catalog, "close", lambda: None)()
@@ -127,7 +129,8 @@ class LayerBuild:
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
                 token: CancelToken, stopped: Callable[[], bool] = lambda: False, audit: Any = None,
                 files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None,
-                accept_unaligned: bool = False) -> LayerBuild:
+                accept_unaligned: bool = False,
+                selected: Mapping[str, Sequence[str]] | None = None) -> LayerBuild:
     """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
     "source_changed_during_copy": a table kept changing; the admin chooses on the questions page."""
     data_root = Path(data_root)
@@ -143,7 +146,8 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                     raise ModelFailure("cancelled")
                 with source.network():
                     packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit,
-                                                copy=copy, accept_unaligned=accept_unaligned)
+                                                copy=copy, accept_unaligned=accept_unaligned,
+                                                selected=(selected or {}).get(source.source_id))
             copy.finish()
     except CopyWriteError as exc:
         if exc.reason == "source_changed_during_copy":

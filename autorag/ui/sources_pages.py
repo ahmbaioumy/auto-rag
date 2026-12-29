@@ -1101,7 +1101,13 @@ class SourcesController:
                 sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                         data_root=self.data_root, protected_roots=self.protected_roots)
                            for entry in entries]
-                built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
+                chosen = {}  # each database has its own tables ticked
+                for source in sources:
+                    names = self.selected_for(source.source_id)
+                    if not names and self.choice_saved(source.source_id):
+                        names = [app_sources.NO_TABLES_SELECTED]
+                    chosen[source.source_id] = names
+                built = layer.build_layer(sources, selected=chosen, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
                                           token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
                                           files=files, on_call=lambda calls: tell(calls=calls),
                                           accept_unaligned=self._accept_unaligned)
