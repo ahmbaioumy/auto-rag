@@ -58,7 +58,7 @@ def _windows_open_excel_file(filter_text: str, buffer_chars: int) -> str | None:
     options = OpenFileNameW()
     options.lStructSize = ctypes.sizeof(OpenFileNameW)
     options.lpstrFilter = filter_text
-    options.lpstrFile = buffer
+    options.lpstrFile = ctypes.cast(buffer, wintypes.LPWSTR)  # a character array is not taken as it is
     options.nMaxFile = buffer_chars
     options.Flags = _WINDOWS_OPEN_FLAGS
     ctypes.set_last_error(0)
@@ -352,7 +352,8 @@ class SourcesController:
         checks = self._state.get("connection_checks") or {}
         output = []
         pending = self._state.get("pending_source") or {}
-        configured = list(pending.get("connections") if pending else self._configured_connections())
+        # copies: what the page adds to a row (tested, status) must never reach the waiting settings
+        configured = [dict(row) for row in (pending.get("connections") if pending else self._configured_connections())]
         primary_id = str(configured[0].get("id") or "") if configured else ""
         for row in configured:
             check = checks.get(str(row.get("id") or ""), {})
@@ -1204,8 +1205,21 @@ class SourcesController:
             self._write_state()
         self._record_build_failure(exc, reason=reason)
 
+    def _error_text(self, exc: Exception) -> str:
+        """The error's own words for the log, without names or values: quoted parts, paths, sources and tables are blanked."""
+        cause = getattr(exc, "cause", None) or exc
+        text = str(cause).splitlines()[0] if str(cause) else ""
+        text = re.sub(r"'(?![a-z_]+\.[a-z0-9_.\[\]]+')[^']*'|\"[^\"]*\"|[A-Za-z]:\\\S+|\\\\\S+", "...", text)
+        pending = (self._state.get("pending_source") or {}).get("connections") or []
+        names = {str(row.get(key) or "") for row in [*pending, *self._configured_connections()]
+                 for key in ("id", "name", "server", "database", "username")}
+        names.update(str(name) for chosen in (self._state.get("table_choices") or {}).values() for name in chosen)
+        for name in sorted(filter(None, names), key=len, reverse=True):
+            text = re.sub(r"(?<!\w){}(?!\w)".format(re.escape(name)), "...", text, flags=re.IGNORECASE)
+        return text[:300]
+
     def _record_build_failure(self, exc: Exception, *, reason: str) -> None:
-        _LOG.error("source_build_failed reason=%s error_type=%s", reason, type(exc).__name__)
+        _LOG.error("source_build_failed reason=%s error_type=%s error=%s", reason, type(exc).__name__, self._error_text(exc))
         admin_id = str(self._state.get("started_by") or "")
         if self.auth_store is not None and admin_id:
             with contextlib.suppress(Exception):
@@ -1305,7 +1319,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            # an Excel action that was refused stays on the Excel page
+            kind=str(query.get("kind") or ("excel" if request.url.path.startswith("/admin/sources/excel/") else "")),
+            add=bool(query.get("add")),
             edit_tables=bool(query.get("edit_tables") or query.get("select") or search),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
             pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
@@ -1385,7 +1401,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         except Exception as exc:
             return failure(request, token, admin, "source_excel_picker_failed", exc)
         if proposal is None:
-            return done(ctx, token, "/admin/sources")
+            return done(ctx, token, "/admin/sources?kind=excel#connect")
         ctx.auth.audit_admin_action(admin, "source_excel_preview", "original_file")
         return await run_in_threadpool(render, request, token, admin_id=admin)
 

@@ -156,9 +156,9 @@ def _users_body(ctx: AdminContext, request: Request) -> str:
     rights_note = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-RIGHTS-HIDDEN")) + _new_tables(ctx, source_id, tables, rules) if tables else ""
     head = "<h1>{}</h1>{}{}<h2>{}</h2>{}{}{}".format(_t(ctx, "UI-ADMIN-USERS"), _new_since(ctx, request), table, _t(ctx, "UI-ADMIN-RIGHTS"),
                                                    rights_note, no_data, "".join(rights))
-    return head + "<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}".format(
-        _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset, _t(ctx, "UI-ADMIN-BLOCK"), block,
-        _t(ctx, "UI-ADMIN-IMPORT"), csv_form, _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role)
+    return head + "<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}<h2>{}</h2>{}".format(  # a user needs a role
+        _t(ctx, "UI-ADMIN-CREATE-ROLE"), new_role, _t(ctx, "UI-ADMIN-CREATE-USER"), create, _t(ctx, "UI-ADMIN-RESET"), reset,
+        _t(ctx, "UI-ADMIN-BLOCK"), block, _t(ctx, "UI-ADMIN-IMPORT"), csv_form)
 
 
 def _new_since(ctx: AdminContext, request: Request) -> str:

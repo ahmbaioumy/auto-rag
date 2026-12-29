@@ -967,6 +967,21 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.assertIn('href="/admin/data"', page.text)
         self.assertNotIn(str(self.controller.data_root), page.text)
 
+    def test_a_failed_file_window_stays_on_the_excel_page(self) -> None:
+        from autorag.tests.test_app8_admin_users import _POST
+
+        def broken() -> str:
+            raise TypeError("window")
+
+        self.controller.open_file_dialog = broken
+        admin = self.world.signed_in("ada")
+        page = self.world.post(admin, "/admin/sources/excel/pick", {}, _POST)
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(self._shown("UI-SOURCE-EXCEL-UNAVAILABLE"), page.text)
+        self.assertIn('id="excel-upload-form"', page.text)
+        self.assertLess(admin.get("/admin/users", headers=_POST).text.index('action="/admin/roles/create"'),
+                        admin.get("/admin/users", headers=_POST).text.index('action="/admin/users/create"'))
+
     def test_every_sources_route_uses_the_admin_and_origin_guard(self) -> None:
         from autorag.tests.test_app8_admin_users import _EVIL, _HOST, _POST
 

@@ -745,6 +745,13 @@ class _Scanner:
         total = int(aggregate["n"])
         if total < cap:  # every value was looked at: a text column whose every value is a day is a date column
             self._read_as_dates(textual, aggregate)
+        elif t.row_count is None:  # a file database keeps no row counts: counted, so no page says less than there is
+            try:
+                t.row_count = int(self._run(conn, f"SELECT COUNT(*) AS n FROM {ref}")[0]["n"])
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception:
+                self.spot("profile_failed", schema=t.schema_name, table=t.name)
         if total >= cap and (t.row_count is None or t.row_count > cap):
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:

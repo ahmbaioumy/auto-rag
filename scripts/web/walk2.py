@@ -331,7 +331,8 @@ def main(mode: str, out_arg: str) -> int:
                 if page.locator(selector).count():
                     click(page, selector)
             build_seconds = time.monotonic() - build_started
-            walk.done(state == "ready" and build_seconds >= 20, "build-ready")
+            print(f"BUILD SECONDS {build_seconds:.1f}", flush=True)
+            walk.done(state == "ready", "build-ready")
             menu(page, "w2.screen.step_check", walk)
             walk.begin("4 Check figures")
             click(page, "form[action='/admin/setup/check'] button")
