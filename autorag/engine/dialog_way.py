@@ -144,10 +144,12 @@ class DialogWay:
             if today.message_id in set(self._set("dialog_code_final")):
                 way._pending.pop(key, None)  # noqa: SLF001
                 return today, "code"
-            if today.message_id == plan_way.ASK and way._pending.get(key) is not None:  # noqa: SLF001
-                # PlanWay has already checked and held this card; the dialogue model cannot replace it with a refusal.
+            if today.message_id == plan_way.ASK and way._pending.get(key) is not None \
+                    and (profile["reads_first"] != "model" or
+                         self._complete(today, question, principal_id, key)):  # noqa: SLF001
+                # A complete code card wins; an incomplete one still goes through the one-call reading.
                 return today, "code"
-            if today.choices:
+            if today.choices and (profile["reads_first"] != "model" or self._complete(today, question, principal_id, key)):
                 return today, "code"
             if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
                 return today, "code"
@@ -220,7 +222,7 @@ class DialogWay:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None and str(self._set("dialog_friendly_replies")) == "on" and today is not None \
-                and today.kind == ar.REFUSAL and not today.choices:
+                and today.kind == ar.REFUSAL and (not today.choices or not self._complete(today, question, principal_id, key)):
             trace = getattr(e._tls, "bench_trace", None)  # noqa: SLF001
             if isinstance(trace, list):
                 trace.append({"stage": "preflight", "check": today.message_id})
@@ -725,6 +727,11 @@ class DialogWay:
         readings = reply.pop("read")
         unread = plan_way.uncovered_words(" ".join((first, *replies)), reply, seen,
                                           qp.words_of_the_app(e._service))  # noqa: SLF001
+        column = next((item for item in seen if item["id"] == reply.get("column")), None)
+        if column:
+            table_words = {stem for item in seen if item["kind"] == gm.TABLE and item["table"] == column["table"]
+                           for name, _ in plan_list.every_name(item) for stem in plan_list.stems(name)}
+            unread = tuple(word for word in unread if not set(plan_list.stems(word)) <= table_words)
         read_words = [item.get("word") for item in readings]
         if len(read_words) != len(unread) or set(read_words) != set(unread):
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
@@ -747,7 +754,7 @@ class DialogWay:
                     raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
                 state.readings[word] = ""
             elif identifier not in form_ids or (repeated := _repeats_table(
-                    word, identifier, reply, seen, " ".join((first, *replies)), readings)):
+                    word, identifier, reply, seen, " ".join((first, *replies)), readings, words)):
                 # a second word for a table the sentence already names narrows it: never dropped, asked
                 raise self._asks({"words": word, "options": [entry["id"] for entry in seen
                                                              if entry["id"] != (repeated or None)]},
@@ -1137,15 +1144,17 @@ def _tables_said(text: str, entries: Sequence[Mapping[str, Any]]) -> dict[str, s
 
 
 def _repeats_table(word: str, identifier: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
-                   text: str, readings: Sequence[Mapping[str, Any]] = ()) -> str:
+                   text: str, readings: Sequence[Mapping[str, Any]] = (), words: Mapping[str, Any] | None = None) -> str:
     """A reading cannot repeat an id already named by the sentence, its table, or another reading."""
     if any(item.get("word") != word and item.get("as") == identifier for item in readings):
+        return identifier
+    others = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " | ", text, flags=re.IGNORECASE)
+    if words and identifier in plan_rules.asked_operations(others, entries, words):
         return identifier
     target = form.get("column") if identifier == gm.ROWS else identifier
     entry = next((x for x in entries if x["id"] == target), None)
     if entry is None:
         return ""
-    others = re.sub(rf"(?<!\w){re.escape(word)}(?!\w)", " | ", text, flags=re.IGNORECASE)
     related = [x for x in entries if x["id"] == target or
                x["kind"] == gm.TABLE and x["table"] == entry["table"]]
     named = any(plan_list.found(others, name) for x in related for name, _ in plan_list.every_name(x))

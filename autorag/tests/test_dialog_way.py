@@ -207,7 +207,7 @@ class DialogWay(unittest.TestCase):
         first = self.say("How many shoppers are there?")
         self.assertEqual("DIALOG-SAY-OPTIONS", first.message_id, first.message)
         again = self.say("purple moon")
-        self.assertEqual("DIALOG-SAY-WORD", again.message_id, again.message)
+        self.assertEqual("DIALOG-SAY-OPTIONS", again.message_id, again.message)
         refused = self.say("purple moon")
         self.assertFalse(refused.choices, refused.message)
         self.assertNotIn("40", refused.text + (refused.message or ""))
@@ -241,10 +241,9 @@ class DialogWay(unittest.TestCase):
         card = self.say("How many customers are there, shoppers?")
         self.assertTrue(card.choices, card.message)
         self.assertIn("shoppers", card.message.casefold())
+        self.assertIn("not used", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         answer = self.say(card.choices[0].value)
-        self.assertTrue(any("shoppers" in note.casefold() and "not used" in note.casefold()
-                            for note in answer.note_texts), answer.note_texts)
         self.assertIn("40", answer.text)
         self.assertEqual(1, len(self.ai.asked))
 
@@ -343,7 +342,7 @@ class DialogWay(unittest.TestCase):
     def test_z_rights_changed_in_the_dialogue(self) -> None:
         form = plan(column=self.id(".orders"))
         self.ai.forms = [{"action": "ask_user", "words": "purchases", "options": [self.id(".orders")]}, form, form]
-        self.assertEqual("DIALOG-SAY-WORD", self.say("How many purchases are there?").message_id)
+        self.assertEqual("DIALOG-SAY-OPTIONS", self.say("How many purchases are there?").message_id)
         card = self.say("orders")
         self.assertTrue(card.choices, card.message)
         self.auth.grant_resource("analyst", list(mb.table_paths((self.id(".orders"),), cat_world.trm.SRC)),
@@ -602,7 +601,8 @@ class AmbiguousDateDialog(unittest.TestCase):
                 self.ai.forms = [laid_on(identifier)]
                 out = self.say("How many zorvan customers are there?")
                 self.assertNotEqual("", out.message)
-                self.assertNotIn("zorvan", " ".join(choice.value for choice in out.choices))
+                self.assertTrue(any("calculate without" in choice.value.casefold()
+                                    for choice in out.choices), out.choices)
                 self.assertNotIn("I read zorvan", out.message)
                 self.assertNotIn("40", out.text + out.message)
                 self.assertTrue(out.choices, out.message)
