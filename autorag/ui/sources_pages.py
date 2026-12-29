@@ -1182,7 +1182,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             active_id=active_id, chosen_count=preview["chosen_count"], total_count=preview["total"],
             form_values=form_values, form_error=form_error, page=preview["page"], page_count=preview["page_count"],
             search=search, edit_id=str(query.get("edit") or ""), view_id=ident, progress_poll_sec=poll_seconds,
-            kind=str(query.get("kind") or ""), add=bool(query.get("add")),
+            kind=str(query.get("kind") or ""), add=bool(query.get("add")), edit_tables=bool(query.get("edit_tables")),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
             pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
         result = ctx.page(html, 200)

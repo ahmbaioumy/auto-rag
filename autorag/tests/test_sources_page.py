@@ -935,6 +935,30 @@ class SourcesAdminRouteTests(unittest.TestCase):
         self.controller.save_visible_choice(entry["id"], ["orders", "returns"], [])
         self.assertEqual(self.controller.preview_tables(entry["id"])["chosen_count"], 0)
 
+    def test_the_change_link_of_saved_tables_opens_the_choice_with_its_button(self) -> None:
+        import re
+        import sqlite3
+        from html import unescape
+        from pathlib import Path
+        from autorag.tests.test_app8_admin_users import _POST
+
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / "orders.sqlite"
+        with sqlite3.connect(database) as conn:
+            conn.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY)")
+        current = self.controller._configured_connections()
+        entry_id = str(current[0].get("id") or "") if current else ""
+        entry = self.controller.test_and_save({"id": entry_id, "name": "Orders", "dialect": "sqlite", "database": str(database)})
+        self.controller.save_tables(["orders"], entry["id"])
+        admin = self.world.signed_in("ada")
+        done = admin.get("/admin/sources", headers=_POST).text
+        link = re.search(r'href="([^"]*edit_tables=1[^"]*)"', done)
+        self.assertIsNotNone(link)
+        opened = admin.get(unescape(link.group(1)).split("#")[0], headers=_POST).text
+        self.assertIn('action="/admin/sources/choice"', opened)
+        self.assertIn(self._shown("UI-SOURCE-SAVE-TABLES"), opened)
+
     def test_publish_route_checks_prerequisites_and_persists_only_success(self) -> None:
         from autorag.engine.publish_state import PublishState
         from autorag.tests.test_app8_admin_users import _POST
