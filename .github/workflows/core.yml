@@ -35,6 +35,9 @@ env:
     autorag/tests/test_topic_parcels.py
     autorag/tests/test_build_decide.py
     autorag/tests/test_build_publish.py
+    autorag/tests/test_core_settings_pages.py
+    autorag/tests/test_finished_layer_map.py
+    autorag/tests/test_app8_admin_users.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -108,7 +111,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   sqlserver:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-set-') }}
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
@@ -174,7 +177,7 @@ jobs:
           retention-days: 7
   copy:
     # package-format and file-reader branches only need the unit job
-    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-pkg-') && !startsWith(github.ref_name, 'ci/core-files-') && !startsWith(github.ref_name, 'ci/core-build-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-one-') && !startsWith(github.ref_name, 'ci/core-set-') }}
     strategy:
       fail-fast: false
       matrix:
