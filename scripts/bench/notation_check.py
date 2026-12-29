@@ -17,6 +17,7 @@ from typing import Any, Iterable, Mapping, Sequence
 import sqlglot
 from sqlglot import exp
 
+from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import sql_notation as notation
 
@@ -158,38 +159,40 @@ def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relat
         if item is None or item.table not in linked_tables:
             continue
         metadata = metadata_by_table.setdefault(item.table, _schema_columns(database, item.table))
+        operations = frozenset(shown["operations"])
+        if item.role == gm.R_STOCK:  # a "total" of a state is the newest day's in the calculation, never SQL's SUM
+            operations -= {gm.OP_SUM}
         if item.kind == gm.PRODUCT:
             if len(item.parts) != 2:
                 continue
-            parts = tuple(f"{item.table}.{column}" for column, _ in item.parts[:2])
-            nullable = any(metadata.get(column.rsplit(".", 1)[-1].casefold(), ("", True, False))[1]
-                           for column in parts)
+            parts = tuple(f"{item.table}.{column}" for column, _ in item.parts)
+            nullable = any(metadata.get(column.casefold(), ("", True, False))[1] for column, _ in item.parts)
             column_name = item.name
             column_type = item.column_type or item.parts[0][1]
         else:
             column_name = item.column
-            _, nullable, primary = metadata.get(column_name.casefold(), (item.column_type, True, False))
+            _, nullable, _ = metadata.get(column_name.casefold(), ("", True, False))
             parts = ()
             column_type = item.column_type or metadata.get(column_name.casefold(), ("", True, False))[0]
-            if item.role in (gm.R_ID, gm.R_LINK):
-                nullable = not primary
+        key = cg._naming_key(catalogue, raw_entries, item.table) if item.kind == gm.COLUMN else None  # noqa: SLF001
         columns.append(notation.Column(
             id=item.id,
             name=column_name,
             type=column_type,
             nullable=nullable,
-            operations=frozenset(shown["operations"]),
+            operations=operations,
             group=bool(shown["group"]),
             date=item.role == gm.R_DATE,
             collation="",
             identity=item.role == gm.R_ID and not nullable,
             product_columns=parts,
+            entity_key=key.id if key is not None and key.id != item.id else "",
         ))
     links = tuple(notation.ApprovedLink(link.child_column, link.parent_table, link.parent_column,
                                         link.accepted and not link.private, True, not link.orphans)
                   for link in catalogue.model.links if link.child_table == table_id)
     row_grain = tables[0].get("row", "") if "rows" in tables[0]["operations"] else ""
-    return notation.Relation(relation_name, tuple(columns), row_grain, links)
+    return notation.Relation(relation_name, tuple(columns), row_grain, links, table_id)
 
 
 def _plan_form(plan: Any) -> dict[str, Any]:

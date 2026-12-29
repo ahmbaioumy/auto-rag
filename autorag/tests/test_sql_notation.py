@@ -59,6 +59,42 @@ class StrictNotation(unittest.TestCase):
         bounds = self.translate("SELECT SUM(Amount) FROM Sales WHERE SoldAt >= '2024-03-01' AND SoldAt < '2024-04-01'")
         self.assertEqual((bounds.plan.date_column, bounds.plan.year, bounds.plan.month), ("Sales.SoldAt", 2024, 3))
 
+    def test_year_and_month_in_where_reach_the_plan(self):
+        result = self.translate("SELECT SUM(Amount) FROM Sales WHERE YEAR(SoldAt) = 2024 AND MONTH(SoldAt) = 3")
+        self.assertTrue(result.accepted, result.refusal)
+        self.assertEqual((result.plan.date_column, result.plan.year, result.plan.month), ("Sales.SoldAt", 2024, 3))
+
+    def test_a_node_no_handler_used_refuses(self):
+        used = notation._Used()
+        tree = notation.parse_ast("SELECT SUM(Amount) FROM Sales")
+        used(tree)
+        with self.assertRaises(notation._Reject):
+            used.all_of(tree)
+
+    def test_what_would_change_the_number_refuses(self):
+        for sql, code in (
+                ("SELECT SUM(Amount) FROM Sales WHERE YEAR(SoldAt) = 0", "unsupported_value"),
+                ("SELECT SUM(Amount) FROM Sales WHERE YEAR(SoldAt) = 2023 AND YEAR(SoldAt) = 2024", "period_conflict"),
+                ("SELECT SUM(Amount) FROM Sales WHERE MONTH(SoldAt) = 3", "open_month"),
+                ("SELECT SUM(Amount) FROM Sales GROUP BY MONTH(SoldAt)", "open_month"),
+                ("SELECT SUM(Amount) FROM Sales WHERE YEAR(SoldAt) = 2024 AND SoldAt >= '2023-01-01' "
+                 "AND SoldAt < '2024-01-01'", "period_conflict"),
+                ("SELECT SUM(Amount) FROM Sales WHERE Region = 'North '", "unsupported_value"),
+                ("SELECT SUM(s.Amount) FROM Sales s JOIN Sales t ON s.CustomerId = t.CustomerId", "unsupported_shape")):
+            with self.subTest(sql=sql):
+                refusal = self.translate(sql).refusal
+                self.assertEqual(refusal.code if refusal else "accepted", code)
+
+    def test_a_join_that_would_drop_rows_refuses(self):
+        sql = "SELECT SUM(s.Amount) FROM Sales s JOIN Customers c ON s.CustomerId = c.CustomerId"
+        self.assertTrue(self.translate(sql).accepted)
+        empty = replace(relation(), columns=tuple(replace(c, nullable=True) if c.id == "Sales.CustomerId" else c
+                                                  for c in relation().columns))
+        self.assertEqual(self.translate(sql, empty).refusal.code, "empty_link")
+        orphans = replace(relation(), links=(notation.ApprovedLink("CustomerId", "Customers", "CustomerId", True, True,
+                                                                   False),))
+        self.assertEqual(self.translate(sql, orphans).refusal.code, "empty_link")
+
     def test_exact_approved_many_to_one_join_binds_parent_filter(self):
         result = self.translate("SELECT SUM(s.Amount) FROM Sales AS s JOIN Customers AS c "
                                 "ON s.CustomerId = c.CustomerId WHERE c.Region = 'North'")
@@ -105,7 +141,7 @@ class StrictNotation(unittest.TestCase):
         self.assertTrue(self.translate('SELECT SUM("Amount") FROM "Sales"').accepted)
         self.assertTrue(self.translate("SELECT SUM(`Amount`) FROM `Sales`").accepted)
         duplicate = replace(relation(), columns=relation().columns +
-                            (notation.Column("Other.Amount", "Amount", "decimal", False, frozenset({"sum"})),))
+                            (notation.Column("dbo.Sales.Amount", "Amount", "decimal", False, frozenset({"sum"})),))
         self.assertEqual(self.translate("SELECT SUM(Amount) FROM Sales", duplicate).refusal.code, "ambiguous_name")
 
     def test_unapproved_unknown_and_unqualified_foreign_names_refuse(self):
@@ -151,11 +187,9 @@ class StrictNotation(unittest.TestCase):
         known = notation.HANDLED_NODE_TYPES
         tree = notation.parse_ast("SELECT SUM(Amount) FROM Sales")
         self.assertTrue(all(type(node) in known for node in tree.walk()))
-        audit = notation._audit(tree)
-        self.assertEqual(audit.visited_nodes, sum(1 for _ in tree.walk()))
-        self.assertEqual(audit.populated_fields, audit.consumed_fields)
+        notation._audit(tree)
         node_classes = {item for item in vars(exp).values() if inspect.isclass(item) and issubclass(item, exp.Expression)}
-        self.assertTrue(all(notation.node_is_handled(item) for item in node_classes - known))
+        self.assertFalse(any(notation.node_is_handled(item) for item in node_classes - known))
         self.assertTrue(notation.node_is_handled(type(tree)))
 
     def test_populated_unhandled_ast_field_refuses(self):
