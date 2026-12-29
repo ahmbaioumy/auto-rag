@@ -108,7 +108,7 @@ def test_a_table_wider_than_a_catalogue_page_keeps_every_column():
     # any other catalogue list that one object fills is still said to be possibly incomplete
     class Indexes:
         def execute_query(self, sql):
-            return [{"oid": 5}] * 3 if "c.object_id" not in sql and "i.object_id > 0" in sql else []
+            return [{"oid": 5}] * 3 if "i.object_id > 0" in sql else []
 
     raw = discovery._RawCatalog()
     scanner._paged(Indexes(), "indexes", raw)
