@@ -49,6 +49,15 @@ class SqlFacts:
                                               f"GROUP BY 1 LIMIT {limit + 1}")
         return None if found is None or len(found) > limit else {str(value): count for value, count in found}
 
+    def common_values(self, table_id, column_id, limit) -> list[tuple[str, int]]:
+        """The `limit` most frequent values with their counts, written as a person writes them."""
+        if column_id in self.private:
+            return []
+        found = self._ask(table_id, lambda c: f"SELECT {c[column_id]},COUNT(*) FROM {{table}} WHERE {c[column_id]} IS NOT NULL "
+                                              f"GROUP BY 1 ORDER BY 2 DESC,1 LIMIT {int(limit)}")
+        return [(str(int(value)) if isinstance(value, float) and value.is_integer() else str(value), count)
+                for value, count in found or ()]
+
     def numbers(self, table_id, column_id):
         if column_id in self.private:
             return ()
@@ -126,6 +135,10 @@ class CopyFacts(SqlFacts):
             self.layout = copy_layout(db)
         self.coded = frozenset(column_id for held in self.layout.values() for column_id, place in held.items()
                                if place[2] == "code")
+
+    def common(self, column_id, limit) -> list[tuple[str, int]]:
+        table_id = next((table for table, held in self.layout.items() if column_id in held), None)
+        return [] if table_id is None else self.common_values(table_id, column_id, limit)
 
     def locate(self, table_id):
         held = self.layout.get(table_id)

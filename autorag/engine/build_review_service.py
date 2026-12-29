@@ -129,6 +129,7 @@ class BuildReviewService:
             return {"screen": "none"}
         left = sum(1 for state in states.values() if state in ("open", "waiting"))
         common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
+                  "of": sum(1 for state in states.values() if state != "not_needed"),
                   "unaligned": build_run.not_one_moment(self.root, self.svc),
                   "answered": [{"at": n, "title": q.wording.split("\n")[0],
                                 "answer": next((c.label for c in q.choices if c.id == answers.get(q.id)), "")}
@@ -212,9 +213,22 @@ class BuildReviewService:
             period = parse_period(table).value
             private = column.privacy != "public"
             values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
-            shown.append((period or table, {"month": month_name(period) if period else table, "name": column.resource.name,
-                                            "private": private, "values": values}))
+            item = {"month": month_name(period) if period else table, "name": column.resource.name,
+                    "private": private, "values": values}
+            if len(set(values)) < len(values):  # "183, 183, 147" says little: the different values and how often each
+                counts = self._common(column_id)
+                if counts:
+                    item["counts"] = counts
+                else:
+                    item["values"] = list(dict.fromkeys(values))
+            shown.append((period or table, item))
         return [item for _when, item in sorted(shown, key=lambda found: found[0])]
+
+    def _common(self, column_id: str) -> list[tuple[str, int]]:
+        """The most frequent values of one public column over every row of the copy; none without the copy."""
+        if not build_run.file_of(self.root, self.svc, "copy_file").is_file():
+            return []
+        return self._facts().common(column_id, self.example_count())
 
     @staticmethod
     def _own_fields(question: Question) -> dict[str, Any]:

@@ -205,6 +205,10 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
             raise RuntimeError(f"the same question came again: {question.wording[:80]}")
         seen.append(question.id)
         pages.look(f"question-{question.kind}")
+        if not re.search(r"Question \d+ of \d+\.", page.locator("main").inner_text()):
+            pages.finding("progress", "a question page does not say which of how many it is")
+        if page.locator("nav a[aria-current='page'][href='/admin/data']").count() != 1:
+            pages.finding("step", "a question page does not stand in step 3")
         private_shown = private_shown or rs.text("BUILD-REVIEW-PRIVATE-VALUE") in page.content()
         if page.locator("input[name^='include:']").count():
             pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-BATCH-CONFIRM"), exact=True))
@@ -303,6 +307,8 @@ def main(out_arg: str) -> int:
                 pages.finding("clicks", f"{clicks} clicks, at most 25")
             pages.press(page.locator(f"main a[href='{PATH}/private']"))
             pages.look("private-columns")
+            if rs.text("BUILD-REVIEW-PRIVATE-COUNTED") not in page.locator("main").inner_text():
+                pages.finding("private-columns", "no column is listed as used only for counting")
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join([f"clicks {clicks}", *pages.findings]) + "\n", encoding="utf-8")
