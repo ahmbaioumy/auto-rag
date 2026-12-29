@@ -19,12 +19,14 @@ STATES = ("Finished", "Waiting", "Cancelled")
 
 def _make(path: Path) -> None:
     with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE workshops (workshop_id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
+        db.execute("CREATE TABLE workshops (workshop_id INTEGER PRIMARY KEY, workshop_name TEXT NOT NULL, "
+                   "town TEXT NOT NULL)")
         db.execute("CREATE TABLE jobs (job_id INTEGER PRIMARY KEY, workshop_id INTEGER NOT NULL REFERENCES workshops, "
                    "state TEXT NOT NULL, opened DATE NOT NULL, hours INTEGER NOT NULL)")
         db.execute("CREATE TABLE fittings (job_id INTEGER NOT NULL REFERENCES jobs, piece_no INTEGER NOT NULL, "
                    "pieces INTEGER NOT NULL, PRIMARY KEY (job_id, piece_no))")
-        db.executemany("INSERT INTO workshops VALUES (?,?)", [(i + 1, TOWNS[i % 6]) for i in range(30)])
+        db.executemany("INSERT INTO workshops VALUES (?,?,?)",
+                       [(i + 1, f"Yard {TOWNS[i % 6]} {i:02d}", TOWNS[i % 6]) for i in range(30)])
         db.executemany("INSERT INTO jobs VALUES (?,?,?,?,?)", [
             (i + 1, i % 30 + 1 if i % 4 else 1, STATES[i % 3], f"{2018 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d}",
              i % 9 + 1) for i in range(600)])
@@ -133,3 +135,46 @@ def test_the_setting_is_off_until_the_admin_turns_it_on(shop):
 def test_a_word_and_its_plural_are_one(shop):
     for one, two in (("email", "emails"), ("ship", "shipped"), ("city", "cities"), ("class", "classes"), ("store", "stores")):
         assert confirm_way.stem(one) == confirm_way.stem(two), (one, two)
+
+
+def _offered(out):
+    return [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
+
+
+def _result(shop, out, conversation):
+    """The figures at once, or after the first button."""
+    if out.choices:
+        return _click(shop, conversation, _offered(out)[0])
+    assert out.message_id is None, out.message
+    return _figures(shop[1]._confirm_way.last[(shop[2], conversation)])  # noqa: SLF001
+
+
+def test_one_day_is_calculated_as_that_day(shop):
+    out, _last, _model = _ask(shop, "How many jobs were opened on 5 January 2018?",
+                              "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-05'", "f")
+    assert _result(shop, out, "f") == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened = '2018-01-05'")]
+
+
+def test_a_day_the_statement_leaves_out_is_never_answered_silently(shop):
+    out, last, _model = _ask(shop, "How many jobs were opened on 5 January 2018?",
+                             "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2018 AND MONTH(opened) = 1", "g")
+    assert out.choices, last
+    assert get_message("CONFIRM-M-UNUSED", word="5") in _offered(out)[0]
+
+
+def test_months_from_to_are_one_period(shop):
+    out, _last, _model = _ask(
+        shop, "How many jobs from January 2019 to March 2019?",
+        "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019 AND MONTH(opened) BETWEEN 1 AND 3", "h")
+    assert _result(shop, out, "h") == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened >= '2019-01-01' "
+                                                       "AND opened <= '2019-03-31'")]
+
+
+def test_grouped_by_a_key_is_said_with_the_name(shop):
+    out, _last, _model = _ask(shop, "Which workshop has the most jobs?",
+                              "SELECT j.workshop_id, COUNT(*) FROM jobs j GROUP BY j.workshop_id "
+                              "ORDER BY COUNT(*) DESC LIMIT 1", "i")
+    figures = _result(shop, out, "i")
+    rows = shop[1]._confirm_way.last[(shop[2], "i")]["rows"]  # noqa: SLF001
+    assert figures == [_plain(shop[0], "SELECT COUNT(*) c FROM jobs GROUP BY workshop_id ORDER BY c DESC LIMIT 1")]
+    assert str(rows[0][0][0]).startswith("Yard "), rows

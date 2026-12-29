@@ -29,6 +29,7 @@ class Column:
     identity: bool = False
     product_columns: tuple[str, str] = ()
     entity_key: str = ""  # the column the engine also groups by when this one is part of a thing's name
+    named_by: str = ""  # this is a key: "for each ..." is said with this name column (or numbered table) instead
 
 
 @dataclass(frozen=True)
@@ -144,6 +145,7 @@ _CONSUMED_FIELDS: Mapping[type, frozenset[str]] = {
     exp.LT: frozenset({"this", "expression"}), exp.LTE: frozenset({"this", "expression"}),
     exp.GT: frozenset({"this", "expression"}), exp.GTE: frozenset({"this", "expression"}),
     exp.Literal: frozenset({"this", "is_string"}), exp.Paren: frozenset({"this"}),
+    exp.Between: frozenset({"this", "low", "high"}), exp.Day: frozenset({"this"}),
     exp.Year: frozenset({"this"}), exp.Month: frozenset({"this"}), exp.TsOrDsToDate: frozenset({"this", "default_date"}),
     exp.Distinct: frozenset({"expressions"}), exp.Mul: frozenset({"this", "expression"}),
     exp.Anonymous: frozenset({"this", "expressions"}),  # strftime only; any other name is refused where it is read
@@ -436,6 +438,30 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     filters: list[dict[str, str]] = []
     periods: dict[type, int] = {}  # exp.Year / exp.Month -> the value of the one condition
     date_bounds: dict[str, list[tuple[str, str]]] = {}
+    spans: dict[type, list[int]] = {}  # exp.Year / exp.Month -> [lowest, highest] of "from ... to" (0: not said)
+
+    def day_of(text_: str, later: int = 0) -> str:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text_):
+            raise _Reject("unsupported_value")
+        try:
+            return (_dt.date.fromisoformat(text_) + _dt.timedelta(later)).isoformat()
+        except (ValueError, OverflowError) as error:
+            raise _Reject("unsupported_value") from error
+
+    def number_of(part: type, value: str) -> int:
+        highest = {exp.Month: 12, exp.Day: 31}.get(part, _dt.MAXYEAR - 1)
+        if not re.fullmatch(r"\d{1,4}", value) or not 1 <= int(value) <= highest:
+            raise _Reject("unsupported_value")  # 0 would read as "no period" in the plan
+        return int(value)
+
+    def limit_part(part: type, op: str, value: int) -> None:
+        span_ = spans.setdefault(part, [0, 0])
+        if op in (">", ">="):
+            span_[0] = max(span_[0], value + (op == ">"))
+        else:
+            span_[1] = min(span_[1] or value + 1, value - (op == "<"))
+            if span_[1] < 1:
+                raise _Reject("unsupported_value")
 
     def comparison(node: Any) -> None:
         node = plain(node)
@@ -444,6 +470,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             comparison(node.this)
             comparison(node.expression)
             return
+        if isinstance(node, exp.Between):  # both ends belong to it
+            used(node)
+            for op_, end in ((exp.GTE, node.args.get("low")), (exp.LTE, node.args.get("high"))):
+                one_side(node.this, end, _COMPARE[op_])
+            return
         op = _COMPARE.get(type(node))
         if not op:
             raise _Reject("unsupported_node")
@@ -451,6 +482,10 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         left, right = plain(node.this), plain(node.expression)
         if isinstance(left, exp.Literal) and isinstance(right, exp.Column):
             left, right, op = right, left, _SWAPPED.get(op, op)
+        one_side(left, right, op)
+
+    def one_side(left: Any, right: Any, op: str) -> None:
+        left, right = plain(left), plain(right)
         if not isinstance(right, exp.Literal):
             raise _Reject("unsupported_value")
         used(right)
@@ -469,23 +504,36 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
                     raise _Reject("unsupported_value")
                 periods[part] = int(said)
             return
-        if isinstance(left, (exp.Year, exp.Month)):
+        if isinstance(left, (exp.Year, exp.Month, exp.Day)):
             date_part(left)
             part = type(left)
-            if op != "=" or right.is_string:
+            if right.is_string:
                 raise _Reject("bad_type")
+            number = number_of(part, value)
+            if op != "=":
+                if op == "!=" or part is exp.Day:
+                    raise _Reject("bad_type")
+                limit_part(part, op, number)
+                return
             if part in periods:
                 raise _Reject("period_conflict")
-            highest = 12 if part is exp.Month else _dt.MAXYEAR - 1
-            if not re.fullmatch(r"\d{1,4}", value) or not 1 <= int(value) <= highest:
-                raise _Reject("unsupported_value")  # 0 would read as "no period" in the plan
-            periods[part] = int(value)
+            periods[part] = number
             return
         column = bind(left)
+        if not column.group:  # the key of a small list: the column that points at it holds the same value on every joined row
+            below = [child for child, parent, _ in edges if parent.id == column.id and child.group]
+            if len(below) == 1:
+                column = below[0]
         if right.is_string:
-            if column.date and op in (">=", "<"):
+            if column.date and (op in (">=", "<") or op != "!=" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
                 date_columns[column.id] = column
-                date_bounds.setdefault(column.id, []).append((op, value))
+                found_bounds = date_bounds.setdefault(column.id, [])
+                if op == "=":  # one day
+                    found_bounds += [(">=", day_of(value)), ("<", day_of(value, 1))]
+                elif op in (">", "<="):
+                    found_bounds.append((">=" if op == ">" else "<", day_of(value, 1)))
+                else:
+                    found_bounds.append((op, value))
                 return
             if op != "=" or column.type.split("(", 1)[0].strip().casefold() not in cg.TEXT_TYPES:
                 raise _Reject("bad_type")
@@ -503,8 +551,34 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         comparison(where.this)
     year, month = periods.get(exp.Year, 0), periods.get(exp.Month, 0)
     months: tuple[str, str] | None = None
+    day = periods.get(exp.Day, 0)
+    if spans and (date_bounds or day or set(spans) & set(periods)):
+        raise _Reject("period_conflict")
+    if day:
+        if not (year and month) or date_bounds:
+            raise _Reject("period_conflict" if date_bounds else "open_month")
+        only = day_of(f"{year:04d}-{month:02d}-{day:02d}")
+        months, year, month = (only, only), 0, 0
+    if exp.Month in spans:
+        low_, high_ = spans[exp.Month][0] or 1, spans[exp.Month][1] or 12
+        if not year or exp.Year in spans:
+            raise _Reject("open_month")
+        if not low_ <= high_ <= 12:
+            raise _Reject("unsupported_value")
+        if low_ == high_:
+            month = low_
+        else:
+            months, year = (f"{year:04d}-{low_:02d}", f"{year:04d}-{high_:02d}"), 0
+    if exp.Year in spans:
+        low_, high_ = spans[exp.Year]
+        if month or not (low_ and high_ and low_ <= high_):  # "since" without an end is not a period of the plan
+            raise _Reject("unsupported_value")
+        if low_ == high_:
+            year = low_
+        else:
+            months = (f"{low_:04d}-01", f"{high_:04d}-12")
     if date_bounds:
-        if periods:
+        if periods or spans:
             raise _Reject("period_conflict")
         if len(date_bounds) != 1:
             raise _Reject("several_dates")
@@ -527,6 +601,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             year, month = first_day.year, first_day.month
         elif first_day.day == 1 and end_day.day == 1 and first_day < end_day:  # several whole months
             months = (first_day.isoformat()[:7], (end_day - _dt.timedelta(1)).isoformat()[:7])
+        elif first_day < end_day:  # days
+            months = (first_day.isoformat(), (end_day - _dt.timedelta(1)).isoformat())
         else:
             raise _Reject("unsupported_value")
     if month and not year:
@@ -535,6 +611,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     # ---- the groups ----------------------------------------------------------------------------------------------------
     split: list[str] = []
     grouped: list[Column] = []
+    stood_for: set[str] = set()  # keys the statement groups by and the plan says with the name instead
+    dated_condition = bool(periods or spans or date_bounds)  # it leaves no row with an empty date
     group = tree.args.get("group")
     if group:
         used(group)
@@ -542,25 +620,29 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             node = plain(node)
             if isinstance(node, (exp.Year, exp.Month)):
                 column = date_part(node)
-                if column.nullable:
+                if column.nullable and not dated_condition:
                     raise _Reject("empty_dates")  # SQL keeps a group of empty dates, the calculation does not
                 split.append("year" if isinstance(node, exp.Year) else "month")
             elif isinstance(node, exp.Anonymous):
                 parts, _, column = strftime_of(node)
-                if column.nullable:
+                if column.nullable and not dated_condition:
                     raise _Reject("empty_dates")
                 split.extend("year" if part is exp.Year else "month" for part in parts)
             else:
                 column = bind(node)
-                if not column.group:
+                if column.named_by:  # "for each product code" is said product by product, with its name
+                    stood_for.add(column.id)
+                    split.append(column.named_by)
+                elif not column.group:
                     raise _Reject("bad_type")
-                split.append(column.id)
-                grouped.append(column)
+                else:
+                    split.append(column.id)
+                    grouped.append(column)
     if "month" in split and "year" not in split and not year:
         raise _Reject("open_month")
     for column in grouped:
         names = [_last(other.id) for other in grouped if _table_of(other) == _table_of(column)]
-        if column.entity_key and column.entity_key not in split \
+        if column.entity_key and column.entity_key not in split and column.entity_key not in stood_for \
                 and cg._names_a_row(column.id.rsplit(".", 1)[0], names):  # noqa: SLF001
             raise _Reject("entity_grouping")
 
@@ -576,7 +658,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             parts, _, _ = strftime_of(node)
             if any(("year" if part is exp.Year else "month") not in split for part in parts):
                 raise _Reject("unsupported_shape")
-        elif bind(node).id not in split:
+        elif bind(node).id not in split and bind(node).id not in stood_for:
             raise _Reject("unsupported_shape")
 
     # ---- ranking -------------------------------------------------------------------------------------------------------
@@ -593,7 +675,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             on_figure = node is by_order or name in figure_names or (is_figure(node) and node.sql() == figure.sql())
             # "the first n by something else" is another question; without a limit only the result's own columns are ordered
             grouped_key = isinstance(node, (exp.Year, exp.Month, exp.Anonymous)) or name in aliases \
-                or (isinstance(node, exp.Column) and bind(node).id in split)
+                or (isinstance(node, exp.Column) and bind(node).id in {*split, *stood_for})
             if not on_figure and (limit is not None and place_ == 0 or not grouped_key):
                 raise _Reject("unsupported_shape")
             for part in node.walk():

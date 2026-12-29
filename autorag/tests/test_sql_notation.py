@@ -64,6 +64,26 @@ class StrictNotation(unittest.TestCase):
         self.assertTrue(result.accepted, result.refusal)
         self.assertEqual((result.plan.date_column, result.plan.year, result.plan.month), ("Sales.SoldAt", 2024, 3))
 
+    def test_bounds_of_months_years_and_days_are_one_period(self):
+        for where, expected in (
+                ("YEAR(SoldAt) = 2024 AND MONTH(SoldAt) BETWEEN 1 AND 3", {"from": "2024-01", "to": "2024-03"}),
+                ("YEAR(SoldAt) = 2024 AND MONTH(SoldAt) <= 11", {"from": "2024-01", "to": "2024-11"}),
+                ("YEAR(SoldAt) = 2024 AND MONTH(SoldAt) > 11", {"year": 2024, "month": 12}),
+                ("SoldAt >= '2024-07-01' AND SoldAt <= '2025-11-30'", {"from": "2024-07", "to": "2025-11"}),
+                ("SoldAt BETWEEN '2024-03-01' AND '2024-03-31'", {"year": 2024, "month": 3}),
+                ("YEAR(SoldAt) BETWEEN 2023 AND 2024", {"from": "2023-01", "to": "2024-12"}),
+                ("SoldAt = '2024-03-05'", {"from": "2024-03-05", "to": "2024-03-05"}),
+                ("YEAR(SoldAt) = 2024 AND MONTH(SoldAt) = 3 AND DAY(SoldAt) = 5",
+                 {"from": "2024-03-05", "to": "2024-03-05"})):
+            with self.subTest(where=where):
+                result = self.translate(f"SELECT SUM(Amount) FROM Sales WHERE {where}")
+                self.assertEqual(result.plan, cg.read_plan({"operation": "sum", "column": "Sales.Amount",
+                                                            "date": "Sales.SoldAt", **expected}), result.refusal)
+        for where in ("YEAR(SoldAt) >= 2023", "MONTH(SoldAt) <= 3", "DAY(SoldAt) = 5",
+                      "YEAR(SoldAt) = 2024 AND MONTH(SoldAt) BETWEEN 5 AND 2"):
+            with self.subTest(where=where):
+                self.assertFalse(self.translate(f"SELECT SUM(Amount) FROM Sales WHERE {where}").accepted)
+
     def test_a_node_no_handler_used_refuses(self):
         used = notation._Used()
         tree = notation.parse_ast("SELECT SUM(Amount) FROM Sales")

@@ -139,6 +139,7 @@ def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
 
 def run(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
+    A.STEP_SECONDS = 300  # a turn is up to two model calls on a slow machine; its seconds are reported as they are
     out_file = args.out / f"chatmeasure-{args.set}.json"
     records: list[dict[str, Any]] = []
 

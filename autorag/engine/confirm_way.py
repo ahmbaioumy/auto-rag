@@ -10,6 +10,7 @@ of the calendar): there is no list of words here."""
 from __future__ import annotations
 
 import collections
+import datetime as _dt
 import re
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
@@ -177,7 +178,8 @@ class Layer:
                     columns.append(sql_notation.Column(identifier, identifier[len(table) + 1:], "", True, frozenset()))
                     continue
                 operations = frozenset(shown["operations"])
-                if entry.role == gm.R_STOCK:  # a total of a state is the newest day's, never SQL's SUM
+                # a total of a state is the newest day's, never SQL's SUM; one row per thing: adding over things is it
+                if entry.role == gm.R_STOCK and entry.holds != "single":
                     operations -= {gm.OP_SUM}
                 key = cg._naming_key(self.catalogue, self.raw, table)  # noqa: SLF001
                 columns.append(sql_notation.Column(
@@ -191,6 +193,7 @@ class Layer:
                     id=entry.id, name=entry.name, type=entry.column_type or entry.parts[0][1], nullable=False,
                     operations=frozenset(self.shown[entry.id]["operations"]),
                     product_columns=tuple(f"{entry.table}.{c}" for c, _ in entry.parts)))
+        columns = self._named(columns)
         links = tuple(sql_notation.ApprovedLink(k.column, k.parent, k.parent_column, True, True, k.whole, k.child)
                       for k in self.links)
 
@@ -200,6 +203,28 @@ class Layer:
 
         others = tuple((t, t, grain(t)) for t in self.tables if t != found[0])
         return sql_notation.Relation(found[0], tuple(columns), grain(found[0]), links, found[0], others)
+
+    def _named(self, columns: list[sql_notation.Column]) -> list[sql_notation.Column]:
+        """A key, or a column that points at one, is grouped by the NAME of its thing (the engine keeps equal names
+        apart by the key); a thing without a name column by its number."""
+        said: dict[str, str] = {}  # table -> what "for each row of it" is said with
+        for table, shown in self.tables.items():
+            own = [c for c in columns if c.id.startswith(f"{table}.") and c.group]
+            single = [c for c in own if cg._names_a_row(table, [c.name])]  # noqa: SLF001
+            if single:
+                said[table] = single[0].id
+            elif self.raw[table].numbered and shown["group"]:
+                said[table] = table
+        keys: dict[str, str] = {}
+        for table, name in said.items():
+            key = cg._naming_key(self.catalogue, self.raw, table)  # noqa: SLF001
+            if key is None:
+                continue
+            keys[key.id] = name
+            for link in self.links:
+                if link.parent == table and link.whole and f"{table}.{link.parent_column}" == key.id:
+                    keys[f"{link.child}.{link.column}"] = name
+        return [replace(c, named_by=keys[c.id]) if c.id in keys and keys[c.id] != c.id else c for c in columns]
 
     def card(self, table: str, examples: Mapping[str, Sequence[str]], periods: Mapping[str, str]) -> str:
         parts = []
@@ -272,10 +297,19 @@ def _form(plan: Any) -> dict[str, Any]:
         form["date"] = plan.date_column
     if plan.days:
         first, end = plan.days
-        form["from"], form["to"] = first.isoformat()[:7], _month_before(end)
+        if first.day == 1 and end.day == 1:
+            form["from"], form["to"] = first.isoformat()[:7], _month_before(end)
+        else:
+            form["from"], form["to"] = first.isoformat(), (end - _dt.timedelta(1)).isoformat()
     if plan.low:
         form["low"] = True
     return form
+
+
+def _day_said(layer: Layer, text: str) -> bool:
+    """A day of the plan, "2019-04-15": written so, or its number, month and year each in the question."""
+    return text in layer.question or (_period_said(layer, int(text[:4]), int(text[5:7]))
+                                      and bool({str(int(text[8:])), text[8:]} & layer.numbers))
 
 
 def _month_before(end: Any) -> str:
@@ -353,8 +387,8 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
             marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['year']}-{form['month']:02d}"
                                      if form["month"] else str(form["year"])))
         if form.get("from"):
-            ends = [(int(v[:4]), int(v[5:7])) for v in (form["from"], form["to"])]
-            if not all(_period_said(layer, y, m) for y, m in ends):
+            if not all(_day_said(layer, v) if len(v) > 7 else _period_said(layer, int(v[:4]), int(v[5:7]))
+                       for v in (form["from"], form["to"])):
                 marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['from']} .. {form['to']}"))
     for split in form["split"]:
         if split in kept.get("split", ()):
@@ -423,10 +457,16 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
                 break
     used_numbers = {f["value"] for f in form["filters"]} | {str(form["year"]), str(form["top"])}
     used_numbers |= {v[:4] for v in (form.get("from", ""), form.get("to", "")) if v}
-    days = set()
-    if form["month"] or form.get("from"):
-        days = {n for n in layer.numbers if len(n) <= 2}
-    for number in sorted(layer.numbers - used_numbers - days):
+    # the parts of the plan's own days, and of a month written as 2019-04: no other small number is a period's
+    ends = [v for v in (form.get("from", ""), form.get("to", "")) if v]
+    if form["month"]:
+        ends.append(f"{form['year']}-{form['month']:02d}")
+    for end in ends:
+        if len(end) > 7:
+            used_numbers |= {end[8:], str(int(end[8:]))}
+        if len(end) > 7 or end in layer.question:
+            used_numbers |= {end[5:7], str(int(end[5:7]))}
+    for number in sorted(layer.numbers - used_numbers):
         if not any(number in f["value"] for f in form["filters"]):
             found.append((number, "number", number))
     return found
