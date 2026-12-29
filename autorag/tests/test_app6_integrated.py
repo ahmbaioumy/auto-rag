@@ -402,7 +402,7 @@ class IntegratedApp(unittest.TestCase):
 
         def interrupt_after_generation(updates: dict[str, Any]) -> None:
             connections = updates.get("sources", {}).get("sql_connections")
-            if connections and str(connections[0].get("database")) == str(other):
+            if connections and Path(str(connections[0].get("database"))) == other.resolve():  # saved as the full path
                 at_settings_commit.set()
                 release_commit.wait(timeout=120)
                 raise SystemExit("simulated process loss")
@@ -439,7 +439,7 @@ class IntegratedApp(unittest.TestCase):
 
         def delayed_settings_commit(updates: dict[str, Any]) -> None:
             connections = updates.get("sources", {}).get("sql_connections")
-            if connections and str(connections[0].get("database")) == str(other):
+            if connections and Path(str(connections[0].get("database"))) == other.resolve():  # saved as the full path
                 at_settings_commit.set()
                 release_commit.wait(timeout=120)
             real_save(updates)

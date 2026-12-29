@@ -76,7 +76,7 @@ def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str
         _escape(csrf), " disabled" if missing else "", _escape(_text(config, "w2.screen.step_publish")))
     # while the button is closed, the one red button leads to the first thing that is still missing
     lead = '<p><a class="button-link" href="{}">{}</a></p>'.format(
-        missing[0][2], _escape(_text(config, missing[0][1]))) if missing else ""
+        missing[0][2], _escape(_text(config, "UI-PUBLISH-GO-MISSING"))) if missing else ""
     return "<ul>{}</ul>{}{}".format(items, lead, button)
 
 
@@ -128,7 +128,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checks = getattr(app.state, "flow_checks", None)
         try:
             resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
-            no_rights = bool(resources) and not ctx.knowledge.may_see_any(admin, resources)
+            no_rights = bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
             result = ({"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"} if no_rights else
                       await run_in_threadpool(checks.own_number, admin, data.get("question", ""),
                           data.get("known_number", ""), data.get("unit", ""), data.get("reading_question", ""))
@@ -163,7 +163,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.knowledge is not None:
             resources = ctx.knowledge.resources()
             users_with_rights = sum(1 for principal, active, _roles in ctx.auth.policy_snapshot()[1]
-                                    if active and ctx.knowledge.may_see_any(principal, resources))
+                                    if active and ctx.knowledge.may_see_any(principal, [path for path, _label in resources]))
         body = '<h1>{}</h1>{}'.format(_escape(_text(ctx.config, "w2.screen.step_publish")),
             publish_status(ctx.config, readiness, steps, request.cookies.get("csrf", ""),
                            published=state.get("published") is True,

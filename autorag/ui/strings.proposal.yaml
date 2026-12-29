@@ -903,6 +903,7 @@ UI-COLUMNS-TABLE-SUMMARY: "{table}: columns {total} ({recommended} recommended, 
 UI-REVIEW-SHOW: "Show the {count} columns of this proposal"
 UI-ADMIN-DETAILS: "Look at the details ({count})"
 UI-ADMIN-NEXT-CHECK: "Go on to step 4"
+UI-PUBLISH-GO-MISSING: "Go to what is still missing"
 UI-LINKS-IN-USE: "Links in use ({count})"
 UI-LINKS-WHY-chance: "only the numbers overlap, and numbering alone explains it."
 UI-LINKS-WHY-hidden_weak: "a hidden column whose values happen to fit; no key is declared."

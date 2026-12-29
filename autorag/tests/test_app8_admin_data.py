@@ -56,6 +56,12 @@ class ConfirmData(unittest.TestCase):
         self.assertEqual(self._confirm(other, fingerprint).status_code, 403)
         self.assertEqual(self._accepted(), {})  # nothing was confirmed
 
+    def test_the_publish_page_asks_the_real_rights_of_the_real_tables(self) -> None:
+        self.world.app.auth.grant_resource("admin", [SRC])
+        self.world.knowledge._gate = self.world.app.parts()[0]  # noqa: SLF001 - as app_main wires it
+        page = self.world.signed_in("ada").get("/admin/setup/publish", headers=_HOST)
+        self.assertEqual(page.status_code, 200)
+
     def test_the_page_shows_columns_and_bindings_in_simple_words_and_no_values(self) -> None:
         admin = self.world.signed_in("ada")
         page = admin.get("/admin/data", headers=_HOST)

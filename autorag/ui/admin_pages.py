@@ -373,6 +373,10 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
         nothing = "" if asked or waits else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
         next_step = ("" if recommended else '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
             _t(ctx, "UI-ADMIN-NEXT-CHECK")))
+        if review["open"] and not recommended:  # nothing left to list, the proposal itself still waits for the Yes
+            nothing, next_step = "", form(ctx, request, "/admin/data/confirm",
+                _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM").replace(
+                    '<button type="submit">', '<button class="source-primary" type="submit">')
         return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
             build, head, next_step, nothing, undecided, doubtful, details)
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))

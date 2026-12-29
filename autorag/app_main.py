@@ -1358,7 +1358,8 @@ class WebServer:
                                     for run in update.get("runs", ())) if source_id else False
             users = parts.auth.policy_snapshot()[1]
             resources = parts.admin.resources() if parts.admin is not None else []
-            user_has_right = bool(resources) and any(active and parts.admin.may_see_any(principal, resources)
+            paths = [path for path, _label in resources]
+            user_has_right = bool(resources) and any(active and parts.admin.may_see_any(principal, paths)
                                                      for principal, active, _roles in users)
             return {"ai_tested": model_state == "ready", "data_built_read": generation is not None and parts.answers.connected,
                     "step_4a": publish_state.step_passed("step_4a"), "update_succeeded": successful_update,
