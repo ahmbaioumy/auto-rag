@@ -35,6 +35,11 @@ env:
     autorag/tests/test_build_decide.py
     autorag/tests/test_build_takeover.py
     autorag/tests/test_engine_static_names.py
+    autorag/tests/test_build_texts.py
+    autorag/tests/test_pdf_source.py
+    autorag/tests/test_sheet_source.py
+    autorag/tests/test_text_source.py
+    autorag/tests/test_web_source.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py

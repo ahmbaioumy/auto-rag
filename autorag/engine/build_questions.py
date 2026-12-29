@@ -62,6 +62,7 @@ class _Builder:
     def __init__(self, examples: int):
         self.examples = examples
         self.questions: list[Question] = []
+        self.passages: dict[str, list[Evidence]] = {}  # column id -> passages of documents that name it
 
     def span(self, subjects: Sequence[str], periods: Sequence[str]) -> QuestionScope:
         start = end = None
@@ -96,6 +97,9 @@ class _Builder:
         made.append(Choice(id="dont_know", label=_t("BUILD-A-UNKNOWN"), consequence=_t("BUILD-C-UNKNOWN"),
                            effect=ChoiceEffect(kind="defer", target_ids=(), values=())))
         identity = hashlib.sha256(json.dumps([kind, *key]).encode("utf-8")).hexdigest()[:16]
+        if kind in ("unit", "codes", "conflict"):  # a document that names the column is shown with its question
+            said = {e.quote: e for subject in scope.subject_ids for e in self.passages.get(subject, ())}
+            evidence = (*evidence, *[e for q, e in said.items() if q not in {x.quote for x in evidence}][:2])
         proposal = hashlib.sha256(json.dumps([kind, wording, [c.model_dump(mode="json") for c in made],
                                               [e.quote for e in evidence]], sort_keys=True).encode("utf-8")).hexdigest()
         question = Question(id=f"q:{kind}:{identity}", kind=kind, proposal_hash=proposal, subject_ids=scope.subject_ids,
@@ -113,6 +117,10 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     if not groups:
         return ()
     build = _Builder(int(settings["examples"]))
+    for group in groups:
+        for canonical in group.canonicals:
+            for column in canonical.members.values():
+                build.passages[column.resource.id] = findings.support.get(canonical.id, [])
     periods_of = {m.id: m.period for g in groups for m in g.members}
 
     def group_line(group: ConnectedGroup) -> str:
@@ -126,8 +134,9 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     many = tuple(g for g in groups if len(g.members) > 1)
     review = None
     if many:
+        monthly = any(m.period for g in many for m in g.members)
         tables = tuple(m.id for g in many for m in g.members)
-        review = build.add("membership", tables, _t("BUILD-Q-MEMBERS", groups="\n".join(group_line(g) for g in many)),
+        review = build.add("membership", tables, _t("BUILD-Q-MEMBERS" if monthly else "BUILD-Q-MEMBERS-LISTS", groups="\n".join(group_line(g) for g in many)),
                            build.span(tables, [periods_of[t] for t in tables if periods_of[t]]),
                            (("yes", "BUILD-A-YES", _t("BUILD-C-MEMBERS"), "select_members", tables, ()),
                             ("separate", "BUILD-A-SEPARATE", _t("BUILD-C-SEPARATE"), "reject", tables, ())))
@@ -279,6 +288,13 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
 
     if topic is None:
         return tuple(build.questions)
+    _documents(build, findings, topic, periods_of, base)
+    for source, names in findings.missing_lists:
+        ids = tuple(m.id for m in topic.members)
+        build.add("coverage", ("lists", source, names), _t("BUILD-Q-MISSING-LISTS", source=source, names=names),
+                  build.span(ids, []),
+                  (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", ids, (_s("unavailable"),)),),
+                  after=base)
     by_member = {m.id: m for m in topic.members}
     for partial in findings.partial:
         first, after = month_span(partial.period)
@@ -311,6 +327,54 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     return tuple(build.questions)
 
 
+def _day(day: dt.date) -> str:
+    return f"{day.day} {_MONTHS[day.month - 1]} {day.year}"
+
+
+def _documents(build, findings: Findings, topic: ConnectedGroup, periods_of, base) -> None:
+    """Questions only a document can raise: a change it dates, and where it says something else than the lists."""
+    canonicals = {c.id: c for c in topic.canonicals}
+    for change in findings.dated:
+        canonical = canonicals[change.canonical_id]
+        if any(c.kind == "unit" for c in canonical.changes):
+            continue  # the values showed it: that question is asked, with this passage
+        column_of = {t: c.resource.id for t, c in canonical.members.items()}
+        after = tuple(column_of[t] for t in change.after)
+        later = after + tuple(column_of[t] for t in change.inside)
+        choices = []
+        if after and not change.inside:
+            lists = ", ".join(change.names)
+            choices += [(f"times_{number}", _t("BUILD-A-TIMES", factor=factor),
+                         _t("BUILD-C-TIMES", lists=lists, factor=factor), "set_unit", after,
+                         (DecimalValue(kind="decimal", value=factor),)) for number, factor in enumerate(change.factors, 1)]
+        choices.append(("same", "BUILD-A-SAME-UNIT", _t("BUILD-C-SAME-UNIT"), "set_unit", later,
+                        (DecimalValue(kind="decimal", value="1"),)))
+        key = "BUILD-Q-TEXT-INSIDE" if change.inside else "BUILD-Q-TEXT-CHANGE"
+        build.add("unit", ("text", canonical.id, change.day.isoformat()),
+                  _t(key, quote=change.quote, column=canonical.name, day=_day(change.day), lists=", ".join(change.names)),
+                  build.span(later, []), tuple(choices), (change.passage.evidence(change.quote),), after=base,
+                  other=(after or later, ()))
+    for found in findings.disagreements:
+        canonical = canonicals[found.canonical_id]
+        ids = tuple(c.resource.id for c in canonical.members.values())
+        build.add("conflict", ("text", canonical.id),
+                  _t("BUILD-Q-TEXT-DIFFERS", quote=found.quote, column=canonical.name, unit=found.unit),
+                  build.span(ids, scope_periods(canonical, periods_of)),
+                  (("yes", "BUILD-A-LISTS-RIGHT", _t("BUILD-C-LISTS-RIGHT"), "set_mapping", ids, ()),
+                   ("no", "BUILD-A-DOCUMENT-RIGHT", _t("BUILD-C-DOCUMENT-RIGHT"), "reject", ids, ())),
+                  (found.passage.evidence(found.quote),), after=base)
+    asked = {c.canonical_id for c in findings.dated}
+    for canonical in topic.canonicals:
+        ids = tuple(c.resource.id for c in canonical.members.values())
+        if (canonical.private or canonical.id in asked or not set(ids) & set(findings.vague)
+                or any(c.kind == "unit" for c in canonical.changes)):
+            continue
+        build.add("unit", ("vague", canonical.id), _t("BUILD-Q-UNIT-UNKNOWN", column=canonical.name),
+                  build.span(ids, scope_periods(canonical, periods_of)),
+                  (("same", "BUILD-A-ONE-UNIT", _t("BUILD-C-SAME-UNIT"), "set_unit", ids,
+                    (DecimalValue(kind="decimal", value="1"),)),), after=base, other=(ids, ()))
+
+
 def _codes(build, group, canonical: Canonical, page: CodePage, periods_of, family, base) -> None:
     """All written values of one column on one page: what each means, from when to when, how often."""
     entries: dict[tuple[str, str | None], list[tuple[str, int]]] = {}
@@ -329,6 +393,8 @@ def _codes(build, group, canonical: Canonical, page: CodePage, periods_of, famil
                                                      count=sum(c for _p, c in found)))
     lines = "\n".join(_t("BUILD-L-MEANS", meaning=meaning, codes="; ".join(found)) if meaning is not None else
                       _t("BUILD-L-UNKNOWN", codes="; ".join(found)) for meaning, found in by_meaning.items())
+    for code, table_id in sorted(page.shifted.items()):
+        lines += "\n" + _t("BUILD-L-SHIFT", code=code, when=_month(periods_of[table_id], tables[table_id].name))
     ids = tuple(c.resource.id for c in canonical.members.values())
     unknown = sorted({code for code, meaning in entries if meaning is None})
     if unknown:
