@@ -16,7 +16,7 @@ from typing import Any, Callable, Sequence
 from autorag.engine import build_run
 from autorag.engine import finished_layer
 from autorag.engine import knowledge_build as kb
-from autorag.engine import package_publish, topic_answers
+from autorag.engine import package_publish, refresh_wire, topic_answers
 from autorag.engine.build_cards import make_cards
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.execution_map import ApprovedMap, read_readiness
@@ -188,6 +188,8 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     if ready is None or ready[0] != approved.map.hash:
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
-    return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
-                         source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
-                         audit=audit, packages=packages)
+    served = publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+                           source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress,
+                           actor=actor, audit=audit, packages=packages)
+    refresh_wire.remember_published(root, svc, approved)  # the daily update compares with this
+    return served

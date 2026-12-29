@@ -472,15 +472,42 @@ class AppUpdateService:
         return self.scheduler.record_failure(source.source_id, trigger=trigger, schedule=self.supervisor.schedule,
                                              daily_time=self.supervisor.daily_time, exc=exc)
 
+    layer: Any = None  # refresh_wire.LayerUpdates: the daily update of a published layer
+
+    def layer_id(self) -> str:
+        """The id of the published layer the daily update works on; "" while there is none."""
+        return self.layer.source_id() if self.layer is not None else ""
+
+    def _run_layer(self, ident: str, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
+        started = datetime.now().astimezone()
+        made = self.layer.run(cancelled)
+        failed = made.result in ("failed", "stopped")
+        return self.scheduler.record_run(
+            started_at=started.isoformat(), ended_at=datetime.now().astimezone().isoformat(), trigger=trigger,
+            source_id=ident, result="failed" if failed else "ok", message_id="MSG-REF-04" if failed else None,
+            tables_read=made.tables_read, tables_changed=made.tables_changed,
+            failure_kind="stopped" if made.result == "stopped" else "unknown" if failed else "",
+            retryable=made.key == "UI-UPDATE-SOURCE-FAILED")
+
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None
         daily_time = schedule.daily_time
+        ident = self.layer_id()
+        if ident:
+            return self._run_layer(ident, trigger, cancelled)
+        if self.store.active_generation() is None and not kb.local_storage_consent_recorded(self.store):
+            return False
         try:
             with self.store.coordination_lock():
-                source = self.source
-                from autorag.engine.refresh_wire import update_layer
-
-                return update_layer(self, trigger=trigger, cancelled=cancelled)
+                self._apply_pending()
+                source, runner = self.source, self.runner
+                if source is None or runner is None:
+                    return False
+                with source.network():
+                    run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger, daily_time=daily_time,
+                                                     cancelled=cancelled, after_publish=self._offer_new_columns,
+                                                     schedule=schedule)
+                return run
         except Exception as exc:
             source = source or self.source
             if source is None:
@@ -499,10 +526,11 @@ class AppUpdateService:
 
     def start(self) -> None:
         self.recover_store()
-        if self.source is not None:
+        ident = self.source.source_id if self.source is not None else self.layer_id()
+        if ident:
             now = datetime.now().astimezone()
-            self._restore_history(self.source.source_id, now)
-            self.supervisor.start(startup_due=self._startup_due(now, self.source.source_id))
+            self._restore_history(ident, now)
+            self.supervisor.start(startup_due=self._startup_due(now, ident))
 
     def _restore_history(self, source_id: str, now: datetime) -> None:
         """Attempts and blocks of the stored runs; a "structure changed" failure older than the last Build no longer counts."""
@@ -520,7 +548,7 @@ class AppUpdateService:
         self.supervisor.stop()
 
     def request_update(self) -> bool:
-        if self.source is None:
+        if self.source is None and not self.layer_id():
             return False
         if self.also is not None:
             self.also.request_now()
@@ -573,7 +601,8 @@ class AppUpdateService:
             self.supervisor.clear_cancel()
         source, coordinator = pending
         if source is None:
-            self.supervisor.set_enabled(False)
+            ident = self.layer_id()
+            self.supervisor.set_enabled(bool(ident))
             self.supervisor.clear_structure_block()
             return
         self.scheduler.coordinator = coordinator
@@ -631,7 +660,12 @@ class AppUpdateService:
             if active_read is not None and active_read >= datetime.fromisoformat(failure.ended_at).astimezone():
                 failure = None
         published_at = next((run.ended_at for run in runs if run.result == "ok"), None)
-        return {"daily_time": schedule.daily_time, "schedule": schedule, "next_run": next_due(now, schedule).isoformat(),
+        layer = None
+        if self.layer_id():
+            layer = self.layer.status()
+            active_data["read_at"], published_at = layer.get("data_read_at"), layer.get("published_at")
+            failure = None  # the layer's own sentence says it
+        return {"layer": layer, "daily_time": schedule.daily_time, "schedule": schedule, "next_run": next_due(now, schedule).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
                 "published_at": published_at,
                 "daily_time_default": default_daily_time(self.config_service),

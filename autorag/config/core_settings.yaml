@@ -145,6 +145,12 @@ shown:
   answer.meanings_most_per_person: {min: 1, max: 10000, unit: words}
   answer.meanings_pairs_shown: {min: 0, max: 50, unit: questions}
   answer.meanings_wording_letters: {min: 20, max: 500, rare: true, unit: letters}
+  update.publish_by_itself: {choices: ['on', 'off'], protects: numbers}
+  update.missing_rows: {choices: [mirror_source, retain_history], protects: numbers}
+  update.missing_rows_keeps_days: {min: 0, max: 36500, protects: numbers, unit: days}
+  update.removed_percent_once: {min: 0, max: 100, protects: numbers, unit: percent}
+  update.removed_percent_total: {min: 0, max: 100, protects: numbers, unit: percent}
+  update.rolling_window_days: {min: 14, max: 3660, rare: true, unit: days}
   update.history_limit: {min: 1, max: 500, rare: true, unit: runs}
   update.poll_wait_seconds: {min: 1, max: 300, rare: true, unit: seconds}
   update.retry_max_tries_per_day: {min: 1, max: 10, unit: tries}
@@ -153,6 +159,9 @@ shown:
   doc_retrieval.pdf_search_min_word_share: {min: 0.1, max: 1, protects: numbers, decimal: true, unit: share}
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
 left_out:
+  - reason: "Said per table; the page for it comes later, until then the question on the update page covers it."
+    settings:
+      - update.missing_rows_by_table
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
       - build_route.journal_file
