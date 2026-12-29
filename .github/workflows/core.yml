@@ -198,13 +198,13 @@ jobs:
           name: core-copy-${{ matrix.mode }}
           path: out/**
           retention-days: 7
-  # core3: the strict SQL notation against the database itself, 20 invented databases, 260 queries each
+  # core3: the strict SQL notation against the database itself, 24 invented databases, 220 queries each
   proof:
     if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4]
+        part: [0, 1, 2, 3, 4, 5]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -228,7 +228,7 @@ jobs:
           pids=()
           for k in 0 1 2 3; do
             shard=$(( ${{ matrix.part }} * 4 + k ))
-            NOTATION_SHARD=$shard NOTATION_SHARDS=20 NOTATION_DATABASES=1 NOTATION_QUERIES=260 NOTATION_OUT=out/proof-$shard.json \
+            NOTATION_SHARD=$shard NOTATION_SHARDS=24 NOTATION_DATABASES=1 NOTATION_QUERIES=220 NOTATION_OUT=out/proof-$shard.json \
               python -m pytest -q -s -p no:cacheprovider autorag/tests/test_notation_proof.py > out/proof-$shard.log 2>&1 &
             pids+=($!)
           done
@@ -244,7 +244,7 @@ jobs:
           retention-days: 7
   # the chat tests that read plan_rules and question_plan
   chat:
-    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[chat]') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:

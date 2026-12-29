@@ -297,7 +297,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--details", type=Path, help="write one line per reply here (no sentences)")
     args = parser.parse_args(argv)
     details: list[dict[str, Any]] = []
-    counts = check_replies(args.replies, args.sqlite_dir, args.sentences, details)
+    counts = check_replies(args.replies, args.sqlite_dir.resolve(), args.sentences, details)
     if args.details:
         args.details.write_text(json.dumps(details, indent=1, default=str) + "\n", encoding="utf-8")
     if not counts.total:

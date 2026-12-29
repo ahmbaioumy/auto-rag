@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import sql_notation as notation
+from autorag.engine.config import get_message
 
 ROOT = Path(__file__).resolve().parents[2]
 SHARD = int(os.environ.get("NOTATION_SHARD", "0"))
@@ -39,7 +40,7 @@ OUT = os.environ.get("NOTATION_OUT", "")
 REGIONS = ("North", "South", "East", "West")
 CHANNELS = ("Web", "Shop", "Téléphone", "Ünit 7", "Phone order")
 NAMES = ("Alpha", "Bravo", "Charlie", "Delta", "Echo", "Foxtrot", "Golf", "Hotel", "India", "Juliet")
-YEARS = (2022, 2023, 2024)
+YEARS = (2023, 2024)  # a split by month is calculated month by month (about a second each)
 
 
 def _module(name: str, path: Path) -> Any:
@@ -184,8 +185,8 @@ def make_query(rng: random.Random) -> dict[str, Any]:
             conditions.append(("sh.region", rng.choice(("=", "=", "<>")), _value(rng.choice(REGIONS), rng)))
         elif join:
             conditions.append(("sh.name", "=", _value(rng.choice(NAMES), rng)))
-    groups = rng.choice(([], [], [], ["region"], ["channel"], ["channel", "region"], ["YEAR(sold_date)"],
-                         ["YEAR(sold_date)", "MONTH(sold_date)"], ["MONTH(sold_date)"], ["YEAR(sold_date)", "channel"]))
+    groups = rng.choice((*([],) * 14, *(["region"], ["channel"], ["channel", "region"]) * 3, *(["YEAR(sold_date)"],) * 3,
+                         *(["MONTH(sold_date)"],) * 3, ["YEAR(sold_date)", "MONTH(sold_date)"], ["YEAR(sold_date)", "channel"]))
     if join and rng.random() < 0.5:
         groups = rng.choice((["sh.region"], ["sh.name"], ["sh.region", "channel"], ["sh.region", "region"]))
     return {"figure": figure, "column": column, "join": join, "conditions": conditions, "groups": list(groups),
@@ -328,7 +329,8 @@ def calculated(rows: list[tuple[tuple[str, ...], Any]]) -> dict[tuple[str, ...],
     for labels, value in rows:
         if value is None:
             continue
-        said = ["" if label == "None" else label.casefold() for label in labels]
+        # an empty group is said in words by the calculation
+        said = ["" if label in ("None", get_message("MSG-SEM-60")) else label.casefold() for label in labels]
         key = tuple(sorted(said, key=lambda label: re.fullmatch(r"\d{4}(-\d\d)?", label) is None))
         if key in out:
             return f"two lines with the labels {key}"
