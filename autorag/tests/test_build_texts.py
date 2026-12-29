@@ -90,6 +90,26 @@ def test_a_document_that_gives_orders_stays_a_text(tmp_path):
     assert not [q for q in outcome.questions if q.kind in ("unit", "conflict")]
 
 
+def test_arabic_digits_decimal_comma_and_dotted_dates_are_kept_exactly(tmp_path):
+    digits = str.maketrans("0123456789.", "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669\u066b")
+    plain = [(f"N{n}", f"{n + 1:02d}.02.2025", f"{n}", f"{100 + n},{n:04d}") for n in range(12)]
+    kept = {}
+    for name, rows in (("western", plain), ("eastern", [(a, d.translate(digits).replace("\u066b", "."), *(v.replace(",", ".").translate(digits) for v in r))
+                                                        for a, d, *r in plain])):
+        folder = tmp_path / name
+        folder.mkdir()
+        path = folder / "goods_2025_02.csv"
+        path.write_text("ref;day;pieces;sum\n" + "".join(";".join(r) + "\n" for r in rows), encoding="utf-8")
+        held = gather(_context(), SourceRegistry(folder / "ids.sqlite"), folder / "rows.sqlite", files=[path])
+        assert not held.problems
+        table = next(p for p in held.packages if p.payload_kind == "TABLE")
+        kept[name] = {c.resource.name: (c.type.kind, held.facts.values(table.resource_id, c.resource.id))
+                      for c in table.payload.columns}
+    assert kept["eastern"] == kept["western"]
+    assert [str(v) for v in kept["western"]["day"][1][:2]] == ["2025-02-01", "2025-02-02"]
+    assert str(kept["western"]["sum"][1][1]) == "101.0001"
+
+
 def test_dates_names_and_shifts():
     assert str(dated_from("Valid from April 2025 in minutes.")) == "2025-04-01"
     assert str(dated_from("As of the week of 31 March 2025 all is new.")) == "2025-03-31"
