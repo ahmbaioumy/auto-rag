@@ -28,6 +28,10 @@ _EXACT = Context(prec=_DIGITS)
 _INT_LIMIT = 2 ** 63
 
 
+# the note of a copy the admin chose although its table kept changing: its rows are not from one common moment
+NOT_ONE_MOMENT = "not_one_common_moment"
+
+
 class CopyWriteError(ValueError):
     def __init__(self, reason: str):
         self.reason = reason
@@ -211,6 +215,14 @@ class CopyTableWriter:
                 batch = []
         self.add(batch)
 
+    def discard(self) -> None:
+        """Take this table out of the staging file again, to read it once more."""
+        connection = self.owner.connection
+        for name in self.table_names:
+            connection.execute(f"DROP TABLE {name}")
+        for table in ("copy_layout", "copy_not_copied"):
+            connection.execute(f"DELETE FROM {table} WHERE table_id=?", (self.table_id,))
+
     def close(self, *, expected_count: int | None = None, consistency_basis: str = "unestablished") -> CopyWriteResult:
         """All rows are there or the whole copy is refused. `copy_complete` says that and nothing else; how consistent the
         reading was stands beside it."""
@@ -313,14 +325,26 @@ class CopyBuilder:
 
 def copy_from_connector(copy: CopyBuilder, *, connector: Any, schema: str, table: str, table_id: str,
                         columns: Sequence[CopyColumn], timeout_sec: float, copy_table_template: CopyTable,
-                        name: str = "") -> CopyWriteResult:
-    """One table from the connector's one-transaction stream, written while it is read."""
-    writer = copy.table(table_id, columns=columns, copy_table_template=copy_table_template,
-                        name=name or f"{schema}.{table}")
-    metadata = connector.stream_table(schema=schema, table=table, columns=writer.source_names,
-                                      batch_size=copy.batch_size, timeout_sec=timeout_sec, on_rows=writer.add)
-    return writer.close(expected_count=int(metadata.get("catalog_count", metadata["count"])),
-                        consistency_basis=str(metadata["basis"]))
+                        name: str = "", change_retries: int = 0, accept_unaligned: bool = False) -> CopyWriteResult:
+    """One table from the connector's one-transaction stream, written while it is read.
+
+    A table whose rows changed while it was read (no snapshot) is read again, `change_retries` times. After that the copy is
+    refused with "source_changed_during_copy"; only the admin's own choice (`accept_unaligned`) takes the last reading, and
+    then its consistency basis says that it is not one common moment."""
+    for attempt in range(change_retries + 1):
+        writer = copy.table(table_id, columns=columns, copy_table_template=copy_table_template,
+                            name=name or f"{schema}.{table}")
+        metadata = connector.stream_table(schema=schema, table=table, columns=writer.source_names,
+                                          batch_size=copy.batch_size, timeout_sec=timeout_sec, on_rows=writer.add)
+        expected = int(metadata.get("catalog_count", metadata["count"]))
+        if writer.rows == expected:
+            return writer.close(expected_count=expected, consistency_basis=str(metadata["basis"]))
+        if attempt == change_retries:
+            break
+        writer.discard()
+    if accept_unaligned:
+        return writer.close(consistency_basis=NOT_ONE_MOMENT)
+    raise CopyWriteError("source_changed_during_copy" if change_retries else "count_mismatch")
 
 
 class _ExactSum:

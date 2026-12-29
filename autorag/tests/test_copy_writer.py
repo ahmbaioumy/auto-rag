@@ -11,7 +11,7 @@ import pytest
 
 from autorag.engine.canonical_copy import CopyTable, Counts
 from autorag.engine.copy_writer import (
-    CopyBuilder, CopyColumn, CopyWriteError, copy_from_connector, register_exact_sum,
+    CopyBuilder, CopyColumn, CopyWriteError, NOT_ONE_MOMENT, copy_from_connector, register_exact_sum,
 )
 from autorag.engine.source_package import Coverage, Rights
 
@@ -241,3 +241,43 @@ def test_writer_does_not_collect_source_row_objects(tmp_path):
             yield row
 
     assert _one(tmp_path / "c.sqlite", ID, rows(), batch_size=23).counts.source == 5000
+
+
+class _Changing(_Connector):
+    """The table loses a row while it is read, `times` times."""
+
+    def __init__(self, tables, times):
+        super().__init__(tables, basis="unestablished")
+        self.times = times
+
+    def stream_table(self, **asked):
+        metadata = super().stream_table(**asked)
+        if self.times:
+            self.times -= 1
+            metadata["catalog_count"] += 1
+        return metadata
+
+
+def _changing_copy(path, times, **choice):
+    with _builder(path) as copy:
+        result = copy_from_connector(copy, connector=_Changing({"t": [(1,), (2,)]}, times), schema="dbo", table="t",
+                                     table_id="t", columns=ID, timeout_sec=900,
+                                     copy_table_template=_template("t", ID), **choice)
+        copy.finish()
+    return result
+
+
+def test_a_table_that_changed_is_read_again(tmp_path):
+    result = _changing_copy(tmp_path / "c.sqlite", 2, change_retries=2)
+    assert result.counts.source == 2 and result.consistency_basis == "unestablished"
+    assert _query(tmp_path / "c.sqlite", "SELECT COUNT(*) FROM copy_layout") == [(1,)]
+    assert len(_query(tmp_path / "c.sqlite", "SELECT name FROM sqlite_master WHERE name LIKE 't%'")) == 1
+
+
+def test_a_table_that_keeps_changing_is_refused_unless_the_admin_takes_it_with_the_note(tmp_path):
+    with pytest.raises(CopyWriteError, match="source_changed_during_copy"):
+        _changing_copy(tmp_path / "c.sqlite", 9, change_retries=2)
+    assert not (tmp_path / "c.sqlite").exists()
+    result = _changing_copy(tmp_path / "c.sqlite", 9, change_retries=2, accept_unaligned=True)
+    assert result.consistency_basis == NOT_ONE_MOMENT
+    assert _query(tmp_path / "c.sqlite", "SELECT consistency_basis FROM copy_tables") == [(NOT_ONE_MOMENT,)]

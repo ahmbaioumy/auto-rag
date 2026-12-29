@@ -75,6 +75,55 @@ copy_writer:
   max_sqlite_columns: 2000
   # SQL Server types the reader cannot bring over exactly: the column is named as not copied.
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
+  # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
+  change_retries: 2
+
+# The one table of an approved topic group (MATERIALIZE).
+topic_table:
+  batch_size: 2000            # rows written at once (100 to 100000)
+  build_cache_kib: 262144     # memory of the database while building, in KiB (2048 to 4194304)
+  max_indexes: 6              # indexes "dimension + period" (0 to 20)
+  index_columns: []           # further canonical column ids that get an index
+  # a change of the typical value by one of these factors from one table to the next is taken as a unit that was not converted
+  unit_jump_factors: [60, 100, 1000, 3600]
+  unit_jump_tolerance: 1.25   # how near the factor counts (1.01 to 2)
+  unit_jump_min_values: 30    # values needed per table before it is judged
+  unit_jump_sample_step: 1    # every n-th row is looked at
+  texts:
+    group_open: "The group {group} is not approved yet."
+    grain_open: "It is not decided what one row of {group} stands for."
+    identity_open: "It is not decided how the same event is recognised in {group}."
+    correction_open: "It is not decided how later corrections are treated in {group}."
+    date_open: "It is not decided which date of {group} counts."
+    column_open: "The meaning of {column} is not approved yet."
+    encoding_open: "It is not decided how the decimal places of {column} are kept."
+    member_period_open: "The period of the table {table} is not decided."
+    member_open: "The table {table} ({start}) is not approved yet."
+    table_missing: "The table {table} ({start}) is not in the copy."
+    column_absent: "{column} is not recorded in the table from {start}."
+    presence_open: "It is not decided whether {column} is in the table from {start}."
+    mapping_open: "The column for {column} in the table from {start} is not approved."
+    source_column_missing: "The column for {column} in the table from {start} is not in the copy."
+    coverage_open: "It is not known whether {column} is complete from {start}."
+    link_open: "The link that brings in {column} is not approved."
+    link_list_missing: "The list that names {column} is missing for the data from {start}."
+    link_not_one: "The list that names {column} has one key twice; it is not used."
+    link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
+    values_not_converted: "{count} values of {column} from {start} could not be converted."
+    rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
+    conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
+    marker_missing: "{count} events from {start} have a delivery without the correction mark."
+    identity_repeats: "{count} events stand twice {start}."
+    unit_jump: "{column} changes by the factor of a unit around {start}; check the unit of every table."
+    code_set_differs: "{column} shows other codes around {start} under the same meaning list; check the codes by period."
+    code_not_defined: "The meaning {value} of {column} does not exist in the whole period."
+    column_not_in_table: "{column} is not available for questions."
+    period_not_recorded: "The data does not cover the whole period {start} to {end}."
+    number_too_large: "The number is larger than the app can add up exactly."
+    other_map: "The table was built with an older approval."
+    rows_not_accounted: "The rows of {table} do not add up."
+    rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
+    sum_differs: "The sum of {column} differs for {table}."
 
 tds_tls:
   conn_timeout_sec: 5.0

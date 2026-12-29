@@ -151,7 +151,7 @@ class Lab:
                                              data_time_id=self.registry.get_id("time", (database, table)))
                     result = copy_from_connector(builder, connector=source["reader"], schema=schema, table=table,
                         table_id=template.table_id, columns=columns, timeout_sec=self.setting("table_timeout_seconds"),
-                        copy_table_template=template, name=f"{database}.{schema}.{table}")
+                        change_retries=self.setting("change_retries"), copy_table_template=template, name=f"{database}.{schema}.{table}")
                     done[(database, schema, table)] = (result, package, columns)
             size = builder.finish()
         seconds = time.monotonic() - started
