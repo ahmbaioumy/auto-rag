@@ -479,6 +479,10 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
             if not all(_day_said(layer, v) if len(v) > 7 else _period_said(layer, int(v[:4]), int(v[5:7]))
                        for v in (form["from"], form["to"])):
                 marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['from']} .. {form['to']}"))
+    if form["operation"] in _ADDING and not form.get("per"):  # "per job" asked, taken over its single lines
+        used = used_tables(layer, form)
+        marks += [get_message("CONFIRM-M-UNUSED", word=layer.one(k.parent)) for k in layer.line_links(table)
+                  if layer.names_table(k.parent) and k.parent not in used]
     for split in form["split"]:
         if split in kept.get("split", ()):
             continue
@@ -623,10 +627,13 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
             if f"{table}.{link.column}" == form["column"] and not said and not form["filters"] \
                     and not form["split"] and not form["year"]:
                 others.append({**form, "operation": gm.ROWS, "column": link.parent})
-    elif operation in _ADDING and not form.get("per") and not said:
+    elif operation in _ADDING and not form.get("per"):
         for link in lines:
             other = {**form, "per": link.parent}
-            (lead if layer.names_table(link.parent) else others).append(other)
+            if layer.names_table(link.parent) and link.parent not in used_tables(layer, form):
+                lead.append(other)
+            elif not said:
+                others.append(other)
     marks_columns = {f["column"] for f in form["filters"]
                      if not (_says_value(layer, f["value"]) or f["value"] in layer.numbers
                              or layer.names_column(f["column"]) or _slipped(layer, f["column"], f["value"]))}

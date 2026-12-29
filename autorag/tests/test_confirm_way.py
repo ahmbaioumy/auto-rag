@@ -116,6 +116,16 @@ def test_a_stored_value_the_statement_leaves_out_is_not_answered_silently(shop):
     assert _click(shop, "d", labels[0]) == [200]
 
 
+def test_an_average_per_thing_is_not_taken_over_its_lines_unasked(shop):
+    out, _last, _model = _ask(shop, "What is the average number of pieces fitted per job?",
+                              "SELECT AVG(f.pieces) FROM fittings f JOIN jobs j ON j.job_id = f.job_id", "per")
+    labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
+    assert len(labels) >= 2, (out.message, labels)  # never calculated at once over the single fittings
+    with closing(sqlite3.connect(shop[0])) as db:
+        per_job = db.execute("SELECT AVG(t) FROM (SELECT SUM(pieces) t FROM fittings GROUP BY job_id)").fetchone()[0]
+    assert _click(shop, "per", labels[0]) == [pytest.approx(per_job)]
+
+
 def test_the_group_with_the_most_is_ranked_with_ties(shop):
     out, last, _model = _ask(shop, "Which town of the workshops has the most jobs?",
                              "SELECT w.town FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id "
