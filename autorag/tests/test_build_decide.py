@@ -10,6 +10,7 @@ import pytest
 
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import DecideError, decide, map_hash, verify
+from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_questions import count_clicks
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.mapped_reconcile import reconcile
@@ -148,3 +149,14 @@ def test_what_is_not_known_stays_out(world, built, tmp_path, kind, column):
         month = (dt.date(2025, 4, 1), dt.date(2025, 4, 2))
         held = names[column]
     assert not any(a <= month[0] < b for a, b in ready.usable(held))
+
+
+def test_the_copy_gives_the_same_facts_as_the_source_files(world, built):
+    facts = CopyFacts(built[2], world.private)
+    month = sorted(world.month_tables(), key=world.month_tables().get)[4]  # May: corrections
+    ids = {name: i for i, (table, name) in world.column_name.items() if table == month}
+    assert facts.value_counts(month, ids["priority_code"], 12) == world.value_counts(month, ids["priority_code"], 12)
+    assert facts.date_range(month, ids["call_date"]) == world.date_range(month, ids["call_date"])
+    ignore = (ids["delivery_id"],)
+    assert facts.repeats(month, ids["call_id"], ignore) == world.repeats(month, ids["call_id"], ignore)
+    assert facts.value_counts(month, ids[tc.PRIVATE], 12) is None
