@@ -258,6 +258,8 @@ class Database:
             table = real.get(self._table(item["table"]).casefold())
             if entry is not None and entry.kind == gm.COLUMN and table in columns:
                 columns[table].add(entry.column.casefold())
+        used = {(self._table(k.child_table).casefold(), self._table(k.parent_table).casefold())
+                for k in getattr(self.catalogue.model, "links", ()) if k.accepted and not k.private}
         links = []
         for link in getattr(self.catalogue, "layer", ()):
             if link.kind != gm.LINK or link.state == "rejected":
@@ -265,7 +267,7 @@ class Database:
             child = real.get(self._table(link.table).casefold())
             parent, _, parent_column = str(link.to).rpartition(".")
             parent = real.get(self._table(parent).casefold())
-            if child in columns and parent in columns:
+            if child in columns and parent in columns and (child.casefold(), parent.casefold()) in used:
                 columns[child].add(link.column.casefold())
                 columns[parent].add(parent_column.casefold())
                 links.append(f"{quoted(child)}.{quoted(link.column)} = {quoted(parent)}.{quoted(parent_column)}")
@@ -347,13 +349,13 @@ class Database:
 
     def calculate(self, raw: str, first: str, before: str) -> dict[str, Any]:
         """The model's form through the engine: once as the app completes it (year, date column ...), once as written."""
-        from autorag.engine import plan_list, plan_rules
+        from autorag.engine import dialog_way, plan_list, plan_rules
 
         try:
             reply = json.loads(raw)
         except ValueError:
             return {"why": "broken form", "columns": [], "rows": []}
-        if reply.get("action") != "query":
+        if reply.get("action") != dialog_way.QUERY:
             return {"asked": True, "columns": [], "rows": []}
         for name in ("action", "read", "unresolved"):
             reply.pop(name, None)
