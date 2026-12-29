@@ -130,7 +130,9 @@ def _table_of(column: Column) -> str:
 
 # AST fields understood by the subset. Any populated field outside these sets refuses the whole statement.
 _CONSUMED_FIELDS: Mapping[type, frozenset[str]] = {
-    exp.Select: frozenset({"expressions", "from_", "where", "group", "joins"}),
+    exp.Select: frozenset({"expressions", "from_", "where", "group", "joins", "order", "limit"}),
+    exp.Order: frozenset({"expressions"}), exp.Ordered: frozenset({"this", "desc", "nulls_first"}),
+    exp.Limit: frozenset({"expression"}),
     exp.From: frozenset({"this"}), exp.Table: frozenset({"this", "alias"}), exp.TableAlias: frozenset({"this"}),
     exp.Join: frozenset({"this", "on", "kind"}),
     exp.Identifier: frozenset({"this", "quoted"}), exp.Alias: frozenset({"this", "alias"}),
@@ -364,7 +366,16 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         fields.append(plain(item))
     if len(aliases) != len(set(aliases)):
         raise _Reject("unsupported_shape")
-    figures = [node for node in fields if isinstance(node, exp.Count) or type(node) in _AGGREGATES]
+    def is_figure(node: Any) -> bool:
+        return isinstance(node, exp.Count) or type(node) in _AGGREGATES
+
+    figures = [node for node in fields if is_figure(node)]
+    order = tree.args.get("order")
+    first_order = order.expressions[0] if order is not None else None
+    by_order = None  # the figure written only in ORDER BY: "which group has the most"
+    if not figures and first_order is not None and is_figure(first_order.this):
+        by_order = first_order.this
+        figures = [by_order]
     if len(figures) != 1:
         raise _Reject("unsupported_shape")
     figure = used(figures[0])
@@ -491,6 +502,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         used(where)
         comparison(where.this)
     year, month = periods.get(exp.Year, 0), periods.get(exp.Month, 0)
+    months: tuple[str, str] | None = None
     if date_bounds:
         if periods:
             raise _Reject("period_conflict")
@@ -513,6 +525,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             year = first_day.year
         elif first_day.day == 1 and end_day == cg.span(first_day.year, first_day.month)[1]:
             year, month = first_day.year, first_day.month
+        elif first_day.day == 1 and end_day.day == 1 and first_day < end_day:  # several whole months
+            months = (first_day.isoformat()[:7], (end_day - _dt.timedelta(1)).isoformat()[:7])
         else:
             raise _Reject("unsupported_value")
     if month and not year:
@@ -565,6 +579,34 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         elif bind(node).id not in split:
             raise _Reject("unsupported_shape")
 
+    # ---- ranking -------------------------------------------------------------------------------------------------------
+    top, low = 0, False
+    limit = tree.args.get("limit")
+    if order is not None:
+        used(order)
+        figure_names = {alias for alias, item in zip(aliases, [i for i in tree.expressions if isinstance(i, exp.Alias)])
+                        if plain(item.this) is figure}
+        for place_, key in enumerate(order.expressions):
+            used(key)
+            node = plain(key.this)
+            name = node.name.casefold() if isinstance(node, exp.Column) and node.args.get("table") is None else ""
+            on_figure = node is by_order or name in figure_names or (is_figure(node) and node.sql() == figure.sql())
+            if not on_figure and limit is not None and place_ == 0:
+                raise _Reject("unsupported_shape")  # "the first n by something else" is another question
+            for part in node.walk():
+                used(part)
+            if place_ == 0:
+                low = not key.args.get("desc")
+    if limit is not None:
+        used(limit)
+        count = used(limit.args.get("expression"))
+        if order is None or not split or not (isinstance(count, exp.Literal) and not count.is_string
+                                               and re.fullmatch(r"[1-9]\d{0,3}", str(count.this))):
+            raise _Reject("unsupported_shape")
+        top = int(count.this)
+    else:
+        low = False  # ordering a whole result changes no number
+
     if len(date_columns) > 1:
         raise _Reject("several_dates")
     used.all_of(tree)
@@ -572,6 +614,10 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
                                "split": list(dict.fromkeys(split)), "year": year, "month": month}
     if date_columns:
         payload["date"] = next(iter(date_columns))
+    if months:
+        payload["from"], payload["to"] = months
+    if top:
+        payload["top"], payload["low"] = top, low
     try:
         return cg.read_plan(payload), whole
     except cg.Refused as error:

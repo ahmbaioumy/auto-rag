@@ -274,7 +274,7 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
         if _up_to_today(form, edge):
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:
-        parts.append(get_message("PLAN-SAY-TOP", top=form["top"]))
+        parts.append(get_message("PLAN-SAY-BOTTOM" if form.get("low") else "PLAN-SAY-TOP", top=form["top"]))
     return ", ".join(parts)
 
 

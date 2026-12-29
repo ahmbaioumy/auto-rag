@@ -275,6 +275,7 @@ class Entry:
     def needs_yes(self) -> tuple[str, ...]:
         return tuple(op for op, ready in self.operations if not ready)
     holds: str = ""  # a stock: "single" or "daily" (`_state_of`)
+    nullable: bool = True  # the column may be empty
 
 
 @dataclass(frozen=True)
@@ -883,7 +884,8 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             if OP_SUM in automatic:
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
-                                 automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state))
+                                 automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state,
+                                 nullable=c.nullable and c.name not in info.primary_key))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
             decision = chosen.get(subject)

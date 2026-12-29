@@ -486,12 +486,15 @@ def _fieldless_text(message_id: str) -> str:
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
-def cg_top(rows: list[Any], top: int, value: Callable[[Any], Any]) -> list[Any]:
+def cg_top(rows: list[Any], top: int, value: Callable[[Any], Any], low: bool = False) -> list[Any]:
     """The `top` rows with the largest values, ties at the last place included (never one of two equals silently). 0 = all."""
     if not top:
         return rows
-    ordered = sorted((r for r in rows if value(r) is not None), key=value, reverse=True)
-    return [r for r in ordered if value(r) >= value(ordered[min(top, len(ordered)) - 1])] if ordered else []
+    ordered = sorted((r for r in rows if value(r) is not None), key=value, reverse=not low)
+    if not ordered:
+        return []
+    last = value(ordered[min(top, len(ordered)) - 1])
+    return [r for r in ordered if (value(r) <= last if low else value(r) >= last)]
 
 
 class _Stop(Exception):
@@ -1527,7 +1530,7 @@ class AnswerEngine:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         marked = [(labels, value, thing) for labels, (thing, value)
                   in zip(_labels([thing for thing, _ in found]), found)]
-        marked = cg_top(marked, plan.top, lambda row: row[1])
+        marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
@@ -1560,7 +1563,7 @@ class AnswerEngine:
             return self._no_share(prepared, part, why, None if split else wholes[0], principal_id)
         rows = [(labels, part_value * 100 / whole_value) for (labels, _, _), part_value, whole_value
                 in zip(pairs, parts, wholes)]  # exact: no float on the way
-        rows = cg_top(rows, plan.top, lambda row: row[1])
+        rows = cg_top(rows, plan.top, lambda row: row[1], plan.low)
         out = self._combined(part.answer, rows, percent=True)
         shown = [Decimal(line.rpartition(" ")[2].removesuffix("%")) for line in out.text.split("\n")]
         if abs(sum(value for _, value in rows) - 100) < _WHOLE_TOLERANCE and sum(shown) != 100:
@@ -1587,7 +1590,7 @@ class AnswerEngine:
         settings = av.VerifierSettings.from_config(self._config)
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures], settings,
                          outer=prepared.operation if prepared.plan.per else "")
-        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1])
+        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1], prepared.plan.low)
         out = _noted(self._combined(part.answer, rows, places), AnswerNote(why, (), _NOTE_IDS[why]))
         if total is not None:
             written = av.number_text(total, settings, places, av.list_places([total, *(v for _, v in rows)], settings, places))
@@ -2123,7 +2126,7 @@ class AnswerEngine:
         if call.group_by and self._group_row_count(built) > int(self._service.load().get("sources.max_rows_per_query")):
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
-            pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+            pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN), plan.low)
             if len(pairs) > plan.top:  # equal figures at the last place: said, never one of them shown as the best
                 call.group_notes.append(AnswerNote("tie", (("count", len(pairs)), ("top", plan.top)), "CAT-NOTE-TIE"))
         if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name

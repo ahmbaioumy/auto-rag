@@ -34,7 +34,7 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure", "from", "to"})
+                        "of", "words_not_understood", "sure", "from", "to", "low"})
 _DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -92,6 +92,7 @@ class Plan:
     typed: tuple[tuple[str, str, str], ...] = ()  # (column, stored value, "yesno" | "number") of a condition named by its column
     compare: tuple[tuple[str, str], ...] = ()  # (column, comparison) of the filters that are not "="
     days: tuple[_dt.date, _dt.date] | None = None  # a range of days or months, half-open; then year and month are 0
+    low: bool = False  # `top` takes the SMALLEST figures
 
     def period(self) -> tuple[_dt.date, _dt.date] | None:
         return self.days or span(self.year, self.month)
@@ -142,7 +143,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
-                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw))
+                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True)
     if plan.days and (plan.year or plan.month):
         raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
@@ -151,7 +152,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(PERIOD if (plan.month or plan.year) else BAD_FORM)
     if plan.operation == gm.SHARE and not (plan.filters or plan.split):
         raise Refused(SHARE)
-    if plan.top and not plan.split:
+    if (plan.top or plan.low) and not plan.split:
         raise Refused(TOP)
     return plan
 

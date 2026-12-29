@@ -15,7 +15,10 @@ THE STATEMENT
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
 - Compare a text column with a stored value written exactly as stored.
 - GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too.
-- Never write ORDER BY, TOP, LIMIT, OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, UNION, a second SELECT, CASE, CAST,
+- "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N
+  (LIMIT 1 when no number is asked). Use ORDER BY and LIMIT for nothing else.
+- Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'.
+- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, UNION, a second SELECT, CASE, CAST,
   ROUND or a calculation other than the ones above.
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 
