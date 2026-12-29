@@ -45,7 +45,9 @@ def meaning(name: str) -> tuple[str, str | None]:
 class World(SqlFacts):
     def __init__(self, folder: Path, calls_per_month: int = 200, months: tuple[str, ...] | None = None):
         self.folder = Path(folder)
-        built = make_data.build(self.folder, calls_per_month)
+        self._load(make_data.build(self.folder, calls_per_month), months, "calls", "coredata-test")
+
+    def _load(self, built: dict, months, schema: str, role: str) -> None:
         registry = SourceRegistry(self.folder / "ids.sqlite")
         self.files: dict[str, Path] = {}
         self.where: dict[str, tuple[str, str]] = {}  # table id -> (database, table)
@@ -60,13 +62,13 @@ class World(SqlFacts):
                     name = table["name"]
                     if months is not None and not any(name == f"calls_{m.replace('-', '_')}" for m in months):
                         continue
-                    tables.append(self._table(db, table, catalogue))
-                    foreign += [ForeignKeyInfo(schema_name="calls", table=name, columns=(column,), ref_schema="calls",
+                    tables.append(self._table(db, table, catalogue, schema))
+                    foreign += [ForeignKeyInfo(schema_name=schema, table=name, columns=(column,), ref_schema=schema,
                                                ref_table=target, ref_columns=(there,))
                                 for column, target, there in table["foreign_keys"]]
             db.close()
-            rights = Rights(policy_id="coredata-test", revision=sha256_hex(database), resource_ids=(), row_scope_id="rows",
-                            allowed_roles=("coredata-test",), deny_roles=(), admin_only=False)
+            rights = Rights(policy_id=role, revision=sha256_hex(database), resource_ids=(), row_scope_id="rows",
+                            allowed_roles=(role,), deny_roles=(), admin_only=False)
             made = package_snapshot(Snapshot(dialect="tsql", tables=tables, foreign_keys=foreign), registry=registry,
                                     server_name="local-test", database_name=database, rights=rights, catalogue=catalogue,
                                     captured_at=dt.datetime.now(dt.timezone.utc))
@@ -78,7 +80,7 @@ class World(SqlFacts):
         self.packages = tuple(packages)
         self.private = frozenset(i for i, (_t, name) in self.column_name.items() if name == make_data.PRIVATE_COLUMN)
 
-    def _table(self, db, table, catalogue) -> TableInfo:
+    def _table(self, db, table, catalogue, schema="calls") -> TableInfo:
         name, columns, rows = table["name"], [], table["rows"]
         step = max(1, rows // SAMPLES)
         for ordinal, (column, kind) in enumerate(table["columns"], 1):
@@ -92,7 +94,7 @@ class World(SqlFacts):
                                       min_value=None if private else low, max_value=None if private else high))
             precision, _, scale = kind.partition("(")[2].rstrip(")").partition(",")
             exact = type_name == "decimal"
-            catalogue[("calls", name, column)] = CatalogColumn(
+            catalogue[(schema, name, column)] = CatalogColumn(
                 precision=int(precision) if exact else None, scale=int(scale) if exact else None,
                 declared_length=None, collation=None)
         names = [column for column, _ in table["columns"]]
@@ -100,7 +102,7 @@ class World(SqlFacts):
         samples = [dict(zip(names, row)) for row in db.execute(f'SELECT {quoted} FROM "{name}"').fetchall()[::step][:SAMPLES]]
         for sample in samples:
             sample.pop(make_data.PRIVATE_COLUMN, None)
-        return TableInfo(schema_name="calls", name=name, columns=columns, primary_key=tuple(table["primary_key"]),
+        return TableInfo(schema_name=schema, name=name, columns=columns, primary_key=tuple(table["primary_key"]),
                          row_count=rows, samples=samples)
 
     # ---- facts counted over all rows (the app counts them from its complete copy)
@@ -117,3 +119,27 @@ class World(SqlFacts):
             if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
                 result[table_id] = f"{parts[1]}-{parts[2]}"
         return result
+
+
+class ParcelWorld(World):
+    """The second invented topic (weekly parcel lists, three databases), to see whether anything is made for calls."""
+
+    def __init__(self, folder: Path):
+        from autorag.tests import test_topic_parcels as parcels
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        delivered, _truth = parcels.generate()
+        outputs = []
+        for database, path in parcels.write_sources(self.folder, delivered).items():
+            tables = []
+            with sqlite3.connect(path) as db:
+                for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                    columns = [(c[1], {"TEXT": "NVARCHAR(40)", "INTEGER": "BIGINT", "DATE": "DATE"}[c[2]])
+                               for c in db.execute(f'PRAGMA table_info("{name}")')]
+                    rows = db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                    tables.append({"name": name, "columns": columns, "rows": rows, "foreign_keys": [],
+                                   "primary_key": ["scan_id"] if name.startswith("parcels_") else ["depot_code"]})
+            db.close()
+            outputs.append({"database": database, "sqlite": str(path), "tables": tables})
+        self._load({"outputs": outputs}, None, "parcels", "coredata-test")
+

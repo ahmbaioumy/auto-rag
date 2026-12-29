@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
+from contextlib import closing
 
 import pytest
 
@@ -218,6 +220,24 @@ def test_minutes_called_different_are_still_asked_as_a_unit(tmp_path, months):
     family = next(q for q in outcome.questions if "differently named" in q.wording and "wait_minutes" in q.wording)
     assert unit.choices[0].effect.values[0].value == "60" and unit.dependencies[0].id == family.id
     assert report["right"] == report["columns"] and report["failed_units"] == 0 and report["wrong_executable"] == 0
+
+
+def test_values_that_jump_by_an_unknown_factor_are_asked(tmp_path):
+    two = step2_world.World(tmp_path / "world", months=("2024-01", "2024-02"))
+    later = next(i for i, month in two.month_tables().items() if month == "2024-02")
+    database, table = two.where[later]
+    with closing(sqlite3.connect(two.files[database])) as db, db:
+        db.execute(f'UPDATE "{table}" SET hold_seconds = hold_seconds * 7')
+    outcome = build_chain(work(tmp_path, scripted.GoodModel()), two.packages, two,
+                          read_scope=frozenset(two.month_tables()))
+    asked = [q for q in outcome.questions if "looks different" in q.wording]
+    assert len(asked) == 1 and "hold_seconds" in asked[0].wording and "another size" in asked[0].wording
+
+
+def test_a_long_list_of_clear_matches_is_grouped_by_kind(tmp_path, months):
+    outcome = build_chain(work(tmp_path, scripted.GoodModel(), clear_list_group_from=2), months.packages, months)
+    clear = next(q for q in outcome.questions if q.wording.startswith("Do all the entries"))
+    assert "- numbers, in every one (" in clear.wording and "- texts and yes/no, " in clear.wording
 
 
 def test_the_read_units_ask_the_conversion_when_the_values_alone_do_not_show_it(tmp_path, months, monkeypatch):

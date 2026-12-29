@@ -87,8 +87,11 @@ def _count(tokenizer: Tokenizer, text: str) -> int:
     return len(tokenizer(text))
 
 
-def table_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Tokenizer) -> tuple[Slice, ...]:
-    """Column slices (meaning, unit, ...) and then one slice about the table as a whole."""
+def table_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Tokenizer,
+                 only: frozenset[str] | None = None, table_level: bool = True) -> tuple[Slice, ...]:
+    """Column slices (meaning, unit, ...) and then one slice about the table as a whole.
+
+    `only`: the columns that get a slice; `table_level`: whether the table as a whole is asked about."""
     if package.part.count != 1:
         raise PackageError("already_split")
     payload = package.payload
@@ -114,12 +117,13 @@ def table_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Toke
         lines += [f"{item.handle} subject {item.subject} field {item.field}" for item in items]
         return Slice(handle, "\n".join(lines), tuple(items), subjects, evidence)
 
+    wanted = columns if only is None else tuple(c for c in columns if c.resource.id in only)
     start = 0
-    while start < len(columns):
-        size = min(per_call, len(columns) - start)
+    while start < len(wanted):
+        size = min(per_call, len(wanted) - start)
         examples = int(settings["examples"])
         while True:
-            made = build(columns[start:start + size], len(slices) + 1, examples)
+            made = build(wanted[start:start + size], len(slices) + 1, examples)
             if _count(tokenizer, made.text) <= budget:
                 break
             if size > 1:
@@ -131,6 +135,8 @@ def table_slices(package: Envelope, settings: Mapping[str, Any], tokenizer: Toke
         slices.append(made)
         start += size
 
+    if not table_level:
+        return tuple(slices)
     # the table as a whole: every column by name, so that an identity can be chosen
     handle = f"S{len(slices) + 1}"
     by_id = {column.resource.id: column.resource.name for column in columns}

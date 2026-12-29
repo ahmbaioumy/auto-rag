@@ -2653,6 +2653,55 @@ build:
     range: "0..15"
     help: "Days missing at the end of a month before the app asks whether it is recorded in full."
     topic: "build"
+  not_units:
+    name: "Words the AI may give as a unit that are none"
+    default: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel"]
+    recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel"]
+    range: "list of words"
+    help: "Words the AI may give as a unit that are none."
+    topic: "build"
+  take_over:
+    name: "A column that looks the same in another table is read once"
+    default: true
+    recommended: true
+    range: "true or false"
+    help: "A column that looks the same in another table is read once."
+    topic: "build"
+  reread_ratio:
+    name: "A column is read again when its typical value is this many times higher or lower"
+    default: 3
+    recommended: 3
+    range: "1.5..100"
+    help: "A column is read again when its typical value is this many times higher or lower."
+    topic: "build"
+  reread_empty_share:
+    name: "A column is read again when its share of empty values moves by more than this"
+    default: 0.2
+    recommended: 0.2
+    range: "0.01..1"
+    help: "A column is read again when its share of empty values moves by more than this."
+    topic: "build"
+  clear_list_group_from:
+    name: "Fields from which the list of clear matches is grouped by kind"
+    default: 12
+    recommended: 12
+    range: "2..10000"
+    help: "Fields from which the list of clear matches is grouped by kind."
+    topic: "build"
+  profile_rows:
+    name: "Rows looked at to compare a column between two tables"
+    default: 20000
+    recommended: 20000
+    range: "100..1000000"
+    help: "Rows looked at to compare a column between two tables."
+    topic: "build"
+  profile_values:
+    name: "Different values or ways of writing up to which they are compared"
+    default: 30
+    recommended: 30
+    range: "2..1000"
+    help: "Different values or ways of writing up to which they are compared."
+    topic: "build"
   period_tables_min:
     name: "Members from which a group is a series over time"
     default: 2

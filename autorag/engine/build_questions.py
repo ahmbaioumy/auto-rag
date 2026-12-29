@@ -22,7 +22,11 @@ _MONTHS = ("January February March April May June July August September October 
 
 
 def _month(period: str | None, fallback: str) -> str:
-    return f"{_MONTHS[int(period[5:]) - 1]} {period[:4]}" if period else fallback
+    if not period:
+        return fallback
+    if not (len(period) == 7 and period[4] == "-" and period[5:].isdigit()):
+        return period  # a list without a month in its name is called by its name
+    return f"{_MONTHS[int(period[5:]) - 1]} {period[:4]}"
 
 
 def _t(key: str, **values: Any) -> str:
@@ -35,6 +39,23 @@ def _s(value: str) -> StringValue:
 
 def _months(periods: Sequence[str]) -> str:
     return ", ".join(_month(p, p) for p in sorted(periods))
+
+
+def _kind(canonical: Canonical) -> str:
+    kind = next(iter(canonical.members.values())).type.kind
+    if kind in ("int", "decimal", "float64"):
+        return "NUMBER"
+    return "DATE" if kind in ("date", "time", "datetime") else "TEXT"
+
+
+def _grouped(name: str, lists: int, found: Sequence[tuple[str, int, str]]) -> str:
+    """One line per kind of field and number of lists that hold it; the fields of the most lists first."""
+    lines = [_t("BUILD-M-CLEAR-OF", name=name, total=lists)]
+    for kind, present in sorted({(k, n) for k, n, _ in found}, key=lambda key: (-key[1], key[0])):
+        fields = sorted((f for k, n, f in found if (k, n) == (kind, present)), key=str.casefold)
+        where = _t("BUILD-M-CLEAR-ALL") if present == lists else _t("BUILD-M-CLEAR-SOME", found=present, total=lists)
+        lines.append(f"- {_t(f'BUILD-M-KIND-{kind}')}, {where} ({len(fields)}): " + ", ".join(f'"{f}"' for f in fields))
+    return "\n".join(lines)
 
 
 class _Builder:
@@ -170,17 +191,21 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # the clear matches of all groups as one list
     clear, lines = [], []
     for group in groups:
-        found = []
+        found, kinds = [], []
         for canonical in group.canonicals:
             ids = [c.resource.id for c in canonical.members.values()]
             if (len(canonical.members) > 1 and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
                     and canonical.id not in findings.code_pages):
                 clear += ids
                 found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})')
-        if found:
+                kinds.append((_kind(canonical), len(canonical.members), canonical.name))
+        if len(found) >= int(settings["clear_list_group_from"]):
+            lines.append(_grouped(group.members[0].name, len(group.members), kinds))
+        elif found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
     if clear:
-        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)), build.span(clear, []),
+        taken = _t("BUILD-M-TAKEN", count=findings.taken) if findings.taken else ""
+        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken, build.span(clear, []),
                   (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, ()),
                    ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", clear, ())), after=base)
 
@@ -192,7 +217,8 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     for group in groups:
         for canonical in group.canonicals:
             page = findings.code_pages.get(canonical.id)
-            _changes(build, group, canonical, periods_of, family_question.get(canonical.id), base, page is not None)
+            _changes(build, group, canonical, periods_of, family_question.get(canonical.id), base, page is not None,
+                     group is groups[0])
             if page is not None:
                 _codes(build, group, canonical, page, periods_of, family_question.get(canonical.id), base)
 
@@ -359,7 +385,7 @@ def _renamed(build, group, canonical: Canonical, periods_of, base, family_questi
         family_question.setdefault(canonical.id, question)
 
 
-def _changes(build, group, canonical: Canonical, periods_of, family, base, paged: bool = False) -> None:
+def _changes(build, group, canonical: Canonical, periods_of, family, base, paged: bool = False, main: bool = False) -> None:
     after = (family,) if family else base
     tables = {m.id: m for m in group.members}
     ids = tuple(c.resource.id for c in canonical.members.values())
@@ -392,6 +418,19 @@ def _changes(build, group, canonical: Canonical, periods_of, family, base, paged
                       (("changed", "BUILD-A-CHANGED", _t("BUILD-C-CODES"), "set_codes", later, values),
                        ("same", "BUILD-A-SAME-MEANING", _t("BUILD-C-MAPPING"), "set_mapping", ids, values)),
                       shown(change), after=after)
+
+    for change in canonical.changes:
+        if change.kind != "differs" or not main:  # the other lists are not counted with these months
+            continue
+        when = _month(periods_of[change.after_table], tables[change.after_table].name)
+        later = tuple(c.resource.id for t, c in canonical.members.items()
+                      if (periods_of[t] or "") >= (periods_of[change.after_table] or ""))
+        build.add("conflict", ("differs", canonical.id, change.after_table),
+                  _t("BUILD-Q-DIFFERS", column=canonical.members[change.after_table].resource.name, period=when,
+                     what=_t(f"BUILD-M-DIFFERS-{change.before.upper()}")), build.span(later, []),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", ids, ()),
+                   ("no", "BUILD-A-NO", _t("BUILD-C-TYPE-NO"), "reject", later, ())),
+                  shown(change), after=after)
 
     types = [c for c in canonical.changes if c.kind == "type"]
     if types:  # one question for the column, however often its type goes back and forth

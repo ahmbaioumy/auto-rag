@@ -4,14 +4,43 @@ A subclass only says where one table is (`locate`). Columns that are not public 
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sqlite3
 from contextlib import closing
+from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
+from statistics import median
 
 from autorag.engine.build_connect import Repeats
 from autorag.engine.mapped_relation import copy_layout
 
 SAMPLE_NUMBERS = 500
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+MOMENT = re.compile(r"\d{4}-\d{2}-\d{2}[ T](\d{2}):")
+
+
+@dataclass(frozen=True)
+class Profile:
+    """How the values of one column of one table look; what two tables must share to be read as one."""
+
+    empty: float  # share without a value
+    typical: float | None  # median of the values, when they are all numbers
+    negative: bool
+    fractions: bool
+    codes: frozenset[str] | None  # the values, when there are few
+    shapes: frozenset[str] | None  # how the texts are written (digits, letters), when there are few ways
+    hour: float | None  # median hour of the day, when the values are moments
+
+
+def has_fraction(value: str) -> bool:
+    """Read exactly: a very large number with a few decimal places loses them as a float."""
+    number = Decimal(value)
+    return number.is_finite() and number != number.to_integral_value()
+
+
+def shape(value: str) -> str:
+    return re.sub(r"[^\W\d_]", "a", re.sub(r"\d", "9", value))
 
 
 class SqlFacts:
@@ -71,6 +100,28 @@ class SqlFacts:
         except ValueError:
             return None
         return (min(days), max(days)) if days else None
+
+    def profile(self, table_id, column_id, rows: int, few: int) -> Profile | None:
+        if column_id in self.private:
+            return None
+        found = self._ask(table_id, lambda c: f"SELECT {c[column_id]} FROM {{table}} LIMIT {rows}")
+        if found is None:
+            return None
+        values = [str(row[0]) for row in found if row[0] is not None]
+        distinct = set(values)
+        try:
+            numbers = [float(v) for v in values] or None
+        except ValueError:
+            numbers = None
+        hours = [int(m[1]) for v in values if (m := MOMENT.match(v))]
+        shapes = None if numbers else {shape(v) for v in distinct}
+        return Profile(
+            empty=1 - len(values) / len(found) if found else 1.0, typical=median([n for n in numbers if n] or numbers) if numbers else None,
+            negative=bool(numbers) and min(numbers) < 0, fractions=bool(numbers) and any(map(has_fraction, values)),
+            # days are not codes: every month brings its own
+            codes=frozenset(distinct) if len(distinct) <= few and not all(DAY.match(v) for v in distinct) else None,
+            shapes=frozenset(shapes) if shapes and len(shapes) <= few else None,
+            hour=median(hours) if values and len(hours) == len(values) else None)
 
     def values(self, table_id, column_id) -> list[str] | None:
         """Every value, one per row, as text (to see which entries stand in another list too)."""
