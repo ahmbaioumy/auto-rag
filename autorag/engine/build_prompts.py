@@ -86,6 +86,21 @@ def _enum(values) -> dict[str, Any]:
     return {"type": "string", "enum": list(values)}
 
 
+def _by_relation(one: dict[str, Any], targets, defs: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """A match names its candidate and may give a conversion; anything else has neither."""
+    same, other = copy.deepcopy(one), copy.deepcopy(one)
+    same["properties"]["relation"] = _enum(["same"])
+    same["properties"]["target"] = _enum(targets)
+    other["properties"]["relation"] = _enum(["different", "unknown"])
+    other["properties"]["target"] = {"type": "null"}
+    none = copy.deepcopy(defs["TransformAssertion"])
+    none["properties"]["value"] = {"type": "null"}
+    none["properties"]["evidence"] = {"type": "array", "items": {"$ref": "#/$defs/EvidenceQuote"}, "maxItems": 0}
+    none["properties"]["unknown_reason"] = {"type": "string", "maxLength": 80}
+    other["properties"]["transform"] = none
+    return [same, other]
+
+
 def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
     """The JSON schema of the reply model, narrowed to the handles of exactly this call.
 
@@ -132,11 +147,17 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
         elif kind == "connect_columns":
             source, targets = call["detail"][handle]
             props["source"] = _enum([source])
-            props["target"] = {"anyOf": [_enum(targets), {"type": "null"}]}
+            variants.append({"anyOf": _by_relation(one, targets, defs)})
+            continue
         else:
             statement, target = call["detail"][handle]
             props["statement"], props["target"] = _enum([statement]), _enum([target])
         variants.append(one)
-    listing["items"] = {"anyOf": variants}
+    if kind == "connect_columns":
+        # one place per column, in order: a model cannot answer a column twice (once per candidate) or leave one out
+        result["properties"]["items"] = {"type": "array", "prefixItems": variants, "minItems": len(items), "maxItems": len(items)}
+        result["properties"]["remaining"] = {"type": "array", "items": _enum(items), "maxItems": 0}
+    else:
+        listing["items"] = {"anyOf": variants}
     del defs[base_name]
     return result

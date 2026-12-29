@@ -51,7 +51,9 @@ class GoodModel:
 
     def complete(self, instruction, evidence, schema, limits):
         kind = schema["title"]
-        variants = [v["properties"] for v in schema["properties"]["items"]["items"]["anyOf"]]
+        listing = schema["properties"]["items"]
+        variants = ([v["anyOf"][0]["properties"] for v in listing["prefixItems"]] if kind == "ColumnReply"
+                    else [v["properties"] for v in listing["items"]["anyOf"]])
         lines = lines_of(evidence)
         items = [self.table_item(p, lines) if kind == "TableReply" else self.column_item(p, lines) for p in variants]
         return json.dumps({"version": "1.0", "slice": schema["properties"]["slice"]["enum"][0], "items": items, "remaining": []})
@@ -72,7 +74,7 @@ class GoodModel:
 
     def column_item(self, p, lines):
         item, source = p["item"]["enum"][0], p["source"]["enum"][0]
-        targets = p["target"]["anyOf"][0]["enum"]
+        targets = p["target"]["enum"]
         ref, name = lines[source]
         target = next((t for t in targets if t in lines and truth.concept(lines[t][1]) == truth.concept(name)), None)
         if target is None or name == "priority_code":  # the same letter means something else from July 2024
