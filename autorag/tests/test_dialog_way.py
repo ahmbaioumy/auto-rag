@@ -641,6 +641,9 @@ class AmbiguousDateDialog(unittest.TestCase):
                 self.assertNotIn("40", out.text + out.message)
                 self.assertTrue(out.choices, out.message)
                 self.assertTrue(out.message_id, out.message)
+                without = next(c.value for c in out.choices if "calculate without" in c.value.casefold())
+                left_out = self.say(without)  # the button itself: it must work and still show no number before a click
+                self.assertNotIn("40", left_out.text + (left_out.message or ""))
         with self.subTest("no other word names the table"):
             self.conversation = "once"
             self.ai.forms = [laid_on(target)]
@@ -676,7 +679,8 @@ class AmbiguousDateDialog(unittest.TestCase):
         for index, (word, question) in enumerate((("seven", "How many seven riders are there?"),
                                                    ("never", "How many riders never came?"),
                                                    ("above", "How many riders are above target?"),
-                                                   ("Ravel", "How many Ravel customers are there?"))):
+                                                   ("Ravel", "How many Ravel customers are there?"),
+                                                   ("zorvan", "How many zorvan customers are there?"))):
             with self.subTest(word=word):
                 self.conversation = f"unread-protected-{index}"
                 calls = len(self.ai.asked)

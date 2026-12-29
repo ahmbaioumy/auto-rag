@@ -15,7 +15,7 @@ import json
 import logging
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
@@ -834,7 +834,15 @@ class DialogWay:
         all_operations = tuple(w for group in words["operations"].values() for w in group)
         number_words = tuple(w for name, group in words["numbers"].items() for w in (name, *group))
 
+        # "women customers", "active accounts": a word right before the counted thing narrows it and is never dropped
+        heads = {stem for item in seen if column and (item["id"] in (column["id"], *reply.get("split", ()))
+                                                      or item["kind"] == gm.TABLE and item["table"] == column["table"])
+                 for name, _ in plan_list.every_name(item) for stem in plan_list.stems(name)}
+        tokens = re.findall(r"\w+", " . ".join((first, *replies)))
+
         def dangerous_unread(word: str) -> bool:
+            if any(a == word and set(plan_list.stems(b)) & heads for a, b in zip(tokens, tokens[1:])):
+                return True
             return bool(_NUMBER.search(word) or _YEAR.search(word) or plan_way._cannot(word, words)  # noqa: SLF001
                         or qp._months_named(word) or plan_way._said(word, all_operations)  # noqa: SLF001
                         or plan_way._said(word, number_words)
