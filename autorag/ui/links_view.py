@@ -172,7 +172,7 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
                                               " <span class=\"muted\">({})</span>".format(safe(_spans([item["span"]], t)))
                                               if item.get("span") else "") for item in items)
 
-    def column(entry: Mapping[str, Any]) -> str:
+    def column(entry: Mapping[str, Any], opened: bool = False) -> str:
         rows = []
         for line in _months(entry.get("months", ())):
             same = line["same"]
@@ -199,10 +199,10 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
         open_items = entry.get("open") or ()
         search_text = " ".join([str(entry.get("name", "")), *(str(month.get("source", ""))
                                                                   for month in entry.get("months", ()))])
-        return ("<details class=\"layer-column\" data-column=\"{name}\" data-search=\"{search}\"><summary><strong>{name}</strong>{count}</summary>"
+        return ("<details class=\"layer-column\" data-column=\"{name}\" data-search=\"{search}\"{opened}><summary><strong>{name}</strong>{count}</summary>"
                 "<p>{about}</p>{blocked}<div class=\"table-scroll\"><table><thead><tr>{head}</tr></thead>"
                 "<tbody>{rows}</tbody></table></div></details>").format(
-                    name=safe(entry.get("name", "")), search=safe(search_text),
+                    name=safe(entry.get("name", "")), search=safe(search_text), opened=" open" if opened else "",
                     count=" <span class=\"mark problem\">{}</span>".format(len(open_items)) if open_items else "",
                     about=" · ".join(part for part in about if part), head=head, rows="".join(rows),
                     blocked="<ul class=\"warn\">{}</ul>".format(blocked(open_items)) if open_items else "")
@@ -221,22 +221,21 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
             say("BUILD-M-BLOCKS"), blocked(data["blocks"])))
     if not columns:
         out.append("<p>{}</p>".format(say("BUILD-M-NO-COLUMNS")))
-    if columns:
-        out.append('<details class="layer-table" data-table="{}"><summary>{}</summary>'.format(
-            safe(data.get("title", "")), say("BUILD-M-TABLE-COLUMNS", name=data.get("title", ""), count=len(columns))))
-        out.append('<label class="layer-search-label" for="finished-layer-search">{}</label>'.format(
-            say("BUILD-M-SEARCH")))
-        out.append('<input id="finished-layer-search" class="layer-search" type="search" autocomplete="off">')
-        if waiting:
-            out.append("<h2>{} ({})</h2>".format(say("BUILD-M-ATTENTION"), len(waiting)))
-            out.extend(column(entry) for entry in waiting)
-        if ready:
-            out.append("<h2>{} ({})</h2>".format(say("BUILD-M-READY"), len(ready)))
-            out.extend(column(entry) for entry in ready)
+    if columns:  # the search box appears only with the script that answers it
+        out.append('<div class="layer-search-box" hidden><label class="layer-search-label" for="finished-layer-search">'
+                   '{}</label><input id="finished-layer-search" class="layer-search" type="search" autocomplete="off">'
+                   '</div>'.format(say("BUILD-M-SEARCH")))
+    if waiting:  # never inside a closed list; the first one shows at once what is to do
+        out.append("<h2>{} ({})</h2>".format(say("BUILD-M-ATTENTION"), len(waiting)))
+        out.extend(column(entry, place == 0) for place, entry in enumerate(waiting))
+    if ready:
+        out.append('<details class="layer-table" data-table="{}" open data-close><summary>{}</summary>'.format(
+            safe(data.get("title", "")), say("BUILD-M-TABLE-COLUMNS", name=data.get("title", ""), count=len(ready))))
+        out.extend(column(entry) for entry in ready)
         out.append("</details>")
     if private:
         out.append("<h2>{}</h2><p>{}</p><ul>{}</ul>".format(say("BUILD-M-PRIVATE-TITLE"), say("BUILD-M-PRIVATE"),
                                                            "".join("<li>{}</li>".format(safe(name)) for name in private)))
     out.append("<p><a class=\"button-link\" href=\"/admin/sources\">{}</a></p>"
-               "<script src=\"/static/finished-layer-search.js\" defer></script></section>".format(say("BUILD-M-AGAIN")))
+               "<script src=\"/static/lists.js\" defer></script></section>".format(say("BUILD-M-AGAIN")))
     return "".join(out)

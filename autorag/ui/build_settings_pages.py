@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import secrets
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,6 +26,10 @@ from autorag.ui.admin_pages import AdminContext, done, guard, _escape, _hidden, 
 _TEXTS = Path(__file__).with_name("core_settings_texts.yaml")
 _SETTINGS = Path(__file__).with_name("settings.proposal.yaml")
 _BASE = "/admin/core-settings"
+_SCRIPT = '<script src="/static/lists.js" defer></script>'  # closes the lists; without it they stay open
+_CHAT_PARTS = {"question_plan": "CORE-CHAT-QUESTIONS", "dialog_": "CORE-CHAT-LEADING",
+               "whole_sentence": "CORE-CHAT-WHOLE", "read_words": "CORE-CHAT-WORDS",
+               "meanings": "CORE-CHAT-MEMORY", "stable_beginning": "CORE-CHAT-READY"}
 GROUPS = {  # page -> (title, sections)
     "reading": ("CORE-GROUP-READING", ("build", "build_route")),
     "joining": ("CORE-GROUP-JOINING", ("topic_table",)),
@@ -79,7 +84,7 @@ def shown(ctx: AdminContext, rule: Rule, value: Any) -> str:
         return ", ".join(labels[item] for item in value)
     if rule.kind == "lines":
         return ", ".join(map(str, value)) if value else _plain(ctx, "CORE-NONE")
-    return _number(value / rule.scale)
+    return core_options.as_shown(rule, value)
 
 
 def _current(ctx: AdminContext, rule: Rule) -> Any:
@@ -135,9 +140,19 @@ def _effects(ctx: AdminContext, rule: Rule, higher: str, lower: str) -> str:
                    for head, text in pairs)
 
 
-def _control(ctx: AdminContext, rule: Rule, ident: str, name: str, value: Any, typed: str | None) -> str:
-    """The input of one setting. `typed`: what a refused form held, shown again."""
+def _control(ctx: AdminContext, rule: Rule, ident: str, name: str, value: Any,
+             form: Mapping[str, str] | None) -> str:
+    """The input of one setting. `form`: what a refused form held, shown again."""
     field, labels = _escape(rule.dotted), texts()["choices"]
+    typed = None
+    if form is not None:
+        typed = form.get("v:" + rule.dotted)
+        if rule.kind in ("switch", "onoff") and "h:" + rule.dotted in form:
+            value = typed is not None
+        elif rule.kind == "multi" and "h:" + rule.dotted in form:
+            value = [choice for choice in rule.choices if f"m:{rule.dotted}:{choice}" in form]
+        elif rule.kind == "choice" and typed is not None:
+            value = typed
     presence = _hidden("h:" + rule.dotted, "1")
     if rule.kind in ("switch", "onoff"):
         checked = " checked" if value in (True, "on") else ""
@@ -163,7 +178,8 @@ def _control(ctx: AdminContext, rule: Rule, ident: str, name: str, value: Any, t
                 _number(rule.high), step, _escape(texts()["units"].get(rule.unit, "")), _escape(_range_text(ctx, rule)))
 
 
-def _setting(ctx: AdminContext, rule: Rule, error: str = "", typed: str | None = None) -> str:
+def _setting(ctx: AdminContext, rule: Rule, error: str = "", form: Mapping[str, str] | None = None,
+             focus: bool = False) -> str:
     name, help_, higher, lower = texts()["settings"][rule.dotted]
     value = _current(ctx, rule)
     ident = "s-" + rule.dotted.replace(".", "-")
@@ -173,9 +189,12 @@ def _setting(ctx: AdminContext, rule: Rule, error: str = "", typed: str | None =
         marks += '<span class="mark problem">{}</span>'.format(_t(ctx, "CORE-PROTECTS-" + rule.protects.upper()))
     reset = ('<button type="submit" class="linklike" form="core-reset" name="name" value="{}">{}</button>'.format(
         _escape(rule.dotted), _t(ctx, "CORE-BACK")) if changed else "")
+    control = _control(ctx, rule, ident, name, value, form)
+    if focus:  # the browser jumps to it
+        control = re.sub(r' name="(?=[vm]:)', ' autofocus name="', control, count=1)
     return ('<article class="opt" id="{}">{}<p class="marks">{}</p><p>{}</p>{}<p class="muted">{} <strong>{}</strong> · {}</p>'
             '<ul class="effects muted">{}</ul>{}</article>').format(
-                "o-" + ident, _control(ctx, rule, ident, name, value, typed), marks, _escape(help_),
+                "o-" + ident, control, marks, _escape(help_),
                 '<p class="field-error" role="alert">{}</p>'.format(_escape(error)) if error else "",
                 _t(ctx, "CORE-RECOMMENDED"), _escape(shown(ctx, rule, rule.default)), _t(ctx, _WHEN.get(rule.section, "CORE-WHEN-BUILD")),
                 _effects(ctx, rule, higher, lower), reset)
@@ -189,14 +208,46 @@ def _back(ctx: AdminContext, href: str = _BASE, key: str = "CORE-ALL-GROUPS") ->
     return '<p><a href="{}">← {}</a></p>'.format(href, _t(ctx, key))
 
 
+def _layout(group: str) -> tuple[list[Rule], list[tuple[str, list[Rule]]], list[Rule]]:
+    """(settings open at the start, named closed parts, rare ones) of a page, in the order of the page."""
+    rules = rules_of(group)
+    regular = [rule for rule in rules if not rule.rare]
+    rare = [rule for rule in rules if rule.rare]
+    if group != "chat":
+        return regular, [], rare
+    count = int(shared_yaml(_SETTINGS)["web"]["chat_open_settings"]["default"])
+    parts: dict[str, list[Rule]] = {}
+    for rule in regular[count:]:
+        heading = next((label for prefix, label in _CHAT_PARTS.items() if rule.key.startswith(prefix)),
+                       "CORE-CHAT-OTHER")
+        parts.setdefault(heading, []).append(rule)
+    return regular[:count], list(parts.items()), rare
+
+
+def spot(dotted: str) -> tuple[str, str]:
+    """(query, fragment) that open the closed list holding a setting and jump to it; empty when it is open anyway."""
+    rule = core_options.rules().get(dotted)
+    if rule is None or rule in _layout(group_of(rule))[0]:
+        return "", ""
+    return "at=" + dotted, "#o-s-" + dotted.replace(".", "-")
+
+
 def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[str, str] | None = None,
                typed: Mapping[str, str] | None = None) -> str:
-    errors, typed = errors or {}, typed or {}
+    errors = errors or {}
     rules = rules_of(group)
+    first, parts, rare = _layout(group)
+    ordered = [*first, *(rule for _heading, members in parts for rule in members), *rare]
+    focus = next((rule.dotted for rule in ordered if rule.dotted in errors), "")
+    wanted = {*errors, request.query_params.get("at", "")}
 
-    def block(rare: bool) -> str:
-        return "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed.get("v:" + rule.dotted))
-                       for rule in rules if rule.rare is rare)
+    def block(members: list[Rule]) -> str:
+        return "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed, rule.dotted == focus) for rule in members)
+
+    def closed_list(kind: str, summary: str, members: list[Rule]) -> str:
+        shut = not (request.query_params.get("open") or any(rule.dotted in wanted for rule in members))
+        return '<details class="{}" open{}><summary>{}</summary>{}</details>'.format(
+            kind, " data-close" if shut else "", summary, block(members))
 
     body = [_back(ctx), "<h1>{}</h1>".format(_t(ctx, GROUPS[group][0])), damage_notice(ctx)]
     if any(rule.protects for rule in rules):
@@ -208,38 +259,14 @@ def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[
     body.append('<form class="core-form" method="post" action="{}/group/{}" novalidate>{}'.format(
         _BASE, group, _csrf(request)))
     body.append('<button type="submit">{}</button>'.format(_t(ctx, "CORE-SAVE")))
-    if group == "chat":
-        regular = [rule for rule in rules if not rule.rare]
-        open_count = int(shared_yaml(_SETTINGS)["web"]["chat_open_settings"]["default"])
-        body.append("".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed.get("v:" + rule.dotted))
-                            for rule in regular[:open_count]))
-        later = regular[open_count:]
-        if later:
-            sections = {
-                "question_plan": ("CORE-CHAT-QUESTIONS",), "dialog_": ("CORE-CHAT-LEADING",),
-                "whole_sentence": ("CORE-CHAT-WHOLE",), "read_words": ("CORE-CHAT-WORDS",),
-                "meanings": ("CORE-CHAT-MEMORY",), "stable_beginning": ("CORE-CHAT-READY",),
-            }
-            buckets: dict[str, list[Rule]] = {}
-            for rule in later:
-                heading = next((label for prefix, label in sections.items() if rule.key.startswith(prefix)),
-                               "CORE-CHAT-OTHER")
-                buckets.setdefault(heading, []).append(rule)
-            for heading, grouped in buckets.items():
-                content = "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed.get("v:" + rule.dotted))
-                                  for rule in grouped)
-                opened = " open" if request.query_params.get("open") else ""
-                body.append('<details class="more chat-more"{}><summary>{} ({})</summary>{}</details>'.format(
-                    opened, _t(ctx, heading), len(grouped), content))
-    else:
-        body.append(block(False))
-    rare = [rule for rule in rules if rule.rare]
+    body.append(block(first))
+    body.extend(closed_list("more chat-more", "{} ({})".format(_t(ctx, heading), len(members)), members)
+                for heading, members in parts)
     if rare:
-        opened = request.query_params.get("open") or any(rule.dotted in errors for rule in rare)
-        body.append('<details class="more"{}><summary>{}</summary>{}</details>'.format(
-            " open" if opened else "", _t(ctx, "CORE-MORE", count=len(rare)), block(True)))
+        body.append(closed_list("more", _t(ctx, "CORE-MORE", count=len(rare)), rare))
     body.append('</form>')
     body.append('<form id="core-reset" method="post" action="{}/reset">{}</form>'.format(_BASE, _csrf(request)))
+    body.append(_SCRIPT)
     return "".join(body)
 
 
@@ -263,7 +290,7 @@ def start_page(ctx: AdminContext, request: Request) -> str:
     if word:
         hits = matches(word)
         items = "".join('<li><a href="{}/group/{}{}#o-s-{}">{}</a> <span class="muted">{} · {}</span></li>'.format(
-            _BASE, group_of(rule), "?open=1" if rule.rare or group_of(rule) == "chat" else "", rule.dotted.replace(".", "-"),
+            _BASE, group_of(rule), "?" + spot(rule.dotted)[0] if spot(rule.dotted)[0] else "", rule.dotted.replace(".", "-"),
             _escape(texts()["settings"][rule.dotted][0]), _t(ctx, GROUPS[group_of(rule)][0]),
             _escape(shown(ctx, rule, _current(ctx, rule)))) for rule in hits)
         body.append('<section class="card search-hits"><p>{}</p><ul>{}</ul></section>'.format(
@@ -309,6 +336,7 @@ def instructions_page(ctx: AdminContext, request: Request, error: str = "",
                             key, _t(ctx, "CORE-BACK")) if changed else ""))
     body.append('<button type="submit">{}</button></form>'.format(_t(ctx, "CORE-SAVE")))
     body.append('<form id="core-reset" method="post" action="{}/reset">{}</form>'.format(_BASE, _csrf(request)))
+    body.append(_SCRIPT)
     return "".join(body)
 
 
@@ -346,10 +374,19 @@ def read_form(ctx: AdminContext, group: str, data: Mapping[str, str]) -> tuple[d
             if text == shown(ctx, rule, current):
                 continue
             try:
-                value = float(text.replace(",", ".")) * rule.scale
-                if rule.kind == "int" and value == int(value):
-                    value = int(value)
-            except (ValueError, OverflowError):
+                number = Decimal(text.replace(",", ".")) * core_options.exact(rule.scale)
+                if not number.is_finite() or number.adjusted() > 20:
+                    value = None
+                elif rule.kind != "int":
+                    value = float(number)
+                elif number == number.to_integral_value():
+                    value = int(number)
+                elif rule.scale > 1:  # a part of the stored unit (byte) would have to be cut off
+                    errors[dotted] = _plain(ctx, "CORE-REFUSED-EXACT", name=name_of(ctx, dotted))
+                    continue
+                else:
+                    value = float(number)
+            except ArithmeticError:  # not a number
                 value = None
         if value == current:
             continue
@@ -481,6 +518,7 @@ def file_page(ctx: AdminContext, request: Request, error: str = "") -> str:
                 '<textarea id="core-payload" name="payload" rows="8" required></textarea>'
                 '<button type="submit">{}</button></form>'.format(
                     _BASE, _csrf(request), _t(ctx, "CORE-IMPORT-PASTE"), _t(ctx, "CORE-IMPORT-SHOW")))
+    body.append(_SCRIPT)
     return "".join(body)
 
 
@@ -514,7 +552,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         guarded = {dotted: value for dotted, value in changes.items() if protected(dotted)}
         plain = {dotted: value for dotted, value in changes.items() if dotted not in guarded}
         imported = skipped is not None
-        body = [_back(ctx, back, "CORE-CANCEL"), "<h1>{}</h1>".format(_t(ctx, "CORE-IMPORT-TITLE" if imported else "CORE-CONFIRM-TITLE"))]
+        query, fragment = ("", "") if imported else spot(next(iter(guarded), ""))
+        body = [_back(ctx, back + ("?" + query + fragment if query else ""), "CORE-CANCEL"), "<h1>{}</h1>".format(_t(ctx, "CORE-IMPORT-TITLE" if imported else "CORE-CONFIRM-TITLE"))]
         if skipped:
             body.append('<p class="notice">{}</p>'.format(_t(ctx, "CORE-IMPORT-SKIPPED", count=skipped)))
         if not changes:
@@ -533,6 +572,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             body.append('<p class="warn">{}</p>{}'.format(_t(ctx, "CORE-PROTECTED-WARNING"), _change_list(ctx, changes)))
         body.append('<button type="submit">{}</button></form>'.format(
             _t(ctx, "CORE-IMPORT-CONFIRM" if imported else "CORE-CONFIRM")))
+        body.append(_SCRIPT)
         return "".join(body)
 
     async def change(request: Request, principal: str, token: str, changes: dict[str, Any], back: str) -> Response:
@@ -663,4 +703,6 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         action = "core_settings_import" if waiting["import"] else "core_setting_save"
         if changes and not await run_in_threadpool(apply, principal, changes, action):
             return not_possible(request, token, "CORE-NO-FILE")
-        return done(ctx, token, waiting["back"] + "?saved=1")
+        query, fragment = ("", "") if waiting["import"] else spot(next(
+            (dotted for dotted in waiting["changes"] if protected(dotted)), ""))
+        return done(ctx, token, waiting["back"] + "?saved=1" + ("&" + query + fragment if query else ""))
