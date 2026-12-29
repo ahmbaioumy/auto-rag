@@ -161,7 +161,7 @@ def lexical(value: Any) -> str:
 
 
 _DATE_TIME = re.compile(r"(\d{1,4}[-/.]\d{1,2}[-/.]\d{1,4})(?:[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,6}))?)?)?")
-_LEADING_ZERO = re.compile(r"[+-]?0\d+")
+_LEADING_ZERO = re.compile(r"[+-]?[0\u0660\u06f0]\d+")  # also the Arabic zeros
 DATE_ORDERS = ("day_first", "month_first")
 NUMBER_FORMATS = ("period_decimal", "comma_decimal")
 

@@ -12,7 +12,7 @@ from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     ArtifactRef, Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Locator, PackageError,
-    Part, Profile, Resource, Rights, Span, TablePayload, TextPayload, TypeSpec, Version,
+    Part, Profile, Resource, Rights, Scalar, Span, TablePayload, TextPayload, TypeSpec, Version,
     assembly_inventory_hash, package_hash,
 )
 from autorag.engine.pdf_source import read_pdf
@@ -54,6 +54,9 @@ class FilePackageContext:
     max_unpacked_bytes: int = 500_000_000
     pdf_max_pages: int = 1000
     pdf_margin_share: float = 0.1
+    all_tables: bool = False  # the admin chose the whole file: every table the reader finds
+    # where the rows of a chosen table are kept: (table id, [(column id, type kind)], rows of text); private columns never
+    row_sink: Any | None = None
 
 
 @dataclass(frozen=True)
@@ -346,6 +349,10 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
         decision = context.privacy_decisions.get(("column", *identity_path))
         sensitive_name = bool(policy.name_match(column.name))
         privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
+        if privacy == "unclassified" and decision is None and context.row_sink is not None:
+            # the Build reads every row: a column whose name and values show nothing personal is open, as a database
+            # column that was checked is
+            privacy = "private" if _personal(table, index, column.kind, column.scale, policy) else "public"
         if privacy not in ("public", "private", "unclassified"): raise AdapterError("invalid_privacy_decision")
         if sensitive_name:
             units.append(CoverageUnit(resource_id=_id(registry, "column", *identity_path), locator=place, selected=True,
@@ -363,6 +370,16 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
                                 examined_rows=0, population_rows=None, truncated=False, null_count=None,
                                 distinct_count=None, minimum=None, maximum=None, examples=(),
                                 limitations=("profile_not_produced_by_reader",)))
+    if context.row_sink is not None:
+        rows = [[None if row.cells[index].state != "value" else lexical(row.cells[index].value) for index in kept]
+                for row in table._typed()]
+        context.row_sink(resource.id, [(column.resource.id, column.type.kind) for column in columns
+                                       if column.privacy != "private"], rows)
+        # a few masked values of each kept column, as a database side shows them to the AI
+        profiles = [profile.model_copy(update={"method": "sample", "examined_rows": len(rows), "truncated": False,
+                                               "examples": tuple(Scalar(type=column.type, lexical=policy.mask_text(value))
+                                                                 for value in _examples(rows, place, context.preview_rows))})
+                    for place, (column, profile) in enumerate(zip(columns, profiles))]
     proposal = {"name": table.name, "region": table.region, "columns": [[c.name, c.kind] for c in table.columns]}
     payload = TablePayload(table=resource, columns=tuple(columns), profiles=tuple(profiles), keys=(), links=(),
                            grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(),
@@ -385,6 +402,24 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
     envelope = _envelope(registry=registry, context=context, path=path, source_id=source_id, resource=resource,
                          payload=payload, kind="TABLE", coverage=coverage, fingerprint=fingerprint, part=part)
     return envelope, table_id, schema_complete
+
+
+def _personal(table: Table, index: int, kind: str, scale: int | None, policy: SensitivePolicy) -> bool:
+    if kind in ("date", "datetime", "time", "bool") or (kind == "decimal" and scale):
+        return False
+    return any(cell.state == "value" and policy.mask_text(text) != text
+               for row in table._typed() for cell in (row.cells[index],) for text in (lexical(cell.value) if
+               cell.state == "value" else "",))
+
+
+def _examples(rows: Sequence[Sequence[str | None]], place: int, most: int) -> list[str]:
+    found: dict[str, None] = {}
+    for row in rows:
+        if row[place] is not None:
+            found.setdefault(row[place])
+            if len(found) >= most:
+                break
+    return list(found)
 
 
 def _finalize(packages: Sequence[Envelope], coverage: Coverage) -> tuple[Envelope, ...]:
@@ -444,7 +479,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     table_ids: dict[str | None, list[str]] = {}
     for table in tables:
         sheet_name = table.place.sheet or path.stem
-        selected = table.name in confirmed_tables or sheet_name in confirmed_tables
+        selected = context.all_tables or table.name in confirmed_tables or sheet_name in confirmed_tables
         package, table_id, complete = _table_package(
             table=table, path=path, registry=registry, context=context, source_id=source_id,
             table_path=(*source_path, sheet_name, table.name), selected=selected, units=units, limitations=limitations)
@@ -504,7 +539,9 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
     ids: list[str] = []
     schema_complete = True
     for table in read.tables:
-        selected = table.name in confirmed_tables
+        selected = context.all_tables or table.name in confirmed_tables
+        if len(read.tables) == 1:  # the only table of a file is named like the file, as a sheet or a list would be
+            table = replace(table, name=path.stem)
         package, table_id, complete = _table_package(
             table=table, path=path, registry=registry, context=context, source_id=source_id,
             table_path=(*source_path, table.name), selected=selected, units=units, limitations=limitations)

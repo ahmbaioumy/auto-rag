@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
+from autorag.engine import build_texts
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
@@ -29,6 +30,7 @@ class CodePage:
     support: dict[tuple[str, str], Support]  # (code, meaning)
     changed: bool  # other codes, or another meaning of one code, over the months
     list_name: str | None = None
+    shifted: dict[str, str] = field(default_factory=dict)  # code -> the table from which it is much more or less frequent
 
     @property
     def complete(self) -> bool:
@@ -71,6 +73,11 @@ class Findings:
     brought: tuple[Brought, ...] = ()
     taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
     used_lists: set[str] = field(default_factory=set)  # names of lists whose content stands on a page
+    support: dict[str, list] = field(default_factory=dict)  # canonical id -> passages of documents that name it
+    dated: list = field(default_factory=list)  # changes a document dates (`build_texts.DatedChange`)
+    disagreements: list = field(default_factory=list)  # a document says something else than the lists
+    missing_lists: tuple[tuple[str, str], ...] = ()  # (source, numbered lists that are not there)
+    vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
 
 
 def ordered(groups: Sequence[ConnectedGroup]) -> tuple[ConnectedGroup, ...]:
@@ -94,7 +101,8 @@ def month_span(period: str) -> tuple[dt.date, dt.date]:
 
 
 def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]], packages: Mapping[str, Envelope],
-           facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = ()) -> Findings:
+           facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = (),
+           passages: Sequence[Any] = (), links: Sequence[Mapping[str, Any]] = ()) -> Findings:
     found = Findings()
     if not groups or facts is None:
         return found
@@ -109,7 +117,7 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
         ids = {c.resource.id for c in canonical.members.values()}
         if ids & markers or canonical.id in found.date_columns:
             continue
-        page = _code_page(topic, canonical, facts, lists, settings, statements)
+        page = _code_page(topic, canonical, facts, lists, settings, statements, passages, found.date_columns)
         if page is not None:
             found.code_pages[canonical.id] = page
             if page.list_name:
@@ -126,6 +134,8 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     if identity:
         found.overlaps = _overlaps(identity[0], topic, others, facts)
     found.brought = _brought(topic, packages)
+    found.missing_lists = build_texts.missing_lists(topic)
+    build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
     return found
 
 
@@ -219,7 +229,21 @@ def _match(seen, periods, rows, month, key, text, only):
     return meanings, used
 
 
-def _code_page(topic, canonical: Canonical, facts, lists, settings, statements) -> CodePage | None:
+def _said_in_documents(topic, canonical: Canonical, passages, code: str) -> list[tuple]:
+    """(meaning, document, sentence, the day from which) of one code, only where a passage speaks about this column."""
+    others = [n for c in topic.canonicals if c.id != canonical.id for n in c.names]
+    said = []
+    for passage in passages:
+        for part in build_texts.segments(passage.text, canonical.names, others):
+            for sentence in build_texts.sentences(part):
+                value = stated_meanings(code, sentence)
+                if value is not None:
+                    said.append((value, passage.document_id, sentence, build_texts.dated_from(sentence)))
+    return said
+
+
+def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, passages=(),
+               date_ids=()) -> CodePage | None:
     if canonical.private or any(c.type.kind != "text" or c.privacy != "public" for c in canonical.members.values()):
         return None
     limit = int(settings["max_codes"])
@@ -238,9 +262,11 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements) 
     periods = {m.id: m.period for m in topic.members}
     changed = any(change.kind == "codes" for change in canonical.changes)
     short = all(len(code) <= int(settings["code_length"]) for code in every)
+    order = [m.id for m in sorted(topic.members, key=lambda m: (m.period or "", _natural(m.name), m.id)) if m.id in seen]
+    shifted = build_texts.shifted_codes(counts, order, float(settings["code_share_points"]), float(settings["code_share_times"]))
     listed = _from_lists(seen, periods, lists)
     telling = listed is not None and listed[0] > 0
-    if not (changed or short or telling):
+    if not (changed or short or telling or shifted):
         return None
     meanings: dict[str, dict[str, str | None]] = {t: {code: None for code in codes} for t, codes in seen.items()}
     support: dict[tuple[str, str], Support] = {}
@@ -250,22 +276,40 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements) 
         meanings = {t: dict(found[t]) for t in seen}
     else:
         texts = [(c.resource.id, c.comment) for c in canonical.members.values() if c.comment]
-        texts += [(s.document_id, s.text) for s in statements if s.validation == "supported" and s.kind == "code"]
+        # a statement of the AI counts only where its passage names this column
+        texts += [(s.document_id, s.text) for s in statements if s.validation == "supported" and s.kind == "code"
+                  and (not s.passage or any(build_texts.mention(n, s.passage) is not None for n in canonical.names))]
+        date_column = next((c for c in topic.canonicals if c.id in date_ids), None)
+        by_member = {m.id: m for m in topic.members}
         for code in every:
-            said = {(value, resource, line) for resource, line in texts
-                    if (value := stated_meanings(code, line)) is not None}
-            if len({value for value, _r, _l in said}) == 1:  # two different statements: the admin decides
-                value, resource, line = sorted(said)[0]
-                support[(code, value)] = Support(resource, line)
-                for codes in meanings.values():
-                    if code in codes:
-                        codes[code] = value
+            said = [(value, resource, line, None) for resource, line in texts
+                    if (value := stated_meanings(code, line)) is not None]
+            said += _said_in_documents(topic, canonical, passages, code)
+            for table_id, codes in meanings.items():
+                if code not in codes:
+                    continue
+                # what a document dates holds from that day; without a date it holds for everything else
+                days = sorted({d for *_x, d in said if d is not None})
+                sides = {d: build_texts.side_of(by_member[table_id], date_column, facts, d,
+                                                float(settings["text_change_share"])) for d in days}
+                if "inside" in sides.values():
+                    continue
+                day = max((d for d, side in sides.items() if side == "after"), default=None)
+                at = sorted({(value, resource, line) for value, resource, line, d in said if d == day})
+                if len({value for value, _r, _l in at}) == 1:  # two different statements: the admin decides
+                    value, resource, line = at[0]
+                    support[(code, value)] = Support(resource, line)
+                    codes[code] = value
     by_code: dict[str, set] = {}
     for codes in meanings.values():
         for code, meaning in codes.items():
             by_code.setdefault(code, set()).add(meaning)
     changed = changed or any(len(found) > 1 for found in by_code.values())
-    return CodePage(canonical.id, meanings, counts, support, changed, name)
+    return CodePage(canonical.id, meanings, counts, support, changed, name, shifted)
+
+
+def _natural(name: str) -> tuple:
+    return tuple(int(p) if p.isdigit() else p for p in re.split(r"(\d+)", name))
 
 
 def _partial(topic, date_id, facts, lists, settings, used: set[str]) -> tuple[Partial, ...]:

@@ -599,7 +599,7 @@ def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGr
     """Statements of documents against columns they name; at most the configured pairs per call. Nothing is applied."""
     pairs = [(statement, canonical) for statement in statements if statement.validation == "supported"
              for canonical in group.canonicals if not canonical.private
-             and any(name.casefold() in statement.text.casefold() for name in canonical.names)]
+             and any(name.casefold() in f"{statement.text} {statement.passage}".casefold() for name in canonical.names)]
     size = int(work.settings["text_link_pairs"])
     links: list[dict] = []
     for number, start in enumerate(range(0, len(pairs), size), 1):
