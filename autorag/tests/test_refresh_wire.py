@@ -235,6 +235,7 @@ class ServerSources(Sources):
         from scripts.coredata import make_data, sqlserver_check as server
 
         self.server, self.svc, self.egress = server, svc, egress
+        egress.allow_loopback_port(server.sqlsrv.PORT)
         built = make_data.build(folder / "sources", calls_per_month=SIZE)
         self.names = sorted(o["database"] for o in built["outputs"])
         self.audit = AuditStore(folder / "server_audit.sqlite")

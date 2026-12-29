@@ -222,10 +222,12 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
     if status in ("waiting", "ready"):
         out += '<p><a href="/admin/build">{}</a></p>'.format(_t(ctx, "UI-UPDATE-WAITING-LINK"))
     if layer.get("question"):
+        out += '<div class="button-row">'
         for choice in ("deleted", "kept"):
             out += ('<form method="post" action="/admin/update/missing"><input type="hidden" name="csrf_token" '
                     'value="{}"><input type="hidden" name="choice" value="{}"><button type="submit">{}</button></form>'
                     ).format(csrf, choice, _t(ctx, "UI-UPDATE-ANSWER-" + choice.upper()))
+        out += '</div>'
     return out
 
 
