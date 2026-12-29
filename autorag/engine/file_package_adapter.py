@@ -377,8 +377,9 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
                                        if column.privacy != "private"], rows)
         # a few masked values of each kept column, as a database side shows them to the AI
         profiles = [profile.model_copy(update={"method": "sample", "examined_rows": len(rows), "truncated": False,
-                                               "examples": tuple(Scalar(type=column.type, lexical=policy.mask_text(value))
-                                                                 for value in _examples(rows, place, context.preview_rows))})
+                                               "examples": tuple(Scalar(type=column.type, lexical=value)
+                                                                 for value in _examples(rows, place, context.preview_rows)
+                                                                 if policy.mask_text(value) == value)})
                     for place, (column, profile) in enumerate(zip(columns, profiles))]
     proposal = {"name": table.name, "region": table.region, "columns": [[c.name, c.kind] for c in table.columns]}
     payload = TablePayload(table=resource, columns=tuple(columns), profiles=tuple(profiles), keys=(), links=(),

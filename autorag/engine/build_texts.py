@@ -235,7 +235,8 @@ def missing_lists(topic: Any) -> tuple[tuple[str, str], ...]:
         if member.period or not match:
             continue
         source = member.package.source_id
-        places[source] = member.package.original_locator.uri
+        uri = member.package.original_locator.uri
+        places[source] = "" if uri.startswith("sqlserver:") else uri  # a database has only ids here
         by_source.setdefault((source, match[1]), {})[int(match[2])] = len(match[2])
         everywhere.setdefault(match[1], set()).add(int(match[2]))
     result = []
@@ -244,7 +245,8 @@ def missing_lists(topic: Any) -> tuple[tuple[str, str], ...]:
         width = max(numbers.values())
         gone = [f"{stem}{n:0{width}d}" for n in range(low, high + 1) if n not in numbers]
         if gone and len(gone) < len(numbers):
-            result.append((places[source], ", ".join(gone)))
+            holding = len({s for s, other in by_source if other == stem})
+            result.append((places[source] or f"one of {holding} databases", ", ".join(gone)))
     return tuple(result)
 
 
@@ -258,9 +260,12 @@ def shifted_codes(counts: Mapping[str, Mapping[str, int]], order: Sequence[str],
             before, after = tables[:cut], tables[cut:]
             if not all(any(code in counts[t] for t in side) for side in (before, after)):
                 continue  # a code that comes or goes is shown by its months already
-            a, b = (sum(counts[t].get(code, 0) for t in side) / sum(sum(counts[t].values()) for t in side)
-                    for side in (before, after))
-            if abs(a - b) >= points and max(a, b) >= times * min(a, b) and (best is None or abs(a - b) > best[0]):
+            sizes = [sum(sum(counts[t].values()) for t in side) for side in (before, after)]
+            a, b = (sum(counts[t].get(code, 0) for t in side) / size for side, size in zip((before, after), sizes))
+            common = (a * sizes[0] + b * sizes[1]) / sum(sizes)
+            chance = (common * (1 - common) * (1 / sizes[0] + 1 / sizes[1])) ** 0.5  # what few rows move by themselves
+            if (abs(a - b) >= max(points, 4 * chance) and max(a, b) >= times * min(a, b)
+                    and (best is None or abs(a - b) > best[0])):
                 best = (abs(a - b), tables[cut])
         if best:
             result[code] = best[1]

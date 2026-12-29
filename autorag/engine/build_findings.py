@@ -237,7 +237,8 @@ def _said_in_documents(topic, canonical: Canonical, passages, code: str) -> list
         for part in build_texts.segments(passage.text, canonical.names, others):
             for sentence in build_texts.sentences(part):
                 value = stated_meanings(code, sentence)
-                if value is not None:
+                if value is not None:  # "K = one and M = other": the next pair is not part of the first meaning
+                    value = re.split(r"\s+(?:and|or)\s+(?=[^\s=:]{1,3}\s*(?:=|:|means\b))", value)[0]
                     said.append((value, passage.document_id, sentence, build_texts.dated_from(sentence)))
     return said
 
@@ -262,8 +263,19 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
     periods = {m.id: m.period for m in topic.members}
     changed = any(change.kind == "codes" for change in canonical.changes)
     short = all(len(code) <= int(settings["code_length"]) for code in every)
-    order = [m.id for m in sorted(topic.members, key=lambda m: (m.period or "", _natural(m.name), m.id)) if m.id in seen]
-    shifted = build_texts.shifted_codes(counts, order, float(settings["code_share_points"]), float(settings["code_share_times"]))
+    # the lists of one month or one name, from several sources, are one step in time
+    steps: dict[tuple, list[str]] = {}
+    for member in sorted(topic.members, key=lambda m: (m.period or "", _natural(m.name), m.id)):
+        if member.id in seen:
+            steps.setdefault((member.period or "", member.period and "" or member.name), []).append(member.id)
+    together: dict[str, dict[str, int]] = {}
+    for ids in steps.values():
+        for table_id in ids:
+            for code, count in counts[table_id].items():
+                held = together.setdefault(ids[0], {})
+                held[code] = held.get(code, 0) + count
+    shifted = build_texts.shifted_codes(together, list(together), float(settings["code_share_points"]),
+                                        float(settings["code_share_times"]))
     listed = _from_lists(seen, periods, lists)
     telling = listed is not None and listed[0] > 0
     if not (changed or short or telling or shifted):
