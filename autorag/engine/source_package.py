@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 
 ID = str
-Hash = Annotated[str, Field(pattern=r"[0-9a-f]{64}\Z")]
+Hash = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 Text = str
 Name = Annotated[str, Field(min_length=1)]
 
@@ -34,15 +34,18 @@ class Model(BaseModel):
 
     @model_validator(mode="after")
     def _unicode_scalars(self):
-        for value in self.model_dump(mode="python").values():
+        # nested models check themselves; dumping the whole subtree at every level was slow on wide tables
+        for value in self.__dict__.values():
             _check_unicode(value)
         return self
 
 
 def _check_unicode(value):
     if isinstance(value, str):
-        if any(0xD800 <= ord(char) <= 0xDFFF for char in value):
-            raise ValueError("invalid_text")
+        try:
+            value.encode("utf-8")  # fails exactly on lone surrogates
+        except UnicodeEncodeError as exc:
+            raise ValueError("invalid_text") from exc
     elif isinstance(value, (tuple, list)):
         for item in value:
             _check_unicode(item)
@@ -486,20 +489,20 @@ def assembly_inventory_hash(payload_kind: Literal["TABLE", "TEXT"], payload: Tab
 
 
 def _canonical_model(model: BaseModel):
-    def normalize(item: BaseModel):
-        body = item.model_dump(mode="json")
+    def normalize(item: BaseModel, body: dict):
         for name in item.__class__.model_fields:
             value = getattr(item, name)
             field_path = f"{item.__class__.__name__}.{name}"
             if isinstance(value, BaseModel):
-                body[name] = normalize(value)
+                body[name] = normalize(value, body[name])
             elif isinstance(value, tuple):
-                normalized = [normalize(part) if isinstance(part, BaseModel) else part for part in value]
+                normalized = [normalize(part, dumped) if isinstance(part, BaseModel) else dumped for part, dumped in zip(value, body[name])]
                 if field_path in SET_LIKE_TUPLE_FIELDS:
+                    normalized.sort(key=canonical_json)  # equal sort keys below must not keep arrival order
                     if field_path in ("Envelope.dependencies", "Decision.dependencies"):
                         normalized.sort(key=lambda part: (part["kind"], part["id"], part["revision"]))
                     elif field_path == "Envelope.retained": normalized.sort(key=lambda part: part["content_id"])
-                    elif field_path == "Coverage.units": normalized.sort(key=lambda part: (part["resource_id"], part["locator"]["page"] or 0, part["locator"]["row"] or 0))
+                    elif field_path == "Coverage.units": pass  # no identifier of its own: the sort above is its order
                     elif field_path == "Decision.evidence" or field_path == "Key.evidence": normalized.sort(key=lambda part: (part["content_id"], part["content_hash"]))
                     elif field_path == "TablePayload.columns": normalized.sort(key=lambda part: part["resource"]["id"])
                     elif field_path == "TablePayload.profiles": normalized.sort(key=lambda part: part["column_id"])
@@ -513,9 +516,8 @@ def _canonical_model(model: BaseModel):
                     raise PackageError("tuple_order_classification_missing")
                 body[name] = normalized
         return body
-    data = normalize(model)
-    _primitive(data)
-    return data
+    data = normalize(model, model.model_dump(mode="json"))  # dumped once: per level was slow on wide tables
+    return data  # JSON mode leaves only JSON primitives; walking it all again doubled the time
 
 
 def package_hash(package: Envelope) -> str:
@@ -552,13 +554,15 @@ def split_package(package: Envelope, limits: Mapping[str, int]) -> tuple[Envelop
     if not isinstance(package, Envelope) or not isinstance(limits, Mapping) or not limits or any(type(v) is not int or v < 1 for v in limits.values()):
         raise PackageError("invalid_split_request")
     if package.package_hash != package_hash(package): raise PackageError("hash_mismatch")
+    if package.part.count != 1: raise PackageError("already_split")
     if package.payload_kind == "TABLE":
         cap = limits.get("max_columns")
         if cap is None: raise PackageError("invalid_split_request")
         table = package.payload
         if len(table.columns) <= cap: return (package,)
         chunks = tuple(table.columns[i:i + cap] for i in range(0, len(table.columns), cap))
-        payloads = tuple(table.model_copy(update={"columns": chunk, "profiles": tuple(profile for profile in table.profiles if profile.column_id in {column.resource.id for column in chunk})}) for chunk in chunks)
+        profiles_by_column = {profile.column_id: profile for profile in table.profiles}
+        payloads = tuple(table.model_copy(update={"columns": chunk, "profiles": tuple(profiles_by_column[column.resource.id] for column in chunk if column.resource.id in profiles_by_column)}) for chunk in chunks)
         part_ids = tuple(tuple(column.resource.id for column in chunk) for chunk in chunks)
         span_ids = tuple(() for _chunk in chunks)
     else:

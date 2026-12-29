@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Mapping, Protocol, Sequence
 
@@ -89,7 +89,7 @@ def _coverage(units: Sequence[CoverageUnit], *, inventory_complete: bool, schema
     inventory_hash = sha256_hex(canonical_json([
         {"resource_id": unit.resource_id, "selected": unit.selected, "state": unit.state,
          "reason": unit.reason, "locator": unit.locator.model_dump(mode="json")}
-        for unit in sorted(normalized, key=lambda item: (item.resource_id, item.locator.page or 0, item.locator.row or 0))
+        for unit in sorted(normalized, key=lambda item: canonical_json(item.model_dump(mode="json")))
     ]))
     return Coverage(inventory_complete=inventory_complete, inventory_hash=inventory_hash, units=normalized,
                     copy_complete=False, schema_complete=schema_complete, profiles_complete=False, reasons=tuple(reasons))
@@ -116,12 +116,8 @@ def _envelope(*, registry: IdentityRegistry, context: FilePackageContext, path: 
     return envelope.model_copy(update={"package_hash": package_hash(envelope)})
 
 
-def _policy(context: FilePackageContext) -> SensitivePolicy:
-    return context.policy or build_floor_policy(context.svc)
-
-
 def _safe_text(context: FilePackageContext, value: str) -> str:
-    return _policy(context).mask_text(value)
+    return context.policy.mask_text(value)
 
 
 def _loc(path: Path, context: FilePackageContext, *, sheet: str | None = None, page: int | None = None, row: int | None = None,
@@ -172,6 +168,8 @@ def _failure(path: Path, registry: IdentityRegistry, context: FilePackageContext
 def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePackageContext,
                 confirmed_tables: Sequence[str] = ()) -> FilePackageResult:
     """Read one text, Markdown, PDF, CSV, or Excel file through the existing engine readers."""
+    if context.policy is None:  # once per file: building it for every name took most of the time
+        context = replace(context, policy=build_floor_policy(context.svc))
     source_path = Path(path)
     suffix = source_path.suffix.casefold()
     if suffix in (".csv", ".xlsx", ".xlsm"):
@@ -182,22 +180,16 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
 def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext) -> FilePackageResult:
     from autorag.engine import doc_ingest
 
-    policy = context.policy or build_floor_policy(context.svc)
+    policy = context.policy
     try:
-        if path.suffix.casefold() in (".txt", ".md", ".markdown"):
-            text, raw_hash = doc_ingest.read_supported_text(path, config=context.config, svc=context.svc)
-            if path.suffix.casefold() in (".md", ".markdown"):
-                sections = doc_ingest._split_markdown_sections(text, stem=path.stem, svc=context.svc)
-            else:
-                sections = (doc_ingest.ExtractedSection(label=path.stem, text=text),)
-            extracted = doc_ingest.ExtractedDocument(path, path.suffix.casefold().lstrip("."), sections, text, raw_hash)
-        else:
-            extracted = doc_ingest.extract_document(path, config=context.config, svc=context.svc)
+        extracted = doc_ingest.extract_document(path, config=context.config, svc=context.svc)
+        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 0
         gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, policy=policy, svc=context.svc)
         source_id = _id(registry, "source", *_path_key(path))
         document_id = _id(registry, "document", *_path_key(path))
         cut = doc_ingest.cut_passages_and_pieces(
-            gated, doc_id=document_id, folder=str(path.parent), config=context.config, tokenizer=context.tokenizer,
+            # the folder is relative to the document root; rights come from the caller, never from the path
+            gated, doc_id=document_id, folder="", config=context.config, tokenizer=context.tokenizer,
             svc=context.svc, allowed_roles=context.rights.allowed_roles, deny_roles=context.rights.deny_roles,
             admin_only=context.rights.admin_only, authoritative=False,
         )
@@ -209,9 +201,9 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     limitations = []
     if extracted.format_name in ("md", "markdown"):
         limitations.append("markdown_full_heading_path_not_returned_by_reader")
-    if extracted.format_name == "pdf":
-        limitations.append("pdf_page_count_not_returned_for_blank_pages")
-    if any(section.table_regions_lines or section.table_head_lines for section in extracted.sections):
+    if any(section.table_regions_lines or section.table_head_lines
+           or (not section.unreadable and doc_ingest._table_line_regions(section.text, context.svc))
+           for section in extracted.sections):
         limitations.append("structured_table_cells_not_returned_as_typed_table_by_document_reader")
     linked_tables = tuple(_id(registry, "table", *_path_key(path), section.label, str(section_index), str(region_index))
                           for section_index, section in enumerate(extracted.sections)
@@ -222,20 +214,23 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
                                   reason="typed_table_adapter_not_available_for_document_region", exclusion_decision_id=None))
     groups: dict[str, list[Any]] = {}
     for parent in cut.parents:
-        group = parent.section_label if extracted.format_name == "pdf" else "document"
-        groups.setdefault(group, []).append(parent)
-    for parent in cut.parents:
         page_number = _page_number(parent.section_label, context.svc) if extracted.format_name == "pdf" else None
-        unread = page_number in extracted.unread_pages if page_number is not None else False
+        if page_number in extracted.unread_pages:
+            continue  # the reader's "not read" marker is not source content
+        groups.setdefault(parent.section_label if extracted.format_name == "pdf" else "document", []).append(parent)
+    read_pages = {_page_number(group, context.svc) for group in groups} if extracted.format_name == "pdf" else {None}
+    for page_number in (range(1, page_count + 1) if extracted.format_name == "pdf" else (None,)):
+        unread = page_number in extracted.unread_pages
+        blank = not unread and page_number not in read_pages
         units.append(CoverageUnit(resource_id=document_id, locator=_loc(path, context, page=page_number), selected=True,
                                   state="unreadable" if unread else "complete",
-                                  reason="pdf_page_has_no_readable_text" if unread else None,
+                                  reason="pdf_page_has_no_readable_text" if unread else "pdf_page_is_blank" if blank else None,
                                   exclusion_decision_id=None))
-    for page_number in extracted.unread_pages:
-        units.append(CoverageUnit(resource_id=document_id, locator=_loc(path, context, page=page_number), selected=True,
-                                  state="unreadable", reason="pdf_page_has_no_readable_text", exclusion_decision_id=None))
-    coverage = _coverage(units, inventory_complete=not bool(extracted.unread_pages) and extracted.format_name != "pdf",
-                         schema_complete=not bool(linked_tables), reasons=limitations)
+    if extracted.unread_pages:
+        limitations.append("pdf_page_has_no_readable_text")
+    coverage = _coverage(units, inventory_complete=True,
+                         schema_complete="structured_table_cells_not_returned_as_typed_table_by_document_reader" not in limitations,
+                         reasons=limitations)
     packages: list[Envelope] = []
     artifacts: list[RetainedText] = []
     for group_name, parents in groups.items():
@@ -244,13 +239,21 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
         locators = tuple(_loc(path, context, page=_page_number(group_name, context.svc) if extracted.format_name == "pdf" else None) for _parent in parents)
         headings = tuple((parent.section_label,) for parent in parents)
         package, artifact = _text_package(path=path, registry=registry, context=context, source_id=source_id,
-                                          text=artifact_text, text_parts=pieces, title=path.stem, locators=locators, headings=headings,
+                                          text=artifact_text, text_parts=pieces, title=_safe_text(context, path.stem), locators=locators, headings=headings,
                                           coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables)
         packages.append(package)
         artifacts.append(artifact)
-    if extracted.unread_pages and not groups:
-        limitations.append("reader_refused_all_unreadable_pdf_pages_without_page_inventory")
     return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts), limitations=tuple(limitations))
+
+
+def _pdf_page_count(path: Path) -> int:
+    import pypdfium2
+
+    pdf = pypdfium2.PdfDocument(path.read_bytes())
+    try:
+        return len(pdf)
+    finally:
+        pdf.close()
 
 
 def _page_number(label: str, svc: ConfigService) -> int | None:
@@ -258,6 +261,74 @@ def _page_number(label: str, svc: ConfigService) -> int | None:
     if not label.startswith(prefix): return None
     suffix = label[len(prefix):]
     return int(suffix) if suffix.isdigit() else None
+
+
+_READ_REASONS = {
+    "ENCODING-UNCLEAR": "encoding_uncertain", "SEPARATOR-UNCLEAR": "separator_uncertain", "LIMIT": "size_limit_exceeded",
+    "TOO-LARGE": "size_limit_exceeded", "EMPTY": "file_has_no_table", "MISSING": "source_unreadable",
+    "LOCKED": "source_unreadable", "UNREADABLE": "source_unreadable", "CHANGED-DURING-READ": "source_changed_during_read",
+}
+
+
+def _csv_table(path: Path, context: FilePackageContext) -> tuple[dict[str, Any], list[list[str]]]:
+    """The one table of a CSV file, read with the existing reader. UTF-16 is taken only with its byte-order mark."""
+    from autorag.engine import excel_source
+
+    content, _fingerprint = excel_source._snapshot(path)
+    if len(content) > context.max_bytes: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-TOO-LARGE")
+    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            content = content.decode("utf-16").encode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR") from exc
+    if b"\x00" in content: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR")
+    try:
+        _delimiter, rows = excel_source._csv_rows(content)
+    except excel_source.WorkbookReadError as exc:
+        if "SEPARATOR-UNCLEAR" not in str(exc): raise
+        # short records make the widths uneven: accept a separator only if exactly one gives a header no record exceeds
+        fitting = []
+        for delimiter in (",", ";", "\t", "|"):
+            candidate = excel_source._csv_rows(content, delimiter)[1]
+            if candidate and len(candidate[0]) > 1 and all(len(row) <= len(candidate[0]) for row in candidate):
+                fitting.append(candidate)
+        if len(fitting) != 1: raise
+        rows = fitting[0]
+    width = max((len(row) for row in rows), default=0)
+    if len(rows) > context.max_rows or width > context.max_columns: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
+    table = excel_source._propose_table({"title": path.stem, "rows": rows, "width": width, "uncached": set(), "summed": set(),
+        "hidden_rows": set(), "hidden_columns": set(), "merged": []}, path.stem, context.preview_rows, context.total_words) if rows else None
+    if table is None: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
+    return table, rows
+
+
+def _shape_reasons(rows: Sequence[Sequence[Any]], header_row: int, hidden_columns: Any) -> tuple[str, ...]:
+    """Shapes the reader takes for one plain table although they are not."""
+    def filled(value: Any) -> bool:
+        return value is not None and bool(str(value).strip())
+
+    reasons = []
+    body = rows[header_row - 1:]
+    used = sorted({index for row in body for index, value in enumerate(row) if filled(value)})
+    if used and any(index not in used and index + 1 not in hidden_columns for index in range(used[0], used[-1])):
+        reasons.append("separated_regions_read_as_one_table")
+    names = [str(value).strip().casefold() for value in rows[header_row - 1] if filled(value)]
+    if len(set(names)) != len(names):
+        reasons.append("repeated_column_names")
+    if any(index < len(rows[header_row - 1]) and not filled(rows[header_row - 1][index])
+           or index >= len(rows[header_row - 1]) for index in used if index + 1 not in hidden_columns):
+        reasons.append("column_without_a_name")
+    if header_row > 1 and sum(filled(value) for value in rows[header_row - 2]) > 1:
+        reasons.append("header_has_more_than_one_line")
+    return tuple(reasons)
+
+
+def _table_fingerprint(columns: Sequence[Column], kept: Sequence[int], rows: Sequence[Sequence[Any]]) -> str:
+    """Names, types and permitted values only: independent of file name and IDs, blind to private columns."""
+    return sha256_hex(canonical_json({
+        "columns": [[column.resource.name, column.type.kind] for column in columns],
+        "rows": [["" if index >= len(row) or row[index] is None else str(row[index]) for index in kept] for row in rows],
+    }))
 
 
 def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
@@ -272,12 +343,10 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     artifacts: list[RetainedText] = []
     try:
         if path.suffix.casefold() == ".csv":
-            proposal = excel_source.propose_workbook(path, max_rows=context.max_rows, max_columns=context.max_columns,
-                max_bytes=context.max_bytes, preview_rows=context.preview_rows, total_words=context.total_words)
-            _delimiter, rows = excel_source._csv_rows(path.read_bytes())
-            table_results = [(proposal["tables"][0], None, rows, None)]
+            table, rows = _csv_table(path, context)
+            table_results = [(table, None, rows, None)]
             hidden_sheets = ()
-            sheet_names = (str(proposal["tables"][0]["sheet"]),)
+            sheet_names = (str(table["sheet"]),)
             excluded_rows = excluded_columns = ()
         else:
             content, _fingerprint = excel_source._snapshot(path)
@@ -297,11 +366,11 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
                     continue
                 table_results.append((proposal, sheet, sheet["rows"] if proposal is not None else (),
                                       None if proposal is not None else "visible_sheet_has_no_table"))
+
                 excluded_rows.extend(f"{sheet['title']}:{row}" for row in sorted(sheet["hidden_rows"]))
                 excluded_columns.extend(f"{sheet['title']}:{column}" for column in sorted(sheet["hidden_columns"]))
     except excel_source.WorkbookReadError as exc:
-        reason = "encoding_uncertain" if "ENCODING-UNCLEAR" in str(exc) else "separator_uncertain" if "SEPARATOR-UNCLEAR" in str(exc) else "workbook_reader_incomplete"
-        return _failure(path, registry, context, reason)
+        return _failure(path, registry, context, _READ_REASONS.get(str(exc).removeprefix("UI-SOURCE-EXCEL-"), "workbook_reader_incomplete"))
     except OSError:
         return _failure(path, registry, context, "source_unreadable")
 
@@ -321,6 +390,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
                                   state="excluded", reason="hidden_column_not_selected", exclusion_decision_id=None))
 
     proposed_names: set[str] = set()
+    schema_problem = False
     for table, sheet, rows, absent_reason in table_results:
         if table is None:
             sheet_name = str(sheet["title"])
@@ -330,6 +400,9 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
                                       reason=absent_reason, exclusion_decision_id=None))
             if absent_reason == "merged_header_cells_not_readable":
                 limitations.append("merged_header_cells_not_returned_as_confirmed_columns")
+            if absent_reason != "visible_sheet_has_no_table":
+                limitations.append(absent_reason)
+                schema_problem = True
             continue
         table_name = str(table["name"])
         sheet_name = str(table["sheet"])
@@ -337,35 +410,57 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
         table_path = (*source_path, sheet_name, table_name)
         table_id = _id(registry, "table", *table_path)
         selected = table_name in confirmed_tables or sheet_name in confirmed_tables
-        schema_complete = True
-        table_reasons = []
+        header_row = int(table["header_row"])
+        cells = rows if sheet is None else sheet["rows"]
+        header = list(cells[header_row - 1])
+        table_reasons = list(_shape_reasons(cells, header_row, () if sheet is None else sheet["hidden_columns"]))
         if any("FORMULA-NO-RESULT" in str(column.get("reason")) for column in table["columns"]):
-            schema_complete = False
             table_reasons.append("uncached_formula_has_no_value")
-        short_rows = []
         if path.suffix.casefold() == ".csv":
             required_width = max((int(column.get("source_column", 0)) for column in table["columns"]), default=0)
-            header_row = int(table["header_row"])
-            short_rows = [index for index, row in enumerate(rows[header_row:], start=header_row + 1) if len(row) < required_width]
-            for row_number in short_rows:
+            for row_number, row in enumerate(rows[header_row:], start=header_row + 1):
+                if not row or len(row) >= required_width:
+                    continue
                 units.append(CoverageUnit(resource_id=table_id, locator=_loc(path, context, sheet=sheet_name, row=row_number),
                                           selected=True, state="unreadable", reason="short_csv_record_error", exclusion_decision_id=None))
                 table_reasons.append("short_csv_record_error")
+            header_width = max((index + 1 for index, value in enumerate(header) if str(value).strip()), default=0)
+            if any(any(value.strip() for value in row[header_width:]) for row in rows[header_row:]):
+                table_reasons.append("csv_record_longer_than_header")
+        broken = bool(table_reasons)
+        schema_complete = not broken
+        schema_problem = schema_problem or broken
+        # notes: the table is readable, but a person has to confirm how it was read
+        if any(column.get("format_review") for column in table["columns"]):
+            table_reasons.append("number_or_date_format_needs_confirmation")
+        if any("MIXED-TYPES" in str(column.get("reason")) for column in table["columns"]):
+            table_reasons.append("column_with_mixed_values_has_no_figures")
+        if table.get("total_rows"):
+            table_reasons.append("total_rows_found_and_not_counted_as_data")
+        if table.get("total_doubt"):
+            table_reasons.append("possible_total_rows_need_confirmation")
+        table_reasons = list(dict.fromkeys(table_reasons))
+        state = "unreadable" if broken else "complete" if selected else "pending"
         units.append(CoverageUnit(resource_id=table_id, locator=_loc(path, context, sheet=sheet_name), selected=selected,
-                                  state="complete" if selected else "pending", reason=None if selected else "awaiting_table_confirmation",
+                                  state=state, reason=table_reasons[0] if broken else None if selected else "awaiting_table_confirmation",
                                   exclusion_decision_id=None))
         limitations.extend(table_reasons)
         if not selected: continue
         table_resource = _resource(registry, table_path, "table", _safe_text(context, table_name), source_id, _loc(path, context, sheet=sheet_name), source_id)
-        policy = _policy(context)
+        policy = context.policy
         columns: list[Column] = []
+        kept: list[int] = []  # positions whose values may enter the content fingerprint
         profiles: list[Profile] = []
         for column in table["columns"]:
-            name = str(column["name"])
             source_column = str(column.get("source_column", len(columns) + 1))
+            position = int(source_column) - 1
+            written = header[position] if position < len(header) else None
+            # the reader's name is an SQL-safe one; the package keeps the spelling of the file
+            original = str(written).strip() if written is not None else ""
+            name = original or str(column["name"])
             identity_path = (*table_path, source_column)
             decision = context.privacy_decisions.get(("column", *identity_path))
-            sensitive_name = bool(policy.name_match(name))
+            sensitive_name = bool(policy.name_match(name) or policy.name_match(str(column["name"])))
             privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
             if privacy not in ("public", "private", "unclassified"): raise AdapterError("invalid_privacy_decision")
             if sensitive_name:
@@ -374,11 +469,13 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
                                           state="excluded", reason="sensitive_column_metadata_hidden", exclusion_decision_id=None))
                 continue
             resource = Resource(id=_id(registry, "column", *identity_path), parent_id=table_resource.id, source_id=source_id,
-                                kind="column", name=name, native_key=source_column,
+                                kind="column", name=policy.mask_text(name), native_key=source_column,
                                 incarnation=_id(registry, "incarnation", *identity_path),
                                 locator=_loc(path, context, sheet=sheet_name, column=int(source_column)))
             reader_type = str(column.get("type") or "text")
             kind = {"number": "decimal", "date": "date", "text": "text"}.get(reader_type, "text")
+            if privacy != "private":
+                kept.append(position)
             type_spec = TypeSpec(kind=kind, native_name=reader_type, precision=None, scale=None, max_length=None,
                                  timezone=None, collation=None)
             columns.append(Column(resource=resource, ordinal=len(columns) + 1, type=type_spec, nullable=True,
@@ -400,7 +497,8 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
         part = Part(assembly_id=_id(registry, "assembly", *table_path), index=0, count=1,
                     inventory_hash=assembly_inventory_hash("TABLE", payload), column_ids=tuple(column.resource.id for column in columns), span_ids=())
         packages.append(_envelope(registry=registry, context=context, path=path, source_id=source_id, resource=table_resource,
-                                  payload=payload, kind="TABLE", coverage=file_coverage, fingerprint=schema_hash, part=part))
+                                  payload=payload, kind="TABLE", coverage=file_coverage,
+                                  fingerprint=_table_fingerprint(columns, kept, cells[header_row:]), part=part))
         title = policy.mask_text(str(table.get("title") or ""))
         if title:
             title_locator = _loc(path, context, sheet=sheet_name, row=max(int(table["header_row"]) - 1, 1))
@@ -417,8 +515,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     for requested in confirmed_tables:
         if requested not in proposed_names and requested not in sheet_names:
             limitations.append("confirmed_table_not_found_in_reader_inventory")
-    coverage = _coverage(units, inventory_complete=True,
-                         schema_complete=not any("merged_header" in reason or "uncached_formula" in reason for reason in limitations),
+    coverage = _coverage(units, inventory_complete=True, schema_complete=not schema_problem,
                          reasons=tuple(dict.fromkeys((*limitations, "retained_row_copy_not_produced_in_adapter_step"))))
     finalized = []
     for package in packages:

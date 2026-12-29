@@ -15,6 +15,8 @@ env:
     autorag/tests/test_coredata.py
     autorag/tests/test_source_package_contract.py
     autorag/tests/test_file_package_adapter.py
+    autorag/tests/test_package_difficult.py
+    autorag/tests/test_g6_docs.py
 jobs:
   unit:
     runs-on: windows-latest

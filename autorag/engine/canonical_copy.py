@@ -156,7 +156,7 @@ def validate_copy_rows(manifest: CopyManifest, rows: tuple[CopyRow, ...]) -> Non
     resources = {item.id: item for item in manifest.resources}
     tables = {item.table_id: item for item in manifest.tables}
     times = {item.id: item for item in manifest.times}
-    scopes = {item.rights.row_scope_id for item in (table.rights for table in manifest.tables)}
+    scopes = {table.rights.row_scope_id for table in manifest.tables}
     row_ids: set[str] = set()
     occurrence_ids: set[tuple[str, str, int]] = set()
     rows_by_id = {row.id: row for row in rows}

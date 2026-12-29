@@ -28,8 +28,9 @@ HASH = "a" * 64
 
 
 def _locator(**changes):
-    return Locator(uri="registered:source", page=None, sheet=None, region=None, row=None, column=None,
-                   start=None, end=None, selector=None, **changes)
+    fields = dict(uri="registered:source", page=None, sheet=None, region=None, row=None, column=None,
+                  start=None, end=None, selector=None)
+    return Locator(**{**fields, **changes})
 
 
 def _type(kind="int"):
@@ -259,7 +260,8 @@ def test_read_package_validates_serialized_hash():
     package = _package()
     raw = json.dumps(package.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")
     assert read_package(raw) == package
-    changed = raw.replace(b'"revision":1', b'"revision":2', 1)
+    changed = raw.replace(b'"revision": 1,', b'"revision": 2,', 1)
+    assert changed != raw
     with pytest.raises(PackageError):
         read_package(changed)
 
