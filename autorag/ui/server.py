@@ -204,10 +204,11 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     published = publication if isinstance(publication, dict) else {}
     check_reason = (published.get("checks") or {}).get("step_4a", {}).get("reason", "")
     publish_reason = published.get("reason", "") or ("w2.screen.reason.publish_missing" if publish_state is not None and publish_readiness is not None else "UI-SETUP-NOT-READY")
+    asking = "questions" in build_record  # a Build has asked: steps 2 and 3 are in use, whatever step 1 says now
     return {
         "ai": {"done": model_ready and ai_on, "state": ai_status, "reason": ai_reason},
-        "data": {"done": selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
-        "build": {"done": build_ok, "state": "problem" if build_record.get("state") == "failed" else
+        "data": {"done": selected, "free": asking and selected, "reason": "UI-SETUP-DATA-TABLES" if source_id else "UI-SETUP-DATA-HELP"},
+        "build": {"done": build_ok, "free": asking, "state": "problem" if build_record.get("state") == "failed" else
                   "working" if build_record.get("state") == "running" else None,
                   "reason": (build_record.get("reason") or "UI-SOURCE-BUILD-FAILED")
                   if build_record.get("state") == "failed" else
@@ -516,7 +517,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             current = "/admin/model"
         elif current.startswith("/admin/sources"):
             current = "/admin/sources"
-        elif current.startswith("/admin/data") or current == "/admin/understood":
+        elif current.startswith(("/admin/data", "/admin/build-review")) or current == "/admin/understood":
             current = "/admin/data"
         elif current.startswith("/admin/update"):
             current = "/admin/update"
@@ -1440,13 +1441,6 @@ def step_states(facts: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
     return states
 
 
-def _new_build(config: Any) -> bool:
-    try:
-        return bool(config.engine_setting("build_route", "new_build"))
-    except (KeyError, ConfigError):
-        return False
-
-
 def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
            states: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     title = _text(config, "UI-APP-TITLE")
@@ -1463,9 +1457,6 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
                  for (key, href), s in zip(step_links, states or step_states({}))]
         links.append({"href": "/admin/users", "label": _text(config, "UI-ADMIN-USERS"),
                       "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
-        if _new_build(config):
-            links.append({"href": "/admin/build-review", "label": _text(config, "BUILD-REVIEW-MENU"),
-                          "title": _text(config, "BUILD-REVIEW-MENU"), "current": current.startswith("/admin/build-review")})
         links.insert(0, {"href": "/admin", "label": _text(config, "w2.screen.home"),
                          "title": _text(config, "w2.screen.home"), "icon": "home", "current": current == "/admin"})
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},

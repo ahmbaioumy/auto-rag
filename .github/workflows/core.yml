@@ -44,6 +44,12 @@ env:
     autorag/tests/test_core_settings_pages.py
     autorag/tests/test_finished_layer_map.py
     autorag/tests/test_app8_admin_users.py
+    autorag/tests/test_build_private.py
+    autorag/tests/test_build_texts.py
+    autorag/tests/test_pdf_source.py
+    autorag/tests/test_sheet_source.py
+    autorag/tests/test_text_source.py
+    autorag/tests/test_web_source.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -72,7 +78,7 @@ jobs:
   unit:
     if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}

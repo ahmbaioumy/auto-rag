@@ -162,6 +162,12 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
         else:
             statement, target = call["detail"][handle]
             props["statement"], props["target"] = _enum([statement]), _enum([target])
+            # the app asks on the relation alone: words about it are not read, so none are written
+            unasked = copy.deepcopy(defs["Assertion"])
+            unasked["properties"]["value"] = {"type": "null"}
+            unasked["properties"]["evidence"] = {"type": "array", "items": {"$ref": "#/$defs/EvidenceQuote"}, "maxItems": 0}
+            unasked["properties"]["unknown_reason"] = _enum(["not asked"])
+            props["applicability"], props["explanation"] = unasked, unasked
         variants.append(one)
     if kind == "connect_columns":
         # what a code stands for is read by the app from the data itself, never proposed here
