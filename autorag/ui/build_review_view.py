@@ -84,7 +84,7 @@ def _conversion(found: Mapping[str, Any], t: Callable[..., str]) -> str:
         text += '<p><strong>{}</strong></p>'.format(_say(t, "BUILD-REVIEW-TYPICAL-MISSING"))
     else:
         text += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-TYPICAL-VALUES", other=found["typical_others"],
-                                        converted=found["typical"]))
+                                        converted=found["typical"], month=found["period"]))
         key = {"near": "BUILD-REVIEW-FIGURE-CLOSE", "far": "BUILD-REVIEW-FAR"}.get(result, "BUILD-REVIEW-NOT-COMPARABLE")
         text += '<p><strong>{}</strong></p>'.format(_say(t, key))
     return '<section class="notice"><h2>{}</h2>{}</section>'.format(_say(t, "BUILD-REVIEW-TYPICAL"), text)

@@ -43,8 +43,8 @@ def _together(reasons: Sequence[str]) -> list[str]:
     """The same reason for many months is one line with its months."""
     found: dict[str, list[str]] = {}
     for reason in reasons:
-        dated = re.fullmatch(r"(.*?) from (\d{4}-\d{2})-\d{2}\.", reason)
-        found.setdefault(dated[1] if dated else reason, []).extend([dated[2]] if dated else [])
+        dated = re.fullmatch(r"(.*?) from (\d{4}-\d{2})-\d{2}(.*)\.", reason)
+        found.setdefault(dated[1] + dated[3] if dated else reason, []).extend([dated[2]] if dated else [])
     lines = []
     for text, periods in found.items():
         months = sorted(set(periods))
@@ -205,9 +205,9 @@ class BuildReviewService:
             period = parse_period(table).value
             private = column.privacy != "public"
             values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
-            shown.append({"month": month_name(period) if period else table, "name": column.resource.name,
-                          "private": private, "values": values})
-        return shown
+            shown.append((period or table, {"month": month_name(period) if period else table, "name": column.resource.name,
+                                            "private": private, "values": values}))
+        return [item for _when, item in sorted(shown, key=lambda found: found[0])]
 
     @staticmethod
     def _own_fields(question: Question) -> dict[str, Any]:

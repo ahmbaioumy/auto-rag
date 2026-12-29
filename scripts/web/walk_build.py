@@ -27,7 +27,7 @@ PATH = "/admin/build-review"
 PRIVATE = "invented-line-"  # how every value of the personal column of the invented data begins
 INTERNAL = (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}", r"\b(?:q|canon|decision|group|run|unit|answer):[\w-]+",
             r"\b[0-9a-f]{16,}\b", r"\b(?:set_[a-z_]+|select_members|dont_know|exact_cast|not_needed|unavailable_)\b",
-            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b")
+            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b", r"\b(?:float64|datetime)\b", r"\bfrom \d{4}-\d{2}-\d{2}\b")
 LAYOUT = """() => {
   const found = [];
   const root = document.documentElement;

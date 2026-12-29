@@ -214,7 +214,8 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                 wording = _t("BUILD-Q-LINK", column=canonical.name, target=target)
             else:
                 wording = _t("BUILD-Q-BRING", column=canonical.name, target=target, names=", ".join(
-                    _t("BUILD-M-BRING", column=c, name=n) for c, n in zip(brought.columns, brought.names)))
+                    _t("BUILD-M-BRING" if c != n else "BUILD-M-BRING-SAME", column=c, name=n)
+                    for c, n in zip(brought.columns, brought.names)))
                 values += (StringListValue(kind="string_list", value=brought.columns),
                            StringListValue(kind="string_list", value=brought.names))
             build.add("relationship", (canonical.name, target), wording,
@@ -403,7 +404,8 @@ def _changes(build, group, canonical: Canonical, periods_of, family, base, paged
         for table_id, column in canonical.members.items():
             if column.type.kind != common:
                 other.setdefault(column.type.kind, []).append(table_id)
-        detail = "; ".join(f"{kind}: {_months([periods_of[t] for t in found if periods_of[t]]) or len(found)}"
+        detail = "; ".join(_t("BUILD-M-TYPE", kind=_t("BUILD-K-" + kind.upper()),
+                              months=_months([periods_of[t] for t in found if periods_of[t]]) or len(found))
                            for kind, found in other.items())
         odd = tuple(canonical.members[t].resource.id for found in other.values() for t in found)
         pairs = [next((t, c) for t, c in canonical.members.items() if c.type.kind == kind) for kind in (common, *other)]
