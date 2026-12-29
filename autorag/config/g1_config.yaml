@@ -73,6 +73,74 @@ sql_connector:
   sqlite_probe_token_bytes: 12
   sqlite_readonly_error_text: "attempt to write a readonly database"
 
+# The complete local copy. Names, ranges and help: autorag/ui/settings.proposal.yaml (section copy_writer).
+copy_writer:
+  batch_size: 512
+  table_timeout_seconds: 3600
+  largest_copy_bytes: 10737418240
+  max_sqlite_columns: 2000
+  # SQL Server types the reader cannot bring over exactly: the column is named as not copied.
+  unsupported_types: [sql_variant, hierarchyid, geography, geometry]
+  # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
+  change_retries: 2
+
+# The one table of an approved topic group (MATERIALIZE).
+topic_table:
+  batch_size: 2000            # rows written at once (100 to 100000)
+  build_cache_kib: 262144     # memory of the database while building, in KiB (2048 to 4194304)
+  max_indexes: 6              # indexes "dimension + period" (0 to 20)
+  distinct_by_value_days: 92  # "how many different" over more days walks the values, not the days (1 to 100000)
+  index_columns: []           # further canonical column ids that get an index
+  # a change of the typical value by one of these factors from one table to the next is taken as a unit that was not converted
+  unit_jump_factors: [60, 100, 1000, 3600]
+  unit_jump_tolerance: 1.25   # how near the factor counts (1.01 to 2)
+  unit_jump_min_values: 30    # values needed per table before it is judged
+  unit_jump_sample_step: 1    # every n-th row is looked at
+  # after conversion the tables of a column are compared with each other; "far" asks the admin a second time
+  conversion_min_values: 30     # values (without zeros) a table needs to be compared (5 to 100000)
+  conversion_min_distinct: 20   # fewer different values (marks, small counts): not comparable (2 to 1000)
+  conversion_far_ratio: 1.5     # typical values further apart than this factor are far (1.1 to 10)
+  conversion_better_margin: 1.25  # how much better another usual factor must fit to be named (1.01 to 3)
+  conversion_spread_limit: 3    # a spread this many times different is "not comparable" (1.2 to 100)
+  conversion_usual_factors: [60, 100, 1000, 3600]
+  texts:
+    group_open: "The group {group} is not approved yet."
+    grain_open: "It is not decided what one row of {group} stands for."
+    identity_open: "It is not decided how the same event is recognised in {group}."
+    correction_open: "It is not decided how later corrections are treated in {group}."
+    date_open: "It is not decided which date of {group} counts."
+    column_open: "The meaning of {column} is not approved yet."
+    encoding_open: "It is not decided how the decimal places of {column} are kept."
+    member_period_open: "The period of the table {table} is not decided."
+    member_open: "The table {table} ({start}) is not approved yet."
+    table_missing: "The table {table} ({start}) is not in the copy."
+    column_absent: "{column} is not recorded in the table from {start}."
+    presence_open: "It is not decided whether {column} is in the table from {start}."
+    mapping_open: "The column for {column} in the table from {start} is not approved."
+    source_column_missing: "The column for {column} in the table from {start} is not in the copy."
+    coverage_open: "It is not known whether {column} is complete from {start}."
+    link_open: "The link that brings in {column} is not approved."
+    link_list_missing: "The list that names {column} is missing for the data from {start}."
+    link_not_one: "The list that names {column} has one key twice; it is not used."
+    link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
+    values_not_converted: "{count} values of {column} from {start} could not be converted."
+    rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
+    conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
+    marker_missing: "{count} events from {start} have a delivery without the correction mark."
+    identity_repeats: "{count} events stand twice {start}."
+    conversion_far: "{column}: the typical value of the data from {start} is {ratio} times that of the other tables. Check the conversion and confirm it a second time."
+    conversion_better: "{column}: the data from {start} would fit the others with the factor {better} instead of {applied}. Check the conversion and confirm it a second time."
+    unit_jump: "{column} changes by the factor of a unit around {start}; check the unit of every table."
+    code_set_differs: "{column} shows other codes around {start} under the same meaning list; check the codes by period."
+    code_not_defined: "The meaning {value} of {column} does not exist in the whole period."
+    column_not_in_table: "{column} is not available for questions."
+    period_not_recorded: "The data does not cover the whole period {start} to {end}."
+    number_too_large: "The number is larger than the app can add up exactly."
+    other_map: "The table was built with an older approval."
+    rows_not_accounted: "The rows of {table} do not add up."
+    rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
+    sum_differs: "The sum of {column} differs for {table}."
+
 tds_tls:
   conn_timeout_sec: 5.0
   accept_poll_sec: 0.2
@@ -399,6 +467,62 @@ sources_admin:
     recommended: 3
     range: [1, 3]
     topic: source_admin
+  file_max_unpacked_bytes:
+    type: int
+    default: 524288000
+    recommended: 524288000
+    range: [1048576, 2147483647]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-UNPACKED
+  pdf_margin_percent:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 25]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-PDF-MARGIN
+  web_enabled:
+    type: bool
+    default: false
+    recommended: false
+    range: [false, true]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-ENABLED
+  web_max_bytes:
+    type: int
+    default: 5000000
+    recommended: 5000000
+    range: [10000, 100000000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-BYTES
+  web_timeout_sec:
+    type: int
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-TIME
+  web_max_pages:
+    type: int
+    default: 20
+    recommended: 20
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-PAGES
+  web_max_redirects:
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-REDIRECTS
   excel_max_rows:
     default: 200000
     recommended: 200000
@@ -2364,3 +2488,146 @@ numbers:
     recommended: 131072
     range: [1024, 1048576]
     topic: "model"
+
+# The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+build:
+  read_columns:
+    name: "Columns of one table in one call to the AI"
+    default: 4
+    recommended: 4
+    range: "1..16"
+    help: "Columns of one table in one call to the AI."
+    topic: "build"
+  read_fields:
+    name: "What the AI proposes for each column"
+    default: ["meaning", "unit"]
+    recommended: ["meaning", "unit"]
+    range: "from meaning, unit, alias"
+    help: "What the AI proposes for each column."
+    topic: "build"
+  read_max_items:
+    name: "Items in one reply"
+    default: 8
+    recommended: 8
+    range: "1..8"
+    help: "Items in one reply."
+    topic: "build"
+  read_text_tokens:
+    name: "Tokens of document text in one call"
+    default: 512
+    recommended: 512
+    range: "64..4096"
+    help: "Tokens of document text in one call."
+    topic: "build"
+  connect_items:
+    name: "Columns compared in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Columns compared in one call."
+    topic: "build"
+  connect_variants:
+    name: "Candidate columns offered for one comparison"
+    default: 6
+    recommended: 6
+    range: "1..6"
+    help: "Candidate columns offered for one comparison."
+    topic: "build"
+  text_link_pairs:
+    name: "Statement and column pairs in one call"
+    default: 4
+    recommended: 4
+    range: "1..4"
+    help: "Statement and column pairs in one call."
+    topic: "build"
+  examples:
+    name: "Example values shown for one column"
+    default: 3
+    recommended: 3
+    range: "0..3"
+    help: "Example values shown for one column."
+    topic: "build"
+  instruction_tokens:
+    name: "Room for instructions"
+    default: 1280
+    recommended: 1280
+    range: "256..4096"
+    help: "Room for instructions."
+    topic: "build"
+  evidence_tokens:
+    name: "Room for evidence"
+    default: 4096
+    recommended: 4096
+    range: "256..16384"
+    help: "Room for evidence."
+    topic: "build"
+  output_tokens:
+    name: "Room for the reply to tables and columns"
+    default: 2048
+    recommended: 2048
+    range: "256..8192"
+    help: "Room for the reply to tables and columns."
+    topic: "build"
+  text_output_tokens:
+    name: "Room for the reply to document text"
+    default: 1536
+    recommended: 1536
+    range: "256..8192"
+    help: "Room for the reply to document text."
+    topic: "build"
+  reserve_tokens:
+    name: "Room kept free"
+    default: 768
+    recommended: 768
+    range: "0..4096"
+    help: "Room kept free."
+    topic: "build"
+  context_tokens:
+    name: "Context of the Build AI"
+    default: 8192
+    recommended: 8192
+    range: "2048..131072"
+    help: "Context of the Build AI."
+    topic: "build"
+  timeout_seconds:
+    name: "Waiting time for one answer of the Build AI"
+    default: 900
+    recommended: 900
+    range: "30..3600"
+    help: "Waiting time for one answer of the Build AI."
+    topic: "build"
+  max_no_progress:
+    name: "Replies without progress before a unit is given up"
+    default: 2
+    recommended: 2
+    range: "1..5"
+    help: "Replies without progress before a unit is given up."
+    topic: "build"
+  max_codes:
+    name: "A text column with at most this many different values is treated as a code list"
+    default: 12
+    recommended: 12
+    range: "2..100"
+    help: "A text column with at most this many different values is treated as a code list."
+    topic: "build"
+  identity_unique_share:
+    name: "Share of different values from which a column can identify a row"
+    default: 0.9
+    recommended: 0.9
+    range: "0.5..1"
+    help: "Share of different values from which a column can identify a row."
+    topic: "build"
+  rename_gap:
+    name: "Months a column may be gone and still come back under another name"
+    default: 3
+    recommended: 3
+    range: "1..12"
+    help: "Months a column may be gone and still come back under another name."
+    topic: "build"
+  period_tables_min:
+    name: "Members from which a group is a series over time"
+    default: 2
+    recommended: 2
+    range: "1..100"
+    help: "Members from which a group is a series over time."
+    topic: "build"

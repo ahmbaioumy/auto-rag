@@ -278,3 +278,18 @@ def test_the_update_step_is_open_while_the_check_before_it_is_not_done() -> None
         "ai": {"done": True}, "data": {"done": True}, "build": {"done": True}, "check": {"done": False},
         "updates": {"done": True, "free": True}, "publish": {"done": False}})}
     assert states["check"] == "open" and states["updates"] == "done" and states["publish"] == "locked"
+
+
+def test_a_question_the_app_can_not_calculate_is_replaced_by_another(tmp_path) -> None:
+    good = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("4"),),
+                           source_lines=(SimpleNamespace(read_at="read version"),),
+                           handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    refused = SimpleNamespace(message_id="CAT-REFUSE-OPERATION", message="no sum for this column", ai_steps=0,
+                              choices=(), checked_figures=(), source_lines=(), text="")
+    checks, answers, state = _checks(tmp_path, good, tables=_three_confirmed(), table_sizes=(("depot", 12),))
+    answers.ask.side_effect = [refused, good, good, good]
+    result = checks.benchmark("admin")
+    assert result["ok"] and len(result["questions"]) == 3 and state.step_passed("step_4a")
+    assert answers.ask.call_args_list[-1].args[2] == "How many rows are in depot?"
+    answers.ask.side_effect = [refused, good, good, refused]
+    assert not checks.benchmark("admin")["ok"] and not state.step_passed("step_4a")

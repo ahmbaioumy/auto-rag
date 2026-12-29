@@ -132,6 +132,18 @@ def _hidden_dimensions(content: bytes, sheet: Any) -> tuple[set[int], set[int], 
 def _number_value(value: Any, number_format: str) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         return float(value)
+    number = _number_decimal(value, number_format)
+    try:
+        parsed = float(number)
+    except OverflowError as exc:
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID") from exc
+    if not math.isfinite(parsed):
+        raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
+    return parsed
+
+
+def _number_decimal(value: Any, number_format: str) -> Decimal:
+    """The exact number a text holds, never over float."""
     original = str(value).strip()
     text = original.replace(" ", "").replace("\u00a0", "")
     text = re.sub(r"^([+-]?)[$\u20ac\u00a3\u00a5]", r"\1", text)
@@ -150,12 +162,11 @@ def _number_value(value: Any, number_format: str) -> float:
         raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
     try:
         number = Decimal(text)
-        parsed = float(number)
-    except (InvalidOperation, OverflowError) as exc:
+    except InvalidOperation as exc:
         raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID") from exc
-    if not number.is_finite() or not math.isfinite(parsed):
+    if not number.is_finite():
         raise WorkbookReadError("UI-SOURCE-EXCEL-NUMBER-FORMAT-INVALID")
-    return parsed
+    return number
 
 
 def _date_value(value: Any, date_format: str) -> str:

@@ -18,6 +18,8 @@ PERMISSIVE_LICENCES = frozenset({
     "MIT-0",
     "ISC",
     "Public Domain",
+    "MIT-CMU",  # Pillow (needed by pdfplumber)
+    "CNRI-Python",  # regex (needed by dateparser)
 })
 
 # Exact-match scoped exceptions (PM Ruling #7 + Fix Round 1 PM exception for certifi; zero startswith matching)

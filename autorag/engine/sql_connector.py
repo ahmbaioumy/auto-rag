@@ -9,7 +9,7 @@ import secrets
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -346,6 +346,33 @@ def bind_named_params(sql: str, names: Collection[str]) -> str:
     return "".join(out)
 
 
+# Catalogue facts of one table (engine-built, parameters bound). The base type decides how a value is read; a user-defined
+# alias type is read as its base type.
+_COPY_CATALOGUE_SQL = (
+    "SELECT o.object_id AS object_id, CONVERT(nvarchar(40),o.create_date,127) AS create_date, "
+    "c.column_id AS column_id,c.name AS column_name,ISNULL(b.name,t.name) AS native_type_name,c.precision AS precision, "
+    "c.scale AS scale,c.max_length AS declared_length,c.collation_name AS collation "
+    "FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id "
+    "JOIN sys.columns c ON c.object_id=o.object_id JOIN sys.types t ON t.user_type_id=c.user_type_id "
+    "LEFT JOIN sys.types b ON b.user_type_id=c.system_type_id "
+    "WHERE s.name=:schema AND o.name=:table AND o.type='U' ORDER BY c.column_id"
+)
+
+# Types that Python cannot hold exactly are turned into text by the server, with every digit (time has 7 places,
+# Python has 6).
+_COPY_AS_TEXT = {
+    "date": "CONVERT(char(10),{0},23)", "datetime": "CONVERT(varchar(33),{0},126)",
+    "smalldatetime": "CONVERT(varchar(33),{0},126)", "datetime2": "CONVERT(varchar(33),{0},126)",
+    "datetimeoffset": "CONVERT(varchar(40),{0},121)", "time": "CONVERT(varchar(16),{0})",
+    "uniqueidentifier": "CONVERT(char(36),{0})", "xml": "CONVERT(nvarchar(max),{0})",
+}
+
+
+def _copy_expression(quoted: str, native_type: str) -> str:
+    form = _COPY_AS_TEXT.get(native_type)
+    return quoted if form is None else form.format(quoted) + " AS " + quoted
+
+
 class TdsReadOnlyExecutor:
     """Internal read-only SQL Server executor using python-tds over connect_tds_tls + LoopbackForwarder."""
 
@@ -379,7 +406,8 @@ class TdsReadOnlyExecutor:
         self.last_client_bytes_after_handshake: int = 0
 
     @contextmanager
-    def _open_connection(self, timeout: float) -> Iterator[Any]:
+    def _open_connection(self, timeout: float, login_timeout: float | None = None) -> Iterator[Any]:
+        login_timeout = timeout if login_timeout is None else login_timeout
         self._egress_guard.ensure_healthy()
         engine_host = str(self._config.get("network.engine_host"))
         if self._host == engine_host:
@@ -394,7 +422,7 @@ class TdsReadOnlyExecutor:
         with LoopbackForwarder(
             pinned_ip,
             self._port,
-            connect_timeout_sec=timeout,
+            connect_timeout_sec=login_timeout,
             config_service=self._config_service,
             egress_guard=self._egress_guard,
         ) as fwd:
@@ -409,7 +437,7 @@ class TdsReadOnlyExecutor:
                 user=self._username,
                 password=self._password,
                 database=self._database,
-                login_timeout=timeout,
+                login_timeout=login_timeout,
                 timeout=timeout,
                 config_service=self._config_service,
                 egress_guard=self._egress_guard,
@@ -984,6 +1012,172 @@ class ReadOnlySqlConnector:
             details={"correlation_id": correlation_id, "reason": "deadline_exceeded"},
         )
         raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+    def _copy_guard(self, schema: str, table: str) -> None:
+        """The same gate for reading a table's catalogue and for copying its rows."""
+        self._egress_guard.ensure_healthy()
+        if not self._connection_verified:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-07", error_type="verification_required"))
+        if not schema or not table:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+        allowed = {str(value).casefold() for value in self._allowed_tables}
+        if f"{schema}.{table}".casefold() not in allowed and table.casefold() not in allowed:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-24"))
+        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+
+    @staticmethod
+    def _catalogue_rows(cursor: Any, schema: str, table: str) -> list[dict[str, Any]]:
+        cursor.execute(bind_named_params(_COPY_CATALOGUE_SQL, ("schema", "table")), {"schema": schema, "table": table})
+        names = tuple(str(item[0]) for item in (cursor.description or ()))
+        return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def read_table_catalogue(self, *, schema: str, table: str) -> dict[str, Any]:
+        """Column facts and native identities of one allowlisted table. Catalogue only, never a row."""
+        self._copy_guard(schema, table)
+        timeout = float(self._config.get("sources.query_timeout_sec"))
+        try:
+            if isinstance(self._executor, TdsReadOnlyExecutor):
+                with self._executor._open_connection(timeout) as connection:
+                    self._executor._verify_connection(connection)
+                    self._egress_guard.ensure_healthy()
+                    cursor = connection.cursor()
+                    try:
+                        result = self._catalogue_rows(cursor, schema, table)
+                    finally:
+                        cursor.close()
+            elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                with self._executor._engine.connect() as connection:
+                    quoted = '"' + table.replace('"', '""') + '"'
+                    result = [{"object_id": None, "create_date": None, "column_id": row[0], "column_name": row[1],
+                               "native_type_name": row[2], "precision": None, "scale": None, "declared_length": None,
+                               "collation": None}
+                              for row in connection.exec_driver_sql("PRAGMA table_xinfo(" + quoted + ")").fetchall()]
+            else:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            self._egress_guard.ensure_healthy()
+        except (EgressBlockedError, ConnectorSecurityError):
+            raise
+        except Exception as exc:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        table_native = None
+        if result and result[0].get("object_id") is not None:
+            table_native = f"object:{result[0]['object_id']};create:{result[0]['create_date']}"
+        catalogue = tuple({**row, "table_native_key": table_native, "native_key": (
+            f"object:{row['object_id']};create:{row['create_date']};column:{row['column_id']}"
+            if row.get("object_id") is not None else None)} for row in result)
+        self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"table": table})
+        return {"catalogue": catalogue, "table_native_key": table_native}
+
+    def stream_table(
+        self,
+        *,
+        schema: str,
+        table: str,
+        columns: Sequence[str],
+        batch_size: int,
+        timeout_sec: float,
+        on_rows: Callable[[Sequence[Sequence[Any]]], None],
+    ) -> dict[str, Any]:
+        """Count and stream one allowlisted table over one read-only connection, inside one transaction.
+
+        `on_rows` gets batches of rows, each in the order of `columns`. `timeout_sec` is the limit of the COPY of this
+        table (its own setting), not the limit of a question's query. The server's and database's settings are only
+        read: snapshot isolation is used when the database already allows it, else read committed and the basis says so.
+        """
+        self._copy_guard(schema, table)
+        if not callable(on_rows) or batch_size < 1 or timeout_sec <= 0:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+        timeout = float(timeout_sec)
+        deadline = time.monotonic() + timeout
+        tsql = self._dialect != "sqlite"
+        quote = (lambda value: "[" + value.replace("]", "]]") + "]") if tsql else (
+            lambda value: '"' + value.replace('"', '""') + '"')
+        relation = quote(schema) + "." + quote(table)
+        count_sql = f"SELECT {'COUNT_BIG' if tsql else 'COUNT'}(1) FROM {relation}"
+        correlation_id = uuid.uuid4().hex
+        basis = "unestablished"
+        expected = rows_read = 0
+        callback_error: BaseException | None = None
+
+        def check() -> None:
+            self._egress_guard.ensure_healthy()
+            if time.monotonic() >= deadline:
+                raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+        def consume(cursor: Any, projection: list[str]) -> None:
+            nonlocal expected, rows_read, callback_error
+            check()
+            cursor.execute(count_sql)
+            expected = int(cursor.fetchone()[0])
+            check()
+            cursor.execute("SELECT " + (",".join(projection) or "1") + " FROM " + relation)
+            while True:
+                check()
+                batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    return
+                try:
+                    on_rows(batch if projection else [()] * len(batch))
+                except BaseException as exc:
+                    callback_error = exc
+                    raise
+                rows_read += len(batch)
+
+        try:
+            if isinstance(self._executor, TdsReadOnlyExecutor):
+                login = float(self._config.get("sources.query_timeout_sec"))
+                with self._executor._open_connection(timeout, login_timeout=login) as connection:
+                    self._executor._verify_connection(connection)
+                    check()
+                    cursor = connection.cursor()
+                    try:
+                        types = {str(row["column_name"]): str(row["native_type_name"]).casefold()
+                                 for row in self._catalogue_rows(cursor, schema, table)}
+                        projection = [_copy_expression(quote(name), types.get(name, "")) for name in columns]
+                        # Asked first: SET ... SNAPSHOT succeeds even where it is not allowed; the first read then fails.
+                        cursor.execute("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()")
+                        state = cursor.fetchone()
+                        snapshot = state is not None and int(state[0]) == 1
+                        cursor.execute("SET TRANSACTION ISOLATION LEVEL " + ("SNAPSHOT" if snapshot else "READ COMMITTED"))
+                        cursor.execute("BEGIN TRANSACTION")
+                        consume(cursor, projection)
+                        cursor.execute("COMMIT TRANSACTION")
+                        basis = "transaction_snapshot" if snapshot else "unestablished"
+                    finally:
+                        # closing the connection ends a transaction that is still open
+                        try:
+                            cursor.close()
+                        except Exception:
+                            pass
+            elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                with self._executor._engine.connect() as sql_connection:
+                    raw = sql_connection.connection.driver_connection
+                    steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                    raw.set_progress_handler(
+                        lambda: 1 if time.monotonic() >= deadline or not self._egress_guard.is_healthy() else 0, steps)
+                    cursor = raw.cursor()
+                    try:
+                        cursor.execute("BEGIN")
+                        consume(cursor, [quote(name) for name in columns])
+                    finally:
+                        cursor.close()
+                        raw.rollback()
+                        raw.set_progress_handler(None, 0)
+            else:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            self._egress_guard.ensure_healthy()
+        except (EgressBlockedError, ConnectorSecurityError):
+            raise
+        except Exception as exc:
+            if callback_error is not None:
+                raise callback_error
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        self._audit(kind="sql_table_streamed", rule_id="CORE-DB-02", details={
+            "correlation_id": correlation_id, "dialect": self._dialect, "table": table,
+            "rows_read": rows_read, "count_match": rows_read == expected,
+        })
+        return {"count": rows_read, "catalog_count": expected, "basis": basis, "consistency_token": None}
 
     def close(self) -> None:
         """Close the underlying executor."""

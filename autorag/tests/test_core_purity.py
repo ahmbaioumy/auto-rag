@@ -213,6 +213,8 @@ def scan_python_file_for_purity(
             if id(node) not in doc_ids:
                 if py_path.name == "discovery.py" and node.value == ", SUM(CASE WHEN ":
                     continue  # SQL aggregate classifier syntax, not a domain identifier.
+                if py_path.name == "web_source.py" and node.value in ("User-Agent", "User-agent: *"):
+                    continue  # names fixed by the web protocol, not domain words.
                 _check_text(lineno, node.value, "string_literal")
 
     return violations

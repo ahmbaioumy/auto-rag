@@ -195,6 +195,7 @@ class _HeldLock:
 
 
 _LAYER_NAME = "layer.json"  # knowledge_layer.FILE
+_LARGE_FILES = ("topic.sqlite", "topic_facts.sqlite")  # carried from disk, never read into memory
 
 
 class Reader:
@@ -844,6 +845,10 @@ class KnowledgeStore:
             return ki.mark_admin_conflicts(carried)
 
         extra = dict(files or {})
+        carried_large: dict[str, Path] = {}
+        if keep_active_files and (active := self.active_generation()) is not None:
+            carried_large = {name: self.gen_dir(active) / name for name in self.active_file_names()
+                             if name in _LARGE_FILES and name not in extra}
         if any(name.lower() == ITEMS_FILE_NAME.lower() or not isinstance(data, bytes) for name, data in extra.items()):
             raise StoreRefusedError(_MSG_BAD_NAME)
         merge = None
@@ -855,14 +860,18 @@ class KnowledgeStore:
                     raise StoreRefusedError(_MSG_CHANGED_MEANWHILE)
                 kept: dict[str, list[km.KnowledgeItem] | bytes] = {}
                 for name in self.active_file_names():
-                    if name in extra:
+                    if name in extra or name in carried_large:
                         continue
                     data = read_active_file(name)
                     if data is not None:
                         kept[name] = data
                 return {**kept, **extra, ITEMS_FILE_NAME: items}, {**existing_marks, **(watermarks or {})}
         return self.publish({ITEMS_FILE_NAME: items, **extra}, watermarks=watermarks, build_started_at=build_started_at, _carry=carry,
-                            _merge=merge)
+                            _merge=merge, streamed=carried_large)
+
+    def is_derived(self, name: str) -> bool:
+        """A file this store calculates itself from a new generation."""
+        return name == _LAYER_NAME
 
     def active_file_names(self) -> tuple[str, ...]:
         """The files the active generation lists, without the manifest and the items file (empty when nothing is published).
@@ -894,10 +903,14 @@ class KnowledgeStore:
         _before_commit: Callable[[], bool] | None = None,
         source_cursors: list[Any] | tuple[Any, ...] | None = None,
         run_id: str | None = None,
+        streamed: Mapping[str, Path] | None = None,
     ) -> PublishResult:
+        """`streamed`: large files of the generation, copied from disk and never held in memory. One that can not be
+        written stops the publish; the active generation stays."""
         result: PublishResult
+        large = dict(streamed or {})
         if _merge is None:
-            self._check_payload_names(list(payload))
+            self._check_payload_names([*payload, *large])
         with self.commit_lock() as lock:
             self._kill_point(_STEP_LOCK)
             self._check_build_time(build_started_at)
@@ -944,7 +957,7 @@ class KnowledgeStore:
                     return path.read_bytes() if path.is_file() else None
 
                 payload, watermarks = _merge(existing_items, existing_marks, _read_active_file)
-                self._check_payload_names(list(payload))
+                self._check_payload_names([*payload, *large])
             if _carry is not None:
                 payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
             active = self.active_generation()
@@ -956,7 +969,7 @@ class KnowledgeStore:
                 )
                 current_marks = self.watermarks(active)
                 same_marks = all(current_marks.get(k) == v for k, v in (watermarks or {}).items())
-                if same_items and same_marks and set(payload) - {_LAYER_NAME} == {ITEMS_FILE_NAME} and source_cursors is None and run_id is None:
+                if same_items and same_marks and set(payload) - {_LAYER_NAME} == {ITEMS_FILE_NAME} and not large and source_cursors is None and run_id is None:
                     folder = self.gen_dir(active)
                     manifest = json.loads((folder / MANIFEST_NAME).read_text(encoding="utf-8"))
                     self._audit("knowledge_publish_no_change", "KNW-PUBLISH-NO-CHANGE-01", gen_id=active)
@@ -980,6 +993,13 @@ class KnowledgeStore:
                 for name, data in stamped.items():
                     self._write_file(staging / name, data)
                 files = {name: hashlib.sha256(data).hexdigest() for name, data in stamped.items()}
+                for name, source in large.items():
+                    target = staging / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copyfile(source, target)
+                    with open(target, "rb+") as written:
+                        os.fsync(written.fileno())
+                    files[name] = _sha256_file(target)
                 for name, data in self._derived(staging, gen_id, files).items():
                     self._write_file(staging / name, data)
                     files[name] = hashlib.sha256(data).hexdigest()
