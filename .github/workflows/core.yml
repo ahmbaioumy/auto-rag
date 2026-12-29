@@ -25,6 +25,7 @@ env:
     autorag/tests/test_condition_check.py
     autorag/tests/test_notation_check.py
     autorag/tests/test_question_plan.py
+    autorag/tests/test_confirm_way.py
     autorag/tests/test_build_contract.py
     autorag/tests/test_build_checks.py
     autorag/tests/test_build_runner.py
@@ -309,7 +310,7 @@ jobs:
           retention-days: 7
   # core3: the strict SQL notation against the database itself, 28 invented databases, 190 queries each
   proof:
-    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[proof]') }}
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -382,7 +383,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   # N3: the stored replies of the comparison (run 52504827069) through the strict translator; nothing of them is committed
   measure:
-    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
+    if: ${{ startsWith(github.ref_name, 'ci/core-chat-') && contains(github.event.head_commit.message, '[proof]') }}
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:

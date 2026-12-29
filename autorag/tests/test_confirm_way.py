@@ -1,0 +1,135 @@
+"""The chat with confirmation on an invented repair business, with a scripted model: the app's own Build and engine."""
+from __future__ import annotations
+
+import sqlite3
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from autorag.engine import confirm_way
+from autorag.engine.config import get_message
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "catalog"))
+
+TOWNS = ("Alderby", "Brackwell", "Corvale", "Dunmore", "Eastholm", "Fernley")
+STATES = ("Finished", "Waiting", "Cancelled")
+
+
+def _make(path: Path) -> None:
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE workshops (workshop_id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
+        db.execute("CREATE TABLE jobs (job_id INTEGER PRIMARY KEY, workshop_id INTEGER NOT NULL REFERENCES workshops, "
+                   "state TEXT NOT NULL, opened DATE NOT NULL, hours INTEGER NOT NULL)")
+        db.execute("CREATE TABLE fittings (job_id INTEGER NOT NULL REFERENCES jobs, piece_no INTEGER NOT NULL, "
+                   "pieces INTEGER NOT NULL, PRIMARY KEY (job_id, piece_no))")
+        db.executemany("INSERT INTO workshops VALUES (?,?)", [(i + 1, TOWNS[i % 6]) for i in range(30)])
+        db.executemany("INSERT INTO jobs VALUES (?,?,?,?,?)", [
+            (i + 1, i % 30 + 1 if i % 4 else 1, STATES[i % 3], f"{2018 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d}",
+             i % 9 + 1) for i in range(600)])
+        db.executemany("INSERT INTO fittings VALUES (?,?,?)",
+                       [(job + 1, piece, (job + piece) % 5 + 1) for job in range(600) for piece in range(1, job % 3 + 2)])
+        db.commit()
+
+
+class _Scripted:
+    def __init__(self) -> None:
+        self.reply = ""
+        self.systems: list[str] = []
+
+    def count_tokens(self, text: str) -> int:
+        return len(text) // 4 + 1
+
+    def plan_form(self, question, principal_id, *, system_prompt, **_more):
+        self.systems.append(system_prompt)
+        return {"reply": self.reply}
+
+
+@pytest.fixture(scope="module")
+def shop(tmp_path_factory):
+    import world as cat_world
+
+    path = tmp_path_factory.mktemp("confirm") / "repairs.sqlite"
+    _make(path)
+    world, auth = cat_world.start(path)
+    cat_world.confirm(world, everything=True)
+    engine = world.engine(auth)
+    yield path, engine, cat_world.USER
+    world.close()
+
+
+def _plain(path: Path, query: str) -> int:
+    with closing(sqlite3.connect(path)) as db:
+        return int(db.execute(query).fetchone()[0])
+
+
+def _ask(shop, question: str, sql: str, conversation: str):
+    _path, engine, user = shop
+    model = _Scripted()
+    model.reply = sql
+    out = engine._confirm_way.answer(question, user, conversation, model)  # noqa: SLF001
+    return out, engine._confirm_way.last.get((user, conversation), {}), model  # noqa: SLF001
+
+
+def _figures(last) -> list[float]:
+    return [float(value) for _labels, value in last["rows"]]
+
+
+def _click(shop, conversation: str, choice: str) -> list[float]:
+    _path, engine, user = shop
+    out = engine._confirm_way.clicked(choice, user, conversation)  # noqa: SLF001
+    assert out.message_id is None, out.message
+    return _figures(engine._confirm_way.last[(user, conversation)])  # noqa: SLF001
+
+
+def test_a_reading_the_question_carries_is_calculated_at_once(shop):
+    out, last, model = _ask(shop, "How many jobs were there in 2019?",
+                            "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "a")
+    assert not out.choices and out.message_id is None, (out.message, last)
+    assert _figures(last) == [_plain(shop[0], "SELECT COUNT(*) FROM jobs WHERE opened >= '2019-01-01' AND opened < '2020-01-01'")]
+    assert out.read_note
+    assert '"jobs"' in model.systems[0] and "one row" in model.systems[0]
+
+
+def test_a_condition_nobody_asked_for_is_marked_and_can_be_left_out(shop):
+    out, _last, _model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "b")
+    labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
+    assumed = get_message("CONFIRM-ASSUMED", what="")
+    assert len(labels) == 2 and assumed in labels[0] and assumed not in labels[1], labels
+    assert _click(shop, "b", labels[1]) == [600]
+
+
+def test_lines_and_the_things_they_belong_to_are_both_offered(shop):
+    out, _last, _model = _ask(shop, "How many jobs had something fitted?", "SELECT COUNT(*) FROM fittings", "c")
+    labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
+    assert len(labels) >= 2, labels
+    assert _click(shop, "c", labels[0]) == [600]
+
+
+def test_a_stored_value_the_statement_leaves_out_is_not_answered_silently(shop):
+    out, _last, _model = _ask(shop, "How many jobs are Cancelled?", "SELECT COUNT(*) FROM jobs", "d")
+    labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
+    assert labels, out.message
+    assert _click(shop, "d", labels[0]) == [200]
+
+
+def test_the_group_with_the_most_is_ranked_with_ties(shop):
+    out, last, _model = _ask(shop, "Which town of the workshops has the most jobs?",
+                             "SELECT w.town FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id "
+                             "GROUP BY w.town ORDER BY COUNT(*) DESC LIMIT 1", "e")
+    if out.choices:
+        figures = _click(shop, "e", out.choices[0].value)
+    else:
+        figures = _figures(last)
+    assert figures == [_plain(shop[0], "SELECT COUNT(*) c FROM jobs j JOIN workshops w USING (workshop_id) "
+                                       "GROUP BY town ORDER BY c DESC LIMIT 1")]
+
+
+def test_the_setting_is_off_until_the_admin_turns_it_on(shop):
+    assert shop[1]._confirm_way.on() is False  # noqa: SLF001
+
+
+def test_a_word_and_its_plural_are_one(shop):
+    for one, two in (("email", "emails"), ("ship", "shipped"), ("city", "cities"), ("class", "classes"), ("store", "stores")):
+        assert confirm_way.stem(one) == confirm_way.stem(two), (one, two)
