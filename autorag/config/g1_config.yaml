@@ -2635,6 +2635,34 @@ build:
     range: "1..12"
     help: "Months a column may be gone and still come back under another name."
     topic: "build"
+  code_length:
+    name: "A column whose values are all at most this long is asked for their meaning"
+    default: 3
+    recommended: 3
+    range: "1..10"
+    help: "A column whose values are all at most this long is asked for their meaning."
+    topic: "build"
+  list_rows:
+    name: "Largest list the app reads to find what a value stands for"
+    default: 5000
+    recommended: 5000
+    range: "10..100000"
+    help: "Largest list the app reads to find what a value stands for."
+    topic: "build"
+  list_columns:
+    name: "Most columns such a list may have"
+    default: 8
+    recommended: 8
+    range: "2..40"
+    help: "Most columns such a list may have."
+    topic: "build"
+  partial_gap_days:
+    name: "Days missing at the end of a month before the app asks whether it is recorded in full"
+    default: 3
+    recommended: 3
+    range: "0..15"
+    help: "Days missing at the end of a month before the app asks whether it is recorded in full."
+    topic: "build"
   period_tables_min:
     name: "Members from which a group is a series over time"
     default: 2

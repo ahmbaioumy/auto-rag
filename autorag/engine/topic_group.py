@@ -151,9 +151,8 @@ class GroupCard(Model):
         return self
 
 
-def validate_group(group: GroupCard, packages: tuple[Envelope, ...] | list[Envelope]) -> None:
-    if not isinstance(group, GroupCard) or not isinstance(packages, (tuple, list)) or any(not isinstance(package, Envelope) for package in packages): raise PackageError("invalid_group_input")
-    if len({package.resource_id for package in packages}) != len(packages): raise PackageError("duplicate_member_package")
+def group_hash(group: GroupCard) -> str:
+    """The hash a group must carry: every unordered list in a fixed order, its own hash left out."""
     def normalize(value, field=None):
         if isinstance(value, dict): return {key: normalize(item, key) for key, item in value.items()}
         if isinstance(value, list):
@@ -169,7 +168,13 @@ def validate_group(group: GroupCard, packages: tuple[Envelope, ...] | list[Envel
         return value
     body = normalize(group.model_dump(mode="json"))
     body["content_hash"] = ""
-    if group.content_hash != sha256_hex(canonical_json(body)): raise PackageError("group_hash_mismatch")
+    return sha256_hex(canonical_json(body))
+
+
+def validate_group(group: GroupCard, packages: tuple[Envelope, ...] | list[Envelope]) -> None:
+    if not isinstance(group, GroupCard) or not isinstance(packages, (tuple, list)) or any(not isinstance(package, Envelope) for package in packages): raise PackageError("invalid_group_input")
+    if len({package.resource_id for package in packages}) != len(packages): raise PackageError("duplicate_member_package")
+    if group.content_hash != group_hash(group): raise PackageError("group_hash_mismatch")
     available = {package.resource_id: package for package in packages}
     for member in group.members:
         package = available.get(member.table_id)
