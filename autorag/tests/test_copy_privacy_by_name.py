@@ -11,11 +11,11 @@ def _column(name, reason=None):
                                 sensitive=reason is not None, sensitive_reason=reason)
 
 
-def _strictest(tables):
+def _strictest(tables, keys=()):
     service = ConfigService()
     scanner = discovery._Scanner.__new__(discovery._Scanner)
     scanner.policy = build_policy(service.load(), service)
-    scanner._strictest_by_name(tables)
+    scanner._strictest_by_name(tables, set(keys))
     return {t.name: {c.name: c for c in t.columns} for t in tables}
 
 
@@ -42,4 +42,14 @@ def test_a_tiny_table_closes_nothing_elsewhere():
 def test_a_column_private_by_name_is_private_also_with_too_few_rows():
     found = _strictest([discovery.TableInfo(schema_name="calls", name="tiny",
                                             columns=[_column("phone", "too_few_values")])])
-    assert found["tiny"]["phone"].sensitive_reason == "name"
+    assert found["tiny"]["phone"].sensitive_from == "calls.tiny.phone"
+    assert found["tiny"]["phone"].sensitive_reason == "too_few_values"
+
+
+def test_a_declared_key_is_not_closed_because_another_column_of_that_name_looks_like_an_identifier():
+    tables = [discovery.TableInfo(schema_name="main", name="a", columns=[_column("code", "opaque_id")]),
+              discovery.TableInfo(schema_name="ext", name="b", columns=[_column("code")])]
+    assert not _strictest(tables, keys=[("ext", "b", "code")])["b"]["code"].sensitive
+    tables = [discovery.TableInfo(schema_name="main", name="a", columns=[_column("code", "email")]),
+              discovery.TableInfo(schema_name="ext", name="b", columns=[_column("code")])]
+    assert _strictest(tables, keys=[("ext", "b", "code")])["b"]["code"].sensitive

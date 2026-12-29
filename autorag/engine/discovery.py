@@ -1018,33 +1018,41 @@ class _Scanner:
                     exempt_cols.add(key)
                 else:
                     c.sensitive, c.sensitive_reason = True, "opaque_id"
-        exempt_cols -= self._strictest_by_name(tables)
+        exempt_cols -= self._strictest_by_name(tables, key_cols)
         for t in tables:
             for c in t.columns:
                 if c.sensitive:
                     c.distinct_count = None
         return exempt_cols
 
-    def _strictest_by_name(self, tables: list[TableInfo]) -> set[tuple[str, str, str]]:
+    def _strictest_by_name(
+        self, tables: list[TableInfo], key_cols: set[tuple[str, str, str]]
+    ) -> set[tuple[str, str, str]]:
         """A column name that is private in one table is private in every table: the copies of one value (a month, a
         running total, a wide table) look like a link to each other and would else be left open. A column nobody could
-        judge (too few rows, for example) closes nothing elsewhere."""
-        private: dict[str, tuple[str, str]] = {}
+        judge (too few rows, for example) closes nothing elsewhere. A declared key may look like an identifier (that
+        is what a key is), so "opaque_id" elsewhere does not close it; every other private reason does."""
+        private: dict[str, dict[str, str]] = {}
         for t in tables:
             for c in t.columns:
+                where = f"{t.schema_name}.{t.name}.{c.name}"
                 if self.policy.name_match(c.name):  # private by its name, however few rows the table has
-                    if c.sensitive and c.sensitive_reason in UNJUDGED_REASONS:
-                        c.sensitive_reason = "name"
+                    private.setdefault(column_key(c.name), {})["name"] = where
                 if c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS | {"binary_value"}:
-                    private.setdefault(column_key(c.name), (str(c.sensitive_reason), f"{t.schema_name}.{t.name}.{c.name}"))
+                    private.setdefault(column_key(c.name), {}).setdefault(str(c.sensitive_reason), where)
         closed: set[tuple[str, str, str]] = set()
         for t in tables:
             for c in t.columns:
-                found = private.get(column_key(c.name))
-                if found is None or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
+                key = (t.schema_name, t.name, c.name)
+                found = private.get(column_key(c.name), {})
+                if key in key_cols:
+                    found = {reason: where for reason, where in found.items() if reason != "opaque_id"}
+                if not found or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
                     continue
-                c.sensitive, (c.sensitive_reason, c.sensitive_from), c.checked = True, found, True
-                closed.add((t.schema_name, t.name, c.name))
+                reason, c.sensitive_from = next(iter(found.items()))
+                if not c.sensitive:  # an unjudged column keeps its own reason: it is still reported as not judged
+                    c.sensitive, c.sensitive_reason, c.checked = True, reason, True
+                closed.add(key)
         return closed
 
     def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:

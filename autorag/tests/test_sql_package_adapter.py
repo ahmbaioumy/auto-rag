@@ -17,7 +17,7 @@ def test_snapshot_produces_table_with_three_privacy_states_and_type_evidence(tmp
                  ColumnInfo(name="wait", type_name="decimal", declared_type_name="decimal", nullable=True,
                             ordinal=3, checked=False)])],
         blind_spots=[BlindSpot(reason_id="profiling_capped", message="profile capped", schema_name="dbo", table="calls")])
-    catalogue = {("dbo", "calls", "call_id"): CatalogColumn(precision=None, scale=None, declared_length=40, collation="Latin1_General_100_CI_AS"),
+    catalogue = {("dbo", "calls", "call_id"): CatalogColumn(precision=0, scale=0, declared_length=40, collation="Latin1_General_100_CI_AS"),
                  ("dbo", "calls", "call_date"): CatalogColumn(precision=None, scale=None, declared_length=10, collation="Latin1_General_100_CI_AS"),
                  ("dbo", "calls", "wait"): CatalogColumn(precision=38, scale=9, declared_length=17, collation=None)}
     rights = Rights(policy_id="policy", revision="a" * 64, resource_ids=(), row_scope_id="rows",

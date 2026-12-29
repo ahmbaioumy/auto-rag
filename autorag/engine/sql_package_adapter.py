@@ -192,7 +192,7 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
                 state = f"{state}: same column name as {info.sensitive_from}"
             if (table.schema_name, table.name, info.name) in opened_columns:
                 privacy, comment = "public", f"opened by the administrator (was: {state if info.sensitive else 'not judged'})"
-            elif info.sensitive and info.sensitive_reason not in UNJUDGED_REASONS:
+            elif info.sensitive and (info.sensitive_from or info.sensitive_reason not in UNJUDGED_REASONS):
                 privacy, comment = "private", state
             elif info.checked and not info.unreadable and not info.sensitive:
                 privacy = "public"
@@ -206,8 +206,10 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
                                   column=info.ordinal, start=None, end=None, selector=None)
             resource = Resource(id=column_id, parent_id=table_id, source_id=source_id, kind="column", name=info.name,
                                 native_key=native_key, incarnation=incarnation, locator=col_locator)
+            # SQL Server says precision 0 for a type that has none (text, for example)
+            precision = meta.precision if meta and meta.precision else None
             spec = TypeSpec(kind=kind, native_name=native_name,
-                precision=meta.precision if meta else None, scale=meta.scale if meta else None,
+                precision=precision, scale=meta.scale if precision is not None else None,
                 max_length=(meta.declared_length if meta and meta.declared_length is not None and meta.declared_length >= 0 else None),
                 timezone=("offset" if native_name.casefold() == "datetimeoffset" else
                           "source_local_unspecified" if kind == "datetime" else None),
