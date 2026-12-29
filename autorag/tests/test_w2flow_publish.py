@@ -199,3 +199,16 @@ def test_a_busy_knowledge_store_gives_a_calm_sentence_and_no_error_page() -> Non
     reply = TestClient(app, base_url="http://127.0.0.1").get("/admin/busy-probe")
     assert reply.status_code == 503 and "error-card" not in reply.text and 'href="/admin/busy-probe"' in reply.text
 
+
+
+def test_walk_judges_each_depot_by_its_own_figure_and_a_refusal_by_its_sentence() -> None:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "web"))
+    import walk2
+
+    text = "Depot 1: 1,200\nDepot 2: 900"
+    assert walk2.shows_group(text, 1, "Depot A", 1200) and walk2.shows_group(text, 2, "Depot B", 900)
+    assert not walk2.shows_group(text, 1, "Depot A", 900)
+    assert walk2.refused_without_naming("What is total staff cost? No right.", ("No right.",))
+    assert not walk2.refused_without_naming("cost_amount: No right.", ("No right.",))
+    assert not walk2.refused_without_naming("Answer 5", ("No right.",))

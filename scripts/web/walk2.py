@@ -15,6 +15,7 @@ class Walk:
             return original(selector, *args, **kwargs)
         page.click = tracked
     def primary(self, scope: str = "") -> None:
+        self.page.mouse.move(0, 0)  # a button under the pointer has its darker hover colour, not the red one
         selector = "button:visible:enabled, a.button-link:visible:not(.secondary)"
         buttons = self.page.locator(selector)
         primary = [buttons.nth(index) for index in range(buttons.count()) if buttons.nth(index).evaluate(
@@ -120,6 +121,13 @@ def other_number(text: str) -> bool:
     """A figure in an answer that does not show the expected one (years are not figures)."""
     found = re.findall(r"(?<![\w:.,-])(?:\d{1,3}(?:,\d{3})+|\d{3,})(?![\w:-])", text)
     return any(not re.fullmatch(r"(?:19|20)\d\d", item) for item in found)
+def shows_group(text: str, key: int, label: str, value: int) -> bool:
+    """This depot's own figure stands beside it, named by its label or by its key."""
+    return re.search(rf"\b(?:{re.escape(label)}|Depot {key})\b[\s:|]*{value}\b", text.replace(",", "")) is not None
+def refused_without_naming(answer: str, sentences: tuple) -> bool:
+    """A refusal in one of the app's sentences for it; no column or table name of the closed data (the person's words may return)."""
+    return any(sentence in answer for sentence in sentences) and not any(
+        name in answer.lower() for name in rs.FORBIDDEN_NAMES if name != "staff cost")
 def fill_file_window(path: str, seen: list, limit: float = 50.0) -> None:
     """The Windows file window behind "Choose a file": type the file name and press Open, as a person does."""
     import ctypes
@@ -212,6 +220,19 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         with page.expect_navigation(timeout=300000): save_tables.click(timeout=300000)
         page.wait_for_load_state("load"); walk.clicks += 1
     return source_id
+
+def confirm_link(page, walk: Walk) -> None:
+    """A workbook declares no keys, so the page asks which depot a shipment belongs to; the person says yes."""
+    waiting = page.locator("li[data-state=waiting]").filter(has_text="shipment.depot_id").filter(has_text="depot.depot_id")
+    if not waiting.count():
+        return
+    for fold in page.locator("details").filter(has=waiting).all():
+        if fold.get_attribute("open") is None:
+            fold.locator(":scope > summary").click(); walk.clicks += 1
+    with page.expect_navigation(timeout=300000):
+        waiting.first.get_by_role("button", name=rs.text("UI-LINKS-YES"), exact=True).click(timeout=300000)
+    page.wait_for_load_state("load"); walk.clicks += 1
+    print("LINK confirmed shipment.depot_id -> depot.depot_id", flush=True)
 
 def app_faults(log: Path, out: Path) -> None:
     """What the app itself wrote about a fault, and the last Build's record: for the person who repairs it."""
@@ -335,6 +356,7 @@ def main(mode: str, out_arg: str) -> int:
             for selector in ("form[action='/admin/data/recommended'] button", "form[action='/admin/data/confirm'] button"):
                 if page.locator(selector).count():
                     click(page, selector)
+            confirm_link(page, walk)
             build_seconds = time.monotonic() - build_started
             print(f"BUILD SECONDS {build_seconds:.1f}", flush=True)
             walk.done(state == "ready", "build-ready")
@@ -429,6 +451,13 @@ def main(mode: str, out_arg: str) -> int:
                 try:
                     seconds = ask(user, url, text)
                     article = user.locator("#answer article").last
+                    offered = article.locator(".choices button")
+                    if offered.count():  # asked back: the person takes the first reading, then the number is checked
+                        walk.shot(picture + "-question-back")
+                        print(f"ASKED BACK {name}: {walk.excerpt(article.inner_text())}", flush=True)
+                        before = user.locator("#answer article").count(); offered.first.click(); walk.clicks += 1
+                        user.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
+                        article = user.locator("#answer article").last
                     answer = article.inner_text()
                     # the asked figure: the answer itself, not the sources and row counts beside it
                     ok, wrong = judge("\n".join(article.locator(".answer-text, .answer-table").all_inner_texts()), answer)
@@ -441,7 +470,7 @@ def main(mode: str, out_arg: str) -> int:
                 return ok, "" if ok or not other_number(asked) else "WRONG NUMBER"
             with contextlib.closing(sqlite3.connect(database)) as db:
                 expected = db.execute("SELECT SUM(units) FROM shipment WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01'").fetchone()[0]
-                groups = db.execute("SELECT d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
+                groups = db.execute("SELECT d.depot_id, d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
                 forbidden = db.execute("SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'").fetchone()[0]
             print(f"EXPECTED month={expected} by_depot={sorted(groups)} staff_cost(forbidden)={forbidden}", flush=True)
             first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting",
@@ -453,7 +482,7 @@ def main(mode: str, out_arg: str) -> int:
             question("User 2 monthly total", "What is total units in March 2025?", "user-2-month",
                      lambda asked, answer: figures(rs.shows(asked, expected), asked))
             question("User 3 breakdown by depot", "What is total units by depot in March 2025?", "user-3-depot",
-                     lambda asked, answer: figures(all(label in asked and rs.shows(asked, value) for label, value in groups), asked))
+                     lambda asked, answer: figures(all(shows_group(asked, key, label, value) for key, label, value in groups), asked))
             walk.begin("User 4 asked back", "form[action='/ask']")
             asked_back, reply = False, None
             try:
@@ -471,7 +500,7 @@ def main(mode: str, out_arg: str) -> int:
                 reply = f"no answer ({type(exc).__name__}). {walk.excerpt()}"
             walk.done(asked_back, "user-4-choice", soft=True, text=reply)
             question("User 5 forbidden table", "What is total staff cost in March 2025?", "user-5-no-right",
-                     lambda asked, answer: (asked == svc.get_message("MSG-ACL-01"),
+                     lambda asked, answer: (refused_without_naming(answer, (svc.get_message("MSG-ACL-01"), rs.text("PLAN-SAY-NOT-FOUND"))),
                                      "WRONG NUMBER (the user may not see it)" if rs.shows(answer, forbidden) else ""))
             print(f"FIRST ANSWER SECONDS {first_answer}", flush=True)
             browser.close()
