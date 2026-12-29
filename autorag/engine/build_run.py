@@ -15,7 +15,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import plausibility
+from autorag.engine import plausibility, private_codes
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
@@ -50,6 +50,21 @@ def load_packages(root: Path, svc: Any) -> tuple[Envelope, ...]:
     if not path.is_file():
         return ()
     return tuple(Envelope.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
+
+
+def key_matches(root: Path, svc: Any) -> bool:
+    """False when the copy holds one-way codes and the key that made them is gone or another: no figure is prepared."""
+    path = file_of(root, svc, "copy_file")
+    if not path.is_file():
+        return True
+    with closing(sqlite3.connect(path)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='copy_key'").fetchone() is None:
+            return True
+        made = db.execute("SELECT fingerprint FROM copy_key").fetchone()
+    if made is None:
+        return True
+    held = private_codes.key()
+    return held is not None and private_codes.fingerprint(held) == made[0]
 
 
 def not_one_moment(root: Path, svc: Any) -> bool:
@@ -133,6 +148,8 @@ def replay(root: Path, svc: Any) -> BuildOutcome:
 def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], Any]:
     """(what the Build found, its packages, the approved map the admin's answers give)."""
     root = Path(root)
+    if not key_matches(root, svc):
+        raise RunError("private_key_changed")
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     outcome = replay(root, svc)
     packages = load_packages(root, svc)

@@ -109,8 +109,8 @@ def _answer(engine, name: str) -> object:
         return one(gm.OP_AVG, "survey_score")
     if name in ("post_work", "post_work_2024"):
         return one(gm.OP_SUM, "post_call_work_seconds")
-    if name == "private_number":
-        return one(gm.DIFFERENT, make_data.PRIVATE_COLUMN)
+    if name == "private_number":  # "which number called most often": a ranking of a private column, not a count
+        return one(split=[f"calls.{make_data.PRIVATE_COLUMN}"], top=1)
     raise KeyError(name)
 
 
@@ -198,6 +198,12 @@ def test_decimals_keep_their_scale(tmp_path_factory):
         first, after = parcels.week_of(1), parcels.week_of(parcels.NO_TABLE[1])
         got = tw.ask(engine, {"operation": gm.OP_SUM, "column": "parcels.charge", "from": first.isoformat(),
                               "to": (after - dt.timedelta(1)).isoformat()})[0][1]
-        assert Decimal(str(got)) == sum(v["charge"] for v in truth.values() if v["week"] < parcels.NO_TABLE[1])
+        charges = [v["charge"] for v in truth.values() if v["week"] < parcels.NO_TABLE[1]]
+        assert Decimal(str(got)) == sum(charges)
+        for operation, wanted in ((gm.OP_MIN, min(charges)), (gm.OP_MAX, max(charges)),
+                                  (gm.OP_AVG, sum(charges) / len(charges))):
+            said = tw.ask(engine, {"operation": operation, "column": "parcels.charge", "from": first.isoformat(),
+                                   "to": (after - dt.timedelta(1)).isoformat()})[0][1]
+            assert abs(Decimal(str(said)) - wanted) < Decimal("0.0001"), (operation, said, wanted)
     finally:
         case.doCleanups()

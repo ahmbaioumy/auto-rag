@@ -379,6 +379,8 @@ class Chain:
     def answer_the_questions(self) -> None:
         outcome = build_run.replay(self.data, self.svc)
         made = type("Made", (), {"outcome": outcome, "packages": build_run.load_packages(self.data, self.svc)})
+        for question in outcome.questions:
+            print("asked:", question.kind, question.wording.split("\n")[0][:200], flush=True)
         bp.answer_on_the_pages(self.service, made)
 
     def state(self) -> dict:
@@ -472,8 +474,8 @@ def test_06_stop_in_the_middle_then_the_next_run(chain):
     before = chain.shown()
     world.run(database, _copy_rows(world, database, "calls_2025_11", "calls_2025_11", "S",
                                    _share(world, "calls_2025_11", 4, 3), call_id="'S'" + world.cat + "call_id"))
-    adapter = Scripted()
-    made = chain.update(adapter=adapter, cancelled=lambda: adapter.seen >= 1)
+    asked_to_stop = []
+    made = chain.update(cancelled=lambda: asked_to_stop.append(1) or len(asked_to_stop) > 4)
     assert made.result == "stopped", made
     assert chain.shown() == before
     _published(chain, "after the stop")
@@ -509,7 +511,18 @@ def test_08_a_whole_month_gone_and_deleted_on_purpose(chain):
     assert made.result == "question" and "2025-09" in str(made.values["period"]), made
     assert chain.shown() == before
     assert rw.answer_missing(chain.data, rw.DELETED)
-    _published(chain, "a month deleted")
+    made = chain.update()
+    if made.result == "waiting":
+        chain.answer_the_questions()
+        made = chain.update()
+    assert made.result == "published", made
+    _outcome, _packages, approved = build_run.approve(chain.data, chain.svc)
+    with closing(sqlite3.connect(build_run.file_of(chain.data, chain.svc, "ready_file"))) as db:
+        print("columns:", [r[1] for r in db.execute(f'PRAGMA table_info("{approved.table_name}")')], flush=True)
+        print("blocks:", [tuple(r) for r in db.execute("SELECT * FROM topic_blocks")] if db.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='topic_blocks'").fetchone() else
+              [r[0] for r in db.execute("SELECT name FROM sqlite_master")], flush=True)
+    chain.check("a month deleted")
 
 
 def test_09_a_new_month_waits_and_then_is_answered(chain):

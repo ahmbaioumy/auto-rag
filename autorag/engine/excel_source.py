@@ -145,6 +145,8 @@ def _number_value(value: Any, number_format: str) -> float:
 def _number_decimal(value: Any, number_format: str) -> Decimal:
     """The exact number a text holds, never over float."""
     original = str(value).strip()
+    # Arabic writes its own marks for the decimal and the thousands: they say which is which
+    original = original.replace("\u066c", "").replace("\u066b", "," if number_format == "comma_decimal" else ".")
     text = original.replace(" ", "").replace("\u00a0", "")
     text = re.sub(r"^([+-]?)[$\u20ac\u00a3\u00a5]", r"\1", text)
     text = re.sub(r"[$\u20ac\u00a3\u00a5]$", "", text)
