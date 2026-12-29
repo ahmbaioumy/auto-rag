@@ -71,8 +71,8 @@ class Asked:
                 if reading is None:
                     break
                 engine._tls.catalogue = None  # noqa: SLF001
-                got = engine.calculate(reading.form, user, reading.joins)
-                if not got.answer.message_id and kind == "answer" and fits(got.rows, key):
+                got, rows = way.figures(reading, user)
+                if not got.message_id and kind == "answer" and fits(rows, key):
                     right = label
                     break
             if right is not None:
