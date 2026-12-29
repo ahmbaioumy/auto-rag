@@ -1,4 +1,4 @@
-"""Walk the new Build in the real app with a scripted model: two databases with 24 month tables, Build, every question page
+"""Walk the new Build in the real app with a scripted model: one database with 24 month tables, Build, every question page
 by clicking, the map, "ready to publish". Pictures at 1100 and 1400 px; what a person must not see is checked on every page.
 
     python scripts/web/walk_build.py OUTPUT-FOLDER        the walk (starts the app itself)
@@ -12,6 +12,7 @@ import os
 import re
 import secrets
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -133,8 +134,6 @@ class Pages:
 def connect(pages: Pages, url: str, name: str, database: Path) -> None:
     page = pages.page
     page.goto(url + "/admin/sources")
-    if page.locator("a[href*='add=1']").count():
-        pages.press(page.locator("a[href*='add=1']").first)
     for kind in ("database", "sqlite"):
         if page.locator(f"a[href*='kind={kind}']").count():
             pages.press(page.locator(f"a[href*='kind={kind}']").first)
@@ -146,6 +145,29 @@ def connect(pages: Pages, url: str, name: str, database: Path) -> None:
     if form.locator("input[name=id]").get_attribute("value") != name:
         raise RuntimeError(f"the table choice of {name} is not shown")
     pages.press(page.get_by_role("button", name=rs.text("UI-SOURCE-SAVE-TABLES"), exact=True))
+
+
+def one_database(folder: Path) -> Path:
+    """The app takes one database: the 24 month tables of both years and the lists they point to, in one file."""
+    from scripts.coredata import make_data
+
+    built = make_data.build(folder, 200)
+    target = folder / "calls.sqlite"
+    lists = (make_data.QUEUE_TABLE, make_data.AGENT_TABLE, make_data.COVERAGE_TABLE, make_data.CODE_MAP_TABLE)
+    months = {make_data.month_table_name(year, month) for year, month in make_data.month_keys()}
+    with contextlib.closing(sqlite3.connect(target)) as db:
+        for output in built["outputs"]:
+            db.execute("ATTACH DATABASE ? AS part", (str(output["sqlite"]),))
+            found = db.execute("SELECT name, sql FROM part.sqlite_master WHERE type='table'").fetchall()
+            for name, sql in sorted(found, key=lambda row: row[0] in months):  # the lists before what points to them
+                if name not in months and name not in lists:
+                    continue
+                if not db.execute("SELECT 1 FROM sqlite_master WHERE name=?", (name,)).fetchone():
+                    db.execute(sql)
+                db.execute(f'INSERT OR IGNORE INTO main."{name}" SELECT * FROM part."{name}"')
+            db.commit()
+            db.execute("DETACH DATABASE part")
+    return target
 
 
 def names_of(data_root: Path):
@@ -219,7 +241,6 @@ def main(out_arg: str) -> int:
 
     from autorag import app_main
     from autorag.engine.config import ConfigService
-    from scripts.coredata import make_data
 
     out = Path(out_arg).resolve()
     out.mkdir(parents=True, exist_ok=True)
@@ -228,7 +249,7 @@ def main(out_arg: str) -> int:
     rs.SECRETS.append(password)
     app = pages = None
     try:
-        databases = {o["database"]: Path(o["sqlite"]) for o in make_data.build(work / "data", 200)["outputs"]}
+        database = one_database(work / "data")
         rs.make_pack(work / "packs" / rs.PACK_ID)
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
@@ -252,8 +273,7 @@ def main(out_arg: str) -> int:
             rs.sign_in_on(page, url, "walk_admin", password)
             page.goto(url + PATH)
             pages.look("no-build-yet")
-            for name, path in sorted(databases.items()):
-                connect(pages, url, name.replace("_", "-"), path)
+            connect(pages, url, "calls", database)
             page.goto(url + "/admin/data")
             pages.look("build-start", own=False)
             consent = page.locator("form[action='/admin/sources/storage-consent'] button")

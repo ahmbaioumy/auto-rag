@@ -439,7 +439,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         publish_readiness = guarded_readiness
     app.state.publish_state = publish_state
     app.state.publish_readiness = publish_readiness  # read by the publish page of setup_pages
-    if build_review is None and sources is not None:  # the pages of the new Build read its run directory
+    if build_review is None and getattr(sources, "data_root", None) is not None:  # the pages of the new Build read its run directory
         from autorag.engine.build_review_service import BuildReviewService
         def examples_shown() -> int:
             found = _ui_setting(config_service, "build_review", "example_count")  # the proposal file gives the whole entry
