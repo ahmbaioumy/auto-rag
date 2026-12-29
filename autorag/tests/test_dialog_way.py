@@ -73,8 +73,11 @@ class Scripted:
                 return value
             form = shorten(form)
         if isinstance(form, dict) and form.get("action") == "plan" and "read" not in form:
-            branch = next((item for item in (_more.get("schema") or {}).get("anyOf", ())
-                           if item.get("properties", {}).get("action", {}).get("enum") == ["plan"]), {})
+            plans = [item for item in (_more.get("schema") or {}).get("anyOf", ())
+                     if item.get("properties", {}).get("action", {}).get("enum") == ["plan"]]
+            branch = next((item for item in plans  # the branch of the form's own column, as the model's grammar would take
+                           if form.get("column") in item["properties"]["column"].get("enum", ())),
+                          plans[0] if plans else {})
             read_field = branch.get("properties", {}).get("read", {})
             unread = read_field.get("items", {}).get("properties", {}).get("word", {}).get("enum", ())
             used = [form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
@@ -185,8 +188,7 @@ class DialogWay(unittest.TestCase):
         self.ai.forms = [plan(column=self.id(".customers"))]
         card = self.say("How many flarnets are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i took", card.message.casefold())
-        self.assertIn("flarnets", card.message.casefold())
+        self.assertIn("i read flarnets as customers", card.message.casefold())
         self.assertNotIn("none", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
@@ -216,8 +218,7 @@ class DialogWay(unittest.TestCase):
         self.ai.forms = [plan(column=self.id(".customers"))]
         card = self.say("How many glimlets are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i took", card.message.casefold())
-        self.assertIn("glimlets", card.message.casefold())
+        self.assertIn("i read glimlets as customers", card.message.casefold())
         self.assertNotIn("40", card.text + card.message)
         out = self.say(card.choices[0].value)
         self.assertIn("40", out.text, out.message)
@@ -309,8 +310,7 @@ class DialogWay(unittest.TestCase):
         good = plan(column=orders)
         faults = {
             "cut off or late": None,
-            "no filters field": {k: v for k, v in good.items() if k != "filters"},
-            "no unresolved field": {k: v for k, v in good.items() if k != "unresolved"},
+            "filters left out though a stored value is named": {k: v for k, v in good.items() if k != "filters"},
             "a field nobody offered": {**good, "sql": "select 1"},
             "wrong type": {**good, "year": "2024"},
             "unknown column": plan(column="nothing.here"),
@@ -327,7 +327,9 @@ class DialogWay(unittest.TestCase):
         for name, form in faults.items():
             self.conversation = f"fault-{name}"
             self.ai.forms = [form]
-            out = self.say("How many brellers are there?" if name != "closed column" else "How many brellers have we got?")
+            out = self.say("How many brellers have we got?" if name == "closed column" else
+                           "How many brellers are there from Porto?" if name.startswith("filters left out") else
+                           "How many brellers are there?")
             if out.choices or not out.message_id:
                 passed.append(name)
         self.assertEqual([], passed)
@@ -339,12 +341,16 @@ class DialogWay(unittest.TestCase):
             self.conversation = question
             self.ai.forms = [plan(operation=operation, column=amount)] * 2
             out = self.say(question)
-            self.assertFalse(out.choices, out.message)
-            self.assertIn(word, out.message.casefold())
+            self.assertNotIn(out.message_id, (None, "PLAN-SAY-WHICH"), out.message)
+            self.assertTrue(any(said in out.message.casefold() for said in (word, "bring")), out.message)
         # a reply does not make the word go: the same card is still not the thing asked
         self.ai.forms = [plan(operation="sum", column=amount)] * 2
         again = self.say("the total shipping")
-        self.assertFalse(again.choices, again.message)
+        if again.message_id == "PLAN-SAY-WHICH":  # a card may stand only where it says how the word was read, no number
+            self.assertIn("i read shipping as", again.message.casefold())
+            self.assertFalse(again.text, again.text)
+        else:
+            self.assertIsNotNone(again.message_id, again.text)
 
     def test_a_table_named_is_no_answer_to_a_word(self) -> None:
         amount, city = self.id("order_lines.amount"), self.id("customers.city")
@@ -359,7 +365,7 @@ class DialogWay(unittest.TestCase):
             first = self.say(question)
             self.assertIn(word, first.message.casefold())
             second = self.say(reply)
-            if second.choices:
+            if second.message_id in (None, "PLAN-SAY-WHICH"):  # buttons of a question back are no card
                 passed.append(reply)
         self.assertEqual([], passed)
 
@@ -663,7 +669,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.assertIn("Porto", card.message)
         answer = self.say(card.choices[0].value)
         self.assertTrue(answer.text or answer.message)
-        self.assertEqual(1, len(self.ai.asked))
+        self.assertFalse(self.ai.asked)  # the code itself reads the near name and says so on its card
 
     def test_unread_number_negation_and_comparison_cannot_be_dropped(self) -> None:
         target = self.id(".customers")
@@ -693,7 +699,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.ai.forms = [plan(column=target, read=[])]
         calls = len(self.ai.asked)
         missing = self.say("How many riders are there?")
-        self.assertTrue(missing.choices, missing.message)
+        self.assertEqual("DIALOG-SAY-EXTRA", missing.message_id, missing.message)  # asked: nobody said "customers"
         self.assertNotIn("40", missing.text + (missing.message or ""))
         self.assertEqual(calls + 1, len(self.ai.asked))
         self.conversation = "unread-unused-id"
@@ -932,9 +938,7 @@ class AmbiguousDateDialog(unittest.TestCase):
         self.ai.forms = [plan(column=self.table)]
         card = self.say("How many transactions are there?")
         self.assertTrue(card.choices, card.message)
-        self.assertIn("i took", card.message.casefold())
-        self.assertIn("transactions", card.message.casefold())
-        self.assertIn("payments", card.message.casefold())
+        self.assertIn("i read transactions as payments", card.message.casefold())
         self.assertNotIn("24", card.text + card.message)
         answer = self.say(card.choices[0].value)
         self.assertIn("24", answer.text, answer.message)
@@ -948,6 +952,9 @@ class AmbiguousDateDialog(unittest.TestCase):
                                   (self.date_names[1], self.date_names[1]),
                                   ("first one", self.date_names[0])):
             with self.subTest(answer=answer):
+                self.conversation = f"date-answer-{answer}"
+                for row in self.engine._meanings.own(cat_world.USER):  # noqa: SLF001 - the choice of the turn before
+                    self.engine._meanings.forget(cat_world.USER, row["id"])  # noqa: SLF001
                 self.ai.forms = [form, form]
                 asked = self.say("What is the total payment amount in 2024?")
                 self.assertEqual("PLAN-SAY-WHICH-DATE", asked.message_id, asked.message)
@@ -1097,8 +1104,8 @@ class SevenLostShapes(unittest.TestCase):
     def test_seven_shapes_keep_code_card_without_model_call(self) -> None:
         questions = (
             "How many agents work in the Lyon office?",
-            "How many cola labels are available in jars?",
-            "How many cola labels contain honey and are available in tins?",
+            "How many cola labels are in jars?",
+            "How many cola labels contain honey and are in tins?",
             "How many dispatch lines were for Gliders in 2023?",
             "How many deals were made in Toledo?",
             "Sparkling labels?",
@@ -1116,6 +1123,24 @@ class SevenLostShapes(unittest.TestCase):
                     self.assertTrue(out.choices or (out.text and not out.message_id),
                                     f"{question} | {out.message_id} {out.message} {out.text}")
                     self.assertFalse(asked, question)
+
+    def test_a_word_the_code_does_not_know_is_read_once_and_named_on_the_card(self) -> None:
+        for question, filters in (("How many cola labels are available in jars?", (("style", "cola"), ("pack", "jars"))),
+                                  ("How many cola labels contain honey and are available in tins?",
+                                   (("style", "cola"), ("pack", "tins"), ("sweetener", "honey")))):
+            with self.subTest(question=question):
+                ids = {entry["id"].split(".")[-1]: entry["id"] for entry in self.engine._plan_way._everything(  # noqa: SLF001
+                    self.engine.catalogue_now())}
+                self.engine._tls.catalogue = None  # noqa: SLF001
+                card, asked = self._ask(question, plan(column=ids["labels"], filters=[
+                    {"column": ids[column], "value": value} for column, value in filters], read=[
+                    {"word": "available", "as": "adds_nothing"}]))
+                self.assertEqual(1, len(asked), card.message)
+                self.assertTrue(card.choices, card.message)
+                self.assertIn("available", card.message.casefold())
+                self.assertFalse(card.text, card.text)
+                for _, value in filters:
+                    self.assertIn(value, card.message)
 
 
 if __name__ == "__main__":

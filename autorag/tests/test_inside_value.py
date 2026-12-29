@@ -103,11 +103,10 @@ class InsideAValue(unittest.TestCase):
     def test_sci_fi_genre_keeps_a_checked_reading_with_the_filter_marked_unused(self) -> None:
         world, auth = self._world("fiction", overlap=True)
         offered = self._offered(world, auth, "How many French stories are in the sci fi genre?", "ann")
-        self.assertIn("('genre' is not used)", offered[0][0])
-        self.assertEqual(self._count(world, "fiction", ("language", "French")), offered[0][1])
-        self.assertGreaterEqual(len(offered), 2, offered)
-        self.assertEqual(self._count(world, "fiction", ("language", "French"),
-                                     ("genre", "Sci Fi Genre")), offered[1][1])
+        # the value is said in full, so it is read as the filter it is; a figure without it would be a wrong one
+        narrowed = self._count(world, "fiction", ("language", "French"), ("genre", "Sci Fi Genre"))
+        self.assertEqual([narrowed], [figure for label, figure in offered if "is not used" not in label], offered)
+        self.assertEqual(narrowed, offered[0][1], offered)
 
     def _with_records(self, name: str, question: str, word: str) -> None:
         world, auth = self._world(name, overlap=True)

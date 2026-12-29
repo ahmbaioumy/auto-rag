@@ -827,6 +827,9 @@ def cmd_ask(args: argparse.Namespace) -> int:
                 raise RuntimeError(f"the layer of run {variant} holds {have} learnt words")
         if bench.engine._plan_way.model_leads(runner) != ai_on:  # noqa: SLF001
             raise RuntimeError("the switch 'AI answers questions' is not as this run says")
+        # as the app does after its start: the list of this person is read before the first question is asked
+        for text in bench.engine._plan_way.beginnings(bench.user, runner) if ai_on else ():  # noqa: SLF001
+            runner.warm(text, float(bench.engine._service.engine_setting("answer", "stable_beginning_warm_seconds")))
         counted = [0]
         send = adapter.complete_json
 

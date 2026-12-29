@@ -33,6 +33,7 @@ from autorag.engine.egress_guard import EgressBlockedError
 _LOG = logging.getLogger("autorag.dialog_way")
 QUERY, ASK_USER = "plan", "ask_user"
 _OPTIONAL = ("split", "year", "month", "top", "per")  # only these may be left out of a plan
+_NOTHING = "MSG-SEM-31"  # the code way found no figure: its reply is of the kind "text", not a refusal
 _LATE = "DIALOG-SAY-LATE"
 _NUMBER = re.compile(r"\d+")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
@@ -110,7 +111,22 @@ class DialogWay:
         if fitted is None or len(fitted[1]) != len(qp.listed(seen)):
             return []
         listing, _, _ = self._compact_ids(seen, fitted[0], {})
-        return [prompt + "\n" + listing]
+        return [self._system(prompt, listing)]
+
+    @staticmethod
+    def _system(prompt: str, listing: str) -> str:
+        """The unchanging beginning: the same text read ahead and sent with every question, so the server keeps it."""
+        return "\n".join((prompt, listing, get_message("w2.chat.classifier")))
+
+    @staticmethod
+    def _fits(reply: Any, schema: Mapping[str, Any]) -> bool:
+        """`fits_form`; an empty list the form did not offer says nothing and is dropped first."""
+        if isinstance(reply, dict):
+            offered = {key for branch in schema["anyOf"] for key in branch["properties"]}
+            for key in [k for k, v in reply.items() if v == [] and k in ("filters", "unresolved", "read")
+                        and k not in offered]:
+                del reply[key]
+        return fits_form(reply, schema)
 
     @staticmethod
     def _remap_ids(value: Any, ids: Mapping[str, str], field: str = "") -> Any:
@@ -127,10 +143,17 @@ class DialogWay:
     def _compact_ids(cls, seen: Sequence[Mapping[str, Any]], listing: str,
                      schema: Mapping[str, Any]) -> tuple[str, dict[str, Any], dict[str, str]]:
         ids = {item["id"]: str(index) for index, item in enumerate(qp.listed(seen))}
-        if ids:
-            pattern = re.compile(r"(?<![\w.])(?:" + "|".join(re.escape(item) for item in
-                               sorted(ids, key=len, reverse=True)) + r")(?![\w.])")
-            listing = pattern.sub(lambda match: ids[match.group()], listing)
+        lines = []  # only where an id stands as an id: a table's id is also its name, which the model must read
+        for line in listing.split("\n"):
+            parts = line.split(" | ")
+            if len(parts) > 1:
+                parts[0] = ids.get(parts[0], parts[0])
+                for number, part in enumerate(parts[1:], 1):
+                    label, _, rest = part.partition(": ")
+                    if label in ("date", "belongs to"):
+                        parts[number] = f"{label}: " + " ".join(ids.get(i, i) for i in rest.split(" "))
+            lines.append(" | ".join(parts))
+        listing = "\n".join(lines)
         short_schema = cls._remap_ids(dict(schema), ids)
         return listing, short_schema, ids
 
@@ -167,12 +190,9 @@ class DialogWay:
             if today.message_id in set(self._set("dialog_code_final")):
                 way._pending.pop(key, None)  # noqa: SLF001
                 return today, "code"
-            if today.message_id == plan_way.ASK and way._pending.get(key) is not None \
-                    and (profile["reads_first"] != "model" or
-                         self._complete(today, question, principal_id, key)):  # noqa: SLF001
-                # A complete code card wins; an incomplete one still goes through the one-call reading.
-                return today, "code"
-            if today.choices and (profile["reads_first"] != "model" or self._complete(today, question, principal_id, key)):
+            # A complete code card wins; one that leaves a word out without saying so goes to the one-call reading.
+            if today.choices and (today.message_id not in (plan_way.ASK, _NOTHING) or
+                                  self._complete(today, question, principal_id, key)):
                 return today, "code"
             if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
                 return today, "code"
@@ -192,7 +212,8 @@ class DialogWay:
         return out, "ai"
 
     def _complete(self, today: Any, question: str, principal_id: str, key: tuple[str, str]) -> bool:
-        """A current code card is already checked by the plan path that produced it."""
+        """Today's reply needs no model: a number, or a current card that uses every word of the question or names the one
+        it leaves out."""
         if today.message_id is None and not today.choices:
             return True
         pending = self.way._pending.get(key)  # noqa: SLF001
@@ -201,8 +222,21 @@ class DialogWay:
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
         catalogue = e.catalogue_now()
+        e._tls.catalogue = catalogue  # noqa: SLF001
+        entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
         e._tls.catalogue = None  # noqa: SLF001
-        return pending.access == e._ask_back._access(principal_id) and pending.mark == plan_way._mark(catalogue)  # noqa: SLF001
+        if pending.access != e._ask_back._access(principal_id) or pending.mark != plan_way._mark(catalogue):  # noqa: SLF001
+            return False
+        words = qp.words_of_the_app(e._service)  # noqa: SLF001
+        asked = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
+        known = {x["id"]: x for x in entries}
+        said = (today.message or "").casefold()  # what the card itself names, as "('x' is not used)"
+        small = {word.casefold() for word in self._set("dialog_small_words")}  # they add no condition
+        return all(word.casefold() in said or word.casefold() in small
+                   for form, _ in pending.shown.values()
+                   for word in (*plan_way.uncovered_words(asked, form, entries, words),
+                                *plan_rules.unexplained_verbs(asked, form, entries),
+                                *_other_level(asked, plan_list.filled(form), known, entries)))
 
     def _turn_of(self, state: _Open | None, question: str, principal_id: str, conversation_id: str, planner: Any,
                  profile: Mapping[str, Any], today: Any, began: float) -> Any:
@@ -236,7 +270,7 @@ class DialogWay:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None and str(self._set("dialog_friendly_replies")) == "on" and today is not None \
-                and (today.kind == ar.REFUSAL or today.message_id == plan_way.ASK) \
+                and (today.kind == ar.REFUSAL or today.message_id in (plan_way.ASK, _NOTHING)) \
                 and (not today.choices or not self._complete(today, question, principal_id, key)):
             trace = getattr(e._tls, "bench_trace", None)  # noqa: SLF001
             if isinstance(trace, list):
@@ -245,6 +279,7 @@ class DialogWay:
                               way._listing(catalogue, principal_id), today.message)
             if talk is not None:
                 return talk
+        date_reply = False  # a reply that named the date is used up: its words are no part of the question
         if state is None:
             state = _Open(question, access, mark, code=code_forms, numbers=numbers)
         else:
@@ -259,7 +294,7 @@ class DialogWay:
                     return self._date_question(state, key, principal_id,
                                                way._listing(catalogue, principal_id))  # noqa: SLF001
                 state.form = {**(state.form or {}), "date": selected}
-                state.date_selected = True
+                state.date_selected = date_reply = True
                 state.date_options = ()
             if question.strip() == get_message("PLAN-SAY-NONE"):
                 state.rejected.append(state.asked)
@@ -295,8 +330,9 @@ class DialogWay:
                 selected = state.offered
             if selected and state.word:
                 answer = get_message("w2.chat.meaning_reply", words=", ".join(state.word), name=selected)
-            state.turns.append((state.asked, answer))
-            state.words.append(state.word)
+            if not date_reply:
+                state.turns.append((state.asked, answer))
+                state.words.append(state.word)
             state.explained += [w for w in state.word if w not in state.explained]
             state.word = ()
             state.options = ()
@@ -319,6 +355,8 @@ class DialogWay:
                                            reason=today.message)
             if stop.ask and len(state.turns) + 1 >= int(self._set("dialog_rounds")):
                 stop = _Stop("DIALOG-SAY-CANNOT", words=", ".join(stop.word) or state.question)
+            if stop.message_id == "DIALOG-SAY-UNCLEAR" and stop.ask:
+                stop = self._named_word(stop, state.question, principal_id, catalogue)
             if stop.message_id == "PLAN-SAY-WHICH-DATE":
                 entries = way._listing(catalogue, principal_id)  # noqa: SLF001
                 return self._date_question(state, key, principal_id, entries)
@@ -360,6 +398,17 @@ class DialogWay:
             self._trace_crash(error)
             _LOG.exception("DIALOG unexpected input failure=%s", type(error).__name__)
             raise
+
+    def _named_word(self, stop: _Stop, question: str, principal_id: str, catalogue: Any) -> _Stop:
+        """"I am not sure" never stands where the word that was not read is known: it is named."""
+        entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
+        seen = self.way._for_model(entries)  # noqa: SLF001
+        values = [value for _, value in self.way._values(catalogue, entries, question, principal_id)]  # noqa: SLF001
+        unread = tuple(read_words.unknown(question, seen, values, qp.words_of_the_app(self.engine._service)))  # noqa: SLF001
+        if not unread:
+            return stop
+        named = ", ".join(unread)
+        return _Stop("DIALOG-SAY-WORD", ask=True, word=unread, words=named)
 
     def _fresh_question(self, question: str, principal_id: str) -> bool:
         """A new complete calculation question starts a fresh reading instead of filling the open slot."""
@@ -408,7 +457,7 @@ class DialogWay:
 
         try:
             reply = planner.plan_form(get_message("w2.chat.prompt", app=app, question=question), principal_id,
-                                      system_prompt=prompt + "\n" + compact_listing + "\n" + get_message("w2.chat.classifier"),
+                                      system_prompt=self._system(prompt, compact_listing),
                                       schema=model_schema,
                                       prompt_tokens_before=planner.count_tokens(prompt + "\n" + listed + "\n" +
                                                                                get_message("w2.chat.prompt", app=app,
@@ -429,7 +478,7 @@ class DialogWay:
         entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
         first = plan_way.dated(question, e._wall().date(), first=True)  # noqa: SLF001
         values = self.way._values(catalogue, entries, first, principal_id)  # noqa: SLF001
-        if reply is None or time.monotonic() > deadline or not fits_form(reply, model_schema):
+        if reply is None or time.monotonic() > deadline or not self._fits(reply, model_schema):
             return self._talk_fallback(principal_id, catalogue, entries, reason=reason)
         reply = self._remap_ids(reply, {short: full for full, short in ids.items()})
         action = reply.get("action")
@@ -676,7 +725,7 @@ class DialogWay:
             read_ids = list(dict.fromkeys((*fields["column"]["enum"], *fields["operation"]["enum"],
                                            *(item["id"] for item in shown), "adds_nothing")))
             ordered = {"operation": fields["operation"], "column": fields["column"]}
-            if pairs:
+            if pairs:  # where the words name a stored value the form must say its filters
                 ordered["filters"] = filters
             ordered["unresolved"] = {"type": "array", "maxItems": limits["most_unknown"], "items": word}
             if read_words:
@@ -686,8 +735,7 @@ class DialogWay:
                                         "as": {"type": "string", "enum": read_ids}},
                                         "required": ["word", "as"], "additionalProperties": False}}
             ordered.update({k: fields[k] for k in _OPTIONAL if k not in left_out and (k != "per" or two_steps)})
-            optional = (*_OPTIONAL, "filters", "unresolved",
-                        *(["read"] if not read_words else []))
+            optional = (*_OPTIONAL, "unresolved", *([] if pairs else ["filters"]))
             any_operation.append(branch(QUERY, optional=optional, **ordered))
             if not asked:
                 continue
@@ -744,7 +792,7 @@ class DialogWay:
             raise _Stop(_LATE, ask=True)
         if prefetched is None:
             prompt_text = "\n".join(said)
-            reply = planner.plan_form(prompt_text, principal_id, system_prompt=prompt + "\n" + compact_listing,
+            reply = planner.plan_form(prompt_text, principal_id, system_prompt=self._system(prompt, compact_listing),
                                       schema=model_schema,
                                       prompt_tokens_before=planner.count_tokens(prompt + "\n" + listed + "\n" +
                                                                                prompt_text),
@@ -757,7 +805,7 @@ class DialogWay:
             raise _Stop("PLAN-SAY-CHANGED")
         if reply is None or time.monotonic() > deadline:  # a late reply is thrown away
             raise _Stop(_LATE, ask=True)
-        if not fits_form(reply, model_schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
+        if not self._fits(reply, model_schema):  # a missing field, a wrong type, a column not listed: nothing is filled in
             raise _Stop("DIALOG-SAY-UNCLEAR", ask=True)
         if ids:
             reply = self._remap_ids(reply, {short: full for full, short in ids.items()})
@@ -827,7 +875,6 @@ class DialogWay:
                                     qp.words_of_the_app(e._service))  # noqa: SLF001
         if state.date_selected and state.form and state.form.get("date"):
             form["date"] = state.form["date"]
-        form["_readings"] = readings
         return form
 
     @staticmethod
@@ -877,8 +924,6 @@ class DialogWay:
               meant: Mapping[str, str], spelling: Mapping[str, str]) -> Any:
         e, way = self.engine, self.way
         text = " . ".join((first, *replies))
-        state.readings.update({item["word"]: "" if item["as"] == "adds_nothing" else item["as"]
-                               for item in form.pop("_readings", ())})
         known = {x["id"]: x for x in entries}
         used = {form.get("column"), form.get("operation"), form.get("per"), *form.get("split", ()),
                 *(f["column"] for f in form["filters"]), *(f["value"] for f in form["filters"])}

@@ -2018,20 +2018,20 @@ class PlanWay:
 
     def _computes(self, form: Mapping[str, Any], principal_id: str, *, require_rows: bool = False) -> Any:
         """The guarded path up to the query (rights, links, formula), tried with nothing read, shown or recorded. None:
-        it computes; else the refusal."""
+        it computes; else the refusal. `require_rows`: the data is read, unshown, to see that records are behind it."""
         e = self.engine
-        e._tls.trial = True  # noqa: SLF001
+        mode = "quiet" if require_rows else "trial"  # a trial reads no rows, so it can not tell whether there are any
+        setattr(e._tls, mode, True)  # noqa: SLF001
         try:  # a split by year or month reads the data for its days: the rest of the reading is what is tried
             form = {**form, "split": [s for s in form["split"] if s not in (cg.YEAR, cg.MONTH)]}
             form["top"] = form["top"] if form["split"] else 0
             calculated = e.calculate(form, principal_id)
             answer = calculated.answer
-            has_rows = bool(calculated.rows)
-            if form["operation"] in (gm.ROWS, gm.DIFFERENT):
-                has_rows = any(value for _, value in calculated.rows)
+            counted = form["operation"] in (gm.ROWS, gm.DIFFERENT)
+            has_rows = any(value if counted else value is not None for _, value in calculated.rows)
             return None if answer.message_id is None and (not require_rows or has_rows) else answer
         finally:
-            e._tls.trial = False  # noqa: SLF001
+            setattr(e._tls, mode, False)  # noqa: SLF001
             e._tls.catalogue = None  # noqa: SLF001
 
     # ---- click -------------------------------------------------------------------------------------------------------------
