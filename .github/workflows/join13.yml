@@ -1,0 +1,533 @@
+name: join13c (six steps in one app)
+
+on:
+  push:
+    branches: ['ci/join13c']
+  workflow_dispatch:
+
+env:
+  PYTHONIOENCODING: utf-8
+
+permissions:
+  contents: read
+
+concurrency:
+  group: join13c-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  flow:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run flow tests
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_setup_pages.py autorag/tests/test_w2flow_flow.py autorag/tests/test_w2flow_publish.py autorag/tests/test_meanings31.py autorag/tests/test_dialog_way.py autorag/tests/test_sources_page.py autorag/tests/test_layer_sources.py
+
+  screen:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run screen tests
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_web_ui.py autorag/tests/test_admin_model_page.py autorag/tests/test_app8_admin_users.py autorag/tests/test_app3_build.py autorag/tests/test_app3_main.py autorag/tests/test_app_update_integration.py
+
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      PIP_NO_INDEX: "1"
+      NO_PROXY: "*"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          $env:PIP_NO_INDEX = ""
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Run offline tests
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_egress_and_audit.py autorag/tests/test_app8_requirements.py autorag/tests/test_app6_first_run.py autorag/tests/test_app6_integrated.py autorag/tests/test_app8_settings_file.py autorag/tests/test_app8_web_root.py autorag/tests/test_app8_hidden_live.py autorag/tests/test_app8b_repairs.py
+
+  real-start:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The product's requirements as they are
+        id: product
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Real start, real browser, own SQL
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PRODUCT_REQUIREMENTS: ${{ steps.product.outcome }}
+        run: python scripts/web/real_start.py shots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join13c-real-start
+          path: shots/*
+          retention-days: 7
+
+  ui-shots:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The product's requirements as they are
+        id: product
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Real app, real browser, pictures and checks
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          PRODUCT_REQUIREMENTS: ${{ steps.product.outcome }}
+        run: python scripts/web/ui_shots.py shots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join13c-ui-shots
+          path: shots/*
+          retention-days: 7
+
+  pictures:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      PYTHONNOUSERSITE: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: Take pictures of every page (admin and user)
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force shots | Out-Null
+          @'
+          import json, os, secrets, socket, tempfile, threading, time
+          from pathlib import Path
+          import uvicorn
+          from playwright.sync_api import sync_playwright
+          from autorag.engine.audit import AuditStore
+          from autorag.engine.auth_session import SessionTokenCodec
+          from autorag.engine.auth_store import AuthStore
+          from autorag.engine.config import ConfigService
+          from autorag.engine.publish_state import PublishState
+          from autorag.ui.server import create_app
+
+          out = Path("shots")
+          out.mkdir(parents=True, exist_ok=True)
+          tmp = tempfile.TemporaryDirectory()
+          root = Path(tmp.name)
+          model_dir = root / "models"
+          sub_dir = model_dir / "qwen-folder"
+          sub_dir.mkdir(parents=True)
+          (model_dir / "demo-model.gguf").write_bytes(b"0" * (256 * 1024))
+          (sub_dir / "nested-model.gguf").write_bytes(b"0" * (128 * 1024))
+
+          svc = ConfigService()
+          cfg = svc.load()
+          audit = AuditStore(root / "audit.sqlite")
+          codec = SessionTokenCodec(secrets.token_bytes(32), cfg, config_service=svc)
+          store = AuthStore(root / "auth_acl.sqlite", cfg, config_service=svc, codec=codec, audit_store=audit,
+                            ledger_path=root / "revocation_ledger.jsonl")
+          pw_admin = "AdminPass12345!"
+          pw_user = "UserPass12345!"
+          store.create_user("admin_demo", pw_admin, roles=("admin",), must_change=False)
+          store.create_user("user_demo", pw_user, roles=("user",), must_change=False)
+
+          pub_state = PublishState(root / "publish.json", initial_open=False)
+
+          class _FakeAnswer:
+              connected = True
+              def ask(self, principal_id, conversation_id, question):
+                  return {"text": "Demo answer: there were 215 orders.", "sources": [], "period": "", "reading_time": "", "steps": ""}
+              def can_release(self, principal_id, answer):
+                  return True
+
+          class _FakeModel:
+              def __init__(self):
+                  self.mode = "folder"
+                  self.folder = str(model_dir)
+              def company_allowed(self):
+                  return False
+              def model_file_path(self, name):
+                  return Path(self.folder) / name
+              def list_folder(self, folder=None):
+                  target = Path(folder) if folder else Path(self.folder)
+                  if not target.exists():
+                      return {"path": str(target), "folders": (), "files": (), "error": "Folder does not exist."}
+                  folders = tuple(sorted(p.name for p in target.iterdir() if p.is_dir()))
+                  files = tuple({"name": p.name, "size": p.stat().st_size, "fits": "yes", "broken": False}
+                                for p in sorted(target.iterdir()) if p.is_file() and p.suffix.lower() == ".gguf")
+                  return {"path": str(target), "folders": folders, "files": files, "error": None}
+              def set_model_folder(self, folder):
+                  self.folder = str(folder)
+                  return True, None
+              def snapshot(self):
+                  listing = self.list_folder(self.folder)
+                  if self.mode == "working":
+                      res = {"status": "working", "text": "Works: demo-model (2.1 s, 14.3 words/s)."}
+                      st, notice = "ready", None
+                  elif self.mode == "failed":
+                      res = {"status": "failed", "text": "Could not start model: file is broken. Choose another model file."}
+                      st, notice = "failed", "Server started with 1 slot instead of 2."
+                  else:
+                      res = {"status": "untested", "text": "Choose a model and test it."}
+                      st, notice = "not_chosen", None
+                  return {
+                      "state": st, "reason_id": None, "reason_values": {},
+                      "selected": {"source": "local", "model_file": "demo-model.gguf"},
+                      "files": listing["files"], "free_memory": 8 * 1024**3,
+                      "total_memory": 16 * 1024**3, "processors": 8,
+                      "model_folder": self.folder, "model_folder_name": "models",
+                      "test_seconds": 2.1 if self.mode == "working" else None,
+                      "test_words_per_second": 14.3 if self.mode == "working" else None,
+                      "test_result": res, "server_notice": notice,
+                      "parallel_slots": 2, "context_per_request": 4096, "total_context": 8192,
+                  }
+
+          fake_model = _FakeModel()
+          def readiness():
+              return {"ai_tested": True, "data_built_read": True, "step_4a": True,
+                      "update_succeeded": True, "user_with_rights": False}
+          app = create_app(svc, store, codec, _FakeAnswer(), None, model_service=fake_model,
+                           publish_state=pub_state, publish_readiness=readiness)
+          with socket.socket() as s:
+              s.bind(("127.0.0.1", 0))
+              port = s.getsockname()[1]
+          server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning", access_log=False))
+          threading.Thread(target=server.run, daemon=True).start()
+          for _ in range(100):
+              if server.started:
+                  break
+              time.sleep(0.1)
+          base = f"http://127.0.0.1:{port}"
+          results = []
+
+          def shot(page, name):
+              for w, h in ((1100, 800), (360, 760)):
+                  page.set_viewport_size({"width": w, "height": h})
+                  page.wait_for_timeout(100)
+                  tall = page.evaluate("document.documentElement.scrollHeight")
+                  page.set_viewport_size({"width": w, "height": max(h, tall)})
+                  page.wait_for_timeout(100)
+                  page.screenshot(path=str(out / f"{name}-{w}.png"))
+              results.append({"name": name, "url": page.url, "status": "ok"})
+
+          def login(page, user, pw):
+              page.goto(base + "/login")
+              page.fill("#username", user)
+              page.fill("#password", pw)
+              with page.expect_navigation():
+                  page.click("button[type=submit]")
+
+          with sync_playwright() as pw:
+              browser = pw.chromium.launch()
+              # User pages (closed app state + open app state)
+              ctx_u = browser.new_context(viewport={"width": 1100, "height": 800})
+              page = ctx_u.new_page()
+              page.goto(base + "/login")
+              shot(page, "user-01-login")
+              login(page, "user_demo", pw_user)
+              shot(page, "user-02-chat-closed")
+              pub_state.publish({"ai_tested": True, "data_built_read": True, "step_4a": True,
+                                 "update_succeeded": True, "user_with_rights": True})
+              page.goto(base + "/chat")
+              shot(page, "user-02-chat")
+              page.goto(base + "/password-change")
+              shot(page, "user-03-password-change")
+              page.goto(base + "/logout")
+              shot(page, "user-04-logout")
+              page.goto(base + "/does-not-exist")
+              shot(page, "user-05-404")
+              ctx_u.close()
+
+              # Admin pages (closed app: admin may still try chat)
+              pub_state.reopen("UI-PUBLISH-STEP-1")
+              ctx_a = browser.new_context(viewport={"width": 1100, "height": 800})
+              page = ctx_a.new_page()
+              login(page, "admin_demo", pw_admin)
+              shot(page, "admin-01-home")
+              fake_model.mode = "folder"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-02-model-folder-drives-up")
+              fake_model.mode = "working"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-03-model-test-working")
+              fake_model.mode = "failed"
+              page.goto(base + "/admin/model")
+              shot(page, "admin-04-model-test-failed")
+              page.goto(base + "/admin/sources")
+              shot(page, "admin-05-sources")
+              page.goto(base + "/admin/data")
+              shot(page, "admin-06-data")
+              page.goto(base + "/admin/update")
+              shot(page, "admin-07-update")
+              page.goto(base + "/admin/users")
+              shot(page, "admin-08-users")
+              page.goto(base + "/admin/setup/check")
+              shot(page, "admin-12-check")
+              page.goto(base + "/admin/setup/publish")
+              shot(page, "admin-13-publish-one-missing")
+              page.goto(base + "/status")
+              shot(page, "admin-14-status")
+              page.goto(base + "/chat")
+              shot(page, "admin-09-chat")
+              page.goto(base + "/help")
+              shot(page, "admin-10-help")
+              page.goto(base + "/admin/does-not-exist")
+              shot(page, "admin-11-404")
+              ctx_a.close()
+              browser.close()
+
+          (out / "summary.json").write_text(json.dumps(results, indent=2), encoding="utf-8")
+          print("SHOTS_COUNT", len(results))
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: join13c-pictures
+          path: shots/*
+          retention-days: 7
+
+  excel:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [clean, titles, total, textdates, commadec, pointdec, twosheets, hidden, merged, large, csvsemi, csvcomma]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The product's requirements as they are
+        id: product
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: The script in the started app
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/web/excel_real.py ${{ matrix.case }} out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join13c-excel-${{ matrix.case }}
+          path: out/*
+          retention-days: 7
+
+  columns:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The product's requirements as they are
+        id: product
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: The script in the started app
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/web/columns_real.py out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join13c-columns
+          path: out/*
+          retention-days: 7
+
+  links:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: The product's requirements as they are
+        id: product
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+      - name: Install hash-pinned dependencies and Chromium
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: The script in the started app
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python scripts/web/links_real.py out
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: join13c-links
+          path: out/*
+          retention-days: 7
