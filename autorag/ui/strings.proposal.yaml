@@ -625,7 +625,7 @@ UI-PUBLISH-ALREADY-OPEN-RECHECK: "The app remains open on its last good version.
 UI-PUBLISH-OPEN-WRITE-FAILED: "The app remains open on its last good version. The publish state could not be saved."
 UI-PUBLISH-STATE-WRITE-FAILED: "The publish state could not be saved. The app remains closed."
 UI-FLOW-QUESTION: "What is {measure}?"
-UI-FLOW-TABLE-QUESTION: "How many rows are in {table}?"
+UI-FLOW-TABLE-QUESTION: "How many {table} are there?"
 UI-FLOW-CONNECTION-WORKS: "The connection works."
 UI-FLOW-NO-CONFIRMED-MEASURES: "No confirmed figure is available for this check."
 UI-FLOW-NO-OPEN-TABLES: "No open table could be read for this check."

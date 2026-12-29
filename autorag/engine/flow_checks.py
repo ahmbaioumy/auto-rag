@@ -68,10 +68,15 @@ class FlowChecks:
         table_names = {table for table, entries in data.get("tables", ()) if not any(self._counts(item) for item in entries)}
         sizes = sorted(((name, rows) for name, rows in data.get("table_sizes", ())
                         if name in table_names and isinstance(rows, int)), key=lambda item: item[1], reverse=True)
-        questions = [(self._say("UI-FLOW-QUESTION", measure=name), name) for name in measures[:count]]
-        if len(questions) < count:
-            for table, _rows in sizes[:count - len(questions)]:
-                questions.append((self._say("UI-FLOW-TABLE-QUESTION", table=table), table))
+        asked_of = lambda key, field, name: (self._say(key, **{field: name}), name)  # noqa: E731
+        by_measure = [asked_of("UI-FLOW-QUESTION", "measure", name) for name in measures]
+        by_table = [asked_of("UI-FLOW-TABLE-QUESTION", "table", name) for name, _rows in sizes]
+        questions = by_measure[:count]
+        questions += by_table[:count - len(questions)]
+        # asked only when one of those is refused: further figures, further tables, then the rows of any other table
+        others = [asked_of("UI-FLOW-TABLE-QUESTION", "table", name) for name, rows in data.get("table_sizes", ())
+                  if name not in table_names and isinstance(rows, int)]
+        spare = [item for item in (*by_measure[count:], *by_table, *others) if item not in questions][:2 * count]
         if not ai_tested:  # nothing is asked: the page still names the questions and what stops them
             reason = "UI-FLOW-AI-TEST-FAILED"
             self.publish_state.record_step("step_4a", False, reason)
@@ -80,11 +85,25 @@ class FlowChecks:
         if not questions:
             self.publish_state.record_step("step_4a", False, "UI-FLOW-NO-OPEN-TABLES")
             return {"ok": False, "message_id": "UI-FLOW-NO-OPEN-TABLES"}
-        readings = [self._read(principal, question, label) for question, label in questions]
-        reason = next((reading["message_id"] for reading in readings if not reading["ok"]), "")
-        self.publish_state.record_step("step_4a", not reason, reason)
-        return {"ok": not reason, "message_id": reason or "UI-FLOW-CONNECTION-WORKS", "ai_tested": True,
-                "questions": readings}
+        good: list[dict[str, Any]] = []
+        refused: list[dict[str, Any]] = []
+        asked: list[dict[str, Any]] = []
+        for number, (question, label) in enumerate((*questions, *spare)):
+            if len(good) == count or (number >= len(questions) and not refused):
+                break
+            reading = self._read(principal, question, label)
+            (good if reading["ok"] else refused).append(reading)
+            asked.append(reading)
+        # a question the check chose and the app can not calculate is replaced; with too few others it stays the reason
+        passed = bool(good) and (len(good) == count or not refused)
+        readings = good if passed else asked if len(asked) <= count else (refused + good)[:count]
+        reason = "" if passed else refused[0]["message_id"]
+        said = {}
+        if reason and "{" in self._say(reason):  # a text with blanks is only whole as the app's answer said it
+            said, reason = {"message": refused[0]["answer"]}, "UI-FLOW-CALC-NOT-CHECKED"
+        self.publish_state.record_step("step_4a", passed, reason)
+        return {"ok": passed, "message_id": reason or "UI-FLOW-CONNECTION-WORKS", "ai_tested": True,
+                "questions": readings, **said}
 
     @staticmethod
     def _failed(question: str, message_id: str, answer: str) -> dict[str, Any]:

@@ -660,7 +660,8 @@ def run_database(database: str, out: Path, ai: str) -> int:
                     new_page.fill("#current_password", temporary)
                     new_page.fill("#password", chosen)
                     new_page.fill("#confirm", chosen)
-                    submit(new_page, "button[type=submit]")
+                    # the page's own button: the menu has a submit button too (Sign out)
+                    submit(new_page, "form[action='/password-change'] button[type=submit]")
                     if new_page.locator("#username").count() > 0:
                         real.sign_in_on(new_page, url, name, chosen)
                 return new_page, ticked
@@ -668,6 +669,10 @@ def run_database(database: str, out: Path, ai: str) -> int:
             t_step = time.monotonic()
             reader, ticked = make_user(READER_ROLE, READER_USER, reader_pass, reader_chosen, True)
             blocked = publish() if ticked else "no table boxes"
+            if not blocked:
+                reader.goto(url + "/chat")
+                if reader.locator("#username").count() > 0:  # signed out meanwhile: the person signs in again
+                    real.sign_in_on(reader, url, READER_USER, reader_chosen)
             ok = bool(ticked) and not blocked
             add_step("user_with_rights", int(ok), int(not ok), 0, time.monotonic() - t_step,
                      f"{ticked} table boxes ticked; " + (blocked or "published"), fatal=not ok)
