@@ -89,8 +89,7 @@ class LayerSettings:
     def load(self) -> Any:
         """Asked many times for one question, so kept until a settings file or the layer's file changes."""
         topic = str(self._topic())
-        key = (topic, *(_stamp(p) for p in (self._svc.defaults_path, self._svc.user_config_path,
-                                            self._svc.proof_override_path)))
+        key = (topic, *(_stamp(p) for p in (self._svc.defaults_path, self._svc.user_config_path)))
         held, config = self._built
         if held != key:
             merged = self._svc.load().model_dump()
