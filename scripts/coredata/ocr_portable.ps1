@@ -30,7 +30,7 @@ function Get-Source($Source, [string]$Folder) {
     if ($found -ne $Source.commit) { throw "Source of $($Source.url) is not the pinned commit: $found" }
 }
 
-$common = @('-G', 'Visual Studio 17 2022', '-A', 'x64', '-DSW_BUILD=OFF', '-DBUILD_SHARED_LIBS=OFF',
+$common = @('-A', 'x64', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-DSW_BUILD=OFF', '-DBUILD_SHARED_LIBS=OFF',
     '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded', "-DCMAKE_INSTALL_PREFIX=$prefix")
 
 New-Item -ItemType Directory -Force $scratch | Out-Null
