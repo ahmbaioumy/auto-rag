@@ -201,6 +201,7 @@ class AiRunner:
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
         self._used_at: float | None = None  # the last time somebody did something in the app
         self._at_once = False  # "Learn now": looking at pages does not stop the learning
+        self._last_model_metrics: dict[str, Any] = {}
         self._read: set[str] = set()  # the marks of the texts read to the end
         self.before_learning: Callable[[], None] | None = None  # set by the app: a list still to be read in advance goes first
 
@@ -437,12 +438,14 @@ class AiRunner:
 
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int, schema_name: str = "query_form",
-                  answering: bool = True, deadline: float | None = None) -> dict[str, Any] | None:
+                  answering: bool = True, deadline: float | None = None,
+                  prompt_tokens_before: int | None = None) -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
         adapter = self.ready_adapter() if not answering or self.enabled() else None
         if adapter is None:
             return None
+        self._last_model_metrics = {}
         token, ticket = CancelToken(), object()
         with self._turn:
             if len(self._line) > int(admin_choice(self._service, "waiting_limit")):
@@ -456,6 +459,11 @@ class AiRunner:
             self._line.append(ticket)
             self._tokens.setdefault(principal_id, set()).add(token)
         trace: list[dict[str, Any]] = []
+        token_counter = getattr(adapter, "count_tokens", None)
+        try:
+            prompt_tokens = token_counter(system_prompt + "\n" + question) if callable(token_counter) else None
+        except Exception:
+            prompt_tokens = None
         kinds = schema.get("properties", {})
         call = ("rewrite" if "question" in kinds else "word" if "number" in kinds
                 else "direct" if "words_not_understood" in schema["required"] else "way1")
@@ -483,6 +491,18 @@ class AiRunner:
             for record in trace:  # where the seconds went: figures only, no words
                 times = record.get("timings") or {}
                 raw = str(record.get("raw") or "")
+                actual_prompt_tokens = times.get("prompt_n", prompt_tokens)
+                before_tokens = prompt_tokens_before if prompt_tokens_before is not None else prompt_tokens
+                self._last_model_metrics = {"prompt_tokens": actual_prompt_tokens,
+                                            "prompt_tokens_before": before_tokens,
+                                            "prompt_tokens_after": prompt_tokens,
+                                            "id_tokens_saved": before_tokens - prompt_tokens
+                                            if isinstance(before_tokens, (int, float)) and
+                                            isinstance(prompt_tokens, (int, float)) else None,
+                                            "cache_tokens": times.get("cache_n", times.get("cached_tokens", 0)),
+                                            "prompt_ms": times.get("prompt_ms"),
+                                            "output_tokens": times.get("predicted_n", times.get("completion_tokens")),
+                                            "output_ms": times.get("predicted_ms")}
                 _LOG.warning("PLAN-MODEL time call=%s seconds=%.1f reply_chars=%d blank_chars=%d %s", call,
                              time.monotonic() - began, len(raw), sum(c.isspace() for c in raw), " ".join(f"{k}={v}" for k, v in sorted(times.items()) if isinstance(v, (int, float))))
             with self._turn:

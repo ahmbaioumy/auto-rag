@@ -904,7 +904,6 @@ class AnswerEngine:
         known += [t.name.split(".")[-1] for t in cat.model.tables] + [t for m in cat.metrics for t in (m.name, *m.aliases)]
         known = {w for text in (*known, *cat.dimension_values) for w in split(text)}
         said = [w.casefold() for w in re.findall(r"[^\W_]+", question)]
-        named = self._open_name_places(said, open_, cat, principal_id) if built else set()
         least = float(self._service.engine_setting("generated_measures", "protected_word_similarity"))
         source = cat.source_id
 
@@ -915,6 +914,7 @@ class AnswerEngine:
             return word == target or (len(target) >= 5 and word == target + "s")
 
         for table, column, everyday in cat.protected:
+            named = self._open_name_places(said, open_, cat, principal_id, table=table)
             words = split(column)
             things = set(split(table.split(".")[-1]))
             things |= {w.rstrip("s") for w in things}
@@ -944,12 +944,15 @@ class AnswerEngine:
                 return True
         return False
 
-    def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str) -> set[int]:
+    def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str,
+                          table: str = "") -> set[int]:
         """The places in `said` covered by the exact name of an open column or table this person may see (singular or plural
         of its last word)."""
         closed = {(table.casefold(), column.casefold()) for table, column, _ in cat.protected}
         names: set[tuple[str, ...]] = set()
         for entry in open_:
+            if table and entry.table.casefold() != table.casefold():
+                continue
             if entry.kind == gm.TABLE:
                 seen = self._gate.check(principal_id, mb.table_paths((entry.table,), cat.source_id),
                                         surface=pg.Surface.RESULT_TABLE).allowed
@@ -1008,6 +1011,11 @@ class AnswerEngine:
             out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
             self._record(principal_id, out, _Call())
             return out
+        if not self._dialog_way.on():  # greeting and the like: the app's own reply, also while the AI is getting ready
+            friendly = self._dialog_way.friendly(question, principal_id, ai)
+            if friendly is not None:
+                self._record(principal_id, friendly, _Call())
+                return friendly
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
         getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
@@ -1091,8 +1099,14 @@ class AnswerEngine:
                        thinking: str | None, learn: bool = True) -> Answer:
         """dialog31: the dialogue way. Today's own reply stands where it needs no model (it records itself); a pressed button
         is calculated by the same path as ever."""
+        pinned = getattr(self._tls, "generation", None)
+
         def code() -> Answer:
-            return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True, learn=learn)
+            try:
+                return self.answer(question, principal_id, conversation_id=conversation_id, without_ai=True, learn=learn,
+                                   generation=pinned)
+            finally:
+                self._tls.generation = pinned  # the pair of the outer question holds for what follows
 
         try:
             try:

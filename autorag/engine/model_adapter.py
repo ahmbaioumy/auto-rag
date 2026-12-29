@@ -574,6 +574,7 @@ class LocalModelAdapter:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
         if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
             payload["id_slot"] = int(id_slot)
+            payload["cache_prompt"] = True  # llama-server reuses the fixed system prefix in this slot
         if not assert_no_db_credentials(payload):
             raise ModelAdapterError(self.config_service.get_message("MSG-MOD-06"))
 
