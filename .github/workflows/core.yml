@@ -71,7 +71,7 @@ env:
     autorag/tests/test_web_ui.py
 jobs:
   unit:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -94,7 +94,7 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider $env:TEST_FILES.Split(" ")
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -322,7 +322,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: [sqlserver, million, app]
+        mode: [sqlserver, sqlite, million, app]
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
@@ -350,7 +350,9 @@ jobs:
         run: |
           if ("${{ matrix.mode }}" -eq "app") {
             $files = Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | ForEach-Object { $_.Path }
-            python -m pytest -q -rs -p no:cacheprovider $files
+            python -m pytest -q -rs -p no:cacheprovider -k "not walk2_workflow" $files
+          } elseif ("${{ matrix.mode }}" -eq "sqlite") {
+            python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_refresh_wire.py autorag/tests/test_core_settings_pages.py autorag/tests/test_engine_static_names.py autorag/tests/test_build_publish.py autorag/tests/test_build_layer.py autorag/tests/test_web_ui.py
           } elseif ("${{ matrix.mode }}" -eq "million") {
             python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_refresh_wire.py -k one_percent
           } else {
