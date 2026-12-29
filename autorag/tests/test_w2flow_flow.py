@@ -224,3 +224,22 @@ def test_no_own_number_reports_connected_without_comparing(tmp_path) -> None:
     result = checks.own_number("admin", "What is confirmed measure?", None, "items")
     assert result["status"] == "not_checked"
     answers.ask.assert_not_called()
+
+
+def test_only_figure_decisions_are_asked_as_measures(tmp_path) -> None:
+    def column(name, choice):
+        return {"proposal": SimpleNamespace(name=name, column=name), "choice": choice}
+    answer = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("4"),),
+                             source_lines=(SimpleNamespace(read_at="read version"),),
+                             handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    tables = [("stock", [column("depot id", "use"), column("remark", "hidden"), column("units", "last")]),
+              ("depot", [column("opened", "use")])]
+    checks, answers, _state = _checks(tmp_path, answer, tables=tables, table_sizes=(("depot", 12), ("stock", 900)))
+    assert checks.benchmark("admin")["ok"]
+    assert [call.args[2] for call in answers.ask.call_args_list] == ["What is units?", "How many rows are in depot?"]
+
+
+def test_no_rights_result_leads_to_users_and_rights() -> None:
+    from autorag.ui.setup_pages import connection_result
+    html = connection_result(Service(), {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"})
+    assert 'class="button-link" href="/admin/users#my-account"' in html

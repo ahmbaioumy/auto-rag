@@ -336,6 +336,13 @@ def main(mode: str, out_arg: str) -> int:
             menu(page, "w2.screen.step_check", walk)
             walk.begin("4 Check figures")
             click(page, "form[action='/admin/setup/check'] button")
+            rights_link = page.get_by_role("link", name=rs.text("UI-FLOW-OWN-RIGHTS-LINK"), exact=True)
+            granted = rights_link.count() == 1 and rights_link.first.is_visible()
+            if granted:  # the page says so and leads there; afterwards the person runs the check again
+                visible_link(page, rs.text("UI-FLOW-OWN-RIGHTS-LINK"), walk)
+                grant_user(page, source_id, passwords["user"], walk)
+                menu(page, "w2.screen.step_check", walk)
+                click(page, "form[action='/admin/setup/check'] button")
             status = page.get_by_role("status")
             check_ok = status.count() == 1 and rs.text("UI-FLOW-CONNECTION-WORKS") in status.first.inner_text()
             menu(page, "w2.screen.step_check", walk)
@@ -346,11 +353,7 @@ def main(mode: str, out_arg: str) -> int:
             page.fill("#known-number", str(known))
             page.fill("#known-unit", "count")
             click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
-            rights_link = page.get_by_role("link", name=rs.text("UI-FLOW-OWN-RIGHTS-LINK"), exact=True)
-            if rights_link.count() == 1 and rights_link.first.is_visible():
-                visible_link(page, rs.text("UI-FLOW-OWN-RIGHTS-LINK"), walk)
-                grant_user(page, source_id, passwords["user"], walk)
-            else:
+            if not granted:
                 menu(page, "UI-ADMIN-USERS", walk)
                 grant_user(page, source_id, passwords["user"], walk)
             menu(page, "w2.screen.step_check", walk)

@@ -5,6 +5,8 @@ from __future__ import annotations
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 
+from autorag.engine import generated_measures as gm
+
 
 class FlowChecks:
     def __init__(self, config: Any, answers: Any, knowledge: Any, publish_state: Any, model_service: Any = None) -> None:
@@ -20,6 +22,11 @@ class FlowChecks:
         generation = getattr(pin, "generation", None)
         return str(generation) if generation is not None else ""
 
+    @staticmethod
+    def _counts(item: Any) -> bool:
+        """A decision that gives a figure to ask for. "use" (smallest and largest only) and "hidden" give none."""
+        return item.get("choice") in (gm.SUM, gm.AVG, gm.LAST)
+
     def _confirmed_measures(self, principal: str, data: Any = None) -> list[str]:
         found: list[str] = []
         if data is None:
@@ -29,7 +36,7 @@ class FlowChecks:
             for item in entries:
                 proposal = item.get("proposal")
                 name = str(getattr(proposal, "name", "") or getattr(proposal, "column", "")).strip()
-                if item.get("choice") and name and name not in found:
+                if self._counts(item) and name and name not in found:
                     found.append(name)
         return found
 
@@ -54,7 +61,7 @@ class FlowChecks:
         knowledge = self.knowledge() if callable(self.knowledge) else self.knowledge
         data = knowledge.columns(principal) if knowledge is not None else {}
         measures = self._confirmed_measures(principal, data)
-        table_names = {table for table, entries in data.get("tables", ()) if not any(item.get("choice") for item in entries)}
+        table_names = {table for table, entries in data.get("tables", ()) if not any(self._counts(item) for item in entries)}
         sizes = sorted(((name, rows) for name, rows in data.get("table_sizes", ())
                         if name in table_names and isinstance(rows, int)), key=lambda item: item[1], reverse=True)
         questions = [(self._say("UI-FLOW-QUESTION", measure=name), name) for name in measures[:count]]

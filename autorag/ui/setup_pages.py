@@ -12,12 +12,15 @@ from autorag.ui.admin_pages import AdminContext, guard
 from autorag.ui.server import _escape, _local_time, _log_fault, _text
 
 
+_NO_RIGHTS = {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"}
+
+
 def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] | None = None,
                       csrf: str = "") -> str:
     message = '<p role="status">{}</p>'.format(_escape(result.get("message") or _text(
         config, str(result.get("message_id") or "UI-FLOW-CALC-NOT-CHECKED"))))
     if result.get("status") == "no_rights":
-        return message + '<p><a href="/admin/users#my-account">{}</a></p>'.format(
+        return message + '<p><a class="button-link" href="/admin/users#my-account">{}</a></p>'.format(
             _escape(_text(config, "UI-FLOW-OWN-RIGHTS-LINK")))
     if result.get("status") == "choose_reading":
         choices = "".join('<label><input type="radio" name="reading_question" value="{}" required>{}</label>'.format(
@@ -81,6 +84,11 @@ def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
+    def _no_rights(admin: str) -> bool:
+        """Both checks of step 4 say the same thing to an account that may see no table yet."""
+        resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
+        return bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
+
     @app.get("/admin/setup/check")
     async def setup_check_page(request: Request) -> Response:
         checked = await guard(ctx, request, post=False)
@@ -111,8 +119,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         admin, token, _data = checked
         checks = getattr(app.state, "flow_checks", None)
-        result = await run_in_threadpool(checks.benchmark, admin) if checks is not None else {
-            "ok": False, "message_id": "UI-SETUP-NOT-READY"}
+        result = (dict(_NO_RIGHTS) if _no_rights(admin) else
+                  await run_in_threadpool(checks.benchmark, admin) if checks is not None else
+                  {"ok": False, "message_id": "UI-SETUP-NOT-READY"})
         body = '<h2>{}</h2>{}'.format(_escape(_text(ctx.config, "UI-FLOW-CHECK-HEADING")),
                                      connection_result(ctx.config, result))
         response = ctx.page(body, 200)
@@ -127,9 +136,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         admin, token, data = checked
         checks = getattr(app.state, "flow_checks", None)
         try:
-            resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
-            no_rights = bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
-            result = ({"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"} if no_rights else
+            result = (dict(_NO_RIGHTS) if _no_rights(admin) else
                       await run_in_threadpool(checks.own_number, admin, data.get("question", ""),
                           data.get("known_number", ""), data.get("unit", ""), data.get("reading_question", ""))
                       if checks is not None else {"status": "not_checked", "message_id": "UI-SETUP-NOT-READY"})
