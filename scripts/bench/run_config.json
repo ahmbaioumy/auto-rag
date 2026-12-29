@@ -1,0 +1,24 @@
+{
+ "product_commit": "39624637454209c91ae79bdb0e5b9165ebbc7cd1",
+ "model": "4b",
+ "way": "1",
+ "subset": "all",
+ "overrides": {},
+ "databases": [
+  "books",
+  "superstore"
+ ],
+ "shards": 1,
+ "runs": [
+  {
+   "name": "words-on_ai-off",
+   "words": true,
+   "ai": false
+  },
+  {
+   "name": "words-on_ai-on",
+   "words": true,
+   "ai": true
+  }
+ ]
+}
