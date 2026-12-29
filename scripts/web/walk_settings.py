@@ -237,6 +237,15 @@ def main(out_arg: str) -> int:
                 "a refused value inside a list is open, in view and still as typed")
             page.screenshot(path=str(out / "error-in-list-1100-view.png"))
             pages.look("error-in-list", keys)
+            # two clicks on Save before the answer is there: one request
+            sent = []
+            page.on("request", lambda request: sent.append(request.url) if request.method == "POST" else None)
+            page.goto(f"{url}{BASE}/group/reading")
+            with page.expect_navigation():
+                page.evaluate("setTimeout(() => { const f = document.querySelector('form.core-form');"
+                              " f.requestSubmit(); f.requestSubmit(); }, 0)")
+            page.wait_for_load_state("load")
+            pages.check("sent-once", len(sent) == 1, f"a second click does not send the form again ({len(sent)} sent)")
             # without JavaScript every list is open
             plain = browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state(),
                                         viewport={"width": 390, "height": 800}).new_page()
