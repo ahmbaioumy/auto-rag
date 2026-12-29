@@ -423,6 +423,62 @@ sources_admin:
     recommended: 3
     range: [1, 3]
     topic: source_admin
+  file_max_unpacked_bytes:
+    type: int
+    default: 524288000
+    recommended: 524288000
+    range: [1048576, 2147483647]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-UNPACKED
+  pdf_margin_percent:
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 25]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-PDF-MARGIN
+  web_enabled:
+    type: bool
+    default: false
+    recommended: false
+    range: [false, true]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-ENABLED
+  web_max_bytes:
+    type: int
+    default: 5000000
+    recommended: 5000000
+    range: [10000, 100000000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-BYTES
+  web_timeout_sec:
+    type: int
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-TIME
+  web_max_pages:
+    type: int
+    default: 20
+    recommended: 20
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-PAGES
+  web_max_redirects:
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-REDIRECTS
   excel_max_rows:
     default: 200000
     recommended: 200000

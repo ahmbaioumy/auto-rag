@@ -180,6 +180,69 @@ sources_admin:
     topic: document_retrieval
     screen: Chat
     help: UI-PDF-SEARCH-LIMIT-HELP
+  file_max_unpacked_bytes:
+    name: "Largest unpacked size of a workbook"
+    type: int
+    default: 524288000
+    recommended: 524288000
+    range: [1048576, 2147483647]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-UNPACKED
+  pdf_margin_percent:
+    name: "Head and foot area of a PDF page (percent)"
+    type: int
+    default: 10
+    recommended: 10
+    range: [0, 25]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-PDF-MARGIN
+  web_enabled:
+    name: "Read web pages"
+    type: bool
+    default: false
+    recommended: false
+    range: [false, true]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-ENABLED
+  web_max_bytes:
+    name: "Largest web page"
+    type: int
+    default: 5000000
+    recommended: 5000000
+    range: [10000, 100000000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-BYTES
+  web_timeout_sec:
+    name: "Time allowed for one web page (seconds)"
+    type: int
+    default: 30
+    recommended: 30
+    range: [1, 600]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-TIME
+  web_max_pages:
+    name: "Most following web pages"
+    type: int
+    default: 20
+    recommended: 20
+    range: [1, 1000]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-PAGES
+  web_max_redirects:
+    name: "Most redirects of a web page"
+    type: int
+    default: 5
+    recommended: 5
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Files and web pages
+    help: UI-SOURCE-WEB-REDIRECTS
   excel_max_rows:
     name: "Maximum workbook rows to read"
     type: int

@@ -1579,6 +1579,14 @@ UI-PDF-AND: " and "
 UI-SOURCE-PDF-FOLDER-LINKED: "This folder is a link or is not on a local disk of this computer. Choose the real folder."
 UI-PDF-CHANGED-LATER: 'The file "{file}" has changed and will be read at the next update.'
 UI-PDF-CHANGED-SINCE: 'The file "{file}" has changed since this answer.'
+# readers of files, PDF and web pages (core2-files)
+UI-SOURCE-UNPACKED: "A workbook is a packed file. This is the largest size its content may have when unpacked; a larger file is not read."
+UI-SOURCE-PDF-MARGIN: "Lines in this part at the top and bottom of the page that repeat on many pages are marked as head or foot lines."
+UI-SOURCE-WEB-ENABLED: "Off: no web page is contacted. On: only the approved addresses are read, at Build and update time, never while a user asks."
+UI-SOURCE-WEB-BYTES: "A larger page is not read and is named."
+UI-SOURCE-WEB-TIME: "A page that takes longer is not read and is named."
+UI-SOURCE-WEB-PAGES: "How many pages are followed through their Next links. When there are more, the source is named as incomplete."
+UI-SOURCE-WEB-REDIRECTS: "A redirect is followed only inside the approved addresses, and at most this many times."
 # run-layer L7: Excel sheets and PDF files in the layer
 UI-SOURCE-PDF-HEADINGS: "How many headings of a PDF file are shown as what it is about."
 LAYER-DOC-PAGES: "PDF file with {pages} pages"

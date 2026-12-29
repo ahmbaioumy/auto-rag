@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, Mapping, Protocol, Sequence
@@ -14,7 +15,11 @@ from autorag.engine.source_package import (
     Part, Profile, Resource, Rights, Span, TablePayload, TextPayload, TypeSpec, Version,
     assembly_inventory_hash, package_hash,
 )
+from autorag.engine.pdf_source import read_pdf
 from autorag.engine.sensitive import SensitivePolicy, build_floor_policy
+from autorag.engine.sheet_source import read_workbook
+from autorag.engine.source_rows import ReadError, Table, TextBlock, lexical, type_spec
+from autorag.engine.text_source import read_delimited, read_text_file
 
 
 class AdapterError(ValueError):
@@ -44,6 +49,11 @@ class FilePackageContext:
     privacy_decisions: Mapping[tuple[str, ...], Literal["public", "private", "unclassified"]] = field(default_factory=dict)
     policy: SensitivePolicy | None = None
     tokenizer: Any | None = None
+    # what the admin chose: encoding, separator, tables, hidden_sheets, hidden_lines, regions (see the readers)
+    choices: Mapping[str, Any] = field(default_factory=dict)
+    max_unpacked_bytes: int = 500_000_000
+    pdf_max_pages: int = 1000
+    pdf_margin_share: float = 0.1
 
 
 @dataclass(frozen=True)
@@ -172,17 +182,42 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
         context = replace(context, policy=build_floor_policy(context.svc))
     source_path = Path(path)
     suffix = source_path.suffix.casefold()
-    if suffix in (".csv", ".xlsx", ".xlsm"):
+    if suffix in (".csv", ".tsv", ".xlsx", ".xlsm"):
         return _workbook_file(source_path, registry=registry, context=context, confirmed_tables=tuple(confirmed_tables))
-    return _text_file(source_path, registry=registry, context=context)
+    if suffix in (".txt", ".md", ".markdown"):
+        return _encoded_text_file(source_path, registry=registry, context=context)
+    result = _text_file(source_path, registry=registry, context=context)
+    if suffix == ".pdf" and result.packages:
+        return _with_pdf_tables(result, source_path, registry=registry, context=context,
+                                confirmed_tables=tuple(confirmed_tables))
+    return result
 
 
-def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext) -> FilePackageResult:
+def _encoded_text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext) -> FilePackageResult:
+    """A text file in another encoding than UTF-8 is handed to the reader as UTF-8, only when the encoding is certain."""
+    try:
+        proposal, text, _fingerprint = read_text_file(path, max_bytes=context.max_unpacked_bytes, preview_lines=context.preview_rows,
+                                                      encoding=str(context.choices.get("encoding") or ""))
+    except ReadError as exc:
+        return _failure(path, registry, context, exc.reason)
+    if text is None:
+        return _failure(path, registry, context, "encoding_uncertain")
+    if proposal.encoding in ("utf-8", "utf-8-sig"):
+        return _text_file(path, registry=registry, context=context)
+    with tempfile.TemporaryDirectory() as folder:
+        copy = Path(folder) / path.name
+        copy.write_bytes(text.encode("utf-8"))
+        return _text_file(copy, registry=registry, context=context, origin=path)
+
+
+def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
+               origin: Path | None = None) -> FilePackageResult:
     from autorag.engine import doc_ingest
 
     policy = context.policy
+    read_from, path = path, origin or path  # identity and locators are those of the admin's file
     try:
-        extracted = doc_ingest.extract_document(path, config=context.config, svc=context.svc)
+        extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc)
         page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 0
         gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, policy=policy, svc=context.svc)
         source_id = _id(registry, "source", *_path_key(path))
@@ -263,263 +298,226 @@ def _page_number(label: str, svc: ConfigService) -> int | None:
     return int(suffix) if suffix.isdigit() else None
 
 
-_READ_REASONS = {
-    "ENCODING-UNCLEAR": "encoding_uncertain", "SEPARATOR-UNCLEAR": "separator_uncertain", "LIMIT": "size_limit_exceeded",
-    "TOO-LARGE": "size_limit_exceeded", "EMPTY": "file_has_no_table", "MISSING": "source_unreadable",
-    "LOCKED": "source_unreadable", "UNREADABLE": "source_unreadable", "CHANGED-DURING-READ": "source_changed_during_read",
+_ERROR_REASONS = {
+    "formula_no_stored_value": "uncached_formula_has_no_value",
+    "field_missing_in_a_short_record": "short_csv_record_error",
+    "record_longer_than_header": "csv_record_longer_than_header",
 }
+_ROW_UNITS = 100  # places named one by one; the reason stands for the rest
 
 
-def _csv_table(path: Path, context: FilePackageContext) -> tuple[dict[str, Any], list[list[str]]]:
-    """The one table of a CSV file, read with the existing reader. UTF-16 is taken only with its byte-order mark."""
-    from autorag.engine import excel_source
-
-    content, _fingerprint = excel_source._snapshot(path)
-    if len(content) > context.max_bytes: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-TOO-LARGE")
-    if content.startswith((b"\xff\xfe", b"\xfe\xff")):
-        try:
-            content = content.decode("utf-16").encode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR") from exc
-    if b"\x00" in content: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-ENCODING-UNCLEAR")
-    try:
-        _delimiter, rows = excel_source._csv_rows(content)
-    except excel_source.WorkbookReadError as exc:
-        if "SEPARATOR-UNCLEAR" not in str(exc): raise
-        # short records make the widths uneven: accept a separator only if exactly one gives a header no record exceeds
-        fitting = []
-        for delimiter in (",", ";", "\t", "|"):
-            candidate = excel_source._csv_rows(content, delimiter)[1]
-            if candidate and len(candidate[0]) > 1 and all(len(row) <= len(candidate[0]) for row in candidate):
-                fitting.append(candidate)
-        if len(fitting) != 1: raise
-        rows = fitting[0]
-    width = max((len(row) for row in rows), default=0)
-    if len(rows) > context.max_rows or width > context.max_columns: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-LIMIT")
-    table = excel_source._propose_table({"title": path.stem, "rows": rows, "width": width, "uncached": set(), "summed": set(),
-        "hidden_rows": set(), "hidden_columns": set(), "merged": []}, path.stem, context.preview_rows, context.total_words) if rows else None
-    if table is None: raise excel_source.WorkbookReadError("UI-SOURCE-EXCEL-EMPTY")
-    return table, rows
-
-
-def _shape_reasons(rows: Sequence[Sequence[Any]], header_row: int, hidden_columns: Any) -> tuple[str, ...]:
-    """Shapes the reader takes for one plain table although they are not."""
-    def filled(value: Any) -> bool:
-        return value is not None and bool(str(value).strip())
-
-    reasons = []
-    body = rows[header_row - 1:]
-    used = sorted({index for row in body for index, value in enumerate(row) if filled(value)})
-    if used and any(index not in used and index + 1 not in hidden_columns for index in range(used[0], used[-1])):
-        reasons.append("separated_regions_read_as_one_table")
-    names = [str(value).strip().casefold() for value in rows[header_row - 1] if filled(value)]
-    if len(set(names)) != len(names):
-        reasons.append("repeated_column_names")
-    if any(index < len(rows[header_row - 1]) and not filled(rows[header_row - 1][index])
-           or index >= len(rows[header_row - 1]) for index in used if index + 1 not in hidden_columns):
-        reasons.append("column_without_a_name")
-    if header_row > 1 and sum(filled(value) for value in rows[header_row - 2]) > 1:
-        reasons.append("header_has_more_than_one_line")
-    return tuple(reasons)
-
-
-def _table_fingerprint(columns: Sequence[Column], kept: Sequence[int], rows: Sequence[Sequence[Any]]) -> str:
-    """Names, types and permitted values only: independent of file name and IDs, blind to private columns."""
-    return sha256_hex(canonical_json({
+def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, context: FilePackageContext, source_id: str,
+                   table_path: tuple[str, ...], selected: bool, units: list[CoverageUnit],
+                   limitations: list[str]) -> tuple[Envelope | None, str, bool]:
+    """(package when confirmed, table id, schema complete) for one typed table of any reader."""
+    policy = context.policy
+    table_id = _id(registry, "table", *table_path)
+    sheet, page = table.place.sheet, table.place.page
+    place = _loc(path, context, sheet=sheet, page=page)
+    reasons: list[str] = []
+    error_rows: dict[int, str] = {}
+    for row in table._typed():
+        for cell in row.cells:
+            if cell.state == "error":
+                reason = _ERROR_REASONS.get(cell.reason, "cell_value_unreadable")
+                reasons.append(reason)
+                error_rows.setdefault(cell.place.row or 0, reason)
+    for row_number, reason in list(error_rows.items())[:_ROW_UNITS]:
+        units.append(CoverageUnit(resource_id=table_id, locator=_loc(path, context, sheet=sheet, page=page, row=row_number or None),
+                                  selected=True, state="unreadable", reason=reason, exclusion_decision_id=None))
+    broken = bool(error_rows)
+    asked = [question.reason for question in table.questions]
+    reasons = list(dict.fromkeys([*reasons, *asked, *table.notes]))
+    state = "unreadable" if broken else "pending" if asked or not selected else "complete"
+    reason = reasons[0] if broken else "awaiting_admin_answer" if asked else None if selected else "awaiting_table_confirmation"
+    units.append(CoverageUnit(resource_id=table_id, locator=place, selected=selected, state=state, reason=reason,
+                              exclusion_decision_id=None))
+    limitations.extend(reasons)
+    schema_complete = not broken and not asked
+    if not selected:
+        return None, table_id, schema_complete
+    resource = _resource(registry, table_path, "table", _safe_text(context, table.name), source_id,
+                         _loc(path, context, sheet=sheet, page=page), source_id)
+    columns: list[Column] = []
+    profiles: list[Profile] = []
+    kept: list[int] = []  # positions whose values may enter the content fingerprint
+    for index, column in enumerate(table.columns):
+        identity_path = (*table_path, str(column.position))
+        decision = context.privacy_decisions.get(("column", *identity_path))
+        sensitive_name = bool(policy.name_match(column.name))
+        privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
+        if privacy not in ("public", "private", "unclassified"): raise AdapterError("invalid_privacy_decision")
+        if sensitive_name:
+            units.append(CoverageUnit(resource_id=_id(registry, "column", *identity_path), locator=place, selected=True,
+                                      state="excluded", reason="sensitive_column_metadata_hidden", exclusion_decision_id=None))
+            continue
+        column_resource = Resource(id=_id(registry, "column", *identity_path), parent_id=resource.id, source_id=source_id,
+                                   kind="column", name=policy.mask_text(column.name), native_key=str(column.position),
+                                   incarnation=_id(registry, "incarnation", *identity_path),
+                                   locator=_loc(path, context, sheet=sheet, page=page, column=column.position))
+        if privacy != "private":
+            kept.append(index)
+        columns.append(Column(resource=column_resource, ordinal=len(columns) + 1, type=type_spec(column), nullable=True,
+                              privacy=privacy, metadata_visible=True, comment=None))
+        profiles.append(Profile(column_id=column_resource.id, scope_hash=context.rights.revision, method="none",
+                                examined_rows=0, population_rows=None, truncated=False, null_count=None,
+                                distinct_count=None, minimum=None, maximum=None, examples=(),
+                                limitations=("profile_not_produced_by_reader",)))
+    proposal = {"name": table.name, "region": table.region, "columns": [[c.name, c.kind] for c in table.columns]}
+    payload = TablePayload(table=resource, columns=tuple(columns), profiles=tuple(profiles), keys=(), links=(),
+                           grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(),
+                                       period_column_id=None, decision=Decision(id=_id(registry, "decision", *table_path),
+                                       state="unknown", actor_id=None, decided_at=None, answer_verbatim=None,
+                                       proposal_hash=sha256_hex(canonical_json(proposal)), evidence=(), dependencies=())),
+                           presence=(), source_rows=None,
+                           copy_table_id=_id(registry, "copy-table", *table_path), schema_hash=sha256_hex(""))
+    schema_hash = sha256_hex(canonical_json({"table": resource.model_dump(mode="json"),
+        "columns": [column.model_dump(mode="json") for column in columns]}))
+    payload = payload.model_copy(update={"schema_hash": schema_hash})
+    fingerprint = sha256_hex(canonical_json({
         "columns": [[column.resource.name, column.type.kind] for column in columns],
-        "rows": [["" if index >= len(row) or row[index] is None else str(row[index]) for index in kept] for row in rows],
+        "rows": [[[row.cells[index].state, "" if row.cells[index].value is None else lexical(row.cells[index].value)]
+                  for index in kept] for row in table._typed()],
     }))
+    part = Part(assembly_id=_id(registry, "assembly", *table_path), index=0, count=1,
+                inventory_hash=assembly_inventory_hash("TABLE", payload), column_ids=tuple(column.resource.id for column in columns), span_ids=())
+    coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete, reasons=tuple(dict.fromkeys(limitations)))
+    envelope = _envelope(registry=registry, context=context, path=path, source_id=source_id, resource=resource,
+                         payload=payload, kind="TABLE", coverage=coverage, fingerprint=fingerprint, part=part)
+    return envelope, table_id, schema_complete
+
+
+def _finalize(packages: Sequence[Envelope], coverage: Coverage) -> tuple[Envelope, ...]:
+    out = []
+    for package in packages:
+        package = package.model_copy(update={"coverage": coverage})
+        out.append(package.model_copy(update={"package_hash": package_hash(package)}))
+    return tuple(out)
 
 
 def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
                    confirmed_tables: tuple[str, ...]) -> FilePackageResult:
-    from autorag.engine import excel_source
-
     source_path = _path_key(path)
     source_id = _id(registry, "source", *source_path)
     units: list[CoverageUnit] = []
     limitations: list[str] = []
+    choices = context.choices
+    try:
+        if path.suffix.casefold() in (".csv", ".tsv"):
+            options = dict((choices.get("tables") or {}).get(path.stem) or {})
+            options.update({key: choices[key] for key in ("encoding", "separator", "header_line") if key in choices})
+            read = read_delimited(path, name=path.stem, max_bytes=context.max_bytes, max_rows=context.max_rows,
+                                  max_columns=context.max_columns, preview_rows=context.preview_rows,
+                                  total_words=context.total_words, choices=options)
+            if read.table is None:
+                return _failure(path, registry, context, "encoding_uncertain" if read.questions[0].key == "encoding"
+                                else "separator_uncertain")
+            tables, texts, sheet_names = [read.table], list(read.text_above), (path.stem,)
+        else:
+            book = read_workbook(path, max_bytes=context.max_bytes, max_unpacked_bytes=context.max_unpacked_bytes,
+                                 max_rows=context.max_rows, max_columns=context.max_columns,
+                                 total_words=context.total_words, choices=choices)
+            tables, texts = list(book.tables), list(book.texts)
+            sheet_names = tuple(info.name for info in book.sheets)
+            limitations.extend(book.notes)
+            for info in book.sheets:
+                sheet_id = _id(registry, "sheet", *source_path, info.name)
+
+                def excluded(reason: str, row: int | None = None, column: int | None = None) -> None:
+                    units.append(CoverageUnit(resource_id=sheet_id, locator=_loc(path, context, sheet=info.name, row=row,
+                                              column=column), selected=False, state="excluded", reason=reason,
+                                              exclusion_decision_id=None))
+
+                if not info.read:
+                    excluded("hidden_sheet_not_included_until_chosen")
+                elif info.name not in (choices.get("hidden_lines") or ()):
+                    for row in info.hidden_rows[:_ROW_UNITS]:
+                        excluded("hidden_row_not_selected", row=row)
+                    for column in info.hidden_columns[:_ROW_UNITS]:
+                        excluded("hidden_column_not_selected", column=column)
+    except ReadError as exc:
+        return _failure(path, registry, context, exc.reason)
+
     packages: list[Envelope] = []
     artifacts: list[RetainedText] = []
-    try:
-        if path.suffix.casefold() == ".csv":
-            table, rows = _csv_table(path, context)
-            table_results = [(table, None, rows, None)]
-            hidden_sheets = ()
-            sheet_names = (str(table["sheet"]),)
-            excluded_rows = excluded_columns = ()
-        else:
-            content, _fingerprint = excel_source._snapshot(path)
-            if len(content) > context.max_bytes: return _failure(path, registry, context, "workbook_size_limit")
-            sheets, hidden_sheets = excel_source._xlsx_sheets(content, context.max_rows, context.max_columns)
-            table_results = []
-            sheet_names = tuple(str(sheet["title"]) for sheet in sheets) + tuple(str(name) for name in hidden_sheets)
-            excluded_rows = []
-            excluded_columns = []
-            for index, sheet in enumerate(sheets):
-                try:
-                    proposal = excel_source._propose_table(sheet, excel_source._safe_name(sheet["title"], index + 1),
-                        context.preview_rows, context.total_words)
-                except excel_source.WorkbookReadError as exc:
-                    reason = "merged_header_cells_not_readable" if "MERGED-CELLS" in str(exc) else "table_shape_unreadable"
-                    table_results.append((None, sheet, (), reason))
-                    continue
-                table_results.append((proposal, sheet, sheet["rows"] if proposal is not None else (),
-                                      None if proposal is not None else "visible_sheet_has_no_table"))
-
-                excluded_rows.extend(f"{sheet['title']}:{row}" for row in sorted(sheet["hidden_rows"]))
-                excluded_columns.extend(f"{sheet['title']}:{column}" for column in sorted(sheet["hidden_columns"]))
-    except excel_source.WorkbookReadError as exc:
-        return _failure(path, registry, context, _READ_REASONS.get(str(exc).removeprefix("UI-SOURCE-EXCEL-"), "workbook_reader_incomplete"))
-    except OSError:
-        return _failure(path, registry, context, "source_unreadable")
-
-    for hidden_name in hidden_sheets:
-        hidden_id = _id(registry, "sheet", *source_path, str(hidden_name))
-        units.append(CoverageUnit(resource_id=hidden_id, locator=_loc(path, context, sheet=str(hidden_name)), selected=False,
-                                  state="excluded", reason="hidden_sheet_not_included_until_chosen", exclusion_decision_id=None))
-    for row in excluded_rows:
-        sheet_name, row_number = str(row).rsplit(":", 1)
-        row_id = _id(registry, "sheet", *source_path, sheet_name)
-        units.append(CoverageUnit(resource_id=row_id, locator=_loc(path, context, sheet=sheet_name, row=int(row_number)), selected=False,
-                                  state="excluded", reason="hidden_row_not_selected", exclusion_decision_id=None))
-    for column in excluded_columns:
-        sheet_name, column_number = str(column).rsplit(":", 1)
-        sheet_id = _id(registry, "sheet", *source_path, sheet_name)
-        units.append(CoverageUnit(resource_id=sheet_id, locator=_loc(path, context, sheet=sheet_name, column=int(column_number)), selected=False,
-                                  state="excluded", reason="hidden_column_not_selected", exclusion_decision_id=None))
-
-    proposed_names: set[str] = set()
-    schema_problem = False
-    for table, sheet, rows, absent_reason in table_results:
-        if table is None:
-            sheet_name = str(sheet["title"])
-            sheet_id = _id(registry, "sheet", *source_path, sheet_name)
-            units.append(CoverageUnit(resource_id=sheet_id, locator=_loc(path, context, sheet=sheet_name), selected=sheet_name in confirmed_tables,
-                                      state="unsupported" if absent_reason != "visible_sheet_has_no_table" else "complete",
-                                      reason=absent_reason, exclusion_decision_id=None))
-            if absent_reason == "merged_header_cells_not_readable":
-                limitations.append("merged_header_cells_not_returned_as_confirmed_columns")
-            if absent_reason != "visible_sheet_has_no_table":
-                limitations.append(absent_reason)
-                schema_problem = True
+    schema_complete = True
+    table_ids: dict[str | None, list[str]] = {}
+    for table in tables:
+        sheet_name = table.place.sheet or path.stem
+        selected = table.name in confirmed_tables or sheet_name in confirmed_tables
+        package, table_id, complete = _table_package(
+            table=table, path=path, registry=registry, context=context, source_id=source_id,
+            table_path=(*source_path, sheet_name, table.name), selected=selected, units=units, limitations=limitations)
+        schema_complete = schema_complete and complete
+        if selected:
+            table_ids.setdefault(table.place.sheet, []).append(table_id)
+            packages.append(package)
+    by_sheet: dict[str | None, list[TextBlock]] = {}
+    for block in texts:
+        by_sheet.setdefault(block.place.sheet, []).append(block)
+    for sheet_name, blocks in by_sheet.items():
+        blocks = [(context.policy.mask_text(block.text), block) for block in blocks]
+        blocks = [(text, block) for text, block in blocks if text]
+        if not blocks:
             continue
-        table_name = str(table["name"])
-        sheet_name = str(table["sheet"])
-        proposed_names.add(table_name)
-        table_path = (*source_path, sheet_name, table_name)
-        table_id = _id(registry, "table", *table_path)
-        selected = table_name in confirmed_tables or sheet_name in confirmed_tables
-        header_row = int(table["header_row"])
-        cells = rows if sheet is None else sheet["rows"]
-        header = list(cells[header_row - 1])
-        table_reasons = list(_shape_reasons(cells, header_row, () if sheet is None else sheet["hidden_columns"]))
-        if any("FORMULA-NO-RESULT" in str(column.get("reason")) for column in table["columns"]):
-            table_reasons.append("uncached_formula_has_no_value")
-        if path.suffix.casefold() == ".csv":
-            required_width = max((int(column.get("source_column", 0)) for column in table["columns"]), default=0)
-            for row_number, row in enumerate(rows[header_row:], start=header_row + 1):
-                if not row or len(row) >= required_width:
-                    continue
-                units.append(CoverageUnit(resource_id=table_id, locator=_loc(path, context, sheet=sheet_name, row=row_number),
-                                          selected=True, state="unreadable", reason="short_csv_record_error", exclusion_decision_id=None))
-                table_reasons.append("short_csv_record_error")
-            header_width = max((index + 1 for index, value in enumerate(header) if str(value).strip()), default=0)
-            if any(any(value.strip() for value in row[header_width:]) for row in rows[header_row:]):
-                table_reasons.append("csv_record_longer_than_header")
-        broken = bool(table_reasons)
-        schema_complete = not broken
-        schema_problem = schema_problem or broken
-        # notes: the table is readable, but a person has to confirm how it was read
-        if any(column.get("format_review") for column in table["columns"]):
-            table_reasons.append("number_or_date_format_needs_confirmation")
-        if any("MIXED-TYPES" in str(column.get("reason")) for column in table["columns"]):
-            table_reasons.append("column_with_mixed_values_has_no_figures")
-        if table.get("total_rows"):
-            table_reasons.append("total_rows_found_and_not_counted_as_data")
-        if table.get("total_doubt"):
-            table_reasons.append("possible_total_rows_need_confirmation")
-        table_reasons = list(dict.fromkeys(table_reasons))
-        state = "unreadable" if broken else "complete" if selected else "pending"
-        units.append(CoverageUnit(resource_id=table_id, locator=_loc(path, context, sheet=sheet_name), selected=selected,
-                                  state=state, reason=table_reasons[0] if broken else None if selected else "awaiting_table_confirmation",
-                                  exclusion_decision_id=None))
-        limitations.extend(table_reasons)
-        if not selected: continue
-        table_resource = _resource(registry, table_path, "table", _safe_text(context, table_name), source_id, _loc(path, context, sheet=sheet_name), source_id)
-        policy = context.policy
-        columns: list[Column] = []
-        kept: list[int] = []  # positions whose values may enter the content fingerprint
-        profiles: list[Profile] = []
-        for column in table["columns"]:
-            source_column = str(column.get("source_column", len(columns) + 1))
-            position = int(source_column) - 1
-            written = header[position] if position < len(header) else None
-            # the reader's name is an SQL-safe one; the package keeps the spelling of the file
-            original = str(written).strip() if written is not None else ""
-            name = original or str(column["name"])
-            identity_path = (*table_path, source_column)
-            decision = context.privacy_decisions.get(("column", *identity_path))
-            sensitive_name = bool(policy.name_match(name) or policy.name_match(str(column["name"])))
-            privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
-            if privacy not in ("public", "private", "unclassified"): raise AdapterError("invalid_privacy_decision")
-            if sensitive_name:
-                column_id = _id(registry, "column", *identity_path)
-                units.append(CoverageUnit(resource_id=column_id, locator=_loc(path, context, sheet=sheet_name), selected=True,
-                                          state="excluded", reason="sensitive_column_metadata_hidden", exclusion_decision_id=None))
-                continue
-            resource = Resource(id=_id(registry, "column", *identity_path), parent_id=table_resource.id, source_id=source_id,
-                                kind="column", name=policy.mask_text(name), native_key=source_column,
-                                incarnation=_id(registry, "incarnation", *identity_path),
-                                locator=_loc(path, context, sheet=sheet_name, column=int(source_column)))
-            reader_type = str(column.get("type") or "text")
-            kind = {"number": "decimal", "date": "date", "text": "text"}.get(reader_type, "text")
-            if privacy != "private":
-                kept.append(position)
-            type_spec = TypeSpec(kind=kind, native_name=reader_type, precision=None, scale=None, max_length=None,
-                                 timezone=None, collation=None)
-            columns.append(Column(resource=resource, ordinal=len(columns) + 1, type=type_spec, nullable=True,
-                                  privacy=privacy, metadata_visible=True, comment=None))
-            profiles.append(Profile(column_id=resource.id, scope_hash=context.rights.revision, method="none", examined_rows=0,
-                                    population_rows=None, truncated=False, null_count=None, distinct_count=None,
-                                    minimum=None, maximum=None, examples=(), limitations=("profile_not_produced_by_reader",)))
-        payload = TablePayload(table=table_resource, columns=tuple(columns), profiles=tuple(profiles), keys=(), links=(),
-                               grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(),
-                                           period_column_id=None, decision=Decision(id=_id(registry, "decision", *table_path),
-                                           state="unknown", actor_id=None, decided_at=None, answer_verbatim=None,
-                                           proposal_hash=sha256_hex(canonical_json(table)), evidence=(), dependencies=())),
-                               presence=(), source_rows=None,
-                               copy_table_id=_id(registry, "copy-table", *table_path), schema_hash=sha256_hex(""))
-        schema_hash = sha256_hex(canonical_json({"table": table_resource.model_dump(mode="json"),
-            "columns": [column.model_dump(mode="json") for column in columns]}))
-        payload = payload.model_copy(update={"schema_hash": schema_hash})
-        file_coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete, reasons=tuple(dict.fromkeys(limitations)))
-        part = Part(assembly_id=_id(registry, "assembly", *table_path), index=0, count=1,
-                    inventory_hash=assembly_inventory_hash("TABLE", payload), column_ids=tuple(column.resource.id for column in columns), span_ids=())
-        packages.append(_envelope(registry=registry, context=context, path=path, source_id=source_id, resource=table_resource,
-                                  payload=payload, kind="TABLE", coverage=file_coverage,
-                                  fingerprint=_table_fingerprint(columns, kept, cells[header_row:]), part=part))
-        title = policy.mask_text(str(table.get("title") or ""))
-        if title:
-            title_locator = _loc(path, context, sheet=sheet_name, row=max(int(table["header_row"]) - 1, 1))
-            text_coverage = _coverage((CoverageUnit(resource_id=table_id, locator=title_locator, selected=True,
-                state="complete", reason=None, exclusion_decision_id=None),), inventory_complete=True, schema_complete=True,
-                reasons=("only_table_title_text_returned_by_workbook_reader",))
-            text_package, artifact = _text_package(path=path, registry=registry, context=context, source_id=source_id,
-                text=title, text_parts=(title,), title=title, locators=(title_locator,), headings=((_safe_text(context, sheet_name),),), coverage=text_coverage,
-                package_suffix=("table-title", table_name), linked_tables=(table_id,))
-            packages.append(text_package)
-            artifacts.append(artifact)
-        else:
-            limitations.append("table_adjacent_prose_not_returned_by_workbook_reader")
-    for requested in confirmed_tables:
-        if requested not in proposed_names and requested not in sheet_names:
-            limitations.append("confirmed_table_not_found_in_reader_inventory")
-    coverage = _coverage(units, inventory_complete=True, schema_complete=not schema_problem,
+        locators = tuple(_loc(path, context, sheet=sheet_name, row=block.place.row) for _text, block in blocks)
+        heading = (_safe_text(context, sheet_name or path.stem),)
+        text_coverage = _coverage(tuple(CoverageUnit(resource_id=_id(registry, "sheet", *source_path, sheet_name or path.stem),
+            locator=locator, selected=True, state="complete", reason=None, exclusion_decision_id=None) for locator in locators),
+            inventory_complete=True, schema_complete=True, reasons=())
+        package, artifact = _text_package(path=path, registry=registry, context=context, source_id=source_id,
+            text="\n\n".join(text for text, _block in blocks), text_parts=tuple(text for text, _block in blocks),
+            title=_safe_text(context, path.stem), locators=locators, headings=tuple(heading for _ in blocks),
+            coverage=text_coverage, package_suffix=("text-around-tables", sheet_name or path.stem),
+            linked_tables=tuple(table_ids.get(sheet_name, ())))
+        packages.append(package)
+        artifacts.append(artifact)
+    found = {table.name for table in tables} | set(sheet_names)
+    if any(requested not in found for requested in confirmed_tables):
+        limitations.append("confirmed_table_not_found_in_reader_inventory")
+    coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys((*limitations, "retained_row_copy_not_produced_in_adapter_step"))))
-    finalized = []
-    for package in packages:
-        package = package.model_copy(update={"coverage": coverage})
-        finalized.append(package.model_copy(update={"package_hash": package_hash(package)}))
-    return FilePackageResult(packages=tuple(finalized), coverage=coverage, artifacts=tuple(artifacts),
+    return FilePackageResult(packages=_finalize(packages, coverage), coverage=coverage, artifacts=tuple(artifacts),
                              limitations=tuple(dict.fromkeys(limitations)))
+
+
+def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
+                     confirmed_tables: tuple[str, ...]) -> FilePackageResult:
+    """Add the typed tables of a text PDF to its text packages and link the two."""
+    source_path = _path_key(path)
+    source_id = _id(registry, "source", *source_path)
+    try:
+        read = read_pdf(path, max_bytes=context.max_bytes, max_pages=context.pdf_max_pages,
+                        margin_share=context.pdf_margin_share, total_words=context.total_words, choices=context.choices)
+    except ReadError as exc:
+        reason = f"pdf_tables_not_read:{exc.reason}"
+        coverage = _coverage(result.coverage.units, inventory_complete=False, schema_complete=False,
+                             reasons=(*result.coverage.reasons, reason))
+        return FilePackageResult(_finalize(result.packages, coverage), coverage, result.artifacts,
+                                 (*result.limitations, reason))
+    # the typed tables replace the document reader's "not typed" places
+    units = [unit for unit in result.coverage.units if unit.reason != "typed_table_adapter_not_available_for_document_region"]
+    limitations = [item for item in result.coverage.reasons
+                   if item != "structured_table_cells_not_returned_as_typed_table_by_document_reader"]
+    limitations.extend(read.notes)
+    tables: list[Envelope] = []
+    ids: list[str] = []
+    schema_complete = True
+    for table in read.tables:
+        selected = table.name in confirmed_tables
+        package, table_id, complete = _table_package(
+            table=table, path=path, registry=registry, context=context, source_id=source_id,
+            table_path=(*source_path, table.name), selected=selected, units=units, limitations=limitations)
+        schema_complete = schema_complete and complete
+        if selected:
+            ids.append(table_id)
+            tables.append(package)
+    coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
+                         reasons=tuple(dict.fromkeys(limitations)))
+    texts = []
+    for package in result.packages:
+        payload = package.payload.model_copy(update={"linked_table_ids": tuple(ids)})
+        rights = _rights(context.rights, source_id, package.resource_id, tuple(ids))
+        texts.append(package.model_copy(update={"payload": payload, "rights": rights, "related_resource_ids": tuple(ids)}))
+    return FilePackageResult(_finalize((*texts, *tables), coverage), coverage, result.artifacts,
+                             tuple(dict.fromkeys(limitations)))
