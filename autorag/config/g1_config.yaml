@@ -83,6 +83,7 @@ topic_table:
   batch_size: 2000            # rows written at once (100 to 100000)
   build_cache_kib: 262144     # memory of the database while building, in KiB (2048 to 4194304)
   max_indexes: 6              # indexes "dimension + period" (0 to 20)
+  distinct_by_value_days: 92  # "how many different" over more days walks the values, not the days (1 to 100000)
   index_columns: []           # further canonical column ids that get an index
   # a change of the typical value by one of these factors from one table to the next is taken as a unit that was not converted
   unit_jump_factors: [60, 100, 1000, 3600]
