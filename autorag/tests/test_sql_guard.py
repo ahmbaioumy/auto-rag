@@ -389,6 +389,45 @@ class TestSqlGuard(unittest.TestCase):
                             dialect=dialect,
                         )
 
+    def test_the_one_server_collation_of_the_member_read_passes(self) -> None:
+        # join3 SQL proof: the app's own member statements were refused by its own guard, so SQL Server gave no number at all
+        from autorag.engine import answer_factory as af
+
+        for query in (af._member_query("dbo.shops", "shop_name", "tsql"), af._member_count_query("dbo.shops", "shop_name", "tsql")):
+            sql = query.sql(dialect="tsql")
+            with self.subTest(sql=sql):
+                self.assertIn("COLLATE Latin1_General_100_BIN2", sql)
+                res = validate_and_bound_sql(sql, allowed_tables=("dbo.shops",), config=self.config, dialect="tsql")
+                self.assertIn("COLLATE Latin1_General_100_BIN2", res.sql)
+
+    def test_every_other_form_of_collate_is_refused(self) -> None:
+        name = "Latin1_General_100_BIN2"
+        refused = (
+            "SELECT a COLLATE Latin1_General_100_CI_AS AS m FROM t",  # another collation
+            f"SELECT a COLLATE {name.lower()} AS m FROM t",  # not exactly the name
+            f"SELECT UPPER(a) COLLATE {name} AS m FROM t",  # on a function
+            f"SELECT COUNT(a) COLLATE {name} AS m FROM t",
+            f"SELECT 'x' COLLATE {name} AS m FROM t",  # a text value
+            f"SELECT (SELECT a FROM t) COLLATE {name} AS m FROM t",  # a subquery
+            f"SELECT (a) COLLATE {name} AS m FROM t",
+            f"SELECT t.a COLLATE {name} AS m FROM t",  # not a plain column
+            f"SELECT a COLLATE [{name}] AS m FROM t",  # quoted name
+            f'SELECT a COLLATE "{name}" AS m FROM t',
+            f"SELECT a COLLATE L\u0430tin1_General_100_BIN2 AS m FROM t",  # homoglyph
+            f"SELECT a FROM t ORDER BY a COLLATE {name}",
+            f"SELECT a FROM t WHERE a COLLATE {name} = 'x'",
+            f"SELECT a FROM t GROUP BY a COLLATE {name}",
+            f"SELECT MAX(a COLLATE {name}) AS m FROM t",
+            f"SELECT a COLLATE {name} COLLATE {name} AS m FROM t",
+        )
+        for sql in refused:
+            with self.subTest(sql=sql), self.assertRaises(SqlSafetyError):
+                validate_and_bound_sql(sql, allowed_tables=("t",), config=self.config, dialect="tsql")
+        with self.assertRaises(SqlSafetyError):  # the same form in SQLite
+            validate_and_bound_sql(f"SELECT a COLLATE {name} AS m FROM t", allowed_tables=("t",), config=self.config,
+                                   dialect="sqlite")
+        self.assertNotIn("collate", {str(f).lower() for f in ConfigService().sql_allowed_functions()})
+
 
 if __name__ == "__main__":
     unittest.main()
