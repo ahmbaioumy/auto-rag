@@ -27,7 +27,7 @@ PATH = "/admin/build-review"
 PRIVATE = "invented-line-"  # how every value of the personal column of the invented data begins
 INTERNAL = (r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}", r"\b(?:q|canon|decision|group|run|unit|answer):[\w-]+",
             r"\b[0-9a-f]{16,}\b", r"\b(?:set_[a-z_]+|select_members|dont_know|exact_cast|not_needed|unavailable_)\b",
-            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b", r"\b(?:float64|datetime)\b", r"\bfrom \d{4}-\d{2}-\d{2}\b")
+            r"\b(?:BUILD|UI|MSG|PLAN)-[A-Z0-9-]{3,}\b", r"\b(?:float64|datetime|opaque_id|too_few_values)\b", r"\bfrom \d{4}-\d{2}-\d{2}\b")
 LAYOUT = """() => {
   const found = [];
   const root = document.documentElement;
@@ -205,6 +205,10 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
             raise RuntimeError(f"the same question came again: {question.wording[:80]}")
         seen.append(question.id)
         pages.look(f"question-{question.kind}")
+        if not re.search(r"Question \d+ of \d+\.", page.locator("main").inner_text()):
+            pages.finding("progress", "a question page does not say which of how many it is")
+        if page.locator("nav a[aria-current='page'][href='/admin/data']").count() != 1:
+            pages.finding("step", "a question page does not stand in step 3")
         private_shown = private_shown or rs.text("BUILD-REVIEW-PRIVATE-VALUE") in page.content()
         if page.locator("input[name^='include:']").count():
             pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-BATCH-CONFIRM"), exact=True))
@@ -308,6 +312,8 @@ def main(out_arg: str) -> int:
                 pages.finding("clicks", f"{clicks} clicks, at most 25")
             pages.press(page.locator(f"main a[href='{PATH}/private']"))
             pages.look("private-columns")
+            if rs.text("BUILD-REVIEW-PRIVATE-COUNTED") not in page.locator("main").inner_text():
+                pages.finding("private-columns", "no column is listed as used only for counting")
             page.goto(url + "/admin/data")
             pages.look("figures-after-publish", own=False)
             browser.close()

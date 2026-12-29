@@ -44,6 +44,7 @@ env:
     autorag/tests/test_core_settings_pages.py
     autorag/tests/test_finished_layer_map.py
     autorag/tests/test_app8_admin_users.py
+    autorag/tests/test_build_private.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py

@@ -82,7 +82,7 @@ def gather(at: Mapping[tuple[str, str], Any], values: Mapping[tuple[str, str, st
         wanted = []
         for c in t.columns:
             said = [v.strip() for v in values.get((*place, c.name), ()) if isinstance(v, str) and v.strip()]
-            if (not said or c.sensitive or c.unreadable or (*place, c.name) in keyed or c.name in unique
+            if (not said or c.sensitive or c.coded or c.unreadable or (*place, c.name) in keyed or c.name in unique
                     or mg.is_numeric_type(c.type_name) or gm.base_type(c.type_name) in settings.time_types
                     or c.date_form or c.type_inferred or c.looks in (gm.DATE_NUMBER, "number_text")
                     or sum(bool(date_text.match(v)) for v in said) * 2 >= len(said)

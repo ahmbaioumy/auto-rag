@@ -23,6 +23,7 @@ from fastapi.responses import HTMLResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine import app_sources, answer_model, discovery, knowledge_build as kb
+from autorag.engine.sql_connector import ReadStopped, cancel_running_reads
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
 from autorag.ui import sources_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
@@ -1030,6 +1031,7 @@ class SourcesController:
         self._stop.set()
         if self._build_token is not None:
             self._build_token.cancel()  # the call that is running stops too
+        cancel_running_reads()  # and so does a table that is being copied
         with self._lock:
             if self._state.get("state") == "running":
                 self._state["step_text"] = "UI-SOURCE-BUILD-STOPPING"
@@ -1108,8 +1110,8 @@ class SourcesController:
         except CopyWriteError as failure:
             return failed("UI-SOURCE-BUILD-CHANGED" if failure.reason == "source_changed_during_copy"
                           else "UI-SOURCE-BUILD-COPY-FAILED")
-        except ModelFailure as failure:
-            if failure.reason != "cancelled":
+        except (ModelFailure, ReadStopped) as failure:
+            if isinstance(failure, ModelFailure) and failure.reason != "cancelled":
                 return failed("UI-SOURCE-BUILD-FAILED")
             return tell(state="stopped", step="stopped", step_text="UI-SOURCE-BUILD-STOPPED", resumable=True,
                         reason="UI-SOURCE-BUILD-STOPPED-KEPT", elapsed_seconds=self._elapsed(self._state))

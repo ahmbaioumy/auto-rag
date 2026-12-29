@@ -20,6 +20,7 @@ from decimal import Context, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
+from autorag.engine import private_codes
 from autorag.engine.canonical_copy import CopyTable, Counts
 from autorag.engine.knowledge_model import canonical_json
 
@@ -48,6 +49,11 @@ class CopyColumn:
     private: bool = False
     native: str = ""
     reason: str = ""  # why the column is not copied; "" with private=False means it is copied
+    coded: bool = False  # a private column that is copied as one-way codes, never as its values
+
+    @property
+    def copied(self) -> bool:
+        return self.coded or not (self.private or self.reason)
 
 
 @dataclass(frozen=True)
@@ -63,6 +69,8 @@ class CopyWriteResult:
 
 def storage_kind(column: CopyColumn) -> str:
     """How a column is stored. Fixed by the declared type, before the first row."""
+    if column.coded:
+        return private_codes.STORAGE
     if column.kind == "decimal":
         fits = column.native in ("money", "smallmoney") or (column.precision is not None and column.precision <= 18)
         return "scaled_integer" if fits and column.scale is not None else "decimal_text"
@@ -72,9 +80,11 @@ def storage_kind(column: CopyColumn) -> str:
 _SQLITE_TYPE = {"bool": "INTEGER", "int": "INTEGER", "float64": "REAL", "binary": "BLOB", "scaled_integer": "INTEGER"}
 
 
-def _converter(column: CopyColumn) -> Callable[[Any], Any]:
+def _converter(column: CopyColumn, secret: bytes | None = None) -> Callable[[Any], Any]:
     """One function per column, chosen once. NULL stays NULL; a value that would lose something is refused."""
     kind = storage_kind(column)
+    if kind == private_codes.STORAGE:  # the value is turned into its code here and goes nowhere else
+        return lambda value: None if value is None else private_codes.code(secret, value)
 
     def integer(value: Any) -> int:
         if type(value) is bool and column.kind == "bool":
@@ -135,14 +145,15 @@ class CopyTableWriter:
     def __init__(self, owner: "CopyBuilder", *, table_id: str, name: str, columns: Sequence[CopyColumn],
                  template: CopyTable):
         self.owner, self.table_id, self.name, self.template = owner, table_id, name, template
-        self.columns = tuple(column for column in columns if not column.private and not column.reason)
+        self.columns = tuple(column for column in columns if column.copied)
         if template.table_id != table_id or set(template.source_column_ids) != {column.id for column in self.columns}:
             raise CopyWriteError("copy_table_template_mismatch")
         if len({column.id for column in self.columns}) != len(self.columns):
             raise CopyWriteError("duplicate_copy_column")
         self.source_names = tuple(column.name for column in self.columns)
         self.rows = 0
-        self._converters = tuple(_converter(column) for column in self.columns)
+        secret = owner.secret() if any(column.coded for column in self.columns) else None
+        self._converters = tuple(_converter(column, secret) for column in self.columns)
         self._binary = tuple(index for index, column in enumerate(self.columns) if column.kind == "binary")
         self._digest = hashlib.sha256()
         self._digest.update(canonical_json([[column.id, storage_kind(column), column.scale]
@@ -168,7 +179,7 @@ class CopyTableWriter:
                 for offset, (short, column) in enumerate(zip(physical, self.columns[start:end]))])
         connection.executemany("INSERT INTO copy_not_copied VALUES(?,?,?,?)", [
             (table_id, name, column.name, column.reason or "private")
-            for column in columns if column.private or column.reason])
+            for column in columns if not column.copied])
 
     def add(self, batch: Iterable[Sequence[Any]]) -> None:
         """Rows as sequences in the order of `source_names`."""
@@ -254,6 +265,14 @@ class CopyBuilder:
         self.connection: sqlite3.Connection
         self._stage: Path | None = None
         self._number = 0
+        self._secret: bytes | None = None
+
+    def secret(self) -> bytes:
+        """The key of the one-way codes, made at the first Build; the copy keeps only which key it was."""
+        if self._secret is None:
+            self._secret = private_codes.key(create=True)
+            self.connection.execute("INSERT INTO copy_key VALUES(?)", (private_codes.fingerprint(self._secret),))
+        return self._secret
 
     def __enter__(self) -> "CopyBuilder":
         self.destination.parent.mkdir(parents=True, exist_ok=True)
@@ -271,6 +290,7 @@ class CopyBuilder:
             "CREATE TABLE copy_layout (table_id TEXT NOT NULL,part_index INTEGER NOT NULL,physical_table TEXT NOT NULL,"
             "column_id TEXT NOT NULL,column_name TEXT NOT NULL,column_ordinal INTEGER NOT NULL,"
             "physical_column TEXT NOT NULL,storage_kind TEXT NOT NULL,scale INTEGER,PRIMARY KEY(table_id,column_id))",
+            "CREATE TABLE copy_key (fingerprint TEXT NOT NULL)",
             "CREATE TABLE copy_not_copied (table_id TEXT,source_name TEXT NOT NULL,column_name TEXT,reason TEXT NOT NULL)",
             "CREATE TABLE copy_exceptions (table_id TEXT NOT NULL,row_ordinal INTEGER NOT NULL,column_id TEXT,"
             "state TEXT NOT NULL,reason TEXT,decision_id TEXT,superseded_by TEXT)",
@@ -326,19 +346,28 @@ class CopyBuilder:
 def copy_from_connector(copy: CopyBuilder, *, connector: Any, schema: str, table: str, table_id: str,
                         columns: Sequence[CopyColumn], timeout_sec: float, copy_table_template: CopyTable,
                         name: str = "", change_retries: int = 0, accept_unaligned: bool = False) -> CopyWriteResult:
-    """One table from the connector's one-transaction stream, written while it is read.
+    """One table from the connector's stream, written while it is read. All tables of one connector are read in one
+    transaction where the source has a snapshot.
 
-    A table whose rows changed while it was read (no snapshot) is read again, `change_retries` times. After that the copy is
-    refused with "source_changed_during_copy"; only the admin's own choice (`accept_unaligned`) takes the last reading, and
-    then its consistency basis says that it is not one common moment."""
+    Equal row counts are no proof of one moment: values can change. Without a snapshot the copy is refused with
+    "source_changed_during_copy", as is a table whose row count kept changing (read again `change_retries` times). Only the
+    admin's own choice (`accept_unaligned`) takes the reading, and then its consistency basis says it is not one moment."""
+    hold = getattr(connector, "hold_snapshot", None)
+    if callable(hold):
+        hold()
     for attempt in range(change_retries + 1):
         writer = copy.table(table_id, columns=columns, copy_table_template=copy_table_template,
                             name=name or f"{schema}.{table}")
         metadata = connector.stream_table(schema=schema, table=table, columns=writer.source_names,
                                           batch_size=copy.batch_size, timeout_sec=timeout_sec, on_rows=writer.add)
         expected = int(metadata.get("catalog_count", metadata["count"]))
+        basis = str(metadata["basis"])
         if writer.rows == expected:
-            return writer.close(expected_count=expected, consistency_basis=str(metadata["basis"]))
+            if basis != "unestablished":
+                return writer.close(expected_count=expected, consistency_basis=basis)
+            if accept_unaligned:
+                return writer.close(expected_count=expected, consistency_basis=NOT_ONE_MOMENT)
+            raise CopyWriteError("source_changed_during_copy")
         if attempt == change_retries:
             break
         writer.discard()
