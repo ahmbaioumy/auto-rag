@@ -358,6 +358,8 @@ def _sheet_tables(grid: _Grid, title: str, blocks: Sequence[list[tuple[int, int]
         elif proposed != lines or reason == "no_line_of_names_found":
             questions.append(Question(f"table:{name}:header_lines", reason,
                                       tuple(dict.fromkeys((str(proposed), "1" if proposed != 1 else "0")))))
+        if chosen.get("header_lines") is None and proposed > lines:
+            lines = proposed  # shown as proposed; nothing is delivered before the answer
         names, unnamed = _names(grid, rows, columns, lines)
         if unnamed and lines:
             notes.append("column_without_a_name")

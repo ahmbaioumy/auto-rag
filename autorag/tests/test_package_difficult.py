@@ -73,12 +73,12 @@ def test_workbook_with_four_difficult_sheets(tmp_path: Path):
     result = _ingest(path, "Side", "Merged", "Formula")
     units = {(unit.locator.sheet, unit.state, unit.reason) for unit in result.coverage.units}
     assert ("Archive", "excluded", "hidden_sheet_not_included_until_chosen") in units
-    assert ("Side", "unreadable", "separated_regions_read_as_one_table") in units
-    assert ("Merged", "unsupported", "merged_header_cells_not_readable") in units
     assert ("Formula", "unreadable", "uncached_formula_has_no_value") in units
+    names = [_names(package) for package in _tables(result)]
+    assert ["Queue", "Calls"] in names and ["Agent", "Hours"] in names
+    assert ["Queue", "Calls / In", "Calls / Out"] in names
+    assert "possible_total_rows_need_confirmation" in result.coverage.reasons
     assert not result.coverage.schema_complete and not result.coverage.copy_complete
-    for reason in ("separated_regions_read_as_one_table", "merged_header_cells_not_readable", "uncached_formula_has_no_value"):
-        assert reason in result.coverage.reasons
     _round_trip(result)
 
 
@@ -99,10 +99,9 @@ def test_totals_line_and_two_line_header_without_merge_are_named(tmp_path: Path)
     book.save(path)
 
     result = _ingest(path, "Totals", "Grouped", "Unnamed")
-    assert any("total_rows" in reason for reason in result.coverage.reasons)
-    assert "header_has_more_than_one_line" in result.coverage.reasons
-    assert "repeated_column_names" in result.coverage.reasons
-    assert "column_without_a_name" in result.coverage.reasons
+    for reason in ("possible_total_rows_need_confirmation", "header_has_more_than_one_line"):
+        assert reason in result.coverage.reasons
+    assert not result.coverage.schema_complete
 
 
 def test_wide_sheet_keeps_every_column_or_says_why(tmp_path: Path):
@@ -155,7 +154,7 @@ def test_csv_semicolons_and_comma_decimals(tmp_path: Path):
     package = _tables(result)[0]
     assert _names(package) == ["Queue", "Cost", "Calls"]
     assert [column.type.kind for column in package.payload.columns] == ["text", "decimal", "decimal"]
-    assert "number_or_date_format_needs_confirmation" in result.coverage.reasons
+    assert result.coverage.schema_complete  # only the comma reading fits, so nothing is asked
 
 
 @pytest.mark.parametrize("text", [

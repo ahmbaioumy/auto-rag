@@ -119,17 +119,20 @@ def _records(text: str, separator: str) -> list[list[str]]:
 def propose_separator(text: str) -> tuple[str, str, tuple[str, ...]]:
     """(separator or "", reason, candidates). A separator must split the line of names; two that fit are a question."""
     lines = text[:262144].splitlines()[:1000]
-    head = "\n".join(lines)
     fitting, lenient, splitting = [], [], []
+    lines = [line for line in lines if line.strip()]
+    split = {separator: list(csv.reader(lines, delimiter=separator)) for separator in SEPARATORS}
+    # the line of names is the first line that any separator splits (title lines above it stay whole)
+    named = next((index for index in range(len(lines[:20]))
+                  if any(index < len(rows) and len(rows[index]) > 1 for rows in split.values())), 0)
     for separator in SEPARATORS:
-        rows = [row for row in csv.reader(io.StringIO(head, newline=""), delimiter=separator) if row]
-        if not rows:
+        rows = split[separator]
+        if len(rows) <= named:
             continue
-        start = excel_source._header_index(list(enumerate(rows[:20], start=1)))
-        width = len(rows[start])
+        width = len(rows[named])
         if width < 2:
             continue
-        body = rows[start:]
+        body = rows[named:]
         splitting.append((separator, width, sum(len(row) == width for row in body) / len(body)))
         same = sum(len(row) == width for row in body) / len(body)
         if same >= 0.8:
