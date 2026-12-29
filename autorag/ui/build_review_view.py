@@ -42,6 +42,9 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
     if screen == "none":
         return body + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-NOT-READY"),
                                            _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True))
+    if screen == "key":
+        return body + '<section class="notice" role="alert"><p>{}</p>{}</section>'.format(
+            _say(t, "BUILD-REVIEW-KEY"), _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), True)))
     if screen == "copy":
         return body + '<section class="notice" role="alert"><h2>{}</h2><p>{}</p>{}{}</section>'.format(
             _say(t, "BUILD-REVIEW-COPY-UNSTABLE"), _say(t, "BUILD-REVIEW-COPY-NOTE"),
@@ -155,8 +158,9 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
             _say(t, "BUILD-REVIEW-STALE"), _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True), back)
     if item.get("entries"):
         rows = "".join(
-            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}</label></div>'.format(
-                _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]))
+            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}{}</label></div>'.format(
+                _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]),
+                " " + _say(t, "BUILD-M-PRIVATE") if e.get("private") else "")
             for e in item["entries"])
         inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
@@ -222,8 +226,17 @@ def private(columns: list | None, t: Callable[..., str], csrf: str) -> str:
         if column.get("last_opened_by"):
             audit = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-AUDIT", who=column["last_opened_by"],
                                              when=column["last_opened_at"]))
-        rows.append('<li class="card"><h2>{}</h2><p>{}</p><p>{}</p>{}{}</li>'.format(
-            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]), _e(column["reason"]),
+        use = ""
+        if "counted" in column:
+            use = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-COUNTED" if column["counted"] else
+                                          "BUILD-REVIEW-PRIVATE-UNUSED"))
+            if not column["counted"]:
+                inner = ""
+        rows.append('<li class="card"><h2>{}</h2><p>{}</p>{}<p>{}</p>{}{}</li>'.format(
+            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]), _e(column["reason"]), use,
             _say(t, "BUILD-REVIEW-PRIVATE-STRONG" if column["strong_warning"] else "BUILD-REVIEW-PRIVATE-WARNING"),
-            audit, _form("private", guard, inner)))
+            audit, _form("private", guard, inner) if inner else ""))
+    if any("counted" in column for column in columns):
+        body += "<p>{}</p>{}".format(_say(t, "BUILD-REVIEW-PRIVATE-AGAIN"),
+                                     _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), False)))
     return body + '<ul class="setup-cards">{}</ul>{}'.format("".join(rows), back)

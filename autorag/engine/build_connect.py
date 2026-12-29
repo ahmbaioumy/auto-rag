@@ -523,7 +523,9 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
             if column_id in of_column and column_id not in primary:
                 wanted[of_column[column_id].id] = wanted.get(of_column[column_id].id, 0) + 2
         for column in member.package.payload.columns:
-            found = facts.unique_share(member.id, column.resource.id) if column.privacy == "public" else None
+            countable = getattr(facts, "countable", None)
+            open_to_count = column.privacy == "public" or bool(countable) and countable(column.resource.id)
+            found = facts.unique_share(member.id, column.resource.id) if open_to_count else None
             if found is not None and found >= share and column.resource.id not in primary:
                 wanted[of_column[column.resource.id].id] = wanted.get(of_column[column.resource.id].id, 0) + 1
     result = []

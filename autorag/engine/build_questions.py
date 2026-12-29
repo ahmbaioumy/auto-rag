@@ -179,7 +179,8 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns
                 listed.append(StringListValue(kind="string_list", value=(group.members[0].name, canonical.name, *ids)))
-                found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})')
+                said = f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})'
+                found.append(f"{said} {_t('BUILD-M-PRIVATE')}" if canonical.private else said)
         if found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
     if clear:

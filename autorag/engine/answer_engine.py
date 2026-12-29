@@ -1298,6 +1298,8 @@ class AnswerEngine:
             asked = cg.read_plan(plan)
             catalogue = self.catalogue_now()
             self._plan_rights(catalogue, asked, principal_id)
+            if catalogue.topic is not None:
+                catalogue.topic.refuse_private(asked)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
             if catalogue.topic is not None:
                 catalogue.topic.require(prepared, asked.period())

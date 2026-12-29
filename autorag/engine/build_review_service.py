@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_run
+from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_findings import month_span
@@ -20,6 +21,8 @@ from autorag.engine.build_questions import question_states
 from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.plausibility import NEAR
+from autorag.engine.sensitive import build_policy, column_key
+from autorag.engine.source_registry import SourceRegistry
 
 _MONTHS = ("January February March April May June July August September October November December").split()
 _COLUMNS_SHOWN = 4  # monthly columns side by side on one question page
@@ -117,6 +120,8 @@ class BuildReviewService:
         if self.running():
             return {"screen": "running"}
         journal, questions, states, answers = self._load()
+        if questions and not build_run.key_matches(self.root, self.svc):
+            return {"screen": "key"}
         events = journal.copy_events() if journal is not None else ()
         if events and events[-1][0] == "changed":
             return {"screen": "copy"}
@@ -138,7 +143,7 @@ class BuildReviewService:
 
     def page(self, at: int | None = None) -> dict[str, Any]:
         data = self.overview()
-        if data["screen"] in ("running", "copy", "none"):
+        if data["screen"] in ("running", "copy", "none", "key"):
             return data
         _journal, questions, states, _answers = self._load()
         if at is None:
@@ -168,6 +173,8 @@ class BuildReviewService:
             "previous": earlier[-1] if earlier else None}
         entries = self._entries(question)
         if entries:
+            for entry in entries:
+                entry["private"] = all(i in columns and columns[i][1].privacy != "public" for i in entry["ids"])
             item["entries"] = entries
         else:
             item["columns"] = self._examples(question, columns)
@@ -380,12 +387,44 @@ class BuildReviewService:
         return "saved"
 
     # ---- private columns
+    def _registry(self) -> SourceRegistry:
+        return SourceRegistry(build_run.file_of(self.root, self.svc, "registry_file"))
+
+    def _built_private(self) -> list[dict[str, Any]] | None:
+        """The closed columns of the last Build, one entry per column name; None when there is no Build."""
+        columns = self._columns()
+        if not columns:
+            return None
+        config = self.svc.load()
+        policy, personal = build_policy(config, self.svc), gm.Settings.read(self.svc)
+        opened = self._registry().opened_names()
+        contact = set(self.svc.engine_setting("sensitive_floor", "value_patterns"))
+        found: dict[str, dict[str, Any]] = {}
+        for table, column, _profile in columns.values():
+            key, name = column_key(column.resource.name), column.resource.name
+            if column.privacy == "public" and key not in opened:
+                continue
+            said = str(column.comment or "").split(":")[0]
+            strong = said in contact or policy.name_match(name) or gm.is_personal(name, personal, table)
+            item = found.setdefault(key, {
+                "id": "build:" + key, "table": table, "name": name, "reason": column.comment or column.privacy,
+                "open": key in opened, "strong_warning": strong, "lists": 0,
+                "counted": column.type.kind != "binary" and not policy.secret_name(name),
+                "last_opened_by": opened.get(key, ("", ""))[0],
+                "last_opened_at": opened.get(key, ("", ""))[1][:16].replace("T", " ")})
+            item["lists"] += 1
+        return [found[key] for key in sorted(found)]
+
     def private_columns(self, principal: str) -> list[dict[str, Any]] | None:
-        """Every closed (or knowingly opened) column with its reason; None while there is no knowledge layer."""
+        """Every closed (or knowingly opened) column with its reason and its use; None while there is neither a Build nor
+        a knowledge layer."""
+        built = self._built_private()
+        if built is not None:
+            return built
         knowledge = self.knowledge()
         if knowledge is None:
             return None
-        from autorag.engine import column_model, generated_measures as gm
+        from autorag.engine import column_model
         found = column_model.found(knowledge.source_id)
         held = {subject: item for subject, item in found.items()
                 if item.get("state") in {column_model.CLOSED, column_model.OPENED}}
@@ -420,10 +459,21 @@ class BuildReviewService:
         return result
 
     def set_private_open(self, principal: str, column_id: str, opened: bool) -> str:
+        if column_id.startswith("build:"):  # takes effect at the next copy
+            current = next((item for item in self._built_private() or () if item["id"] == column_id), None)
+            if current is None or current["open"] == opened or self.running():
+                return "stale"
+            if opened and not current["counted"]:
+                return "invalid"
+            self._registry().set_opened(column_id[len("build:"):], principal,
+                                        dt.datetime.now(dt.timezone.utc).isoformat(), opened)
+            if opened:
+                self.journal(create=True).note_opening(column_id, principal)
+            return "saved"
         knowledge = self.knowledge()
         if knowledge is None:
             return "invalid"
-        from autorag.engine import column_model, generated_measures as gm
+        from autorag.engine import column_model
         found = column_model.found(knowledge.source_id).get(column_id)
         current = next((item for item in self.private_columns(principal) if item["id"] == column_id), None)
         if current is None or current["open"] == opened:

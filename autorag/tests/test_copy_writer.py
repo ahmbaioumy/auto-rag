@@ -138,10 +138,11 @@ def test_names_that_differ_only_in_case_are_two_columns(tmp_path):
 
 
 def test_completeness_and_consistency_basis_stand_side_by_side(tmp_path):
-    result, = _copy_tables(tmp_path / "c.sqlite", _Connector({"a": [(1,)]}, basis="unestablished"), ["a"], ID)
+    result, = _copy_tables(tmp_path / "c.sqlite", _Connector({"a": [(1,)]}), ["a"], ID)
     assert result.copy_table.coverage.copy_complete
-    assert "consistency_basis:unestablished" in result.copy_table.coverage.reasons
-    assert _query(tmp_path / "c.sqlite", "SELECT copy_complete,consistency_basis FROM copy_tables") == [(1, "unestablished")]
+    assert "consistency_basis:transaction_snapshot" in result.copy_table.coverage.reasons
+    assert _query(tmp_path / "c.sqlite", "SELECT copy_complete,consistency_basis FROM copy_tables") == [
+        (1, "transaction_snapshot")]
 
 
 def test_every_type_arrives_exactly(tmp_path):
@@ -268,8 +269,8 @@ def _changing_copy(path, times, **choice):
 
 
 def test_a_table_that_changed_is_read_again(tmp_path):
-    result = _changing_copy(tmp_path / "c.sqlite", 2, change_retries=2)
-    assert result.counts.source == 2 and result.consistency_basis == "unestablished"
+    result = _changing_copy(tmp_path / "c.sqlite", 2, change_retries=2, accept_unaligned=True)
+    assert result.counts.source == 2 and result.consistency_basis == NOT_ONE_MOMENT
     assert _query(tmp_path / "c.sqlite", "SELECT COUNT(*) FROM copy_layout") == [(1,)]
     assert len(_query(tmp_path / "c.sqlite", "SELECT name FROM sqlite_master WHERE name LIKE 't%'")) == 1
 
