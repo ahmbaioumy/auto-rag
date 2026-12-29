@@ -1,0 +1,234 @@
+"""Plain, escaped HTML for the guided Build review pages: one screen, one red button."""
+from __future__ import annotations
+
+from html import escape
+from typing import Any, Callable, Mapping
+
+PATH = "/admin/build-review"
+
+
+def _e(value: Any) -> str:
+    return escape(str(value), quote=True)
+
+
+def _say(t: Callable[..., str], key: str, **values: Any) -> str:
+    return _e(t(key, **values))
+
+
+def _hidden(name: str, value: str) -> str:
+    return '<input type="hidden" name="{}" value="{}">'.format(_e(name), _e(value))
+
+
+def _form(action: str, guard: str, inner: str) -> str:
+    return '<form method="post" action="{}/{}">{}{}</form>'.format(PATH, action, guard, inner)
+
+
+def _button(label: str, red: bool, name: str = "", value: str = "") -> str:
+    named = ' name="{}" value="{}"'.format(_e(name), _e(value)) if name else ""
+    return '<button type="submit"{}{}>{}</button>'.format(named, "" if red else ' class="secondary"', label)
+
+
+def _link(href: str, label: str, red: bool = False) -> str:
+    return '<a class="button-link{}" href="{}">{}</a>'.format("" if red else " secondary", _e(href), label)
+
+
+def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
+    guard = _hidden("csrf_token", csrf)
+    screen = data["screen"]
+    body = '<h1>{}</h1>'.format(_say(t, "BUILD-REVIEW-HEADING"))
+    if screen == "running":
+        return body + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-RUNNING"),
+                                           _link(PATH, _say(t, "BUILD-REVIEW-RELOAD"), True))
+    if screen == "none":
+        return body + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-NOT-READY"),
+                                           _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True))
+    if screen == "copy":
+        return body + '<section class="notice" role="alert"><h2>{}</h2><p>{}</p>{}{}</section>'.format(
+            _say(t, "BUILD-REVIEW-COPY-UNSTABLE"), _say(t, "BUILD-REVIEW-COPY-NOTE"),
+            _form("retry", guard, _button(_say(t, "BUILD-REVIEW-COPY-RETRY"), True)),
+            _form("use-anyway", guard, _button(_say(t, "BUILD-REVIEW-COPY-USE"), False)))
+    if data.get("unaligned"):
+        body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
+    if screen == "question":
+        body += _question(data, t, guard)
+    elif screen == "finish":
+        body += '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-ALL-ANSWERED"),
+                                     _form("finish", guard, _button(_say(t, "BUILD-REVIEW-FINISH"), True)))
+        body += _answered(data, t)
+    else:
+        blocked = "".join("<li>{}</li>".format(_e(reason)) for reason in data.get("blocked", ()))
+        body += '<p class="works">{}</p>'.format(_say(t, "BUILD-REVIEW-READY"))
+        if blocked:
+            body += '<section class="notice"><h2>{}</h2><ul>{}</ul></section>'.format(
+                _say(t, "BUILD-REVIEW-BLOCKED"), blocked)
+        if data.get("published"):
+            body += '<p class="works">{}</p>{}'.format(_say(t, "BUILD-REVIEW-PUBLISHED"),
+                                                      _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
+        elif data.get("can_publish"):
+            body += _form("publish", guard, _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
+        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"))
+        body += _answered(data, t)
+    return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
+
+
+def _answered(data: Mapping[str, Any], t: Callable[..., str]) -> str:
+    rows = "".join('<li><p>{}<br><strong>{}</strong></p>{}</li>'.format(
+        _e(row["title"]), _e(row["answer"]), _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-CHANGE")))
+        for row in data.get("answered", ()))
+    return '<details><summary>{}</summary><ul>{}</ul></details>'.format(
+        _say(t, "BUILD-REVIEW-ANSWERS"), rows) if rows else ""
+
+
+def _conversion(found: Mapping[str, Any], t: Callable[..., str]) -> str:
+    result = found["result"]
+    text = ""
+    if found.get("before") is not None:
+        text += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-EXAMPLE", before=found["before"], month=found["period"],
+                                        after=found["after"]))
+    if result == "missing":
+        text += '<p><strong>{}</strong></p>'.format(_say(t, "BUILD-REVIEW-TYPICAL-MISSING"))
+    else:
+        text += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-TYPICAL-VALUES", other=found["typical_others"],
+                                        converted=found["typical"], month=found["period"]))
+        key = {"near": "BUILD-REVIEW-FIGURE-CLOSE", "far": "BUILD-REVIEW-FAR"}.get(result, "BUILD-REVIEW-NOT-COMPARABLE")
+        text += '<p><strong>{}</strong></p>'.format(_say(t, key))
+    return '<section class="notice"><h2>{}</h2>{}</section>'.format(_say(t, "BUILD-REVIEW-TYPICAL"), text)
+
+
+def _examples(columns: list, t: Callable[..., str]) -> str:
+    if not columns:
+        return ""
+    head = "".join('<th scope="col">{}</th>'.format(_e(c["month"])) for c in columns)
+    cells = []
+    for column in columns:
+        if column["private"]:
+            values = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-VALUE"))
+        elif column["values"]:
+            values = "<ul>{}</ul>".format("".join("<li>{}</li>".format(_e(v)) for v in column["values"]))
+        else:
+            values = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-NO-EXAMPLES"))
+        cells.append("<td><strong>{}</strong>{}</td>".format(_e(column["name"]), values))
+    return '<div class="table-scroll"><table><thead><tr>{}</tr></thead><tbody><tr>{}</tr></tbody></table></div>'.format(
+        head, "".join(cells))
+
+
+def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: str) -> str:
+    """The fields of "Something else"; open (and red) where a code has no known meaning."""
+    other = item.get("other") or {}
+    kind = other.get("type")
+    if not kind:
+        return ""
+
+    def field(name: str, label: str, value: str = "", type_: str = "text", required: bool = True) -> str:
+        return '<label for="f-{0}">{1}</label><input id="f-{0}" name="{0}" type="{2}" value="{3}"{4}>'.format(
+            _e(name), label, type_, _e(value), " required" if required else "")
+
+    asked = bool(other.get("unknown"))
+    if kind == "factor":
+        inner = field("factor", _say(t, "BUILD-REVIEW-OWN-FACTOR"))
+    elif kind == "codes":
+        inner = "".join(field("code:{}".format(n), _say(t, "BUILD-REVIEW-OWN-CODE", code=code), meaning,
+                              required=not meaning) for n, (code, meaning) in enumerate(other["codes"]))
+    elif kind == "day":
+        inner = field("day", _say(t, "BUILD-REVIEW-OWN-DAY"), type_="date")
+    elif kind == "names":
+        inner = "".join(field("name:{}".format(n), _say(t, "BUILD-REVIEW-OWN-NAME", column=name), name)
+                        for n, name in enumerate(other["names"]))
+    else:
+        inner = field("words", _say(t, "BUILD-REVIEW-OWN-WORDS"))
+    form = _form("answer", guard, identity + inner + _button(
+        _say(t, "BUILD-REVIEW-OWN-SAVE"), asked, "choice", "other"))
+    if asked:
+        return '<section class="card">{}</section>'.format(form)
+    return '<details><summary>{}</summary>{}</details>'.format(_say(t, "BUILD-REVIEW-OTHER-LABEL"), form)
+
+
+def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
+    item = data["question"]
+    body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-COUNT", count=data["left"]) if data["left"]
+                              else _say(t, "BUILD-REVIEW-CHANGING"))
+    title = item["title"] or t("BUILD-REVIEW-WORDING-FALLBACK")
+    body += '<article class="card"><h2>{}</h2>'.format(_e(title))
+    if item["lines"] and not item.get("entries"):  # the list of a confirm-all question is its ticked entries
+        body += "<ul>{}</ul>".format("".join("<li>{}</li>".format(_e(line)) for line in item["lines"]))
+    identity = _hidden("question_id", item["id"]) + _hidden("proposal_hash", item["proposal_hash"])
+    back = ""
+    if item.get("previous") is not None:
+        back = "<p>{}</p>".format(_link("{}?at={}".format(PATH, item["previous"]), _say(t, "BUILD-REVIEW-BACK")))
+    if item["stale"]:
+        return body + '<p class="notice" role="alert">{}</p>{}</article>{}'.format(
+            _say(t, "BUILD-REVIEW-STALE"), _link("/admin/sources", _say(t, "BUILD-REVIEW-TO-SOURCES"), True), back)
+    if item.get("entries"):
+        rows = "".join(
+            '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}</label></div>'.format(
+                _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]))
+            for e in item["entries"])
+        inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
+        return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
+    body += _examples(item.get("columns") or [], t)
+    if item.get("conversion"):
+        body += _conversion(item["conversion"], t)
+    asked = bool((item.get("other") or {}).get("unknown"))
+    choices = item["choices"]
+    if choices and not asked:
+        body += '<p><strong>{}</strong> {}</p>'.format(
+            _say(t, "BUILD-REVIEW-SUGGESTED", label=choices[0]["label"]),
+            _say(t, "BUILD-REVIEW-WHY-" + item["kind"].upper().replace("_", "-")))
+    if asked:
+        body += _own_words(item, t, guard, identity)
+    buttons = "".join('<div class="choice-line">{}<p>{}</p></div>'.format(
+        _button(_e(c["label"]), n == 0 and not asked, "choice", c["id"]), _e(c["consequence"]))
+        for n, c in enumerate(choices))
+    buttons += '<div class="choice-line">{}<p>{}</p></div>'.format(
+        _button(_say(t, "BUILD-REVIEW-UNKNOWN"), not choices and not asked, "choice", "dont_know"),
+        _e(item["unknown_consequence"]))
+    body += _form("answer", guard, identity + buttons)
+    if not asked:
+        body += _own_words(item, t, guard, identity)
+    if item["answer"]:
+        label = next((c["label"] for c in choices if c["id"] == item["answer"]),
+                     t("BUILD-REVIEW-UNKNOWN" if item["answer"] == "dont_know" else "BUILD-REVIEW-OTHER-LABEL"))
+        body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-CURRENT", label=label))
+    return body + "</article>" + back
+
+
+def confirm(found: Mapping[str, Any], sent: Mapping[str, str], t: Callable[..., str], csrf: str) -> str:
+    """The second choice: what was typed, or a converted figure that is not near the others."""
+    body = '<h1>{}</h1><article class="card"><h2>{}</h2><p><strong>{}</strong></p>'.format(
+        _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), _e(found["question"]), _e(found["choice"]))
+    keys = {"factor": "BUILD-REVIEW-OWN-FACTOR", "day": "BUILD-REVIEW-OWN-DAY", "words": "BUILD-REVIEW-OWN-WORDS"}
+    body += "".join("<p>{}: {}</p>".format(_say(t, keys[k]) if k in keys else _e(k), _e(v)) for k, v in found["typed"])
+    if found.get("typed") and found["typed"][0][0] == "words":
+        body += "<p>{}</p>".format(_say(t, "BUILD-REVIEW-WORDS-ONLY"))
+    if found.get("conversion"):
+        body += _conversion(found["conversion"], t) + "<p>{}</p>".format(_say(t, "BUILD-REVIEW-SECOND-CHOICE"))
+    inner = "".join(_hidden(k, v) for k, v in sent.items() if k not in ("csrf_token", "confirmed"))
+    inner += _hidden("confirmed", "yes") + _button(_say(t, "BUILD-REVIEW-CONFIRM"), True)
+    return body + _form("answer", _hidden("csrf_token", csrf), inner) + "</article>" + \
+        _link(PATH, _say(t, "BUILD-REVIEW-BACK"))
+
+
+def private(columns: list | None, t: Callable[..., str], csrf: str) -> str:
+    guard = _hidden("csrf_token", csrf)
+    body = '<h1>{}</h1>'.format(_say(t, "BUILD-REVIEW-PRIVATE-HEADING"))
+    back = _link(PATH, _say(t, "BUILD-REVIEW-BACK-TO-QUESTIONS"), True)
+    if not columns:
+        return body + '<p>{}</p>{}'.format(
+            _say(t, "BUILD-REVIEW-PRIVATE-LATER" if columns is None else "BUILD-REVIEW-PRIVATE-NONE"), back)
+    rows = []
+    for column in columns:
+        action = "close" if column["open"] else "open"
+        inner = _hidden("column_id", column["id"]) + _hidden("action", action)
+        if action == "open":
+            inner += '<label><input type="checkbox" name="acknowledged" value="yes" required>{}</label>'.format(
+                _say(t, "BUILD-REVIEW-ACKNOWLEDGE"))
+        inner += _button(_say(t, "BUILD-REVIEW-CLOSE" if action == "close" else "BUILD-REVIEW-OPEN"), False)
+        audit = ""
+        if column.get("last_opened_by"):
+            audit = "<p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-AUDIT", who=column["last_opened_by"],
+                                             when=column["last_opened_at"]))
+        rows.append('<li class="card"><h2>{}</h2><p>{}</p><p>{}</p>{}{}</li>'.format(
+            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]), _e(column["reason"]),
+            _say(t, "BUILD-REVIEW-PRIVATE-STRONG" if column["strong_warning"] else "BUILD-REVIEW-PRIVATE-WARNING"),
+            audit, _form("private", guard, inner)))
+    return body + '<ul class="setup-cards">{}</ul>{}'.format("".join(rows), back)

@@ -8,14 +8,16 @@ import dataclasses
 import json
 import shutil
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from autorag.engine import generated_measures as gm
+from autorag.engine import build_run
 from autorag.engine import knowledge_build as kb
 from autorag.engine import package_publish, topic_answers
 from autorag.engine.build_cards import make_cards
+from autorag.engine.build_journal import BuildJournal
 from autorag.engine.execution_map import ApprovedMap, read_readiness
 from autorag.engine.knowledge_build import KnowledgeSource
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
@@ -24,12 +26,38 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 LAYER = "layer"  # the resource id of a layer fed by several sources
 # One fixed place: the store keeps one vault entry per store folder, so a new folder at every Publish would fill the vault.
 STAGING = "layer_staging"
+RECORD = "topic_layer.json"  # in every generation of a layer: whose layer it is
 
 
 def layer_id(source_ids: Sequence[str]) -> str:
     """Who may ask the layer. One source: the rights on that source hold. Several: the layer is its own resource, which the
     admin grants by hand, so that a right on one database never shows the data of another."""
     return source_ids[0] if len(source_ids) == 1 else LAYER
+
+
+class PinnedConnector:
+    """Reads the layer file of the generation the answer is built from, so that one answer never mixes two publications."""
+
+    def __init__(self, path: Callable[[int], Path], current: Callable[[], int], connect: Callable[[Path], Any]) -> None:
+        self._path, self._current, self._connect = path, current, connect
+        self._open: dict[int, Any] = {}
+        self._tls = threading.local()
+
+    def pin(self, generation: int | None) -> None:
+        self._tls.generation = generation
+
+    def _connector(self) -> Any:
+        generation = getattr(self._tls, "generation", None)
+        generation = self._current() if generation is None else generation
+        if generation not in self._open:
+            connector = self._connect(self._path(generation))
+            if not connector.test_connection().ok:  # a new connector reads nothing before its probe
+                raise RuntimeError("layer_not_readable")
+            self._open[generation] = connector
+        return self._open[generation]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector(), name)
 
 
 def reading(ident: str, path: Callable[[], Path], svc: Any, audit: Any, egress: Any) -> KnowledgeSource:
@@ -96,22 +124,55 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         prepared = LayerSettings(svc, ident, lambda: topic)
         kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
-        hidden = kb.read_hidden_names(staging, staging.active_generation())
-
-        def model() -> Any:
-            return gm.current_build(staging, ident, config_service=prepared, pack={}, hidden_names=hidden)
-
-        # Publish is the admin's yes to the table as decided: its clear figures, and adding up where a number allows it
-        gm.confirm_all_clear(staging, model(), by=actor)
-        for proposal in gm.list_proposals(model()):
-            if not proposal.decision and gm.OP_SUM in proposal.allowed:
-                gm.confirm_one(staging, model(), proposal.subject, gm.OP_SUM, by=actor)
+        # What the admin has confirmed about figures stays; publishing itself confirms nothing
         cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
-        package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"))
+        package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
     finally:
         shutil.rmtree(folder, ignore_errors=True)
 
-    def topic_now() -> Path:
-        return store.gen_dir(store.active_generation()) / topic_answers.FILE_NAME
+    return _served(ident, store, svc, audit, egress)
 
-    return reading(ident, topic_now, svc, audit, egress), LayerSettings(svc, ident, topic_now)
+
+def _served(ident: str, store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings]:
+    def topic_of(generation: int) -> Path:
+        return store.gen_dir(generation) / topic_answers.FILE_NAME
+
+    def topic_now() -> Path:
+        return topic_of(store.active_generation())
+
+    def connect(allowed: Sequence[str]) -> PinnedConnector:
+        made = PinnedConnector(topic_of, store.active_generation,
+                               lambda path: reading(ident, lambda: path, svc, audit, egress).connect(allowed))
+        made.test_connection()
+        return made
+
+    return KnowledgeSource(ident, connect), LayerSettings(svc, ident, topic_now)
+
+
+def published(store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings] | None:
+    """The layer the store serves now, or None when what it serves is not one."""
+    record = served_record(store)
+    return None if record is None else _served(str(record["source_id"]), store, svc, audit, egress)
+
+
+def served_record(store: KnowledgeStore) -> dict[str, Any] | None:
+    generation = store.active_generation()
+    if generation is None or not (store.gen_dir(generation) / RECORD).is_file():
+        return None
+    with store.reader_for(generation) as reader:
+        return json.loads(reader.read_file(RECORD).decode("utf-8"))
+
+
+def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, actor: str,
+                audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
+    """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
+    root = Path(root)
+    outcome, _packages, approved = build_run.approve(root, svc)
+    ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
+    if ready is None or ready[0] != approved.map.hash:
+        raise build_run.RunError("build_changed")
+    record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
+    return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+                         source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
+                         audit=audit)

@@ -15,6 +15,7 @@ from autorag.engine.ai_reasons import WHY_BUILD
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_layer import AppBuildModel
 from autorag.engine.build_model_lease import LEASE
+from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.model_adapter import CancelToken
 from autorag.tests import test_loop_model_call as calls
 from autorag.tests.test_w2flow_first_build import FirstBuild
@@ -58,7 +59,7 @@ class NewBuild(FirstBuild):
             for month in ("01", "02"):  # two month tables: something the admin has to be asked
                 db.execute(f"CREATE TABLE sale_2024_{month} (sale_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)")
                 db.executemany(f"INSERT INTO sale_2024_{month} VALUES (?,?,?)",
-                               ((i, f"2024-{month}-{i % 27 + 1:02d}", i % 90) for i in range(60)))
+                               ((int(month) * 1000 + i, f"2024-{month}-{i % 27 + 1:02d}", i % 90) for i in range(60)))
             db.commit()
         self.controller.test_and_save({"id": "shop", "name": "shop", "dialect": "sqlite", "database": str(path)})
         self.controller.save_tables(["sale_2024_01", "sale_2024_02"], "shop")
@@ -113,6 +114,35 @@ class NewBuild(FirstBuild):
             self.assertEqual(db.execute("SELECT COUNT(*) FROM units WHERE state!='succeeded'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM units").fetchone()[0], whole)
         self.assertEqual(again.seen, state["calls"])
+
+    def test_the_answers_to_the_built_questions_give_the_ready_figures(self) -> None:
+        """The wiring of the running app: copy, packages, journal, then the clicks and DECIDE over the run directory."""
+        self.controller.model_service = Scripted()
+        self.controller.start_build("admin")
+        self.assertEqual(self.finish()["state"], "ready")
+        service = BuildReviewService(self.controller.data_root, svc=self.svc)
+        clicks = 0
+        while (data := service.page())["screen"] == "question":
+            item = data["question"]
+            self.assertFalse(item["stale"], item["title"])
+            clicks += 1
+            self.assertLess(clicks, 26)
+            if item.get("entries"):
+                result = service.confirm_list("admin", item["id"], item["proposal_hash"],
+                                              [e["key"] for e in item["entries"]])
+            else:
+                # the scripted model proposes "amount" as what names an event: the admin says no
+                choice = "no" if item["kind"] == "identity" else item["choices"][0]["id"]
+                result, _found = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
+                if result == "confirm":
+                    result, _found = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
+            self.assertEqual(result, "saved", item["title"])
+        self.assertEqual(data["screen"], "finish", data)
+        self.assertEqual(service.finish("admin"), "saved")
+        self.assertEqual(service.page()["screen"], "ready")
+        with contextlib.closing(sqlite3.connect(self.controller.data_root / "build_ready.sqlite")) as db:
+            tables = [row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+        self.assertTrue(tables)
 
     def test_without_a_tested_model_it_says_so(self) -> None:
         self.controller.start_build("admin")
