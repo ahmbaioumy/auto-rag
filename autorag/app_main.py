@@ -38,6 +38,7 @@ from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
+from autorag.engine import layer_publish
 from autorag.engine import catalogue as cg
 from autorag.engine import wording
 from autorag.engine import knowledge_model as km
@@ -1302,9 +1303,10 @@ class WebServer:
                            parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
-        def source_ready(source: kb.KnowledgeSource, generation: int | None = None) -> None:
+        def source_ready(source: kb.KnowledgeSource, generation: int | None = None, settings: Any = None) -> None:
+            settings = settings or parts.config_service  # a published layer is read with its own view of the settings
             engine, entrypoint, admin = build_source_components(
-                source, store=parts.store, config=parts.config_service.load(), config_service=parts.config_service,
+                source, store=parts.store, config=settings.load(), config_service=settings,
                 pack=parts.pack or {}, egress=parts.egress, audit=parts.audit, gate=parts.gate, auth=parts.auth)
             parts.answers.replace_engine(engine, entrypoint, source, generation)
             parts.entrypoint, parts.source = entrypoint, source
@@ -1314,8 +1316,8 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
-            if parts.update_service is not None:
-                parts.update_service.set_source(source)
+            if parts.update_service is not None:  # a layer changes by a new Build and Publish, not by the daily reading
+                parts.update_service.set_source(source if settings is parts.config_service else None)
 
         def source_unavailable() -> None:
             parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
@@ -1371,6 +1373,16 @@ class WebServer:
                                    sources=source_controller, update_service=parts.update_service,
                                   model_service=parts.model_service, publish_state=publish_state,
                                   publish_readiness=publish_readiness)
+        review = getattr(self.app.state, "build_review", None)
+        if review is not None:
+            def publish(principal: str) -> None:
+                source, settings = layer_publish.publish_run(
+                    data_root, svc=parts.config_service, store=parts.store,
+                    egress=parts.egress, actor=principal, audit=parts.audit)
+                source_ready(source, settings=settings)
+
+            review.publisher = publish
+            review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 
@@ -1656,10 +1668,16 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             engine = None
             entrypoint = None
             admin = None
+            # what the admin published from the new Build is what the chat reads, from the start on
+            layer = layer_publish.published(store, svc, audit, egress) if source_recovery_ready else None
+            settings = svc
+            if layer is not None:
+                source, settings = layer
+                refusal = None
             if source is not None:
                 engine, entrypoint, admin = build_source_components(
-                    source, store=store, config=cfg, config_service=svc, pack=pack, egress=egress, audit=audit,
-                    gate=gate, auth=auth)
+                    source, store=store, config=settings.load(), config_service=settings, pack=pack, egress=egress,
+                    audit=audit, gate=gate, auth=auth)
             step_done(step)
             step = STEPS[7]
             bootstrap = BootstrapManager(auth, root / str(svc.engine_setting(_APP, "first_admin_token_file")), cfg, config_service=svc)
@@ -1674,8 +1692,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
                               pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
                               pdf_changed=lambda: pdf_updater.request(), store=store, source=source)
-            update_service = create_update_service(store=store, source=source, pack=pack or None,
-                                                   config_service=svc, audit=audit)
+            update_service = create_update_service(store=store, source=None if layer is not None else source,
+                                                   pack=pack or None, config_service=svc, audit=audit)
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path

@@ -28,6 +28,7 @@ from pydantic import (
     field_validator,
 )
 
+from autorag.engine import core_options
 from autorag.tools.config_loader import load_proof_config, own_copy, shared_proof_config, shared_yaml
 
 _G1_PATHS_CONFIG = Path(__file__).resolve().parent.parent / "config" / "g1_config.yaml"
@@ -564,11 +565,16 @@ class ConfigService:
             raise ConfigError(self.get_message("MSG-CFG-21", section="refresh_capture", key="hidden_salt_bytes"))
 
     def engine_setting(self, section: str, key: str) -> Any:
-        """Return an operational engine setting from autorag/config/g1_config.yaml."""
+        """An operational engine setting from autorag/config/g1_config.yaml; for the settings of the new core the value
+        the admin saved on the settings pages."""
         g1_cfg = shared_proof_config(_G1_PATHS_CONFIG)
         sec = g1_cfg.get(section)
         if not isinstance(sec, dict) or key not in sec:
             raise ConfigError(self.get_message("MSG-CFG-21", section=section, key=key))
+        if section in core_options.SECTIONS and self.user_config_path is not None:
+            found, value = core_options.saved(core_options.options_file(self.user_config_path), f"{section}.{key}")
+            if found:
+                return value
         return own_copy(sec[key])
 
     def load_prompt(self, prompt_key: str) -> str:
@@ -583,6 +589,10 @@ class ConfigService:
             raise ConfigError(
                 self.get_message("MSG-CFG-23", prompt_key=prompt_key, path=prompt_path)
             )
+        if prompt_key in core_options.PROMPTS and self.user_config_path is not None:
+            found, own = core_options.saved(core_options.options_file(self.user_config_path), "prompts." + prompt_key)
+            if found:
+                return own.strip()
         return prompt_path.read_text(encoding="utf-8").strip()
 
     def _validate_proof_overrides(self) -> dict[str, Any]:

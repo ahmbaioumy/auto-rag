@@ -21,6 +21,55 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  core_options_suffix:
+    default: ".core-options.yaml"
+    name: "Core settings file ending"
+    recommended: ".core-options.yaml"
+    range: "a file ending"
+    topic: "build"
+    help: "The app stores core settings in a separate file beside your settings file."
+  finished_layer_suffix:
+    default: ".finished-layer.json"
+    name: "Joined table description file ending"
+    recommended: ".finished-layer.json"
+    range: "a file ending"
+    topic: "build"
+    help: "The data page reads what was published from a file beside your settings file."
+  build_read_table_prompt:
+    default: "autorag/config/prompts/build_read_table.md"
+    name: "Read tables and columns"
+    recommended: "autorag/config/prompts/build_read_table.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read a table and its columns."
+  build_read_text_prompt:
+    default: "autorag/config/prompts/build_read_text.md"
+    name: "Read scanned pages"
+    recommended: "autorag/config/prompts/build_read_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read scanned page text."
+  build_connect_columns_prompt:
+    default: "autorag/config/prompts/build_connect_columns.md"
+    name: "Join columns across months"
+    recommended: "autorag/config/prompts/build_connect_columns.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to compare columns across months."
+  build_connect_text_prompt:
+    default: "autorag/config/prompts/build_connect_text.md"
+    name: "Match statements to columns"
+    recommended: "autorag/config/prompts/build_connect_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to match written statements to columns."
+  build_question_wording_prompt:
+    default: "autorag/config/prompts/build_question_wording.md"
+    name: "Write questions for review"
+    recommended: "autorag/config/prompts/build_question_wording.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to word questions for your review."
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
   layer_words_prompt:
     name: "Instructions for learning meanings and everyday names"
@@ -2488,6 +2537,10 @@ build_route:
   new_build: false
   journal_file: build_journal.sqlite
   registry_file: build_ids.sqlite
+  copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
+  packages_file: build_packages.jsonl   # what the Build read about the tables
+  run_file: build_run.json
+  ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
   file_max_bytes: 100000000

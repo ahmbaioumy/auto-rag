@@ -296,9 +296,11 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             no = next(c for c in question.choices if c.id == "no")
             if no.effect.values:  # a rename: already applied above
                 continue
+            kept = given.answers[question.id].selected_ids if question.id in given.answers else None
+            listed = set(no.effect.target_ids)
             for column in columns:
-                if column.ids() & set(no.effect.target_ids):
-                    if state == "answered" and chosen.id == "yes":
+                if column.ids() & listed:
+                    if state == "answered" and chosen.id == "yes" and (kept is None or column.ids() & listed <= set(kept)):
                         column.yes.append(question)
                     else:
                         column.refused = True
