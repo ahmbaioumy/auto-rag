@@ -475,19 +475,12 @@ class AppUpdateService:
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None
         daily_time = schedule.daily_time
-        if self.store.active_generation() is None and not kb.local_storage_consent_recorded(self.store):
-            return False
         try:
             with self.store.coordination_lock():
-                self._apply_pending()
-                source, runner = self.source, self.runner
-                if source is None or runner is None:
-                    return False
-                with source.network():
-                    run = self.scheduler.run_refresh(source.source_id, runner, trigger=trigger, daily_time=daily_time,
-                                                     cancelled=cancelled, after_publish=self._offer_new_columns,
-                                                     schedule=schedule)
-                return run
+                source = self.source
+                from autorag.engine.refresh_wire import update_layer
+
+                return update_layer(self, trigger=trigger, cancelled=cancelled)
         except Exception as exc:
             source = source or self.source
             if source is None:
@@ -637,8 +630,10 @@ class AppUpdateService:
             active_read = self._active_read_time(self.source.source_id)
             if active_read is not None and active_read >= datetime.fromisoformat(failure.ended_at).astimezone():
                 failure = None
+        published_at = next((run.ended_at for run in runs if run.result == "ok"), None)
         return {"daily_time": schedule.daily_time, "schedule": schedule, "next_run": next_due(now, schedule).isoformat(),
                 "runs": runs, "failed": failure, "active_data": active_data,
+                "published_at": published_at,
                 "daily_time_default": default_daily_time(self.config_service),
                 "new_columns": self._new_column_count(generation), "changes": self.changes(),
                 "summary": self.summary(generation),

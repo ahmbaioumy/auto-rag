@@ -466,6 +466,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
+            from autorag.ui.update_pages import _date_time, changes_notice, structure_button  # late: that module imports this one
+
             if failed is not None:
                 from autorag.engine.app_update import classify_update_action, classify_update_failure
 
@@ -474,9 +476,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                items=", ".join(failed.changed_items))
                 action = _text(ctx.config, classify_update_action(failed.failure_kind),
                                error_id=failed.message_id or "MSG-REF-04")
+                source_name = next((str(entry.get("name") or entry.get("id"))
+                                    for entry in (ctx.config.load().get("sources.sql_connections") or ())
+                                    if isinstance(entry, dict) and str(entry.get("id") or "") == failed.source_id),
+                                   _text(ctx.config, "UI-ADMIN-UPDATE-SOURCE-GENERIC"))
+                valid_at = snapshot.get("active_data", {}).get("read_at")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
-                       reason=reason, next_step=action))
-            from autorag.ui.update_pages import changes_notice, structure_button  # late: that module imports this one
+                       source=source_name,
+                       valid_at=_date_time(ctx, valid_at) if valid_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME"),
+                       next_run=_date_time(ctx, snapshot["next_run"]), reason=reason, next_step=action))
 
             if failed is not None:
                 body += structure_button(ctx, failed)

@@ -229,7 +229,11 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
             reason = _text(ctx.config, reason_id)
         action_id = classify_update_action(failed.failure_kind)
         next_step = _text(ctx.config, action_id, error_id=failed.message_id or "MSG-REF-04")
+        valid_at = snapshot["active_data"].get("read_at")
         failure = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
+                             source=_source(ctx, failed.source_id),
+                             valid_at=_date_time(ctx, valid_at) if valid_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME"),
+                             next_run=_date_time(ctx, snapshot["next_run"]),
                              reason=reason,
                              next_step=next_step)) + structure_button(ctx, failed)
     running = ""
@@ -237,8 +241,13 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
         running = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-RUNNING", at=_date_time(ctx, snapshot["running_since"])))
     poll = ctx.config.engine_setting("update", "poll_wait_seconds")
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
+    published_at = snapshot.get("published_at")
+    published_text = "<p>{}</p>".format(_t(
+        ctx, "UI-ADMIN-UPDATE-PUBLISHED",
+        at=_date_time(ctx, published_at) if published_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME")))
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
-        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"], admin), active_text)
+        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"),
+        _rows(ctx, snapshot["runs"], admin), active_text + published_text)
     found = snapshot.get("summary") or {}
     if found:  # run-layer L6: one sentence after each update, with the way to what waits
         said = _t(ctx, "UI-ADMIN-UPDATE-SUMMARY", tables=found["tables"], new=found["new"], waiting=found["waiting"]) \
