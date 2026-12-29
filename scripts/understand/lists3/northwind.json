@@ -1,0 +1,1231 @@
+{
+ "database": "northwind",
+ "entries": [
+  {
+   "id": "Categories",
+   "kind": "table",
+   "table": "Categories",
+   "name": "categories",
+   "meaning": "One line per category.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Categories.CategoryID",
+   "kind": "column",
+   "table": "Categories",
+   "name": "category ID",
+   "meaning": "A number or code that identifies: category ID of each category.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Categories.CategoryName",
+   "kind": "column",
+   "table": "Categories",
+   "name": "category name",
+   "meaning": "The category name of each category, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Categories.Description",
+   "kind": "column",
+   "table": "Categories",
+   "name": "description",
+   "meaning": "The description of each category, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customers",
+   "kind": "table",
+   "table": "Customers",
+   "name": "customers",
+   "meaning": "One line per customer.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customers.CustomerID",
+   "kind": "column",
+   "table": "Customers",
+   "name": "customer ID",
+   "meaning": "A number or code that identifies: customer ID of each customer.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customers.ContactName",
+   "kind": "column",
+   "table": "Customers",
+   "name": "contact name",
+   "meaning": "The contact name of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customers.ContactTitle",
+   "kind": "column",
+   "table": "Customers",
+   "name": "contact title",
+   "meaning": "The contact title of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customers.Address",
+   "kind": "column",
+   "table": "Customers",
+   "name": "address",
+   "meaning": "The address of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customers.City",
+   "kind": "column",
+   "table": "Customers",
+   "name": "city",
+   "meaning": "The city of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customers.Region",
+   "kind": "column",
+   "table": "Customers",
+   "name": "region",
+   "meaning": "The region of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customers.PostalCode",
+   "kind": "column",
+   "table": "Customers",
+   "name": "postal code",
+   "meaning": "The postal code of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Customers.Country",
+   "kind": "column",
+   "table": "Customers",
+   "name": "country",
+   "meaning": "The country of each customer, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Customers.Fax",
+   "kind": "column",
+   "table": "Customers",
+   "name": "fax",
+   "meaning": "The fax of each customer, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "EmployeeTerritories",
+   "kind": "table",
+   "table": "EmployeeTerritories",
+   "name": "employee territories",
+   "meaning": "One line per employee territory.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "EmployeeTerritories.EmployeeID",
+   "kind": "column",
+   "table": "EmployeeTerritories",
+   "name": "employee ID",
+   "meaning": "A number or code that identifies: employee ID of each employee territory.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "EmployeeTerritories.TerritoryID",
+   "kind": "column",
+   "table": "EmployeeTerritories",
+   "name": "territory ID",
+   "meaning": "A number or code that identifies: territory ID of each employee territory.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees",
+   "kind": "table",
+   "table": "Employees",
+   "name": "employees",
+   "meaning": "One line per employee.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.EmployeeID",
+   "kind": "column",
+   "table": "Employees",
+   "name": "employee ID",
+   "meaning": "A number or code that identifies: employee ID of each employee.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.LastName",
+   "kind": "column",
+   "table": "Employees",
+   "name": "last name",
+   "meaning": "The last name of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.FirstName",
+   "kind": "column",
+   "table": "Employees",
+   "name": "first name",
+   "meaning": "The first name of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.Title",
+   "kind": "column",
+   "table": "Employees",
+   "name": "title",
+   "meaning": "The title of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employees.TitleOfCourtesy",
+   "kind": "column",
+   "table": "Employees",
+   "name": "title of courtesy",
+   "meaning": "The title of courtesy of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employees.BirthDate",
+   "kind": "column",
+   "table": "Employees",
+   "name": "birth date",
+   "meaning": "The birth date of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.HireDate",
+   "kind": "column",
+   "table": "Employees",
+   "name": "hire date",
+   "meaning": "The date hire date of each employee.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.Address",
+   "kind": "column",
+   "table": "Employees",
+   "name": "address",
+   "meaning": "The address of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.City",
+   "kind": "column",
+   "table": "Employees",
+   "name": "city",
+   "meaning": "The city of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employees.Region",
+   "kind": "column",
+   "table": "Employees",
+   "name": "region",
+   "meaning": "The region of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employees.PostalCode",
+   "kind": "column",
+   "table": "Employees",
+   "name": "postal code",
+   "meaning": "The postal code of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.Country",
+   "kind": "column",
+   "table": "Employees",
+   "name": "country",
+   "meaning": "The country of each employee, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Employees.Extension",
+   "kind": "column",
+   "table": "Employees",
+   "name": "extension",
+   "meaning": "The extension of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.Notes",
+   "kind": "column",
+   "table": "Employees",
+   "name": "notes",
+   "meaning": "The notes of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.ReportsTo",
+   "kind": "column",
+   "table": "Employees",
+   "name": "reports to",
+   "meaning": "A number or code that identifies: reports to of each employee.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Employees.PhotoPath",
+   "kind": "column",
+   "table": "Employees",
+   "name": "photo path",
+   "meaning": "The photo path of each employee, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details",
+   "kind": "table",
+   "table": "Order Details",
+   "name": "order details",
+   "meaning": "One line per order detail.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.OrderID",
+   "kind": "column",
+   "table": "Order Details",
+   "name": "order ID",
+   "meaning": "A number or code that identifies: order ID of each order detail.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.ProductID",
+   "kind": "column",
+   "table": "Order Details",
+   "name": "product ID",
+   "meaning": "A number or code that identifies: product ID of each order detail.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.UnitPrice",
+   "kind": "column",
+   "table": "Order Details",
+   "name": "unit price",
+   "meaning": "The unit price of each order detail, a price or rate: never added up.",
+   "role": "price_or_rate",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.Quantity",
+   "kind": "column",
+   "table": "Order Details",
+   "name": "quantity",
+   "meaning": "The quantity of each order detail, a quantity.",
+   "role": "quantity",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.Discount",
+   "kind": "column",
+   "table": "Order Details",
+   "name": "discount",
+   "meaning": "The discount of each order detail, an amount.",
+   "role": "amount",
+   "operations": [
+    "different",
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Order Details.UnitPrice*Quantity",
+   "kind": "product",
+   "table": "Order Details",
+   "name": "unit price times quantity",
+   "meaning": "unit price times quantity, less the discount (read as a part of 1), worked out for each order detail.",
+   "role": "amount",
+   "operations": [
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Orders",
+   "kind": "table",
+   "table": "Orders",
+   "name": "orders",
+   "meaning": "One line per order.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.OrderID",
+   "kind": "column",
+   "table": "Orders",
+   "name": "order ID",
+   "meaning": "A number or code that identifies: order ID of each order.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.CustomerID",
+   "kind": "column",
+   "table": "Orders",
+   "name": "customer ID",
+   "meaning": "A number or code that identifies: customer ID of each order.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.EmployeeID",
+   "kind": "column",
+   "table": "Orders",
+   "name": "employee ID",
+   "meaning": "A number or code that identifies: employee ID of each order.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.OrderDate",
+   "kind": "column",
+   "table": "Orders",
+   "name": "order date",
+   "meaning": "The date order date of each order.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.RequiredDate",
+   "kind": "column",
+   "table": "Orders",
+   "name": "required date",
+   "meaning": "The date required date of each order.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShippedDate",
+   "kind": "column",
+   "table": "Orders",
+   "name": "shipped date",
+   "meaning": "The date shipped date of each order.",
+   "role": "date",
+   "operations": [
+    "different",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipVia",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship via",
+   "meaning": "The ship via of each order; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.Freight",
+   "kind": "column",
+   "table": "Orders",
+   "name": "freight",
+   "meaning": "The freight of each order; what it stands for is not known.",
+   "role": "unknown",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipName",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship name",
+   "meaning": "The ship name of each order, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipAddress",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship address",
+   "meaning": "The ship address of each order, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipCity",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship city",
+   "meaning": "The ship city of each order, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipRegion",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship region",
+   "meaning": "The ship region of each order, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipPostalCode",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship postal code",
+   "meaning": "The ship postal code of each order, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Orders.ShipCountry",
+   "kind": "column",
+   "table": "Orders",
+   "name": "ship country",
+   "meaning": "The ship country of each order, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": "OrderDate"
+  },
+  {
+   "id": "Products",
+   "kind": "table",
+   "table": "Products",
+   "name": "products",
+   "meaning": "One line per product.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.ProductID",
+   "kind": "column",
+   "table": "Products",
+   "name": "product ID",
+   "meaning": "A number or code that identifies: product ID of each product.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.ProductName",
+   "kind": "column",
+   "table": "Products",
+   "name": "product name",
+   "meaning": "The product name of each product, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Products.SupplierID",
+   "kind": "column",
+   "table": "Products",
+   "name": "supplier ID",
+   "meaning": "A number or code that identifies: supplier ID of each product.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.CategoryID",
+   "kind": "column",
+   "table": "Products",
+   "name": "category ID",
+   "meaning": "A number or code that identifies: category ID of each product.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.QuantityPerUnit",
+   "kind": "column",
+   "table": "Products",
+   "name": "quantity per unit",
+   "meaning": "The quantity per unit of each product, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Products.UnitPrice",
+   "kind": "column",
+   "table": "Products",
+   "name": "unit price",
+   "meaning": "The unit price of each product, a price or rate: never added up.",
+   "role": "price_or_rate",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.UnitsInStock",
+   "kind": "column",
+   "table": "Products",
+   "name": "units in stock",
+   "meaning": "The units in stock of each product, a balance or stock.",
+   "role": "stock",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.UnitsOnOrder",
+   "kind": "column",
+   "table": "Products",
+   "name": "units on order",
+   "meaning": "The units on order of each product, a quantity.",
+   "role": "quantity",
+   "operations": [
+    "different",
+    "sum",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [
+    "average",
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.ReorderLevel",
+   "kind": "column",
+   "table": "Products",
+   "name": "reorder level",
+   "meaning": "The reorder level of each product, a balance or stock.",
+   "role": "stock",
+   "operations": [
+    "different",
+    "average",
+    "smallest",
+    "largest"
+   ],
+   "waiting": [
+    "last"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Products.Discontinued",
+   "kind": "column",
+   "table": "Products",
+   "name": "discontinued",
+   "meaning": "The discontinued of each product, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Products.UnitPrice*UnitsOnOrder",
+   "kind": "product",
+   "table": "Products",
+   "name": "unit price times units on order",
+   "meaning": "unit price times units on order, worked out for each product.",
+   "role": "amount",
+   "operations": [
+    "sum",
+    "average",
+    "smallest",
+    "largest",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers",
+   "kind": "table",
+   "table": "Suppliers",
+   "name": "suppliers",
+   "meaning": "One line per supplier.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.SupplierID",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "supplier ID",
+   "meaning": "A number or code that identifies: supplier ID of each supplier.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.ContactName",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "contact name",
+   "meaning": "The contact name of each supplier, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.ContactTitle",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "contact title",
+   "meaning": "The contact title of each supplier, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.Address",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "address",
+   "meaning": "The address of each supplier, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.City",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "city",
+   "meaning": "The city of each supplier, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.Region",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "region",
+   "meaning": "The region of each supplier, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.PostalCode",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "postal code",
+   "meaning": "The postal code of each supplier, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.Country",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "country",
+   "meaning": "The country of each supplier, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.Fax",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "fax",
+   "meaning": "The fax of each supplier, may describe one person.",
+   "role": "personal",
+   "operations": [],
+   "waiting": [
+    "different"
+   ],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Suppliers.HomePage",
+   "kind": "column",
+   "table": "Suppliers",
+   "name": "home page",
+   "meaning": "The home page of each supplier, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  },
+  {
+   "id": "Territories",
+   "kind": "table",
+   "table": "Territories",
+   "name": "territories",
+   "meaning": "One line per territory.",
+   "role": "table",
+   "operations": [
+    "rows",
+    "share"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Territories.TerritoryID",
+   "kind": "column",
+   "table": "Territories",
+   "name": "territory ID",
+   "meaning": "A number or code that identifies: territory ID of each territory.",
+   "role": "id",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": false,
+   "date": ""
+  },
+  {
+   "id": "Territories.TerritoryDescription",
+   "kind": "column",
+   "table": "Territories",
+   "name": "territory description",
+   "meaning": "The territory description of each territory, to group or filter by.",
+   "role": "group",
+   "operations": [
+    "different"
+   ],
+   "waiting": [],
+   "group": true,
+   "date": ""
+  }
+ ]
+}
