@@ -37,6 +37,15 @@ def _shorter(text: Any, t: Callable[..., str]) -> tuple[str, str]:
         _say(t, "BUILD-REVIEW-SHOW-ALL"), fold) if fold else ""
 
 
+def _why_private(reason: str) -> str:
+    """The text key of a closed column's reason: the privacy check's own marks are not words for a person."""
+    for mark, key in (("could not be judged", "UNJUDGED"), ("same column name", "SAME"), ("same meaning", "SAME"),
+                      ("opaque_id", "ID"), ("name", "NAME")):
+        if mark in reason:
+            return "BUILD-REVIEW-REASON-" + key
+    return "BUILD-REVIEW-REASON-CONTENT"
+
+
 def _form(action: str, guard: str, inner: str) -> str:
     return '<form method="post" action="{}/{}">{}{}</form>'.format(PATH, action, guard, inner)
 
@@ -262,10 +271,11 @@ def private(columns: list | None, t: Callable[..., str], csrf: str) -> str:
             if not column["counted"]:
                 inner = ""
         rows.append('<li class="card"><h2>{}</h2><p>{}</p>{}<p>{}</p>{}{}</li>'.format(
-            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]), _e(column["reason"]), use,
+            _say(t, "BUILD-REVIEW-PRIVATE-NAME", column=column["name"], table=column["table"]),
+            _say(t, _why_private(str(column["reason"]))) if "counted" in column else _e(column["reason"]), use,
             _say(t, "BUILD-REVIEW-PRIVATE-STRONG" if column["strong_warning"] else "BUILD-REVIEW-PRIVATE-WARNING"),
             audit, _form("private", guard, inner) if inner else ""))
     if any("counted" in column for column in columns):
-        body += "<p>{}</p>{}".format(_say(t, "BUILD-REVIEW-PRIVATE-AGAIN"),
-                                     _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), False)))
+        body += "<p>{}</p><p>{}</p>".format(_say(t, "BUILD-REVIEW-PRIVATE-AGAIN"),
+                                            _form("retry", guard, _button(_say(t, "BUILD-REVIEW-KEY-BUILD"), False)))
     return body + '<ul class="setup-cards">{}</ul>{}'.format("".join(rows), back)

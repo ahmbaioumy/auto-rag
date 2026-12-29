@@ -190,11 +190,35 @@ def test_a_private_column_is_counted_and_nothing_else(real):
             tw.ask(real["raw"], plan)
 
 
+def _where(path) -> list:
+    """(source table, column, a value) of every column of a database file that holds a planted value."""
+    with closing(sqlite3.connect(path)) as db:
+        names = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        layout = {(r[0], r[1]): (r[2], r[3]) for r in db.execute(
+            "SELECT l.physical_table,l.physical_column,t.source_name,l.column_name FROM copy_layout l "
+            "JOIN copy_tables t USING(table_id)")} if {"copy_layout", "copy_tables"} <= names else {}
+        found = []
+        for table in sorted(names):
+            for column in [r[1] for r in db.execute(f'PRAGMA table_info("{table}")')]:
+                for value, in db.execute(f'SELECT "{column}" FROM "{table}"'):
+                    if PRIVATE_VALUE.search(str(value).encode()):
+                        found.append((*layout.get((table, column), (table, column)), value))
+                        break
+    return found
+
+
+def _judged(real) -> list:
+    return sorted({(p.payload.table.name, c.resource.name, c.privacy, str(c.comment))
+                   for p in build_run.load_packages(real["data"], real["svc"]) if p.payload_kind == "TABLE"
+                   for c in p.payload.columns if c.resource.name in ("call_id", "caller_id")})
+
+
 def test_no_value_of_a_private_column_is_in_a_file_a_prompt_or_a_page(real):
     files = [path for folder in (real["data"], real["store"]) for path in folder.rglob("*") if path.is_file()]
     assert any(path.name.endswith(".sqlite") for path in files) and len(files) > 5
     found = {path.name: match.group(0) for path in files if (match := PRIVATE_VALUE.search(path.read_bytes()))}
-    assert not found, found
+    assert not found, (found, {p.name: _where(p) for p in files if p.name in found and p.suffix == ".sqlite"},
+                       _judged(real))
     for text in (*real["model"].shown, *real["pages"]):
         assert not PRIVATE_VALUE.search(text.encode("utf-8")), text[:300]
     assert real["clicks"] <= 25, real["clicks"]
