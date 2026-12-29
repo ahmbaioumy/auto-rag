@@ -166,10 +166,13 @@ class ScriptedAdmin:
     def answer(self, question) -> str:
         names = {self.world.column_name[i][1] for i in question.choices[0].effect.target_ids if i in self.world.column_name}
         kind = question.kind
+        ids = [c.id for c in question.choices]
         if kind == "membership":
-            return "yes"
+            return "out" if "out" in ids else "yes"
         if kind == "grain":
-            return "event"
+            if "event" in ids:
+                return "event"
+            return next(c.id for c in question.choices if c.label == "call_date")
         if kind == "identity":
             return "yes" if names == {"call_id"} else "no"
         if kind == "correction":
@@ -182,9 +185,9 @@ class ScriptedAdmin:
             factor = question.choices[0].effect.values[0].value
             return "yes" if factor == "60" and "wait_minutes" in names else "other" if "wait_minutes" in names else "same"
         if kind == "codes":
-            return "changed" if names == {"priority_code"} else "same"
+            return "right" if "right" in ids else "leave" if "leave" in ids else "other"
         if kind == "coverage":
-            return "keep"
+            return "through" if "through" in ids else "keep"
         return "yes"
 
 

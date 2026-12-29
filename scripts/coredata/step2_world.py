@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO)]
 
-from autorag.engine.build_connect import Repeats  # noqa: E402
+from autorag.engine.build_facts import SqlFacts  # noqa: E402
 from autorag.engine.discovery import ColumnInfo, ForeignKeyInfo, Snapshot, TableInfo  # noqa: E402
 from autorag.engine.knowledge_model import sha256_hex  # noqa: E402
 from autorag.engine.source_package import Rights  # noqa: E402
@@ -42,7 +42,7 @@ def meaning(name: str) -> tuple[str, str | None]:
     return MEANING.get(name, (name.replace("_", " "), None))
 
 
-class World:
+class World(SqlFacts):
     def __init__(self, folder: Path, calls_per_month: int = 200, months: tuple[str, ...] | None = None):
         self.folder = Path(folder)
         built = make_data.build(self.folder, calls_per_month)
@@ -76,6 +76,7 @@ class World:
                     self.column_name[column.resource.id] = (package.resource_id, column.resource.name)
             packages += made
         self.packages = tuple(packages)
+        self.private = frozenset(i for i, (_t, name) in self.column_name.items() if name == make_data.PRIVATE_COLUMN)
 
     def _table(self, db, table, catalogue) -> TableInfo:
         name, columns, rows = table["name"], [], table["rows"]
@@ -102,57 +103,11 @@ class World:
         return TableInfo(schema_name="calls", name=name, columns=columns, primary_key=tuple(table["primary_key"]),
                          row_count=rows, samples=samples)
 
-    # ---- facts counted over all rows (the app will count them from its complete copy)
-    def _rows(self, table_id: str, sql: str) -> list[tuple]:
+    # ---- facts counted over all rows (the app counts them from its complete copy)
+    def locate(self, table_id):
         database, table = self.where[table_id]
-        db = sqlite3.connect(self.files[database])
-        try:
-            return db.execute(sql.format(table=f'"{table}"')).fetchall()
-        finally:
-            db.close()
-
-    def codes(self, table_id, column_id, limit):
-        name = self.column_name[column_id][1]
-        found = self._rows(table_id, f'SELECT DISTINCT "{name}" FROM {{table}} WHERE "{name}" IS NOT NULL LIMIT {limit + 1}')
-        return None if len(found) > limit else tuple(sorted(str(row[0]) for row in found))
-
-    def numbers(self, table_id, column_id):
-        name = self.column_name[column_id][1]
-        try:
-            return tuple(float(row[0]) for row in self._rows(
-                table_id, f'SELECT "{name}" FROM {{table}} WHERE "{name}" IS NOT NULL LIMIT 500'))
-        except ValueError:
-            return ()
-
-    def unique_share(self, table_id, column_id):
-        name = self.column_name[column_id][1]
-        (distinct, rows), = self._rows(table_id, f'SELECT COUNT(DISTINCT "{name}"), COUNT("{name}") FROM {{table}}')
-        return distinct / rows if rows > 1 else None
-
-    def repeats(self, table_id, column_id, ignore):
-        database, table = self.where[table_id]
-        key = self.column_name[column_id][1]
-        skipped = {self.column_name[c][1] for c in ignore}
-        ids = {name: c for c, (t, name) in self.column_name.items() if t == table_id}
-        names = [n for n in ids if n != key and n not in skipped]
-        grouped: dict[object, list[tuple]] = {}
-        quoted = ", ".join(f'"{n}"' for n in (key, *names))
-        for row in self._rows(table_id, f"SELECT {quoted} FROM {{table}}"):
-            grouped.setdefault(row[0], []).append(row[1:])
-        identical = conflicting = 0
-        markers = set()
-        for rows in grouped.values():
-            if len(rows) < 2:
-                continue
-            if len(set(rows)) == 1:
-                identical += 1
-                continue
-            conflicting += 1
-            for index, name in enumerate(names):
-                values = {row[index] for row in rows}
-                if None in values and len(values) == 2 and name != make_data.PRIVATE_COLUMN:
-                    markers.add((ids[name], str(next(v for v in values if v is not None))))
-        return Repeats(identical, conflicting, tuple(sorted(markers)))
+        columns = {i: f'"{name}"' for i, (owner, name) in self.column_name.items() if owner == table_id}
+        return self.files[database], f'"{table}"', columns
 
     def month_tables(self) -> dict[str, str]:
         """table id -> YYYY-MM for the monthly call tables."""

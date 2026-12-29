@@ -229,6 +229,7 @@ class BuildOutcome:
     questions: tuple
     statements: list
     unassigned: tuple
+    findings: Any = None
 
 
 def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, ...]]]:
@@ -244,12 +245,13 @@ def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], 
 
 def register_chain(registry: HandlerRegistry) -> None:
     """READ, CONNECT and ASK. Later steps (MATERIALIZE, CARDS_INDEX, PUBLISH) register themselves the same way."""
-    from autorag.engine import build_connect, build_questions, build_read
+    from autorag.engine import build_connect, build_decide, build_questions, build_read
     registry.register("READ_TABLE", build_read.read_table)
     registry.register("READ_TEXT", build_read.read_text)
     registry.register("CONNECT_COLUMNS", build_connect.connect)
     registry.register("CONNECT_TEXT", build_connect.connect_text)
     registry.register("ASK", build_questions.make_questions)
+    registry.register("DECIDE", build_decide.decide)
 
 
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
@@ -257,6 +259,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
+    from autorag.engine.build_findings import survey
     from autorag.engine.group_candidates import candidate_tables_from_packages, score_candidates
     from autorag.engine.package_render import tables_of
 
@@ -289,7 +292,8 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             group = replace(group, text_links=links)
         groups.append(group)
 
-    questions = registry.handler("ASK")(groups, meanings, work.settings)
+    findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements)
+    questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
     for question in questions:
         work.journal.store_question(question.id, question.proposal_hash, question.model_dump_json())
-    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids)
+    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)
