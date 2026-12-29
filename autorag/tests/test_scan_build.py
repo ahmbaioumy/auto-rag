@@ -107,6 +107,8 @@ def answer_all(service: BuildReviewService, outcome, unanswered: set[int]) -> di
     asked: dict[int, list] = {}
     pages = 0
     for question in outcome.questions:
+        if service._load()[2][question.id] != "open":  # noqa: SLF001 - an earlier answer made it unnecessary
+            continue
         entries = service._entries(question)  # noqa: SLF001
         if question.kind == "scan":
             pages += 1
@@ -167,6 +169,9 @@ def built(tmp_path_factory):
     source, shown = served["layer"]
     confirm_figures(store, source.source_id, shown)
     _outcome, _packages, approved = build_run.approve(data, svc)
+    model = gm.current_build(store, source.source_id, config_service=shown, pack={}, hidden_names=())
+    print("table:", approved.table_name, "columns:", [c.name for c in approved.map.group.columns])
+    print("figures:", [(p.table, p.column, p.decision, p.allowed, p.reason) for p in gm.list_proposals(model)])
     auth = tr._auth(case)  # noqa: SLF001
     auth.grant_resource("analyst", [source.source_id])
     gate = af.make_gate(shown, AuthPolicySource(auth))

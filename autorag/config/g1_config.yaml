@@ -671,10 +671,19 @@ sources_admin:
   ocr_page_segmentation:
     name: "Tesseract page layout mode"
     type: int
-    default: 3
-    recommended: 3
+    default: 4
+    recommended: 4
     range: [0, 13]
     topic: source_admin
+  ocr_first_reading_percent:
+    name: "Picture size of the first reading (percent)"
+    type: int
+    default: 75
+    recommended: 75
+    range: [25, 400]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-FIRST-SIZE
   ocr_engine_mode:
     name: "Tesseract OCR engine mode"
     default: 1
@@ -702,8 +711,8 @@ sources_admin:
   ocr_numeric_confidence:
     name: "Minimum confidence for numbers read from scans"
     type: int
-    default: 90
-    recommended: 90
+    default: 60
+    recommended: 60
     range: [0, 100]
     topic: source_admin
     screen: Sources > Scanned pages
@@ -757,8 +766,8 @@ sources_admin:
     help: UI-SOURCE-OCR-TABLE-COLUMNS
   ocr_extra_readings:
     name: "Further readings of each scanned page"
-    default: "75:6,150:4,60:3"
-    recommended: "75:6,150:4,60:3"
+    default: "60:3,50:6"
+    recommended: "60:3,50:6"
     range: "size in percent:page layout mode, separated by commas"
     topic: source_admin
     screen: Sources > Scanned pages

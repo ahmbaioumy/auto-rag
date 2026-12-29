@@ -19,14 +19,14 @@ from autorag.engine import ocr_reader  # noqa: E402
 from autorag.engine.config import ConfigService  # noqa: E402
 from scripts.coredata.ocr_compare import shaped  # noqa: E402
 
-# Pages 0-1399 were used to choose the settings and limits. What is measured now was not looked at before.
-QUALITIES = (("clean 300 dpi straight", 5000, 200), ("medium", 6000, 100), ("bad", 7000, 100))
+# Pages below 9000 were used to choose the settings and limits. What is measured now was not looked at before.
+QUALITIES = (("clean 300 dpi straight", 9000, 200), ("medium", 9500, 100), ("bad", 9800, 100))
 WIDTH, HEIGHT = 1700, 1300
 FONTS = ("arial.ttf", "times.ttf", "cour.ttf", "calibri.ttf", "tahoma.ttf")
 LABELS = ("Calls answered", "Abandoned", "Waiting seconds", "Amount due", "Parcels", "Share", "Balance")
 ARABIC = ("عدد المكالمات", "المبلغ", "الطرود")
-FURTHER = {"75:6": (75, 6), "150:4": (150, 4), "60:3": (60, 3)}
-VARIANTS = (("75:6", "150:4"), ("75:6", "150:4", "60:3"))
+FURTHER = {"60:3": (60, 3), "50:6": (50, 6), "150:4": (150, 4)}
+VARIANTS = (("60:3",), ("60:3", "50:6"), ("60:3", "50:6", "150:4"))
 LIMITS = (0, 40, 60, 70, 80, 90)
 
 
@@ -149,7 +149,7 @@ CANDIDATES = {"75:6": (75, 6), "150:4": (150, 4), "60:3": (60, 3), "50:6": (50, 
 def dump(output: Path) -> None:
     """Every reading of the development pages as it came, for choosing the judging rules."""
     svc = ConfigService()
-    mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    mode = 3
     slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
     reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
     pages = []
@@ -179,6 +179,7 @@ def run() -> None:
     svc = ConfigService()
     settings = ocr_reader.judge_settings(svc)
     mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    percent_first = int(svc.engine_setting("sources_admin", "ocr_first_reading_percent"))
     slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
     chosen_names = tuple(str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(","))
     chosen_limit = int(settings["minimum_confidence"])
@@ -194,7 +195,7 @@ def run() -> None:
             started = time.perf_counter()
             image, angle = ocr_reader.straightened(image, slant)
             truth = turn(truth, angle) if angle else truth
-            readings = {"first": ocr_reader.read_once(image, svc=svc, page_mode=mode)}
+            readings = {"first": ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)}
             for name, (percent, page_mode) in FURTHER.items():
                 readings[name] = ocr_reader.read_scaled(image, svc=svc, percent=percent, page_mode=page_mode)
             seconds += time.perf_counter() - started

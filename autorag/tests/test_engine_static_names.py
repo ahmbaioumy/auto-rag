@@ -24,6 +24,7 @@ _PATTERNS = {
 ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("audit.py", '"0" * 64', "_GENESIS_HASH: start of the audit hash chain, not a provenance"),
     ("config.py", "g1_config.yaml", "the engine's own config file name, not a table"),
+    ("reader_registry.py", "g1_config.yaml", "the engine's own config file name, not a table"),
     ("core_options.py", "g1_config.yaml", "the engine's own config file name, not a table"),
     ("finished_layer.py", "g1_config.yaml", "the engine's own config file name, not a table"),
     ("discovery_cli.py", "g1_config.yaml", "docstring names the engine's own config file"),

@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from autorag.engine.ocr_reader import _NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, group_lines
+from autorag.engine.ocr_reader import _NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, group_lines, is_total_line
 from autorag.engine.source_rows import Broken, Place, Table, finish_table
 
 NOT_READ = "scan_number_not_read"
@@ -21,6 +21,7 @@ class ScanCell:
     text: str  # as read; "" = nothing was read there
     unsure: bool
     crops: tuple[str, ...] = ()
+    why: str = ""
 
 
 @dataclass(frozen=True)
@@ -62,11 +63,6 @@ def _column(cell: Sequence[OCRWord], spans: Sequence[tuple[float, float]]) -> in
     return min(range(len(spans)), key=lambda n: abs(middle - (spans[n][0] + spans[n][1]) / 2))
 
 
-def _is_total(line: Sequence[OCRWord], total_words: Sequence[str]) -> bool:
-    text = " ".join(word.text.casefold() for word in line)
-    return any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for label in total_words)
-
-
 def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float, text_confidence: float,
                line_tolerance: int, gap_ratio: float, minimum_rows: int, total_words: Sequence[str]) -> ScanTable | None:
     """The first table of a page: a line of names without numbers, and under it lines with numbers. A total line ends it."""
@@ -79,7 +75,7 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
             continue
         body = []
         for below in lines[start + 1:]:
-            if _is_total(below, total_words) or len(_cells(below, gap_ratio)) < 2 \
+            if is_total_line(below, total_words) or len(_cells(below, gap_ratio)) < 2 \
                     or not any(_NUMBER_RE.search(word.text) for word in below):
                 break
             body.append(below)
@@ -96,11 +92,12 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
             for cell in _cells(below, gap_ratio):
                 found[_column(cell, spans)] += cell
             rows.append(ScanRow(page, tuple(
-                ScanCell("", True) if not cell else
+                ScanCell("", True, (), "nothing_read") if not cell else
                 ScanCell(_text(cell),
                          any(_is_unsure(w, minimum_confidence) if _NUMBER_RE.search(w.text)
                              else w.doubt or w.confidence < text_confidence for w in cell),
-                         tuple(w.review_crop for w in cell if w.review_crop))
+                         tuple(w.review_crop for w in cell if w.review_crop),
+                         next((w.unsure or "low_confidence" for w in cell if w.unsure or w.doubt), ""))
                 for cell in found), weak))
         return ScanTable(tuple(_text(cell) for cell in header), tuple(rows))
     return None

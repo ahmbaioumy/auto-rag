@@ -361,7 +361,7 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                 if cell.unsure and column is not None and column.privacy == "public":
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
-                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak})
+                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak, "why": cell.why})
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))
     texts = []

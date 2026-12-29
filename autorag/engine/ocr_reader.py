@@ -68,6 +68,8 @@ _RTL_RE = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
 _MIXED_RE = re.compile(r"\d[OoIlSBZ|]+\d|\d[OoIl|]+(?![^\W\d])|(?<![^\W\d])[OoIl|]+\d")
 _SPLIT_LEFT_RE = re.compile(r"(?:\d[.,\u066b\u066c]?|^[+\-\u2212])$")
 _SPLIT_RIGHT_RE = re.compile(r"^[.,\u066b\u066c]?\d")
+_BROKEN_LEFT_RE = re.compile(r"\d[.,\u066b]$")
+_BROKEN_RIGHT_RE = re.compile(r"\d+%?$")
 
 
 def parse_tsv(value: str) -> tuple[OCRWord, ...]:
@@ -133,9 +135,22 @@ def _decimal(text: str) -> Decimal | None:
         return None
 
 
+def _same(text: str) -> object:
+    """"225.1" and "225.10" say the same; everything else is compared as it was read."""
+    value = _decimal(text)
+    return text if value is None else (value, text.endswith("%"))
+
+
 def _value(word: OCRWord) -> Decimal | None:
     found = _NUMBER_RE.findall(word.text)
     return _decimal(found[0]) if len(found) == 1 else None
+
+
+def is_total_line(line: Iterable[OCRWord], total_words: tuple[str, ...]) -> bool:
+    """A total line begins or ends (right to left) with its label. The same word inside a sentence is no total."""
+    words = sorted(line, key=lambda word: word.left)
+    ends = " ".join(word.text.casefold() for word in (words[0], words[-1])) if words else ""
+    return any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", ends) for label in total_words)
 
 
 def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_words: tuple[str, ...],
@@ -143,8 +158,7 @@ def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_word
     """Words of a column whose total line does not fit the values above it."""
     wrong: set[int] = set()
     for index, line in enumerate(lines):
-        text = " ".join(word.text.casefold() for word in line)
-        if not any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for label in total_words):
+        if not is_total_line(line, total_words):
             continue
         for total in line:
             if _value(total) is None or id(total) in unsure:
@@ -172,8 +186,7 @@ def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_wor
     against any of them: all readings read the same and the page's own arithmetic agrees."""
     fits: set[int] = set()
     for index, line in enumerate(lines):
-        text = " ".join(word.text.casefold() for word in line)
-        if not any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for label in total_words):
+        if not is_total_line(line, total_words):
             continue
         for total in line:
             if _value(total) is None:
@@ -196,6 +209,25 @@ def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_wor
     return fits
 
 
+def join_decimals(words: Iterable[OCRWord], *, line_tolerance: int) -> list[OCRWord]:
+    """"455." and "96" close beside each other are the one number 455.96."""
+    joined: list[OCRWord] = []
+    for line in group_lines(words, line_tolerance=line_tolerance):
+        here: list[OCRWord] = []
+        for word in line:
+            first = here[-1] if here else None
+            if first and _BROKEN_LEFT_RE.search(first.text) and _BROKEN_RIGHT_RE.match(word.text) \
+                    and word.left - (first.left + first.width) <= max(word.height, first.height):
+                top = min(first.top, word.top)
+                here[-1] = OCRWord(first.text + word.text, first.left, top, word.left + word.width - first.left,
+                                   max(first.top + first.height, word.top + word.height) - top,
+                                   min(first.confidence, word.confidence))
+            else:
+                here.append(word)
+        joined += here
+    return joined
+
+
 def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]], *, minimum_confidence: float,
                 line_tolerance: int, split_gap_ratio: float, total_words: tuple[str, ...],
                 column_tolerance: int, sum_confirms: bool = False) -> tuple[OCRWord, ...]:
@@ -204,9 +236,9 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
     A number is unsure when its confidence is under the limit, when another reading of the same page reads
     something else at that place or nothing, when only another reading finds it, when it is printed as two
     words, when a letter stands among its digits, or when the total of its column does not fit."""
-    words = list(primary)
+    words = join_decimals(primary, line_tolerance=line_tolerance)
     confirmed: set[int] = set()
-    others = [list(reading) for reading in others]
+    others = [join_decimals(reading, line_tolerance=line_tolerance) for reading in others]
     unsure: dict[int, str] = {}
     for word in words:
         found = _NUMBER_RE.findall(word.text)
@@ -218,7 +250,8 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
             unsure[id(word)] = "low_confidence"
         for reading in others:
             same_place = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
-            if [value for item in same_place for value in _NUMBER_RE.findall(item.text)] != found:
+            read = [value for item in same_place for value in _NUMBER_RE.findall(item.text)]
+            if [_same(value) for value in read] != [_same(value) for value in found]:
                 if unsure.get(id(word), "low_confidence") == "low_confidence":
                     unsure[id(word)] = "readings_differ"
     for reading in others:
@@ -538,7 +571,8 @@ def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> 
     further = parse_readings(str(_setting(svc, "ocr_extra_readings")))
     settings = judge_settings(svc)
     image, _angle = straightened(image, float(_setting(svc, "ocr_straighten_degrees")))
-    first = read_once(image, svc=svc, page_mode=int(_setting(svc, "ocr_page_segmentation")), stop=stop)
+    first = read_scaled(image, svc=svc, percent=int(_setting(svc, "ocr_first_reading_percent")),
+                        page_mode=int(_setting(svc, "ocr_page_segmentation")), stop=stop)
     others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
     words = judge_words(first, others, **settings)
     words = mark_ink_beside(image, words, reach=float(_setting(svc, "ocr_ink_reach_ratio")))
