@@ -254,9 +254,11 @@ def check_period(ready: Readiness, columns: Sequence[str], first: dt.date, after
             return PeriodCheck("not_possible", (), (text(service, "column_not_in_table", column=column),))
         usable = ready.usable(column)
         possible = intersect(possible, usable)
-        for item in ready.blocks:
-            if item.column_id in (column, ALL) and (item.start is None or (item.start < after and first < item.end)):
-                reasons.append(item.reason)
+        hit = [item for item in ready.blocks
+               if item.column_id in (column, ALL) and (item.start is None or (item.start < after and first < item.end))]
+        # "not recorded from X" is said once for months in a row, not once for every month table
+        ends = {item.end for item in hit if item.code == "column_absent"}
+        reasons += [item.reason for item in hit if item.code != "column_absent" or item.start not in ends]
     for column, value in values:
         if (column, value) in ready.code_values:
             known = merge(ready.code_values[(column, value)])

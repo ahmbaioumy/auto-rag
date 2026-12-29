@@ -29,7 +29,8 @@ import yaml
 
 from autorag.engine import answer_loop as al
 from autorag.engine.ai_reasons import (  # noqa: F401 - the reason ids, shared with answer_engine
-    THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
+    THOUGHTS_LEFT_OUT, THOUGHTS_NOT_CHECKED, WHY_BUILD, WHY_BUSY, WHY_FAILED, WHY_NO_MODEL, WHY_NO_SAFE, WHY_OFF, WHY_WITHOUT)
+from autorag.engine.build_model_lease import LEASE
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.model_adapter import CancelToken
@@ -211,7 +212,11 @@ class AiRunner:
         return bool(admin_choice(self._service, "answers_questions"))
 
     def ready_adapter(self) -> Any:
-        """The tested adapter, or None while the model is missing, starting for the first time or failed (never waits for it)."""
+        """The tested adapter, or None while a Build holds the model or it is missing, starting for the first time or failed
+        (never waits for it)."""
+        return None if LEASE.held_by_build else self._tested_adapter()
+
+    def _tested_adapter(self) -> Any:
         if self._models is None:
             return None
         reader = getattr(self._models, "answering_adapter", None)
@@ -236,6 +241,8 @@ class AiRunner:
         """The page's word for the AI now: "" when it leads, else the id of the reason it would not be used."""
         if not self.enabled():
             return WHY_OFF
+        if LEASE.held_by_build:
+            return WHY_BUILD
         return "" if self.ready_adapter() is not None else WHY_NO_MODEL
 
     def model_state(self) -> tuple[str, str]:
@@ -326,6 +333,8 @@ class AiRunner:
         Raises `AiStopped` when the user stopped the work, `EgressBlockedError` as it is (a safety stop, never a fallback)."""
         if not self.enabled():
             return None, WHY_OFF
+        if LEASE.held_by_build:
+            return None, WHY_BUILD
         adapter = self.ready_adapter()
         if adapter is None:
             return None, WHY_NO_MODEL
@@ -361,7 +370,7 @@ class AiRunner:
                 return None, WHY_FAILED
             if token.is_cancelled():
                 return None, self._stopped_why(token)
-            if self._models is not None and self.ready_adapter() is not adapter:
+            if self._models is not None and self._tested_adapter() is not adapter:
                 return None, WHY_FAILED  # the model died or was replaced during the question: its reply is not trusted
             if result.clarification_choices:
                 self._keep_pending(principal_id, conversation_id, original, result.clarification_choices)
