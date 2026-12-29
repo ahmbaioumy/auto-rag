@@ -278,7 +278,7 @@ class Layer:
             if entry.unit:
                 said += f" [{entry.unit}]"
             if entry.meaning and entry.meaning_from in ("database", "ai", "learned", "admin"):
-                said += f" -- {entry.meaning[:90]}"
+                said += f" -- {entry.meaning[:60]}"
             if examples.get(identifier):
                 said += " (values " + ", ".join("'" + v.replace("'", "''") + "'" for v in examples[identifier]) + ")"
             parts.append(said)

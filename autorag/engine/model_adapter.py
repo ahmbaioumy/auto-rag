@@ -575,6 +575,7 @@ class LocalModelAdapter:
         }
         if free_text:
             del payload["response_format"]
+            payload["stop"] = [";"]  # the statement is over: nothing after it is read
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
         if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
