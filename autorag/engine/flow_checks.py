@@ -1,0 +1,149 @@
+"""FLOW's three-question benchmark and private known-number comparison."""
+
+from __future__ import annotations
+
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from typing import Any
+
+
+class FlowChecks:
+    def __init__(self, config: Any, answers: Any, knowledge: Any, publish_state: Any, model_service: Any = None) -> None:
+        self.config, self.answers, self.knowledge, self.publish_state, self.model_service = config, answers, knowledge, publish_state, model_service
+
+    def _say(self, key: str, **values: Any) -> str:
+        return str(self.config.get_message(key, **values))
+
+    @staticmethod
+    def _data_version(answer: Any) -> str:
+        handoff = getattr(answer, "handoff", None)
+        pin = getattr(handoff, "pin", None)
+        generation = getattr(pin, "generation", None)
+        return str(generation) if generation is not None else ""
+
+    def _confirmed_measures(self, principal: str, data: Any = None) -> list[str]:
+        found: list[str] = []
+        if data is None:
+            knowledge = self.knowledge() if callable(self.knowledge) else self.knowledge
+            data = knowledge.columns(principal) if knowledge is not None else {}
+        for _table, entries in data.get("tables", ()):
+            for item in entries:
+                proposal = item.get("proposal")
+                name = str(getattr(proposal, "name", "") or getattr(proposal, "column", "")).strip()
+                if item.get("choice") and name and name not in found:
+                    found.append(name)
+        return found
+
+    def _test_ai(self) -> bool:
+        selected = self.model_service.snapshot().get("selected", {}) if self.model_service is not None else {}
+        source = selected.get("source")
+        if source == "local" and selected.get("model_file"):
+            return bool(self.model_service.test_choice(source=source, model_file=selected["model_file"]))
+        if source == "company" and selected.get("endpoint"):
+            return bool(self.model_service.test_choice(source=source, endpoint=selected["endpoint"]))
+        return False
+
+    def benchmark(self, principal: str) -> dict[str, Any]:
+        count = int(self.config.engine_setting("flow_checks", "benchmark_question_count"))
+        try:
+            ai_tested = self._test_ai()
+        except Exception:
+            ai_tested = False
+        if not ai_tested:
+            self.publish_state.record_step("step_4a", False, "UI-FLOW-AI-TEST-FAILED")
+            return {"ok": False, "message_id": "UI-FLOW-AI-TEST-FAILED"}
+        knowledge = self.knowledge() if callable(self.knowledge) else self.knowledge
+        data = knowledge.columns(principal) if knowledge is not None else {}
+        measures = self._confirmed_measures(principal, data)
+        table_names = {table for table, entries in data.get("tables", ()) if not any(item.get("choice") for item in entries)}
+        sizes = sorted(((name, rows) for name, rows in data.get("table_sizes", ())
+                        if name in table_names and isinstance(rows, int)), key=lambda item: item[1], reverse=True)
+        questions = [(self._say("UI-FLOW-QUESTION", measure=name), name) for name in measures[:count]]
+        if len(questions) < count:
+            for table, _rows in sizes[:count - len(questions)]:
+                questions.append((self._say("UI-FLOW-TABLE-QUESTION", table=table), table))
+        if not questions:
+            self.publish_state.record_step("step_4a", False, "UI-FLOW-NO-OPEN-TABLES")
+            return {"ok": False, "message_id": "UI-FLOW-NO-OPEN-TABLES"}
+        readings = []
+        for question, _label in questions:
+            answer = self.answers.ask(principal, "", question, learn=False)
+            reader = self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None) else self._say("UI-FLOW-READER-APP")
+            followed = False
+            reading_question = question
+            if getattr(answer, "choices", ()):
+                reading_question = str(answer.choices[0].value)
+                answer = self.answers.ask(principal, "", reading_question, learn=False)
+                followed = True
+            if getattr(answer, "message_id", None):
+                self.publish_state.record_step("step_4a", False, str(answer.message_id))
+                return {"ok": False, "message_id": str(answer.message_id)}
+            if not getattr(answer, "checked_figures", ()) or not getattr(answer, "source_lines", ()):
+                reason = "UI-FLOW-CALC-NOT-CHECKED"
+                self.publish_state.record_step("step_4a", False, reason)
+                return {"ok": False, "message_id": reason}
+            if any(not line.read_at for line in answer.source_lines):
+                reason = "UI-FLOW-CALC-NOT-CHECKED"
+                self.publish_state.record_step("step_4a", False, reason)
+                return {"ok": False, "message_id": reason}
+            answer_generation = self._data_version(answer)
+            if not answer_generation:
+                reason = "UI-FLOW-CALC-NOT-CHECKED"
+                self.publish_state.record_step("step_4a", False, reason)
+                return {"ok": False, "message_id": reason}
+            readings.append({"question": question, "reading_question": reading_question, "followed_reading": followed,
+                             "reader": reader,
+                             "reading_reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
+                             else self._say("UI-FLOW-READER-APP"),
+                             "checked_figures": tuple({"name": _label, "value": figure.displayed, "unit": figure.unit}
+                                                      for figure in answer.checked_figures)})
+        self.publish_state.record_step("step_4a", True)
+        return {"ok": True, "message_id": "UI-FLOW-CONNECTION-WORKS", "ai_tested": True, "questions": readings}
+
+    def own_number(self, principal: str, question: str, expected: Decimal | str | None, unit: str,
+                   reading_question: str = "") -> dict[str, Any]:
+        if expected is None or not str(expected).strip():
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
+        if str(expected).strip() in str(question):
+            return {"status": "not_checked", "message_id": "UI-FLOW-OWN-NUMBER-QUESTION-ONLY"}
+        try:
+            known_number = Decimal(str(expected).strip())
+            if not known_number.is_finite():
+                return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
+        except (InvalidOperation, ValueError):
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
+        answer = self.answers.ask(principal, "", reading_question or question, learn=False)
+        if getattr(answer, "choices", ()) and not reading_question:
+            return {"status": "choose_reading", "message_id": "UI-FLOW-CHOOSE-READING",
+                    "choices": tuple(str(choice.value) for choice in answer.choices)}
+        if getattr(answer, "message_id", None):
+            return {"status": "not_checked", "message_id": str(answer.message_id)}
+        figures = tuple(getattr(answer, "checked_figures", ()) or ())
+        source_lines = tuple(getattr(answer, "source_lines", ()) or ())
+        if len(figures) > 1:
+            return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ONE-FIGURE"}
+        if len(figures) != 1 or not source_lines or any(not line.read_at for line in source_lines):
+            return {"status": "not_checked", "message_id": "UI-FLOW-CALC-NOT-CHECKED"}
+        data_version = self._data_version(answer)
+        if not data_version:
+            return {"status": "not_checked", "message_id": "UI-FLOW-CALC-NOT-CHECKED"}
+        figure = figures[0]
+        shown = str(figure.displayed).replace(",", "").removesuffix("%")
+        places = len(shown.partition(".")[2]) if "." in shown else 0
+        try:
+            calculated = Decimal(shown)
+            rounded_expected = Decimal(str(expected)).quantize(calculated, rounding=ROUND_HALF_UP)
+        except (InvalidOperation, ValueError):
+            return {"status": "not_checked", "message_id": "UI-FLOW-CALC-NOT-CHECKED"}
+        difference = rounded_expected - calculated
+        reading = tuple({"measure": str(line.measure), "filters": str(line.filters), "period": str(line.period),
+                         "data_version": data_version, "read_at": str(line.read_at)}
+                        for line in getattr(answer, "source_lines", ()))
+        supplied_unit = str(unit).strip()
+        same = difference == 0 and (not supplied_unit or supplied_unit.casefold() == str(figure.unit).strip().casefold())
+        return {"status": "same" if same else "different",
+                "message_id": "UI-FLOW-NUMBER-SAME" if same else "UI-FLOW-NUMBER-DIFFERENT",
+                "expected": format(rounded_expected, f".{places}f"), "calculated": format(calculated, f".{places}f"),
+                "difference": format(difference, f".{places}f"), "unit": supplied_unit or str(figure.unit),
+                "calculated_unit": str(figure.unit),
+                "reading": reading, "reader": self._say("UI-FLOW-READER-AI") if getattr(answer, "ai_steps", None)
+                else self._say("UI-FLOW-READER-APP")}
