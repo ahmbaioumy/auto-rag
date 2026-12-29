@@ -124,7 +124,8 @@ def _table_name(sql: str) -> str:
         tree = sqlglot.parse_one(sql, read="tsql")
     except Exception:
         return ""
-    table = tree.find(exp.Table) if isinstance(tree, exp.Expression) else None
+    source = tree.args.get("from_") if isinstance(tree, exp.Expression) else None
+    table = source.this if isinstance(source, exp.From) and isinstance(source.this, exp.Table) else None
     return table.name if table is not None else ""
 
 
@@ -225,7 +226,9 @@ def _engine(bench: Any) -> tuple[Any, Any]:
     return engine, catalogue
 
 
-def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path) -> Counts:
+def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path,
+                  details: list[dict[str, Any]] | None = None) -> Counts:
+    """`details`: gets one line per reply (id, outcome, reason, SQL, plan, figures); never the sentence."""
     runner = _load_runner()
     sentences = json.loads(sentences_path.read_text(encoding="utf-8"))
     by_id = {row["id"]: row for row in sentences}
@@ -241,17 +244,28 @@ def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path) -> C
         database_path = sqlite_dir / f"{database_name}.sqlite"
         if database_name not in database_cache:
             bench = runner.Bench(database_path, {}, ai_on=False)
+            import world as cat_world  # every column and link confirmed, as in the comparison this is measured against
+
+            cat_world.confirm(bench.w, everything=True)
+            bench.reload()
             engine, catalogue = _engine(bench)
             database_cache[database_name] = (bench, engine, catalogue, database_path)
         bench, engine, catalogue, database_path = database_cache[database_name]
         sql = str(record.get("sql") or record.get("expected") or "")
+        engine._tls.catalogue = None  # noqa: SLF001
+        catalogue = engine.catalogue_now()
         card = _relation(engine, catalogue, bench.user, database_path, _table_name(sql))
         translated = notation.translate(sql, card, max_chars=len(sql))
         must_refuse = runner._sql_kind(sentence) != "answer"  # noqa: SLF001
         refusal = translated.refusal.code if translated.refusal else ""
-        matches = False
-        if translated.accepted:
-            rows, columns, refusal = _calculate(engine, bench.user, translated.plan)
+        if not record.get("sql"):
+            refusal = "no_select_from_the_model"
+        matches, rows, key = False, [], []
+        if translated.accepted and not refusal:
+            try:
+                rows, columns, refusal = _calculate(engine, bench.user, translated.plan)
+            except Exception as error:  # noqa: BLE001 - counted and named, never a number
+                refusal = f"engine_error_{type(error).__name__}"
             if not refusal and not must_refuse:
                 key, doubt = runner._key(database_path, sentence)  # noqa: SLF001
                 if doubt:
@@ -265,6 +279,11 @@ def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path) -> C
             counts.answerable[label] += 1
         if refusal:
             counts.refusal_reasons[refusal] += 1
+        if details is not None:
+            details.append({"id": record.get("id"), "database": database_name, "must_refuse": must_refuse,
+                            "outcome": label, "reason": refusal, "sql": sql, "loose": record.get("verdict"),
+                            "plan": _plan_form(translated.plan) if translated.accepted else None,
+                            "rows": [list(row) for row in rows[:12]], "key": [list(row) for row in key[:12]]})
     for bench, _, _, _ in database_cache.values():
         bench.close()
     return counts
@@ -275,8 +294,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("replies", type=Path, help="one reply JSON file or the aiprobe2 reply folder")
     parser.add_argument("--sqlite-dir", type=Path, required=True)
     parser.add_argument("--sentences", type=Path, required=True)
+    parser.add_argument("--details", type=Path, help="write one line per reply here (no sentences)")
     args = parser.parse_args(argv)
-    counts = check_replies(args.replies, args.sqlite_dir, args.sentences)
+    details: list[dict[str, Any]] = []
+    counts = check_replies(args.replies, args.sqlite_dir, args.sentences, details)
+    if args.details:
+        args.details.write_text(json.dumps(details, indent=1, default=str) + "\n", encoding="utf-8")
     if not counts.total:
         print("No stored reply records were found.")
         return 2
