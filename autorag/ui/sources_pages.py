@@ -101,6 +101,8 @@ class SourcesController:
         self.egress, self.audit, self.store, self.pack = egress, audit, store, pack
         self.on_published, self.on_unavailable, self.auth_store = on_published, on_unavailable, auth_store
         self.publish_state = None
+        self.model_service: Any = None  # the new Build asks the app's tested model
+        self._build_token: Any = None
         self.data_root = Path(data_root) if data_root is not None else (Path(store.root).parent if store is not None else Path.cwd())
         self.protected_roots = tuple(Path(path) for path in protected_roots)
         self._verified: dict[str, bool] = {}
@@ -1024,6 +1026,8 @@ class SourcesController:
 
     def request_stop(self) -> None:
         self._stop.set()
+        if self._build_token is not None:
+            self._build_token.cancel()  # the call that is running stops too
         with self._lock:
             if self._state.get("state") == "running":
                 self._state["step_text"] = "UI-SOURCE-BUILD-STOPPING"
@@ -1043,11 +1047,72 @@ class SourcesController:
             if self.store is None:
                 raise SourceOperationError("UI-SOURCE-BUILD-FAILED")
             with source_operation_lock(self.store):
-                self._run_build_locked()
+                if self.svc.engine_setting("build_route", "new_build"):
+                    self._run_layer_build()
+                else:
+                    self._run_build_locked()
         except Exception as exc:
             self._finish_build_failure(exc)
         finally:
             self._run_lock.release()
+
+    def _run_layer_build(self) -> None:
+        """The new Build: it only reads and asks. The layer in use and a pending source change stay as they are."""
+        from autorag.engine import build_layer as layer
+        from autorag.engine.build_model_lease import LEASE
+        from autorag.engine.build_runner import ModelFailure
+        from autorag.engine.model_adapter import CancelToken
+
+        def tell(**values: Any) -> None:
+            with self._lock:
+                self._state.update(values)
+                self._write_state()
+
+        def failed(reason: str) -> None:
+            tell(state="failed", step="failed", step_text="UI-SOURCE-BUILD-FAILED", reason=reason,
+                 elapsed_seconds=self._elapsed(self._state))
+            self._record_build_failure(SourceOperationError(reason), reason=reason)
+
+        reader = getattr(self.model_service, "answering_adapter", None)
+        adapter = reader() if callable(reader) else None
+        if adapter is None:
+            return failed("UI-SOURCE-BUILD-NO-MODEL")
+        cfg = self.svc.load()
+        pending = dict(self._state.get("pending_source") or {})
+        entries = pending.get("connections") if pending else self._configured_connections()
+        if pending:
+            merged = cfg.model_dump()
+            merged["sources"] = {**merged.get("sources", {}), "sql_connections": entries,
+                                 "selected_tables": list(pending.get("selected_tables", []))}
+            cfg = self.svc._validate_and_build(merged)
+        folder = str(self._state.get("pdf_folder") or "")
+        files = [Path(folder) / str(name) for name in self._state.get("pdf_files", [])] if folder else []
+        if not entries and not files:
+            return failed("UI-SOURCE-BUILD-NO-CONNECTIONS")
+        tell(step="layer", step_text="UI-SOURCE-BUILD-LAYER", done=0, total=0, calls=0)
+        self._build_token = CancelToken()
+        if self._stop.is_set():
+            self._build_token.cancel()
+        try:
+            with LEASE.build():
+                sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
+                                                        data_root=self.data_root, protected_roots=self.protected_roots)
+                           for entry in entries]
+                built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
+                                          token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
+                                          files=files, on_call=lambda calls: tell(calls=calls))
+        except ModelFailure as failure:
+            if failure.reason != "cancelled":
+                return failed("UI-SOURCE-BUILD-FAILED")
+            return tell(state="stopped", step="stopped", step_text="UI-SOURCE-BUILD-STOPPED", resumable=True,
+                        reason="UI-SOURCE-BUILD-STOPPED-KEPT", elapsed_seconds=self._elapsed(self._state))
+        finally:
+            self._build_token = None
+        if built.failed_units and not built.calls:
+            return failed("UI-SOURCE-BUILD-FAILED")
+        tell(state="ready", step="ready", step_text="UI-SOURCE-BUILD-QUESTIONS", reason="",
+             questions=len(built.outcome.questions), failed_units=built.failed_units,
+             pdf_warnings=list(built.unread_files), elapsed_seconds=self._elapsed(self._state))
 
     def _run_build_locked(self) -> None:
         previous_generation = None

@@ -363,7 +363,13 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     if not state.get("state"):  # nothing has run yet: no counts, no starter, no time
         return '<div id="source-build-progress"><p>{}</p></div>'.format(status)
     lines = [status]
-    if state.get("state") == "running":
+    if state.get("calls"):
+        lines.append(t("UI-SOURCE-BUILD-CALLS", calls=state["calls"]))
+    if "questions" in state:
+        lines.append(t("UI-SOURCE-BUILD-QUESTIONS-COUNT", questions=state["questions"], failed=state.get("failed_units", 0)))
+    if state.get("resumable"):
+        lines.append(t("UI-SOURCE-BUILD-RESUME"))
+    if state.get("state") == "running" and state.get("total"):
         lines.append(t("UI-SOURCE-PROGRESS-STEP", done=state.get("done", 0), total=state.get("total", 0)))
     if state.get("tables_total"):
         lines.append(t("UI-SOURCE-PROGRESS-TABLES", tables_done=state.get("tables_done", 0),
