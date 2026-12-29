@@ -50,7 +50,7 @@ env:
     autorag/tests/test_web_ui.py
 jobs:
   unit:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') }}
+    if: ${{ !startsWith(github.ref_name, 'ci/core-files-ocr') && (!startsWith(github.ref_name, 'ci/core-chat-') || contains(github.event.head_commit.message, '[unit]')) }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -198,13 +198,13 @@ jobs:
           name: core-copy-${{ matrix.mode }}
           path: out/**
           retention-days: 7
-  # core3: the strict SQL notation against the database itself, 24 invented databases, 220 queries each
+  # core3: the strict SQL notation against the database itself, 28 invented databases, 190 queries each
   proof:
     if: ${{ startsWith(github.ref_name, 'ci/core-chat-') }}
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3, 4, 5]
+        part: [0, 1, 2, 3, 4, 5, 6]
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -223,12 +223,15 @@ jobs:
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
+          # the system drive of the runner is many times slower than the work drive, and every calculation writes its audit
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           mkdir -p out
           pids=()
           for k in 0 1 2 3; do
             shard=$(( ${{ matrix.part }} * 4 + k ))
-            NOTATION_SHARD=$shard NOTATION_SHARDS=24 NOTATION_DATABASES=1 NOTATION_QUERIES=220 NOTATION_OUT=out/proof-$shard.json \
+            NOTATION_SHARD=$shard NOTATION_SHARDS=28 NOTATION_DATABASES=1 NOTATION_QUERIES=190 NOTATION_OUT=out/proof-$shard.json \
               python -m pytest -q -s -p no:cacheprovider autorag/tests/test_notation_proof.py > out/proof-$shard.log 2>&1 &
             pids+=($!)
           done

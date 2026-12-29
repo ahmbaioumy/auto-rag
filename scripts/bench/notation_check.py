@@ -140,7 +140,9 @@ def _schema_columns(database: Path, table: str) -> dict[str, tuple[str, bool, bo
             for name, kind, nullable, primary in found}
 
 
-def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relation_name: str) -> notation.Relation:
+def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relation_name: str,
+              link_states: Sequence[Any]) -> notation.Relation:
+    """`link_states`: the measured links of the build (`World.model().link_states`)."""
     engine._tls.catalogue = catalogue
     listed = engine._plan_way._listing(catalogue, principal)  # noqa: SLF001
     short_name = relation_name.rsplit(".", 1)[-1].strip("[]`\"").casefold()
@@ -189,9 +191,15 @@ def _relation(engine: Any, catalogue: Any, principal: str, database: Path, relat
             product_columns=parts,
             entity_key=key.id if key is not None and key.id != item.id else "",
         ))
-    links = tuple(notation.ApprovedLink(link.child_column, link.parent_table, link.parent_column,
-                                        link.accepted and not link.private, True, not link.orphans)
-                  for link in catalogue.model.links if link.child_table == table_id)
+    # INNER JOIN and the plan agree only when EVERY child row has its parent, as measured: a link may be in use with a few
+    # rows without one (`orphans`: tolerated; `noted`: accepted knowing it)
+    whole = {(state.child, state.child_column, state.parent, state.parent_column)
+             for state in link_states if state.share == 1.0}
+    links = tuple(notation.ApprovedLink(
+        link.child_column, link.parent_table, link.parent_column, link.accepted and not link.private, True,
+        not link.orphans and not link.noted
+        and (link.child_table, link.child_column, link.parent_table, link.parent_column) in whole)
+        for link in catalogue.model.links if link.child_table == table_id)
     row_grain = tables[0].get("row", "") if "rows" in tables[0]["operations"] else ""
     return notation.Relation(relation_name, tuple(columns), row_grain, links, table_id)
 
@@ -249,12 +257,12 @@ def check_replies(reply_path: Path, sqlite_dir: Path, sentences_path: Path,
             cat_world.confirm(bench.w, everything=True)
             bench.reload()
             engine, catalogue = _engine(bench)
-            database_cache[database_name] = (bench, engine, catalogue, database_path)
-        bench, engine, catalogue, database_path = database_cache[database_name]
+            database_cache[database_name] = (bench, engine, bench.w.model().link_states, database_path)
+        bench, engine, states, database_path = database_cache[database_name]
         sql = str(record.get("sql") or record.get("expected") or "")
         engine._tls.catalogue = None  # noqa: SLF001
         catalogue = engine.catalogue_now()
-        card = _relation(engine, catalogue, bench.user, database_path, _table_name(sql))
+        card = _relation(engine, catalogue, bench.user, database_path, _table_name(sql), states)
         translated = notation.translate(sql, card, max_chars=len(sql))
         must_refuse = runner._sql_kind(sentence) != "answer"  # noqa: SLF001
         refusal = translated.refusal.code if translated.refusal else ""

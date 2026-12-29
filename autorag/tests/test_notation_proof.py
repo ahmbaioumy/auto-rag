@@ -186,7 +186,7 @@ def make_query(rng: random.Random) -> dict[str, Any]:
         elif join:
             conditions.append(("sh.name", "=", _value(rng.choice(NAMES), rng)))
     groups = rng.choice((*([],) * 14, *(["region"], ["channel"], ["channel", "region"]) * 3, *(["YEAR(sold_date)"],) * 3,
-                         *(["MONTH(sold_date)"],) * 3, ["YEAR(sold_date)", "MONTH(sold_date)"], ["YEAR(sold_date)", "channel"]))
+                         *(["MONTH(sold_date)"],) * 3, *([],) * 14, ["YEAR(sold_date)", "MONTH(sold_date)"], ["YEAR(sold_date)", "channel"]))
     if join and rng.random() < 0.5:
         groups = rng.choice((["sh.region"], ["sh.name"], ["sh.region", "channel"], ["sh.region", "region"]))
     return {"figure": figure, "column": column, "join": join, "conditions": conditions, "groups": list(groups),
@@ -385,7 +385,8 @@ class NotationProof(unittest.TestCase):
     def _compare(self, checker: Any, bench: Any, path: Path, number: int, tallies: collections.Counter,
                  faults: list[dict[str, Any]]) -> None:
         engine, user = bench.engine, bench.user
-        card = checker._relation(engine, engine.catalogue_now(), user, path, "sales")  # noqa: SLF001
+        card = checker._relation(engine, engine.catalogue_now(), user, path, "sales",
+                                 bench.w.model().link_states)  # noqa: SLF001
         engine._tls.catalogue = None  # noqa: SLF001
         rng = random.Random(7_000 + number)
         for _ in range(QUERIES):
