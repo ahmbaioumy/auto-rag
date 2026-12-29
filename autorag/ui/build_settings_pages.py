@@ -273,13 +273,11 @@ def instructions_page(ctx: AdminContext, request: Request, error: str = "",
     for key in core_options.PROMPTS:
         current, default = _prompt(ctx, key), core_options.default_prompt(key)
         changed = current != default
-        needed = core_options.placeholders(default)
         body.append('<details class="opt"{}><summary>{}{}</summary><label for="p-{}">{}</label>'
-                    '<textarea id="p-{}" name="{}" rows="12">{}</textarea>{}{}</details>'.format(
+                    '<textarea id="p-{}" name="{}" rows="12">{}</textarea>{}</details>'.format(
                         " open" if "v:" + key in typed else "", _escape(name_of(ctx, "prompts." + key)),
                         ' <span class="mark open changed">{}</span>'.format(_t(ctx, "CORE-CHANGED")) if changed else "",
                         key, _t(ctx, "CORE-PROMPT-TEXT"), key, "v:" + key, _escape(typed.get("v:" + key, current)),
-                        '<p class="muted">{}</p>'.format(_t(ctx, "CORE-PROMPT-KEEP", marks=", ".join(needed))) if needed else "",
                         '<button type="submit" class="linklike" form="core-reset" name="name" value="prompts.{}">{}</button>'.format(
                             key, _t(ctx, "CORE-BACK")) if changed else ""))
     body.append('<button type="submit">{}</button></form>'.format(_t(ctx, "CORE-SAVE")))

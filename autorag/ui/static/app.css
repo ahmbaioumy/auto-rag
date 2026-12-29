@@ -217,6 +217,7 @@ button.linklike:hover { background: none; }
 .core-search { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem; }
 .core-search label { flex-basis: 100%; margin-bottom: 0; }
 .core-search input { flex: 1 1 16rem; }
+.search-hits { margin-top: 1rem; }
 .core-form > button { margin-top: 1rem; }
 .changes pre { white-space: pre-wrap; }
 

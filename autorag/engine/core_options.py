@@ -29,7 +29,6 @@ SECTIONS = ("build", "build_route", "topic_table", "copy_writer", "generated_mea
 PROMPTS = ("build_read_table_prompt", "build_read_text_prompt", "build_connect_columns_prompt",
            "build_connect_text_prompt", "build_question_wording_prompt")
 LINE_ITEMS, LINE_LETTERS = 12, 100  # a "short list": the app's own limit for what one page can hold
-_PLACEHOLDER = re.compile(r"\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
 
 @dataclass(frozen=True)
@@ -112,13 +111,9 @@ def default_prompt(key: str) -> str:
     return (_CONFIG.parents[1] / str(path)).read_text(encoding="utf-8").strip()
 
 
-def placeholders(text: str) -> list[str]:
-    return list(dict.fromkeys(_PLACEHOLDER.findall(text)))
-
-
 def prompt_allowed(key: str, text: Any) -> bool:
-    return (key in PROMPTS and isinstance(text, str) and bool(text.strip())
-            and set(placeholders(default_prompt(key))) <= set(placeholders(text)))
+    # The app fills nothing into an instruction: braces in the shipped texts are only examples, so any words are taken.
+    return key in PROMPTS and isinstance(text, str) and bool(text.strip())
 
 
 def options_file(settings_file: Path | str) -> Path:
