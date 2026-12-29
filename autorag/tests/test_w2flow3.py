@@ -41,7 +41,8 @@ def test_walk2_uses_visible_steps_and_checks_all_five_user_questions() -> None:
         assert question in source
     assert "get_by_role(\"status\")" in source
     assert 'rs.text("UI-SOURCE-TEST-AND-SAVE")' in source
-    assert 'rs.text("UI-SOURCE-EXCEL-READ-PATH")' in source
+    assert 'rs.text("UI-SOURCE-EXCEL-CHOOSE-WINDOW")' in source
+    assert "excel-workbook-path" not in source
     assert "form[action='/admin/sources/choice'] input[name=id]" in source
     assert 'rs.text("UI-SOURCE-SAVE-TABLES")' in source
     assert 'status.count() == 1' in source
@@ -54,7 +55,7 @@ def test_walk2_workflow_exposes_hash_checked_model_choice() -> None:
     assert "model:" in raw and "type: choice" in raw
     assert "options: [4b, 8b, small]" in raw
     assert "WALK2_MODEL: ${{ inputs.model || '4b' }}" in raw
-    assert "autorag.tests.test_app6_integrated" in raw
+    assert "autorag/tests/test_w2flow3.py" in raw
     assert "autorag.tests.test_app_update_integration" in raw
 
 
@@ -83,7 +84,7 @@ def test_walk2_uses_formatted_comparisons_and_follows_the_joined_build_link() ->
 def test_web_scripts_bind_password_change_submit_to_its_own_form() -> None:
     scripts = ROOT / "scripts" / "web"
     names = ("real_start.py", "walk2.py", "ui_shots.py", "columns_real.py", "links_real.py",
-             "excel_real.py", "layer7_real.py", "pdf_real.py", "askback_real.py")
+             "excel_real.py", "pdf_real.py", "askback_real.py")  # the scripts that change a password
     for name in names:
         path = scripts / name
         if not path.exists():

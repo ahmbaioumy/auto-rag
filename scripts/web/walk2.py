@@ -1,5 +1,5 @@
 """Walk the six setup pages in a real GitHub Windows app, then ask as its first user."""
-import contextlib, json, os, re, secrets, shutil, sqlite3, sys, tempfile, time, zipfile, yaml
+import contextlib, json, os, re, secrets, shutil, sqlite3, sys, tempfile, threading, time, zipfile, yaml
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "web")); import real_start as rs  # noqa: E402
@@ -23,6 +23,7 @@ class Walk:
         if len(primary) != 1:
             texts = [" ".join(button.inner_text().split()) for button in primary]
             line = f"FINDING {self.name}: {len(primary)} red buttons: {texts}"
+            if line in self.findings: return
             print(line, flush=True)
             self.findings.append(line)
             self.shot(f"red-buttons-{len(self.findings)}")
@@ -103,14 +104,51 @@ def ask(page, url: str, question: str) -> float:
     before = page.locator("#answer article").count()
     began = time.monotonic()
     with page.expect_response(lambda response: response.url.endswith("/ask") and response.request.method == "POST",
-                             timeout=120000):
-        page.click("form[action='/ask'] button[type=submit]")
+                             timeout=120000) as reply:
+        page.click("form.ask-form button[type=submit]")
+    if reply.value.status >= 400:  # the error card replaces the chat: nothing more to wait for
+        page.wait_for_timeout(1000)
+        raise RuntimeError(f"the question ended in error {reply.value.status}")
     page.wait_for_function("count => document.querySelectorAll('#answer article').length > count", arg=before, timeout=120000)
     return round(time.monotonic() - began, 2)
 def other_number(text: str) -> bool:
     """A figure in an answer that does not show the expected one (years are not figures)."""
     found = re.findall(r"(?<![\w:.,-])(?:\d{1,3}(?:,\d{3})+|\d{3,})(?![\w:-])", text)
     return any(not re.fullmatch(r"(?:19|20)\d\d", item) for item in found)
+def fill_file_window(path: str, seen: list, limit: float = 50.0) -> None:
+    """The Windows file window behind "Choose a file": type the file name and press Open, as a person does."""
+    import ctypes
+    from ctypes import wintypes
+    user = ctypes.WinDLL("user32")
+    callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    user.GetParent.restype = user.GetDlgItem.restype = wintypes.HWND
+    user.GetParent.argtypes, user.GetDlgItem.argtypes = [wintypes.HWND], [wintypes.HWND, ctypes.c_int]
+    user.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPCWSTR]
+    user.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    def kind(handle) -> str:
+        buffer = ctypes.create_unicode_buffer(128)
+        if handle: user.GetClassNameW(wintypes.HWND(handle), buffer, 128)
+        return buffer.value
+    def windows(parent=None) -> list:
+        found: list = []
+        keep = callback(lambda handle, _: found.append(handle) or True)
+        if parent is None: user.EnumWindows(keep, 0)
+        else: user.EnumChildWindows(wintypes.HWND(parent), keep, 0)
+        return found
+    until = time.monotonic() + limit
+    while time.monotonic() < until:
+        for window in windows():
+            if kind(window) != "#32770" or not user.IsWindowVisible(wintypes.HWND(window)): continue
+            time.sleep(1)  # the window fills itself first
+            for child in windows(window):
+                parent = user.GetParent(child)
+                if (kind(child) == "Edit" and kind(parent) == "ComboBox" and kind(user.GetParent(parent)) == "ComboBoxEx32") \
+                        or user.GetDlgCtrlID(wintypes.HWND(child)) == 0x480:
+                    user.SendMessageW(child, 0x000C, 0, path)  # WM_SETTEXT
+                    user.PostMessageW(window, 0x0111, 1, user.GetDlgItem(window, 1) or 0)  # Open
+                    seen.append(True)
+                    return
+        time.sleep(0.5)
 def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> str:
     if mode == "sqlite":
         visible_link(page, rs.text("UI-SOURCE-KIND-DATABASE"), walk)
@@ -126,15 +164,31 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         source = work / "depot.xlsx"
         workbook(source, database)
         visible_link(page, rs.text("UI-SOURCE-KIND-EXCEL"), walk)
-        more = page.get_by_text(rs.text("UI-SOURCE-EXCEL-MORE-OPTIONS"), exact=True)
-        if more.count() != 1: raise RuntimeError("Excel path options are missing")
-        more.click(); walk.clicks += 1
-        page.fill("#excel-workbook-path", str(source))
         walk.begin("2 Source")
-        buttons = page.get_by_role("button", name=rs.text("UI-SOURCE-EXCEL-READ-PATH"), exact=True)
-        if buttons.count() != 1: raise RuntimeError("the visible workbook preview action is missing")
-        with page.expect_navigation(timeout=300000): buttons.first.click(timeout=300000)
+        choose = page.get_by_role("button", name=rs.text("UI-SOURCE-EXCEL-CHOOSE-WINDOW"), exact=True)
+        if choose.count() != 1: raise RuntimeError("the Choose a file button is missing")
+        seen: list = []
+        helper = threading.Thread(target=fill_file_window, args=(str(source), seen), daemon=True)
+        helper.start()
+        with page.expect_navigation(timeout=300000): choose.click(timeout=300000)
         page.wait_for_load_state("load"); walk.clicks += 1
+        helper.join(5)
+        publish = page.get_by_role("button", name=rs.text("UI-SOURCE-EXCEL-PUBLISH"), exact=True)
+        if publish.count() != 1:  # noted, and the walk goes on with the file field of the page
+            line = f"FINDING 2 Source: Choose a file gave no preview (file window filled: {bool(seen)}). {walk.excerpt()}"
+            print(line, flush=True); walk.findings.append(line); walk.shot("choose-a-file")
+            if not page.locator("#excel-upload-form").count():  # the error page fell back to the choice of the kind
+                walk.findings.append("FINDING 2 Source: after the error of Choose a file the Excel page is gone")
+                print(walk.findings[-1], flush=True)
+                visible_link(page, rs.text("UI-SOURCE-KIND-EXCEL"), walk)
+            fold = page.locator("details:has(#excel-upload-form) > summary")
+            fold.click(); walk.clicks += 1
+            page.set_input_files("#excel-workbook", str(source)); walk.clicks += 1
+            with page.expect_navigation(timeout=300000):
+                page.get_by_role("button", name=rs.text("UI-SOURCE-EXCEL-PREVIEW"), exact=True).click(timeout=300000)
+            page.wait_for_load_state("load"); walk.clicks += 1
+        for radio in page.locator("input[type=radio][value=record]").all():  # "is this row a total?": it is data
+            radio.check(); walk.clicks += 1
         acknowledgement = page.get_by_label(rs.text("UI-SOURCE-EXCEL-REPLACE-ACK"))
         if acknowledgement.count(): acknowledgement.check(); walk.clicks += 1
         publish = page.get_by_role("button", name=rs.text("UI-SOURCE-EXCEL-PUBLISH"), exact=True)
@@ -152,15 +206,17 @@ def choose_source(page, database: Path, mode: str, walk: Walk, work: Path) -> st
         if save_tables.count() != 1: raise RuntimeError("the visible table confirmation action is missing")
         with page.expect_navigation(timeout=300000): save_tables.click(timeout=300000)
         page.wait_for_load_state("load"); walk.clicks += 1
-    pack = page.locator("form[action='/admin/sources/pack'] select")
-    if pack.count():
-        pack.first.select_option(rs.PACK_ID)
-        buttons = page.get_by_role("button", name=rs.text("UI-SOURCE-SAVE"), exact=True)
-        if buttons.count(): click(page, "form[action='/admin/sources/pack'] button")
-    walk.primary()
-    visible_link(page, rs.text("UI-SOURCE-GO-BUILD"), walk)
     return source_id
 
+def app_faults(log: Path, out: Path) -> None:
+    """What the app itself wrote about a fault, and the last Build's record: for the person who repairs it."""
+    try: lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError: lines = []
+    found = [line for line in lines if re.search(r"Traceback|Error|error_type|failed|refused|reason=|autorag.*line \d+", line)]
+    with contextlib.suppress(Exception): found.append("BUILD STATE " + json.dumps(rs.build_state())[:1500])
+    text = "\n".join("APP LOG " + rs.redact(line)[:1500] for line in found[-60:])
+    print(text, flush=True)
+    (out / "app-faults.txt").write_text(text + "\n", encoding="utf-8")
 def stage_walk_model(work: Path, models: Path) -> str:
     spec = yaml.safe_load((ROOT / "scripts" / "bench" / "settings.yaml").read_text(encoding="utf-8"))
     choice = os.environ.get("WALK2_MODEL", spec["settings"]["model"]["default"])
@@ -174,10 +230,20 @@ def stage_walk_model(work: Path, models: Path) -> str:
     name = item["file"]
     rs.fetch(item["url"], models / name, item["sha256"])
     return name
+def open_role(page, role: str, walk: Walk):
+    """The one fold a person opens: the rights of this role."""
+    fold = page.locator("details.role").filter(has=page.locator(f"input[name=role][value='{role}']"))
+    if fold.count() != 1: raise RuntimeError(f"the rights fold of role {role} is missing")
+    if fold.get_attribute("open") is None:
+        fold.locator(":scope > summary").click(); walk.clicks += 1
+    return fold.locator("form[action='/admin/rights']")
 def grant_user(page, source_id: str, password: str, walk: Walk) -> None:
-    for detail in page.locator("details").all():
-        if detail.get_attribute("open") is None:
-            detail.locator("summary").click(); walk.clicks += 1
+    walk.primary()
+    walk.shot("users-and-rights")
+    own_role = page.locator("tr#my-account td").nth(1).inner_text().split(",")[0].strip()
+    everything = open_role(page, own_role, walk).locator("button[name=all_source]")  # the administrator's own account
+    with page.expect_navigation(timeout=300000): everything.click(timeout=300000)
+    page.wait_for_load_state("load"); walk.clicks += 1
     role = "walk_clerk"
     page.fill("form[action='/admin/roles/create'] input[name=role]", role)
     click(page, "form[action='/admin/roles/create'] button")
@@ -185,10 +251,7 @@ def grant_user(page, source_id: str, password: str, walk: Walk) -> None:
     page.select_option("form[action='/admin/users/create'] select[name=role]", role)
     page.fill("form[action='/admin/users/create'] input[name=temporary_password]", password)
     click(page, "form[action='/admin/users/create'] button")
-    for detail in page.locator("details").all():
-        if detail.get_attribute("open") is None:
-            detail.locator("summary").click(); walk.clicks += 1
-    form = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{role}']"))
+    form = open_role(page, role, walk)
     for box in form.locator("input[type=checkbox][name^='r:']").all():
         name = box.get_attribute("name")
         if name.startswith(f"r:{source_id}/") and name.rsplit("/", 1)[-1] in rs.GRANTED:
@@ -215,6 +278,7 @@ def main(mode: str, out_arg: str) -> int:
             db.executemany("INSERT INTO shipment VALUES (?,?,?,?,?,?)",
                            ((30000 + i, "2025-03-15", i % 12 + 1, i % 40 + 1, i % 60 + 1, i % 900 + 20)
                             for i in range(170000)))
+            db.commit()  # without it the rows are thrown away when the file is closed
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
         root = app_main.app_root(svc)
@@ -246,8 +310,10 @@ def main(mode: str, out_arg: str) -> int:
             walk.done(ready, "home")
             menu(page, "UI-SETUP-DATA", walk)
             source_id = choose_source(page, database, mode, walk, work)
-            walk.done(bool(source_id) and rs.text("UI-SOURCE-TABLES-SAVED") in page.locator("body").inner_text(), "source")
+            walk.done(bool(source_id) and rs.text("UI-SOURCE-TABLES-DONE") in page.locator("main").inner_text(), "source")
             walk.begin("3 Build and confirm")
+            visible_link(page, rs.text("UI-SOURCE-GO-BUILD"), walk)
+            walk.primary()
             build_started = time.monotonic()
             consent = page.get_by_role("button", name=rs.text("UI-SOURCE-STORAGE-CONSENT-YES"), exact=True)
             if consent.count() == 1: click(page, "form[action='/admin/sources/storage-consent'] button")
@@ -258,16 +324,16 @@ def main(mode: str, out_arg: str) -> int:
             while time.monotonic() - build_started < 600:
                 body = page.locator("body").inner_text()
                 if any(end in body for end in ends): break
+                if time.monotonic() - build_started > 30 and not page.locator("form[action='/admin/sources/stop']").count(): break
                 time.sleep(1); page.reload(wait_until="domcontentloaded")
             state = "ready" if rs.text("UI-SOURCE-BUILD-READY") in body else "failed"
-            for selector in ("form[action='/admin/data/confirm'] button", "form[action='/admin/data/recommended'] button"):
+            for selector in ("form[action='/admin/data/recommended'] button", "form[action='/admin/data/confirm'] button"):
                 if page.locator(selector).count():
                     click(page, selector)
             build_seconds = time.monotonic() - build_started
             walk.done(state == "ready" and build_seconds >= 20, "build-ready")
             menu(page, "w2.screen.step_check", walk)
-            walk.begin("4 Check figures", "form[action='/admin/setup/check']")
-            walk.primary("form[action='/admin/setup/check']")
+            walk.begin("4 Check figures")
             click(page, "form[action='/admin/setup/check'] button")
             status = page.get_by_role("status")
             check_ok = status.count() == 1 and rs.text("UI-FLOW-CONNECTION-WORKS") in status.first.inner_text()
@@ -291,8 +357,7 @@ def main(mode: str, out_arg: str) -> int:
             page.fill("#known-number", str(known))
             page.fill("#known-unit", "count")
             click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
-            status = page.get_by_role("status")
-            right_text = status.first.inner_text() if status.count() == 1 else ""
+            right_text = page.locator("main").inner_text()  # the verdict and both numbers
             right = rs.text("UI-FLOW-NUMBER-SAME") in right_text and rs.shows(right_text, known)
             walk.shot("compare-right")
             menu(page, "w2.screen.step_check", walk)
@@ -301,8 +366,7 @@ def main(mode: str, out_arg: str) -> int:
             page.fill("#known-number", str(known + 1))
             page.fill("#known-unit", "count")
             click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
-            status = page.get_by_role("status")
-            wrong_text = status.first.inner_text() if status.count() == 1 else ""
+            wrong_text = page.locator("main").inner_text()
             wrong = rs.text("UI-FLOW-NUMBER-DIFFERENT") in wrong_text and rs.shows(wrong_text, known + 1) and rs.shows(wrong_text, known)
             # "different" for the true number, or "same" for a false one: the app's figure is wrong
             bad = rs.text("UI-FLOW-NUMBER-DIFFERENT") in right_text or rs.text("UI-FLOW-NUMBER-SAME") in wrong_text
@@ -313,11 +377,12 @@ def main(mode: str, out_arg: str) -> int:
             until = time.monotonic() + 300
             status_text = ""
             while time.monotonic() < until:
-                status = page.get_by_role("status")
-                status_text = status.first.inner_text() if status.count() == 1 else ""
-                if rs.text("UI-ADMIN-UPDATE-OK") in status_text: break
+                runs = page.locator("table.run-table tbody tr").filter(
+                    has=page.locator("td:nth-child(3)", has_text=rs.text("UI-ADMIN-UPDATE-TRIGGER-MANUAL")))
+                status_text = runs.first.locator("td").first.inner_text() if runs.count() else ""
+                if status_text: break
                 time.sleep(1); page.reload(wait_until="domcontentloaded")
-            update_ok = rs.text("UI-ADMIN-UPDATE-OK") in status_text
+            update_ok = status_text.strip() == rs.text("UI-ADMIN-UPDATE-OK")
             walk.done(update_ok, "update", soft=True)
             menu(page, "w2.screen.step_publish", walk)
             walk.begin("6 Rights and Publish")
@@ -352,28 +417,30 @@ def main(mode: str, out_arg: str) -> int:
                 seconds, wrong = 0.0, ""
                 try:
                     seconds = ask(user, url, text)
-                    answer = user.locator("#answer article").last.inner_text()
-                    ok, wrong = judge(answer)
+                    article = user.locator("#answer article").last
+                    answer = article.inner_text()
+                    # the asked figure: the answer itself, not the sources and row counts beside it
+                    ok, wrong = judge("\n".join(article.locator(".answer-text, .answer-table").all_inner_texts()), answer)
                 except Exception as exc:  # no answer: noted, the next question is still asked
                     ok, answer = False, f"no answer ({type(exc).__name__}). {walk.excerpt()}"
                 walk.done(ok, picture, soft=True, text=answer, wrong=wrong)
                 return seconds
-            def figures(ok: bool, answer: str):
-                return ok, "" if ok or not other_number(answer) else "WRONG NUMBER"
+            def figures(ok: bool, asked: str):
+                return ok, "" if ok or not other_number(asked) else "WRONG NUMBER"
             with contextlib.closing(sqlite3.connect(database)) as db:
                 expected = db.execute("SELECT SUM(units) FROM shipment WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01'").fetchone()[0]
                 groups = db.execute("SELECT d.depot_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id=s.depot_id WHERE s.ship_date >= '2025-03-01' AND s.ship_date < '2025-04-01' GROUP BY d.depot_label").fetchall()
                 forbidden = db.execute("SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'").fetchone()[0]
             first_answer = question("User 1 greeting", "Hello, what can you do?", "user-1-greeting",
-                                    lambda answer: (bool(answer), ""))
+                                    lambda asked, answer: (bool(answer), ""))
             if first_answer:
                 copies = user.locator("#answer article").last.locator("button[data-copy-answer]").count()
                 walk.name = "First answer copy control"
                 walk.done(copies > 0, "first-answer", soft=True)
             question("User 2 monthly total", "What is total units in March 2025?", "user-2-month",
-                     lambda answer: figures(rs.shows(answer, expected), answer))
+                     lambda asked, answer: figures(rs.shows(asked, expected), asked))
             question("User 3 breakdown by depot", "What is total units by depot in March 2025?", "user-3-depot",
-                     lambda answer: figures(all(label in answer and rs.shows(answer, value) for label, value in groups), answer))
+                     lambda asked, answer: figures(all(label in asked and rs.shows(asked, value) for label, value in groups), asked))
             walk.begin("User 4 asked back", "form[action='/ask']")
             asked_back, reply = False, None
             try:
@@ -391,7 +458,7 @@ def main(mode: str, out_arg: str) -> int:
                 reply = f"no answer ({type(exc).__name__}). {walk.excerpt()}"
             walk.done(asked_back, "user-4-choice", soft=True, text=reply)
             question("User 5 forbidden table", "What is total staff cost in March 2025?", "user-5-no-right",
-                     lambda answer: (answer == svc.get_message("MSG-ACL-01"),
+                     lambda asked, answer: (asked == svc.get_message("MSG-ACL-01"),
                                      "WRONG NUMBER (the user may not see it)" if rs.shows(answer, forbidden) else ""))
             print(f"FIRST ANSWER SECONDS {first_answer}", flush=True)
             browser.close()
@@ -410,5 +477,6 @@ def main(mode: str, out_arg: str) -> int:
             with contextlib.suppress(Exception): pw.stop()
         if app is not None:
             app.stop()
+            app_faults(work / "server.log", out)
 if __name__ == "__main__":
     raise SystemExit("usage: walk2.py sqlite|excel output-folder" if len(sys.argv) != 3 or sys.argv[1] not in ("sqlite", "excel") else main(sys.argv[1], sys.argv[2]))
