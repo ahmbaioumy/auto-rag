@@ -34,6 +34,11 @@ QUESTIONS = {
     "group by queue, a year": "SELECT queue_name,COUNT(*) FROM calls WHERE call_date>='2024-01-01' AND "
                               "call_date<'2025-01-01' GROUP BY queue_name",
     "distinct callers, two years": "SELECT COUNT(DISTINCT caller_id) FROM calls",
+    "distinct callers, date range": "SELECT COUNT(DISTINCT caller_id) FROM calls WHERE call_date>='2024-01-01' AND "
+                                    "call_date<'2025-12-01'",
+    # "+call_date" keeps SQLite on the caller index; without it the period index is taken and the count sorts every row
+    "distinct callers, date range, caller index": "SELECT COUNT(DISTINCT caller_id) FROM calls WHERE "
+                                                  "+call_date>='2024-01-01' AND +call_date<'2025-12-01'",
     "average talk, two years": "SELECT AVG(talk_seconds) FROM calls",
     "one queue, one month": "SELECT COUNT(*) FROM calls WHERE queue_name='Billing' AND call_date>='2024-10-01' AND "
                             "call_date<'2024-11-01'",

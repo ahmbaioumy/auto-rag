@@ -69,6 +69,8 @@ def test_the_one_table_accounts_for_every_row(built):
     assert result.rows == sum(1 for _ in _asker(built["copy"])("SELECT 1 FROM calls"))
     assert result.superseded > 0 and result.rejected == 0
     assert not result.findings, result.findings
+    plan = " ".join(row[-1] for row in _asker(built["copy"])("EXPLAIN QUERY PLAN SELECT COUNT(DISTINCT caller_id) FROM calls"))
+    assert "COVERING INDEX" in plan and "TEMP B-TREE" not in plan, plan
 
 
 class _Topic(trm._World):  # noqa: SLF001

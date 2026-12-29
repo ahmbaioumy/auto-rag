@@ -511,16 +511,20 @@ class _Materializer:
         return name, rows
 
     def indexes(self, name: str, every: list) -> None:
-        """The period, then each often used dimension together with the period (the settings say how many)."""
+        """The period, then each often used column together with the period (the settings say how many).
+
+        First the references (a text that is no identity, code list or link key: what "how many different" asks for), then
+        what questions group by. An index that starts with such a column answers its distinct count from the index alone."""
         names = {i: n for i, n, _t, _p in every}
         date = names.get(self.map.period_binding.canonical_date_column_id)
         if date is None:
             return
         coded = [m.canonical_column_id for m in self.group.mappings if m.codes]
         linked = [c.id for rule in self.approved.lookups for c in rule.columns]
-        wanted = [names[i] for i in (*self.group.identity.canonical_key_ids,
-                                     *(r.via_column_id for r in self.approved.lookups), *linked, *coded,
-                                     *self.setting("index_columns")) if i in names]
+        vias = [rule.via_column_id for rule in self.approved.lookups]
+        known = {*coded, *vias, *self.group.identity.canonical_key_ids}
+        references = [c.id for c in self.columns if c.type.kind == "text" and c.id not in known]
+        wanted = [names[i] for i in (*references, *linked, *coded, *vias, *self.setting("index_columns")) if i in names]
         self.db.execute(f"CREATE INDEX {quote(name + '_period')} ON {quote(name)}({quote(date)})")
         for number, column in enumerate(list(dict.fromkeys(wanted))[:int(self.setting("max_indexes"))]):
             if column != date:
