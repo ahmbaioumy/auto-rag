@@ -151,7 +151,79 @@ def school() -> Topic:
     return topic
 
 
-TOPICS = {1: stays, 2: meters, 3: school}
+def warehouse() -> Topic:
+    """Honest topic: written after the last change of the app's reading, not used for repairs."""
+    rng = random.Random(44)
+    tables = []
+    item, day, quantity, value, state = "الصنف", "التاريخ", "الكمية", "القيمة", "الحالة"
+    topic = Topic("warehouse", {"item": Concept(r"item|product|article|material|good"), "day": Concept(r"date|day"),
+                                "qty": Concept(r"quantity|amount|number|count|units|pieces", ("pieces", "piece", "boxes", "box",
+                                                                                             "units", "unit")),
+                                "value": Concept(r"value|price|cost|amount|worth"),
+                                "state": Concept(r"state|status|condition|type|case|movement"),
+                                "onhand": Concept(r"stock|hand|balance|inventory|held|quantity",
+                                                  ("pieces", "piece", "units", "unit"))}, tables, [])
+    for quarter, (how, source) in enumerate((("sql", "store_db"), ("sql", "store_db"), ("csv", "moves_2024_q3.csv"),
+                                             ("xlsx", "moves_book.xlsx")), 1):
+        name = f"moves_2024_q{quarter}"
+        rows = []
+        for index in range(70):
+            count = rng.randrange(1, 200)
+            rows.append([f"IT-{rng.randrange(25):03d}", _day(rng, 2024, 3 * quarter - rng.randrange(3)),
+                         count if quarter < 3 else max(1, count // 12), _money(rng, 10, 5000), rng.choice(("10", "20", "30"))])
+        columns = [(item, "item"), (day, "day"), (quantity, "qty"), (value, "value"), (state, "state")]
+        tables.append(Table(how, source, name, columns, rows, quarter - 1))
+        topic.codes[(name, "state")] = {"10": "received", "20": "issued", "30": "returned"}
+        if quarter >= 3:
+            topic.factors[(name, "qty")] = Decimal(12)
+    held = [[f"IT-{i % 25:03d}", dt.date(2024, 3 * (1 + i // 25), 28), 100 + rng.randrange(900)] for i in range(100)]
+    tables.append(Table("xlsx", "stock_count.xlsx", "stock_2024",
+                        [(item, "item"), (day, "day"), (quantity, "onhand")], held, 9))
+    topic.arabic_digits = ("moves_2024_q3.csv",)
+    topic.documents.append(("store_instructions.md",
+                            f"# Store instructions\n\nIn the column {state}, 10 = received, 20 = issued and 30 = returned."
+                            f"\n\nFrom 1 July 2024 {quantity} is counted in boxes in the movement lists. The factor is 12."
+                            f"\n\nThe list stock_2024 is the count of what is on hand at the end of a quarter.\n"))
+    topic.traps = [("factor", "qty", ("moves_2024_q3", "moves_2024_q4")), ("snapshot", "onhand", ("stock_2024",))]
+    return topic
+
+
+def projects() -> Topic:
+    """Honest topic: written after the last change of the app's reading, not used for repairs."""
+    rng = random.Random(55)
+    tables = []
+    topic = Topic("projects", {"project": Concept(r"project|assignment|job|work order"),
+                               "week": Concept(r"week|date|day"),
+                               "effort": Concept(r"hour|effort|time|worked|duration", ("hours", "hour", "h")),
+                               "fee": Concept(r"fee|amount|cost|charge|price|rate|billed"),
+                               "st": Concept(r"status|state|stage|billing|type"),
+                               "plan": Concept(r"plan|budget|hour|effort|estimate", ("hours", "hour", "h"))}, tables, [])
+    for quarter, (how, source) in enumerate((("sql", "work_db"), ("sql", "work_db"), ("csv", "effort_2025_q3.csv"),
+                                             ("pdf", "effort_2025_q4.pdf")), 1):
+        name = f"effort_2025_q{quarter}"
+        rows = []
+        for index in range(30 if how == "pdf" else 60):
+            hours = Decimal(rng.randrange(1, 37))
+            rows.append([f"PR{rng.randrange(12):02d}", dt.date(2025, 3 * quarter - 2, 6) + dt.timedelta(7 * rng.randrange(12)),
+                         hours if quarter < 3 else hours * 60, _money(rng, 50, 4000), rng.choice(("B", "N", "I"))])
+        columns = [("prj", "project"), ("wk", "week"), ("hrs", "effort"), ("fee", "fee"), ("st", "st")]
+        tables.append(Table(how, source, name, columns, rows, quarter - 1))
+        topic.codes[(name, "st")] = {"B": "billable", "N": "not billable", "I": "internal"}
+        if quarter >= 3:
+            topic.factors[(name, "effort")] = Decimal(1) / Decimal(60)
+            topic.units[(name, "effort")] = ("minutes", "minute", "min")
+    plan = [[f"PR{i:02d}", dt.date(2025, 1, 6), Decimal(400 + 25 * i)] for i in range(12)]
+    tables.append(Table("xlsx", "budget_book.xlsx", "budget_2025",
+                        [("prj", "project"), ("wk", "week"), ("hrs", "plan")], plan, 9))
+    topic.pages.append(("/rules/effort", "Effort rules",
+                        "In the column st, B = billable, N = not billable and I = internal.\n\n"
+                        "From 1 July 2025 hrs is entered in minutes in the effort lists.\n\n"
+                        "The list budget_2025 holds the planned hours of each project for the whole year."))
+    topic.traps = [("factor", "effort", ("effort_2025_q3", "effort_2025_q4")), ("snapshot", "plan", ("budget_2025",))]
+    return topic
+
+
+TOPICS = {1: stays, 2: meters, 3: school, 4: warehouse, 5: projects}
 
 
 # ---------------------------------------------------------------------------- writing
