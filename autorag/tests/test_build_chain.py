@@ -168,3 +168,31 @@ def test_stop_after_every_few_units_and_go_on(tmp_path):
     assert [q.proposal_hash for q in resumed.questions] == [q.proposal_hash for q in whole.questions]
     assert len(resumed.claims) == len(whole.claims)
     assert total <= len(whole_model.seen) * 3 // 2 + 3  # finished units are not asked again
+
+
+def test_a_comparison_has_one_place_per_column_and_a_non_match_carries_no_conversion():
+    call = {"slice": "S1", "items": ("I1", "I2"), "evidence": ("E1",), "detail": {"I1": ("C1", ("K1", "K2")), "I2": ("C2", ("K1",))}}
+    made = schema("connect_columns", call)["properties"]
+    places = made["items"]["prefixItems"]
+    assert [p["anyOf"][0]["properties"]["item"]["enum"] for p in places] == [["I1"], ["I2"]]
+    assert made["remaining"]["maxItems"] == 0
+    same, other = (option["properties"] for option in places[0]["anyOf"])
+    assert same["target"]["enum"] == ["K1", "K2"] and other["target"] == {"type": "null"}
+    assert other["transform"]["properties"]["value"] == {"type": "null"}
+
+
+class Silent(scripted.GoodModel):
+    """Reads well and fails every comparison."""
+
+    def complete(self, instruction, evidence, schema_, limits):
+        if schema_["title"] == "ColumnReply":
+            return "no"
+        return super().complete(instruction, evidence, schema_, limits)
+
+
+def test_without_a_comparison_each_possible_new_name_is_asked_alone(tmp_path):
+    world = step2_world.World(tmp_path / "w", 100, months=("2024-01", "2025-02", "2025-04"))
+    outcome = build_chain(work(tmp_path, Silent()), world.packages, world)
+    asked = [q for q in outcome.questions if "differently named" in q.wording]
+    new_names = ("hold_before_answer_s", "post_call_work_seconds")
+    assert asked and all(sum(name in q.wording for name in new_names) <= 1 for q in asked)

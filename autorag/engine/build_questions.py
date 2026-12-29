@@ -232,28 +232,33 @@ def scope_periods(canonical: Canonical, periods_of: Mapping[str, str | None]) ->
 
 
 def _renamed(build, group, canonical: Canonical, periods_of, base, family_question) -> None:
+    """One question for the names already joined; one more for each name that only may belong to them."""
     renames = [c for c in canonical.changes if c.kind in ("rename", "possible_rename")]
     if not renames:
         return
-    names = list(canonical.names)
-    pairs = []  # the first table of every name, side by side
-    for name in canonical.names:
-        pairs.append(next((t, c) for t, c in canonical.members.items() if c.resource.name == name))
     tables = {m.id: m for m in group.members}
+    joined = [next((t, c) for t, c in canonical.members.items() if c.resource.name == name) for name in canonical.names]
+
+    def ask(key, pairs, extra=(), after=base):
+        ids = tuple(dict.fromkeys([c.resource.id for c in canonical.members.values()] + [c.resource.id for _t, c in extra]))
+        shown = "\n".join(f'"{column.resource.name}" ({_month(periods_of[t], tables[t].name)})' for t, column in pairs)
+        return build.add("mapping", key, _t("BUILD-Q-RENAME", names=shown),
+                         build.span(ids, scope_periods(canonical, periods_of)),
+                         (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", ids, ()),
+                          ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", ids, ())),
+                         build.evidence(group, pairs), after=after)
+
+    if len(joined) > 1:
+        family_question[canonical.id] = ask(("renamed", canonical.id), joined)
     for change in renames:
-        if change.kind == "possible_rename":
-            column = next(c for c in tables[change.after_table].package.payload.columns if c.resource.id == change.after_column)
-            names.append(column.resource.name)
-            pairs.append((change.after_table, column))
-    ids = tuple(c.resource.id for c in canonical.members.values()) + tuple(
-        c.resource.id for t, c in pairs if t not in canonical.members or canonical.members[t] is not c)
-    shown = "\n".join(f'"{column.resource.name}" ({_month(periods_of[t], tables[t].name)})' for t, column in pairs)
-    family_question[canonical.id] = build.add(
-        "mapping", ("renamed", canonical.id), _t("BUILD-Q-RENAME", names=shown),
-        build.span(ids, scope_periods(canonical, periods_of)),
-        (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", ids, ()),
-         ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", ids, ())),
-        build.evidence(group, pairs), after=base)
+        if change.kind != "possible_rename":
+            continue
+        column = next(c for c in tables[change.after_table].package.payload.columns if c.resource.id == change.after_column)
+        pair = (change.after_table, column)
+        family = family_question.get(canonical.id)
+        question = ask(("possible", canonical.id, column.resource.id), joined + [pair], (pair,),
+                       (family,) if family else base)
+        family_question.setdefault(canonical.id, question)
 
 
 def _changes(build, group, canonical: Canonical, periods_of, family, base) -> None:

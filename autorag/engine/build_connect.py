@@ -274,7 +274,9 @@ class _Connector:
                     made = self.new(member, column)
                     present.add(made.id)
                     before_table, before = candidates[0].last()
-                    if len(candidates) == 1:  # one column went, one came: asked whatever the AI says
+                    competing = sum(candidates[0] in other for _column, other in renames)
+                    # one column went and one came: asked whatever the AI says; several came: only those it left open
+                    if len(candidates) == 1 and (competing == 1 or proposal is None):
                         candidates[0].changes.append(Change("possible_rename", before_table, member.id, before.resource.id,
                                                             column.resource.id, before.resource.name, column.resource.name))
                         if proposal is not None:
