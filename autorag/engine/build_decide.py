@@ -14,7 +14,8 @@ from autorag.engine.build_contract import (
 )
 from autorag.engine.build_findings import month_span
 from autorag.engine.build_questions import question_states
-from autorag.engine.execution_map import ApprovedMap, LookupColumn, LookupRule, LookupTarget
+from autorag.engine.build_prompts import texts
+from autorag.engine.execution_map import AmountRule, ApprovedMap, LookupColumn, LookupRule, LookupTarget
 from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
@@ -483,8 +484,11 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         numeric_encodings=tuple(encodings), coverage_rules=tuple(coverage), relationship_rules=())
     execution = ExecutionMap(**parts, hash=sha256_hex(b""))
     execution = execution.model_copy(update={"hash": map_hash(execution)})
-    lookups = _lookups(findings, given, decisions, columns, topic, by_table, {c.name.casefold() for c in columns})
+    taken = {c.name.casefold() for c in columns}
+    lookups = _lookups(findings, given, decisions, columns, topic, by_table, taken)
+    taken |= {c.name.casefold() for rule in lookups for c in rule.columns}
     made = ApprovedMap(map=execution, lookups=lookups, table_name=name,
+                       amounts=_amounts(given, decisions, columns, taken),
                        private=frozenset(c.id for c in columns if c.private))
     verify(made, packages)
     return made
@@ -543,13 +547,15 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
     rules = []
     by_canonical = {c.id: c for c in topic.canonicals}
     sources = sorted({by_table[m.id].source_id for m in topic.members})
+    taken = set(taken)
     for brought in findings.brought:
-        source_ids = {c.resource.id for c in by_canonical[brought.via].members.values()}
-        via = next((c for c in columns if c.ids() & source_ids), None)
+        ids = [{c.resource.id for c in by_canonical[v].members.values()} for v in brought.vias]
+        vias = [next((c for c in columns if c.ids() & found), None) for found in ids]
+        source_ids = set().union(*ids)
         question = next((q for q in given.questions if q.kind == "relationship" and any(
-            c.effect.kind == "set_relationship" and set(c.effect.target_ids) & source_ids
+            c.effect.kind == "set_relationship" and set(c.effect.target_ids) == source_ids
             and c.effect.values[0].value == brought.target for c in q.choices)), None)
-        if via is None or question is None or given.choice(question) not in ("yes", "other"):
+        if None in vias or question is None or given.choice(question) not in ("yes", "other"):
             continue
         names = list(brought.names)
         if given.choice(question) == "other":
@@ -564,16 +570,39 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
             if table is None:
                 continue  # the map check says which months have no list
             found = {c.resource.name: c for c in table.payload.columns}
-            key = next((right for m in topic.members if by_table[m.id].source_id == source_id
-                        for link in m.package.payload.links for left, right in zip(link.left_columns, link.right_columns)
-                        if left in source_ids and right in {c.resource.id for c in table.payload.columns}), None)
-            if key is None or any(c not in found for c in brought.columns):
+            if any(c not in found for c in (*brought.columns, *brought.keys)):
                 continue
             kinds.update({c: found[c].type.kind for c in brought.columns})
-            targets.append(LookupTarget(source_id, table.resource_id, key,
-                                        tuple(found[c].resource.id for c in brought.columns)))
+            keys = [found[k].resource.id for k in brought.keys]
+            targets.append(LookupTarget(source_id, table.resource_id, keys[0],
+                                        tuple(found[c].resource.id for c in brought.columns), tuple(keys[1:])))
         if targets:
-            rules.append(LookupRule(via.id, tuple(LookupColumn(n, n, kinds[c], n)
-                                                  for n, c in zip(names, brought.columns)), tuple(targets),
-                                    decisions.yes(question)))
+            taken |= {n.casefold() for n in names}
+            rules.append(LookupRule(vias[0].id, tuple(LookupColumn(n, n, kinds[c], n)
+                                                      for n, c in zip(names, brought.columns)), tuple(targets),
+                                    decisions.yes(question), more_via=tuple(v.id for v in vias[1:])))
+    return tuple(rules)
+
+
+def _amounts(given: _Answers, decisions: _Decisions, columns, taken) -> tuple[AmountRule, ...]:
+    """Only an answered question makes a column; an open or "I don't know" one leaves the price closed."""
+    rules = []
+    taken = set(taken)
+    for question in given.questions:
+        chosen = given.chosen(question) if question.kind == "amount" else None
+        if chosen is None or chosen.effect.kind != "set_amount":
+            continue
+        mode, parts = chosen.effect.values[0].value, chosen.effect.values[1].value
+        found = [next((c for c in columns if i in c.ids()), None) if i else None for i in parts]
+        price, quantity, discount = found
+        if price is None or (mode == "product" and (quantity is None or bool(parts[2]) != (discount is not None))):
+            continue
+        name = base = texts()["BUILD-M-AMOUNT-NAME"]
+        number = 1
+        while name.casefold() in taken:
+            number += 1
+            name = f"{base} {number}"
+        taken.add(name.casefold())
+        rules.append(AmountRule(f"amount:{price.id}", name, price.id, quantity.id if quantity and mode == "product" else None,
+                                discount.id if discount and mode == "product" else None, mode, decisions.yes(question)))
     return tuple(rules)

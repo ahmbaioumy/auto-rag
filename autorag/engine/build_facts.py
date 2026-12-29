@@ -143,6 +143,14 @@ class SqlFacts:
         found = self._ask(table_id, lambda c: f"SELECT {c[column_id]} FROM {{table}}")
         return None if found is None else [None if row[0] is None else str(row[0]) for row in found]
 
+    def tuples(self, table_id, column_ids, limit) -> list[tuple] | None:
+        """The values of several columns row by row, for keys and amounts; None when longer than `limit` or not to be read
+        (a private column without one-way codes)."""
+        if not all(self.countable(i) for i in column_ids):
+            return None
+        found = self._ask(table_id, lambda c: f"SELECT {','.join(c[i] for i in column_ids)} FROM {{table}} LIMIT {int(limit) + 1}")
+        return None if found is None or len(found) > limit else found
+
     def rows(self, table_id, column_ids, limit) -> list[tuple] | None:
         """A small list as it stands (text); None when it is longer than `limit`."""
         if set(column_ids) & self.private:

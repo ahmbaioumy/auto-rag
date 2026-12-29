@@ -141,7 +141,8 @@ class Canonical:
 class ConnectedGroup:
     members: tuple[Member, ...]
     canonicals: tuple[Canonical, ...]
-    links: tuple[tuple[str, str], ...]  # (canonical id, target table name), declared in the source
+    # (canonical ids of the whole key, target table name, its column names), declared in the source
+    links: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...]
     identity: tuple[tuple[str, Repeats], ...]  # (canonical id, repeats counted by the app)
     side_tables: tuple[tuple[str, tuple[str, ...]], ...]  # (table name, ids) of lists that speak about these months
     text_links: tuple[dict, ...] = ()
@@ -541,10 +542,19 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     names = {p.resource_id: p.payload.table.name for p in packages.values()}
 
     owner = {column.resource.id: p.resource_id for p in packages.values() for column in p.payload.columns}
-    links = sorted({(of_column[left].id, names[owner[right]])
-                    for m in members for link in m.package.payload.links if link.kind == "foreign_key"
-                    for left, right in zip(link.left_columns, link.right_columns)
-                    if left in of_column and right in owner})
+    column_names = {column.resource.id: column.resource.name for p in packages.values() for column in p.payload.columns}
+    found = set()
+    for member in members:
+        for link in member.package.payload.links:
+            # the whole key or nothing: one column of a key alone never gives a link
+            if link.kind != "foreign_key" or any(left not in of_column for left in link.left_columns) \
+                    or any(right not in owner for right in link.right_columns) \
+                    or len({owner[right] for right in link.right_columns}) != 1:
+                continue
+            pairs = sorted((column_names[right], of_column[left].id)
+                           for left, right in zip(link.left_columns, link.right_columns))
+            found.add((tuple(via for _k, via in pairs), names[owner[link.right_columns[0]]], tuple(k for k, _v in pairs)))
+    links = sorted(found)
     return ConnectedGroup(members, canonicals, tuple(links),
                           _identity(work, walker, members, of_column, identity_claims, facts),
                           _side_tables(packages, members, facts))

@@ -561,59 +561,63 @@ class _Materializer:
         """(join clauses, selected expressions, (id, name, SQL type, decimals)) of the linked columns."""
         joins, selected, described = [], [], []
         for number, rule in enumerate(self.approved.lookups):
-            if rule.via_column_id not in self.place:
+            if any(v not in self.place for v in rule.vias):
                 continue
             count = len(rule.columns)
             fields = ",".join(f"x{i}" for i in range(count))
-            self.db.execute(f"CREATE TEMP TABLE link{number} (source_id TEXT,key,{fields})")
-            via = next(c for c in self.columns if c.id == rule.via_column_id)
-            sql_type, places = scaled_column(via, self.encodings)
+            keys = [f"k{i}" for i in range(len(rule.vias))]  # the whole key: every part has to match
+            self.db.execute(f"CREATE TEMP TABLE link{number} (source_id TEXT,{','.join(keys)},{fields})")
+            vias = [next(c for c in self.columns if c.id == v) for v in rule.vias]
+            typed = [scaled_column(via, self.encodings) for via in vias]
             types = [self.linked_type(rule, place) for place in range(count)]
             for target in rule.targets:
                 held = self.layout.get(target.table_id, {})
-                ids = [target.key_column_id, *target.value_column_ids]
+                ids = [*target.keys, *target.value_column_ids]
                 if rule.decision.state != "approved" or any(i not in held for i in ids):
                     continue
-                coded_key = held[target.key_column_id][2] == private_codes.STORAGE
-                if coded_key and via.id not in self.coded:
+                coded = [held[k][2] == private_codes.STORAGE for k in target.keys]
+                if any(c and via.id not in self.coded for c, via in zip(coded, vias)):
                     continue  # a private key and an open one cannot be matched: unmatched rows block
                 rows = []
                 for row in read_columns(self.db, held, ids):
                     cells = [None if v is None else _plain(v, held[i][2], held[i][3]) for i, v in zip(ids, row[1:])]
-                    if cells[0] is None:
+                    size = len(target.keys)
+                    if any(cell is None for cell in cells[:size]):
                         continue
-                    if via.id in self.coded:
-                        key = cells[0] if coded_key else private_codes.code(self.secret(), row[1])
-                    else:
-                        key = _typed(cells[0], via.type.kind, places, sql_type)
+                    key = [(cell if coded[i] else private_codes.code(self.secret(), row[1 + i])) if via.id in self.coded
+                           else _typed(cell, via.type.kind, typed[i][1], typed[i][0])
+                           for i, (cell, via) in enumerate(zip(cells, vias))]
                     linked = [None if cell is None else
                               private_codes.code(self.secret(), raw) if kind == private_codes.CODE_SQL_TYPE
                               and held[i][2] != private_codes.STORAGE else
                               cell if name == "text" else _typed(cell, name, scale, kind)
-                              for cell, raw, i, (name, kind, scale) in zip(cells[1:], row[2:], ids[1:], types)]
-                    rows.append((target.source_id, key, *linked))
-                self.db.executemany(f"INSERT INTO link{number} VALUES ({','.join('?' * (count + 2))})", rows)
-            self.db.execute(f"CREATE INDEX temp.link{number}_key ON link{number}(source_id,key)")
-            many = self.db.execute(f"SELECT 1 FROM link{number} GROUP BY source_id,key HAVING COUNT(*)>1 LIMIT 1").fetchone()
-            via_value = f"s.v{self.place[rule.via_column_id]}"
+                              for cell, raw, i, (name, kind, scale) in zip(cells[size:], row[1 + size:], ids[size:], types)]
+                    rows.append((target.source_id, *key, *linked))
+                self.db.executemany(f"INSERT INTO link{number} VALUES ({','.join('?' * (count + len(keys) + 1))})", rows)
+            self.db.execute(f"CREATE INDEX temp.link{number}_key ON link{number}(source_id,{','.join(keys)})")
+            many = self.db.execute(
+                f"SELECT 1 FROM link{number} GROUP BY source_id,{','.join(keys)} HAVING COUNT(*)>1 LIMIT 1").fetchone()
+            values = [f"s.v{self.place[v]}" for v in rule.vias]
             if many:  # joining it would count rows twice: it is not joined at all
                 for column in rule.columns:
                     self.block(column.id, None, "link_not_one", column=column.name)
                     selected.append("NULL")
                     described.append((column.id, column.name, "TEXT", 0))
                 continue
-            joins.append(f" LEFT JOIN link{number} l{number} ON l{number}.source_id=s.source_id AND "
-                         f"l{number}.key={via_value}")
+            matching = " AND ".join(f"l{number}.{k}={v}" for k, v in zip(keys, values))
+            joins.append(f" LEFT JOIN link{number} l{number} ON l{number}.source_id=s.source_id AND {matching}")
             for index, column in enumerate(rule.columns):
                 selected.append(f"l{number}.x{index}")
                 described.append((column.id, column.name, types[index][1], types[index][2]))
-                self.links.extend((column.id, rule.via_column_id, target.table_id, target.key_column_id,
-                                   target.value_column_ids[index]) for target in rule.targets)
+                self.links.extend((column.id, via, target.table_id, key, target.value_column_ids[index])
+                                  for target in rule.targets for via, key in zip(rule.vias, target.keys))
             if rule.unmatched == "block":
                 for member in self.members:
+                    filled = " AND ".join(f"{v} IS NOT NULL" for v in values)
+                    same = " AND ".join(f"l.{k}={v}" for k, v in zip(keys, values))
                     lost = self.db.execute(
-                        f"SELECT COUNT(*) FROM stage s WHERE s.table_id=? AND s.state='accepted' AND {via_value} IS NOT NULL "
-                        f"AND NOT EXISTS (SELECT 1 FROM link{number} l WHERE l.source_id=s.source_id AND l.key={via_value})",
+                        f"SELECT COUNT(*) FROM stage s WHERE s.table_id=? AND s.state='accepted' AND {filled} "
+                        f"AND NOT EXISTS (SELECT 1 FROM link{number} l WHERE l.source_id=s.source_id AND {same})",
                         (member.table_id,)).fetchone()[0]
                     if lost:
                         for column in rule.columns:
@@ -621,11 +625,64 @@ class _Materializer:
                                        start=self.span_of(member)[0].isoformat())
         return joins, selected, described
 
+    def amounts(self) -> tuple[list[str], list[tuple[str, str, str, int]]]:
+        """(selected expressions, (id, name, SQL type, decimals)) of what a line is worth, as the admin said it.
+
+        Exact whole numbers where the parts are exact; a line with a part missing has no amount and blocks its period,
+        and a product that would not fit is refused."""
+        selected, described = [], []
+        by_id = {c.id: c for c in self.columns}
+        for rule in self.approved.amounts:
+            if rule.decision.state != "approved" or any(c not in self.place or c in self.coded for c in rule.inputs):
+                continue
+            parts = [(f"s.v{self.place[c]}", *scaled_column(by_id[c], self.encodings)) for c in rule.inputs]
+            (price, price_type, places), rest = parts[0], parts[1:]
+            expression, sql_type, scale = price, price_type, places
+            if rule.mode == "product":
+                quantity, quantity_type, quantity_places = rest[0]
+                expression = f"{price}*{quantity}"
+                sql_type, scale = "INTEGER", places + quantity_places
+                off = rest[1] if len(rest) > 1 else None
+                real = "REAL" in (price_type, quantity_type, off[1] if off else "")
+                if off:
+                    whole = 10 ** off[2]
+                    expression = f"{expression}*({whole}-{off[0]})"
+                    scale += off[2]
+                if real:
+                    shift = 10 ** scale
+                    expression, sql_type, scale = f"{expression}*1.0/{shift}" if shift > 1 else expression, "REAL", 0
+            fits = self._amount_fits(rule, parts, sql_type)
+            if not fits:
+                self.block(rule.id, None, "amount_too_large", column=rule.name)
+                expression = "NULL"
+            for member in self.members:
+                empty = self.db.execute(
+                    f"SELECT COUNT(*) FROM stage s WHERE s.table_id=? AND s.state='accepted' AND "
+                    f"({' OR '.join(f'{p[0]} IS NULL' for p in parts)})", (member.table_id,)).fetchone()[0]
+                if empty:
+                    self.block(rule.id, self.span_of(member), "amount_incomplete", column=rule.name, count=empty,
+                               start=self.span_of(member)[0].isoformat())
+            selected.append(expression)
+            described.append((rule.id, rule.name, sql_type, scale if sql_type == "INTEGER" else 0))
+        return selected, described
+
+    def _amount_fits(self, rule, parts, sql_type: str) -> bool:
+        """SQLite would silently turn a too large whole number into a rounded one: bounded beforehand."""
+        if sql_type != "INTEGER" or rule.mode != "product":
+            return True
+        largest = 1
+        for number, (column, _type, places) in enumerate(parts):
+            found = self.db.execute(f"SELECT MAX(ABS({column})) FROM stage s").fetchone()[0] or 0
+            largest *= found + 10 ** places if number == 2 else max(found, 1)
+        return largest < 2 ** 62
+
     def write(self, name: str) -> tuple[str, int]:
         db = self.db
         described = [(c.id, str(c.name), private_codes.CODE_SQL_TYPE, 0) if c.id in self.coded else
                      (c.id, str(c.name), *scaled_column(c, self.encodings)) for c in self.columns]
         joins, linked, extra = self.lookups()
+        worth, made = self.amounts()
+        linked, extra = [*linked, *worth], [*extra, *made]
         every = [*described, *extra]
         if len({n.casefold() for _i, n, _t, _p in every} | {"source_table", "source_row"}) != len(every) + 2:
             raise CopyWriteError("duplicate_column_name")
@@ -663,7 +720,7 @@ class _Materializer:
             return
         coded = [m.canonical_column_id for m in self.group.mappings if m.codes]
         linked = [c.id for rule in self.approved.lookups for c in rule.columns]
-        vias = [rule.via_column_id for rule in self.approved.lookups]
+        vias = [via for rule in self.approved.lookups for via in rule.vias]
         known = {*coded, *vias, *self.group.identity.canonical_key_ids}
         references = [c.id for c in self.columns if c.type.kind == "text" and c.id not in known]
         wanted = [names[i] for i in (*references, *linked, *coded, *vias, *self.setting("index_columns")) if i in names]

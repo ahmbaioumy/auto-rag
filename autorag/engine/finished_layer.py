@@ -97,6 +97,13 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
                                "codes": [], "by": by if target else "", "at": at if target else ""})
             columns.append({"name": str(column.name), "unit": "", "meaning": column.meaning if by else "",
                             "usable": usable(column.id), "months": months, "open": _open(ready, column.id)})
+    for rule in approved.amounts:
+        by, at = _by(rule.decision)
+        parts = [next(str(c.name) for c in group.columns if c.id == i) for i in rule.inputs]
+        columns.append({"name": rule.name, "unit": "", "meaning": " x ".join(parts) if by else "",
+                        "usable": usable(rule.id), "open": _open(ready, rule.id),
+                        "months": [{"span": month(member), "there": True, "source": " x ".join(parts), "factor": "1",
+                                    "codes": [], "by": by, "at": at} for member in members]})
     private = dict.fromkeys(str(c.resource.name) for member in members if member.table_id in tables
                             for c in tables[member.table_id].columns if c.privacy == "private")
     return {"title": approved.table_name or str(group.name), "period": usable(ready.date_column_id),

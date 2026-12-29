@@ -40,6 +40,30 @@ class LookupTarget:
     table_id: str
     key_column_id: str
     value_column_ids: tuple[str, ...]
+    more_keys: tuple[str, ...] = ()  # in the order of the rule's `more_via`
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        return (self.key_column_id, *self.more_keys)
+
+
+@dataclass(frozen=True)
+class AmountRule:
+    """What the admin said a line is worth. The app works it out once, exactly; a price is never added up as an amount."""
+
+    id: str  # of the column it makes
+    name: str
+    price_column_id: str
+    quantity_column_id: str | None  # only for price times quantity
+    discount_column_id: str | None
+    mode: str  # piece | product | line
+    decision: Decision
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        if self.mode != "product":
+            return (self.price_column_id,)
+        return tuple(c for c in (self.price_column_id, self.quantity_column_id, self.discount_column_id) if c)
 
 
 @dataclass(frozen=True)
@@ -51,6 +75,11 @@ class LookupRule:
     targets: tuple[LookupTarget, ...]
     decision: Decision
     unmatched: str = "block"  # block | keep_empty
+    more_via: tuple[str, ...] = ()  # a key of several columns: the whole key matches or nothing does
+
+    @property
+    def vias(self) -> tuple[str, ...]:
+        return (self.via_column_id, *self.more_via)
 
 
 @dataclass(frozen=True)
@@ -61,6 +90,7 @@ class ApprovedMap:
     accepted_code_gaps: frozenset[str] = frozenset()  # columns where the admin said differing code sets are expected
     confirmed_far: frozenset[str] = frozenset()  # columns whose far-looking conversion the admin confirmed a second time
     private: frozenset[str] = frozenset()  # columns held as one-way codes: only counted, never a card
+    amounts: tuple[AmountRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -143,6 +173,7 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
     execution, group = approved.map, approved.map.group
     names = {column.id: str(column.name) for column in group.columns}
     names.update({column.id: column.name for rule in approved.lookups for column in rule.columns})
+    names.update({rule.id: rule.name for rule in approved.amounts})
     date_id = execution.period_binding.canonical_date_column_id
     out = Readiness(date_column_id=date_id, columns=names)
 
@@ -227,8 +258,10 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
         targets = {target.source_id: target for target in rule.targets}
         for place, column in enumerate(rule.columns):
             out.proven[column.id] = list(out.proven.get(rule.via_column_id, []))
+            for via in rule.more_via:
+                out.proven[column.id] = intersect(out.proven[column.id], out.proven.get(via, []))
             for item in list(out.blocks):
-                if item.column_id == rule.via_column_id:
+                if item.column_id in rule.vias:
                     out.block(column.id, (item.start, item.end) if item.start else None, item.code, item.reason)
             if not _approved(rule.decision):
                 block(column.id, None, "link_open", column=column.name)
@@ -236,9 +269,18 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
             for source_id, spans in sources.items():
                 target = targets.get(source_id)
                 held = layout.get(target.table_id, set()) if target else set()
-                if not target or target.key_column_id not in held or target.value_column_ids[place] not in held:
+                if not target or any(k not in held for k in target.keys) or target.value_column_ids[place] not in held:
                     for span in spans:
                         block(column.id, span, "link_list_missing", column=column.name, start=span[0].isoformat())
+    for rule in approved.amounts:  # proven where every part is, blocked where any part is
+        out.proven[rule.id] = list(out.proven.get(rule.price_column_id, []))
+        for part in rule.inputs:
+            out.proven[rule.id] = intersect(out.proven[rule.id], out.proven.get(part, []))
+        for item in list(out.blocks):
+            if item.column_id in rule.inputs:
+                out.block(rule.id, (item.start, item.end) if item.start else None, item.code, item.reason)
+        if not _approved(rule.decision):
+            block(rule.id, None, "column_open", column=rule.name)
     return out
 
 

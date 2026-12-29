@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from autorag.engine import build_texts
+from autorag.engine import build_links, build_texts
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
@@ -61,6 +61,14 @@ class Brought:
     target: str  # list name
     columns: tuple[str, ...]  # column names in that list
     names: tuple[str, ...]  # the names they get in the one table
+    more_via: tuple[str, ...] = ()  # the other columns of a key of several
+    keys: tuple[str, ...] = ()  # the column names of the key in that list
+    rows: int | None = None  # lines with the key filled; None = not counted
+    matched: int = 0  # of those, with an entry in the list
+
+    @property
+    def vias(self) -> tuple[str, ...]:
+        return (self.via, *self.more_via)
 
 
 @dataclass
@@ -72,6 +80,9 @@ class Findings:
     missing_months: tuple[str, ...] = ()
     overlaps: tuple[Overlap, ...] = ()
     brought: tuple[Brought, ...] = ()
+    amounts: tuple = ()  # `build_links.Amount`: price columns whose meaning for a sale is asked
+    links_not_examined: int = 0
+    refused_links: tuple = ()  # (canonical ids, list name): the key stands twice in the list, never joined over
     taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
     used_lists: set[str] = field(default_factory=set)  # names of lists whose content stands on a page
     support: dict[str, list] = field(default_factory=dict)  # canonical id -> passages of documents that name it
@@ -134,7 +145,16 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
         found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
     if identity:
         found.overlaps = _overlaps(identity[0], topic, others, facts)
-    found.brought = _brought(topic, packages)
+    proposed, found.links_not_examined = build_links.undeclared(topic, packages, facts, settings) \
+        if hasattr(facts, "tuples") else ([], 0)
+    links = [build_links.Link(vias, target, keys, build_links.measure(topic, vias, target, keys, packages, facts,
+                                                                      int(settings["link_rows"])))
+             for vias, target, keys in topic.links] + proposed
+    # a key that stands twice in its list is many-to-many: refused, however the source declared it
+    found.refused_links = tuple((link.vias, link.target) for link in links if link.measure and not link.measure.unique)
+    links = [link for link in links if (link.vias, link.target) not in found.refused_links]
+    found.brought = _brought(topic, packages, links)
+    found.amounts = tuple(build_links.amounts(topic, packages, facts, links, settings))
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
     return found
@@ -410,21 +430,25 @@ def _overlaps(canonical: Canonical, topic, others, facts) -> tuple[Overlap, ...]
     return tuple(result)
 
 
-def _brought(topic, packages) -> tuple[Brought, ...]:
+def _brought(topic, packages, links) -> tuple[Brought, ...]:
     taken = {c.name.casefold() for c in topic.canonicals}
     result = []
-    for canonical_id, target in topic.links:
+    for link in links:
+        target = link.target
         lists = [p for p in packages.values() if p.payload.table.name == target]
-        if not lists or any(b.via == canonical_id and b.target == target for b in result):
+        if not lists or any(b.vias == link.vias and b.target == target for b in result):
             continue
         payload = lists[0].payload
-        canonical = next(c for c in topic.canonicals if c.id == canonical_id)
+        own = {n.casefold() for c in topic.canonicals if c.id in link.vias for n in c.names}
+        own |= {k.casefold() for k in link.keys}
         keys = {c for key in payload.keys for c in key.columns}
-        keys |= {c.resource.id for c in payload.columns if c.resource.name.casefold() in {n.casefold() for n in canonical.names}}
+        keys |= {c.resource.id for c in payload.columns if c.resource.name.casefold() in own}
         columns = tuple(c.resource.name for c in payload.columns if c.privacy == "public" and c.resource.id not in keys)
         if not columns:
             continue
         names = tuple(n if n.casefold() not in taken else f"{target}_{n}" for n in columns)
         taken.update(n.casefold() for n in names)
-        result.append(Brought(canonical_id, target, columns, names))
+        counted = link.measure
+        result.append(Brought(link.vias[0], target, columns, names, link.vias[1:], link.keys,
+                              counted.rows if counted else None, counted.matched if counted else 0))
     return tuple(result)

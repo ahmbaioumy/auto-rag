@@ -242,27 +242,36 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     seen: set[tuple[str, str]] = set()
     for group in groups:
         by_id = {c.id: c for c in group.canonicals}
-        for canonical_id, target in group.links:
-            canonical = by_id[canonical_id]
-            if (canonical.name, target) in seen:
+        proposed = [b for b in findings.brought if findings.topic is group]
+        # also the links the app found itself (none are declared for them)
+        links = [*((b.vias, b.target) for b in proposed), *((vias, target) for vias, target, _keys in group.links)]
+        for vias, target in links:
+            canonicals = [by_id[v] for v in vias]
+            column = " + ".join(c.name for c in canonicals)
+            if (column, target) in seen or (findings.topic is group and (tuple(vias), target) in findings.refused_links):
                 continue
-            seen.add((canonical.name, target))
-            ids = tuple(c.resource.id for c in canonical.members.values())
-            brought = next((b for b in findings.brought if b.via == canonical_id and b.target == target), None)
+            seen.add((column, target))
+            ids = tuple(c.resource.id for canonical in canonicals for c in canonical.members.values())
+            brought = next((b for b in proposed if b.vias == tuple(vias) and b.target == target), None)
             values = (_s(target),)
             if brought is None:
-                wording = _t("BUILD-Q-LINK", column=canonical.name, target=target)
+                wording = _t("BUILD-Q-LINK", column=column, target=target)
             else:
-                wording = _t("BUILD-Q-BRING", column=canonical.name, target=target, names=", ".join(
+                wording = _t("BUILD-Q-BRING", column=column, target=target, names=", ".join(
                     _t("BUILD-M-BRING" if c != n else "BUILD-M-BRING-SAME", column=c, name=n)
                     for c, n in zip(brought.columns, brought.names)))
                 values += (StringListValue(kind="string_list", value=brought.columns),
                            StringListValue(kind="string_list", value=brought.names))
-            build.add("relationship", (canonical.name, target), wording,
-                      build.span(ids, scope_periods(canonical, periods_of)),
+                if brought.rows is not None:  # the proof: one entry per key, and how many lines find none
+                    missing = brought.rows - brought.matched
+                    wording += "\n" + _t("BUILD-M-LINK-MISSING" if missing else "BUILD-M-LINK-ALL", target=target,
+                                         matched=brought.matched, rows=brought.rows, missing=missing)
+            periods = [p for canonical in canonicals for p in scope_periods(canonical, periods_of)]
+            build.add("relationship", (column, target), wording, build.span(ids, periods),
                       (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), "set_relationship", ids, values),
                        ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
-                      build.evidence(group, list(canonical.members.items())[:1]), after=base, other=(ids, values))
+                      build.evidence(group, list(canonicals[0].members.items())[:1]), after=base, other=(ids, values))
+    _sale_amounts(build, findings, periods_of, base)
     documents: dict[str, set[str]] = {}
     for group in groups:
         for name, ids in group.side_tables:
@@ -468,6 +477,45 @@ def _codes(build, group, canonical: Canonical, page: CodePage, periods_of, famil
     periods = scope_periods(canonical, periods_of)
     build.add("codes", ("page", canonical.id), wording, build.span(ids, periods), tuple(choices), evidence,
               after=(family,) if family else base, other=(ids, tuple(values)))
+
+
+def _sale_amounts(build, findings: Findings, periods_of, base) -> None:
+    """One question per price column, with three lines as they stand: what a line is worth. Nothing is chosen for him."""
+    topic = findings.topic
+    if topic is None:
+        return
+    by_id = {c.id: c for c in topic.canonicals}
+    for amount in findings.amounts:
+        used = [by_id[i] for i in (amount.price, amount.quantity, amount.discount) if i]
+        price = by_id[amount.price]
+        names = {"price": price.name, "quantity": by_id[amount.quantity].name if amount.quantity else "",
+                 "discount": by_id[amount.discount].name if amount.discount else ""}
+        lines = []
+        for value, count, off in amount.examples:
+            line = _t("BUILD-M-LINE", column=price.name, value=value)
+            if amount.quantity:
+                line += ", " + _t("BUILD-M-LINE", column=names["quantity"], value=count)
+            if amount.discount:
+                line += ", " + _t("BUILD-M-LINE", column=names["discount"], value=off or "-")
+            lines.append(line)
+        wording = _t("BUILD-Q-AMOUNT", **names) + "\n" + "\n".join(lines)
+        if amount.fits:
+            wording += "\n" + _t("BUILD-M-AMOUNT-FITS", column=amount.fits)
+        if amount.returns:
+            wording += "\n" + _t("BUILD-M-AMOUNT-RETURNS")
+        ids = tuple(c.resource.id for canonical in used for c in canonical.members.values())
+        # the columns in their places: the price, the quantity, the discount ("" where there is none)
+        parts = StringListValue(kind="string_list", value=tuple(
+            next(iter(by_id[i].members.values())).resource.id if i else "" for i in
+            (amount.price, amount.quantity, amount.discount)))
+        offered = {"piece": ("piece", "BUILD-A-PIECE", _t("BUILD-C-PIECE", **names), "set_amount", ids, (_s("piece"), parts)),
+                   "line": ("line", "BUILD-A-LINE", _t("BUILD-C-LINE", **names), "set_amount", ids, (_s("line"), parts))}
+        if amount.quantity:
+            key = "BUILD-C-PRODUCT-DISCOUNT" if amount.discount else "BUILD-C-PRODUCT"
+            offered["product"] = ("product", "BUILD-A-PRODUCT", _t(key, **names), "set_amount", ids, (_s("product"), parts))
+        choices = [offered.pop(amount.proposal), *offered.values()]  # what the data suggests stands first
+        build.add("amount", (price.id,), wording, build.span(ids, scope_periods(price, periods_of)), tuple(choices),
+                  after=base)
 
 
 def scope_periods(canonical: Canonical, periods_of: Mapping[str, str | None]) -> list[str]:
