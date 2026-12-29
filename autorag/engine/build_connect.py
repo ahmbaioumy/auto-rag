@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal, InvalidOperation
 from typing import Any, Mapping, Protocol, Sequence
 
@@ -291,6 +291,31 @@ class _Connector:
                 if proposal is not None:
                     candidates[0].proposals.append(proposal)
 
+    # ---- one column went, one came, and the values differ by a unit factor
+    def join_by_values(self) -> None:
+        """Whatever the AI said: kept apart, the admin could confirm "the same thing" and no unit would be asked.
+        So the app proposes the join itself; the join and the unit are both still asked."""
+        order = [m.id for m in self.members]
+        values = lambda c: tuple(v for t, col in c.members.items() if _family(col.type.kind) == "number"
+                                 for v in self.facts.numbers(t, col.resource.id))
+        for canonical in tuple(self.canonicals):
+            for change in tuple(canonical.changes):
+                if change.kind != "possible_rename" or canonical not in self.canonicals:
+                    continue
+                other = next((c for c in self.canonicals if c is not canonical
+                              and any(col.resource.id == change.after_column for col in c.members.values())), None)
+                if other is None or canonical.private or other.private or set(canonical.members) & set(other.members):
+                    continue
+                if not detect_unit_jump(values(canonical), values(other), self.jump).flagged:
+                    continue
+                both = {**canonical.members, **other.members}
+                canonical.members = {t: both[t] for t in order if t in both}
+                canonical.names += [n for n in other.names if n not in canonical.names]
+                canonical.changes = [replace(c, kind="rename") if c == change else c for c in canonical.changes] + other.changes
+                canonical.proposals += other.proposals
+                canonical.codes |= other.codes
+                self.canonicals.remove(other)
+
     # ---- units
     def units(self) -> None:
         """A segment is a run of members with one column name; the values of the two sides of each boundary are
@@ -451,6 +476,7 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     members = members_of(packages, group_ids)
     walker = _Connector(work, members, facts, claims)
     walker.walk()
+    walker.join_by_values()
     walker.units()
     canonicals = tuple(walker.canonicals)
     of_column = {column.resource.id: c for c in canonicals for column in c.members.values()}
