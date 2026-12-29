@@ -985,6 +985,188 @@ class ReadOnlySqlConnector:
         )
         raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
 
+    def stream_table(
+        self,
+        *,
+        schema: str,
+        table: str,
+        columns: Collection[str],
+        batch_size: int,
+        timeout_sec: float,
+        on_rows: Callable[[Collection[Mapping[str, Any]]], None] | None,
+        catalog_only: bool = False,
+    ) -> dict[str, Any]:
+        """Count and stream one allowlisted table in one read-only transaction and one connection."""
+        self._egress_guard.ensure_healthy()
+        if not self._connection_verified:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-07", error_type="verification_required"))
+        if not schema or not table or (not catalog_only and not callable(on_rows)) or batch_size < 1 or timeout_sec <= 0:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+        qualified = f"{schema}.{table}"
+        allowed = {str(value).casefold() for value in self._allowed_tables}
+        if qualified.casefold() not in allowed and table.casefold() not in allowed:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-24"))
+        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+        timeout = min(float(timeout_sec), float(self._config.get("sources.query_timeout_sec")))
+        deadline = time.monotonic() + timeout
+        if catalog_only:
+            catalog_sql = (
+                "SELECT o.object_id AS object_id, CONVERT(nvarchar(40),o.create_date,127) AS create_date, "
+                "c.column_id AS column_id,c.name AS column_name,t.name AS native_type_name,c.precision AS precision, "
+                "c.scale AS scale,c.max_length AS declared_length,c.collation_name AS collation "
+                "FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id "
+                "JOIN sys.columns c ON c.object_id=o.object_id JOIN sys.types t ON t.user_type_id=c.user_type_id "
+                "WHERE s.name=:schema AND o.name=:table AND o.type='U' ORDER BY c.column_id"
+            )
+            correlation_id = uuid.uuid4().hex
+            try:
+                if isinstance(self._executor, TdsReadOnlyExecutor):
+                    with self._executor._open_connection(timeout) as connection:
+                        self._executor._verify_connection(connection)
+                        self._egress_guard.ensure_healthy()
+                        cursor = connection.cursor()
+                        try:
+                            cursor.execute(bind_named_params(catalog_sql, ("schema", "table")), {"schema": schema, "table": table})
+                            names = tuple(str(item[0]) for item in (cursor.description or ()))
+                            result = tuple(dict(zip(names, row)) for row in cursor.fetchall())
+                        finally:
+                            cursor.close()
+                elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                    with self._executor._engine.connect() as connection:
+                        quoted = '"' + table.replace('"', '""') + '"'
+                        result = tuple({"object_id": None, "create_date": None, "column_id": row[0],
+                            "column_name": row[1], "native_type_name": row[2], "precision": None,
+                            "scale": None, "declared_length": None, "collation": None}
+                            for row in connection.exec_driver_sql("PRAGMA table_xinfo(" + quoted + ")").fetchall())
+                else:
+                    raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+                self._egress_guard.ensure_healthy()
+                table_native = None
+                if result and result[0].get("object_id") is not None:
+                    table_native = f"object:{result[0]['object_id']};create:{result[0]['create_date']}"
+                catalogue = tuple({**row, "table_native_key": table_native,
+                    "native_key": (f"object:{row['object_id']};create:{row['create_date']};column:{row['column_id']}" if row.get("object_id") is not None else None)}
+                    for row in result)
+                self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"correlation_id": correlation_id, "table": table})
+                return {"catalogue": catalogue, "table_native_key": table_native,
+                        "count": None, "basis": "unestablished", "consistency_token": None}
+            except EgressBlockedError:
+                raise
+            except ConnectorSecurityError:
+                raise
+            except Exception as exc:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        quote = (lambda value: "[" + value.replace("]", "]]" ) + "]") if self._dialect != "sqlite" else (lambda value: '"' + value.replace('"', '""') + '"')
+        relation = quote(schema) + "." + quote(table)
+        projection = ",".join(quote(name) for name in columns)
+        count_sql = ("SELECT COUNT_BIG(1) AS source_count FROM " if self._dialect != "sqlite" else "SELECT COUNT(1) AS source_count FROM ") + relation
+        data_sql = "SELECT " + (projection or "1 AS copy_occurrence") + " FROM " + relation
+        basis = "unestablished"
+        rows_read = 0
+        correlation_id = uuid.uuid4().hex
+
+        def consume(connection: Any, sql_dialect: str) -> int:
+            nonlocal rows_read
+            cursor = connection.cursor()
+            try:
+                if hasattr(cursor, "timeout"):
+                    cursor.timeout = timeout
+                self._egress_guard.ensure_healthy()
+                if time.monotonic() >= deadline:
+                    raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+                cursor.execute(count_sql)
+                expected_row = cursor.fetchone()
+                expected = int(expected_row[0])
+                self._egress_guard.ensure_healthy()
+                if time.monotonic() >= deadline:
+                    raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+                cursor.execute(data_sql)
+                names = tuple(str(item[0]) for item in (cursor.description or ()))
+                while True:
+                    self._egress_guard.ensure_healthy()
+                    if time.monotonic() >= deadline:
+                        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+                    batch = cursor.fetchmany(batch_size)
+                    if not batch:
+                        break
+                    mapped = tuple(dict(zip(names, row)) for row in batch)
+                    on_rows(mapped)
+                    rows_read += len(mapped)
+                return expected
+            finally:
+                try:
+                    cursor.close()
+                except Exception:
+                    pass
+
+        try:
+            if isinstance(self._executor, TdsReadOnlyExecutor):
+                with self._executor._open_connection(timeout) as connection:
+                    self._executor._verify_connection(connection)
+                    self._egress_guard.ensure_healthy()
+                    cursor = connection.cursor()
+                    try:
+                        cursor.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+                        basis = "transaction_snapshot"
+                    except Exception:
+                        try:
+                            connection.rollback()
+                        except Exception:
+                            pass
+                        basis = "unestablished"
+                    finally:
+                        try:
+                            cursor.close()
+                        except Exception:
+                            pass
+                    # Only retry when setting snapshot isolation itself failed; stream/callback failures propagate.
+                    expected = consume(connection, self._dialect)
+                    connection.commit()
+                    if expected != rows_read:
+                        raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31"))
+            elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                with self._executor._engine.connect() as sql_connection:
+                    transaction = sql_connection.begin()
+                    try:
+                        raw = getattr(sql_connection.connection, "driver_connection", None) or getattr(sql_connection.connection, "connection", None)
+                        if isinstance(raw, sqlite3.Connection):
+                            steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                            raw.set_progress_handler(lambda: 1 if time.monotonic() >= deadline or not self._egress_guard.is_healthy() else 0, steps)
+                        result = sql_connection.exec_driver_sql(count_sql)
+                        expected = int(result.scalar_one())
+                        cursor = sql_connection.exec_driver_sql(data_sql).yield_per(batch_size)
+                        names = tuple(str(item) for item in cursor.keys())
+                        for batch in cursor.partitions(batch_size):
+                            self._egress_guard.ensure_healthy()
+                            if time.monotonic() >= deadline:
+                                raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+                            mapped = tuple(dict(zip(names, row)) for row in batch)
+                            on_rows(mapped)
+                            rows_read += len(mapped)
+                        transaction.commit()
+                    except Exception:
+                        transaction.rollback()
+                        raise
+                    finally:
+                        if isinstance(raw, sqlite3.Connection):
+                            raw.set_progress_handler(None, 0)
+            else:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            self._egress_guard.ensure_healthy()
+            self._audit(kind="sql_table_streamed", rule_id="CORE-DB-02", details={
+                "correlation_id": correlation_id, "dialect": self._dialect, "table": table,
+                "rows_read": rows_read, "count_match": True,
+            })
+            return {"count": rows_read, "catalog_count": expected, "basis": basis,
+                    "consistency_token": None}
+        except EgressBlockedError:
+            raise
+        except ConnectorSecurityError:
+            raise
+        except Exception as exc:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+
     def close(self) -> None:
         """Close the underlying executor."""
         self._executor.close()

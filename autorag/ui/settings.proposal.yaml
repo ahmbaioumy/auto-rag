@@ -7,6 +7,35 @@ web:
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
+copy_writer:
+  batch_size:
+    name: "Rows written per copy batch"
+    default: 512
+    recommended: 512
+    range: [1, 20000]
+    topic: "Source copy"
+    help: "Rows buffered before the local copy is flushed. Larger batches use more memory."
+  table_timeout_seconds:
+    name: "Maximum time to copy one source table"
+    default: 3600
+    recommended: 3600
+    range: [1, 86400]
+    topic: "Source copy"
+    help: "A table that exceeds this time is refused and the last good copy is kept."
+  largest_copy_bytes:
+    name: "Largest permitted source copy"
+    default: 10737418240
+    recommended: 10737418240
+    range: [1048576, 1099511627776]
+    topic: "Source copy"
+    help: "The complete staged copy must fit this size before it replaces the last good copy."
+  max_sqlite_columns:
+    name: "SQLite columns per physical copy table"
+    default: 2000
+    recommended: 2000
+    range: [2, 32767]
+    topic: "Source copy"
+    help: "Wide source tables are split into physical tables sharing row_ordinal."
 refresh:
   schedule_kind:
     name: "Update schedule"
