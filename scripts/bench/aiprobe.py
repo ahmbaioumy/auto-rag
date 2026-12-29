@@ -36,6 +36,7 @@ FORMS = ("G", "G4")  # the named form with exactly the context of E
 # H: the one repair, the error as the database gave it, no other help
 REPAIR = "That statement cannot be run: {error}\nReply with the corrected statement only."
 SQL_TOKENS, THINK_TOKENS = 160, 200
+FORM_TOKENS = 320  # a form says the same in more characters than a SELECT; never cut for that
 STEP_SECONDS = 90  # an engine step that does not end is named (stack in the log) and the next question goes on
 
 # The same text for every database. The worked examples are on an INVENTED schema.
@@ -162,6 +163,17 @@ def sql_of(raw: str) -> str:
         elif char == ";" or text.startswith("\n\n", at):
             return text[:at].strip()
     return text.strip()
+
+
+def database_error(db_path: Path, sql: str, why: str) -> str:
+    """What is said back for the one repair: the database's own message (also where only sqlglot failed to read it)."""
+    if why.startswith("parse: "):
+        try:
+            with contextlib.closing(sqlite3.connect(f"file:{db_path.as_posix()}?mode=ro", uri=True)) as conn:
+                conn.execute("EXPLAIN " + sql)
+        except Exception as error:  # noqa: BLE001
+            return str(error)[:200]
+    return why.split(": ", 1)[-1]
 
 
 def run_sql(db_path: Path, sql: str) -> tuple[list[str], list[tuple[Any, ...]], str]:
@@ -521,6 +533,19 @@ class Names:
                 parent, _, column = str(link.to).rpartition(".")
                 child, parent = short(link.table).casefold(), short(parent).casefold()
                 self.links[frozenset({(child, link.column.casefold()), (parent, column.casefold())})] = (child, parent)
+        # primary keys and link columns: a SELECT joins and groups by them though the list may not show them
+        self.keys: dict[tuple[str, str], str] = {}  # (table, column) -> the table whose record it names
+        with contextlib.closing(sqlite3.connect(f"file:{database.path.as_posix()}?mode=ro", uri=True)) as conn:
+            for table in self.tables:
+                primary = [r[1].casefold() for r in conn.execute(f'PRAGMA table_info("{table}")') if r[5]]
+                if len(primary) == 1:
+                    self.keys[table, primary[0]] = table
+        for ends, (child, parent) in self.links.items():
+            for table, column in ends:
+                if table == child:
+                    self.keys[table, column] = parent
+                else:
+                    self.keys.setdefault((table, column), table)
 
 
 class Cannot(Exception):
@@ -567,15 +592,56 @@ def translate(sql: str, names: Names) -> tuple[dict[str, Any] | None, list[str]]
 
     try:
         tree = sqlglot.parse_one(sql, read="sqlite")
-        blocked = constructs(tree)
+        steps = _two_steps(tree)
+        blocked = constructs(steps[1] if steps else tree)
         if blocked:
             return None, blocked
-        return _form_of(tree, names), []
+        return (_per_form(*steps, names) if steps else _form_of(tree, names)), []
     except Cannot as why:
         return None, [str(why)]
     except Exception as error:  # noqa: BLE001
         traceback.print_exc()
         return None, [f"translator error: {type(error).__name__}"]
+
+
+def _two_steps(tree: Any) -> tuple[str, Any] | None:
+    """(operation, inner SELECT) of "SELECT AVG|MIN|MAX(x) FROM (SELECT SUM(..) AS x .. GROUP BY one key)", else None."""
+    from sqlglot import expressions as exp
+
+    if not isinstance(tree, exp.Select) or any(tree.args.get(k) for k in ("joins", "where", "group", "order", "limit")) \
+            or len(tree.expressions) != 1:
+        return None
+    source, figure = tree.find(exp.From), tree.expressions[0]
+    while isinstance(figure, (exp.Alias, exp.Round)):
+        figure = figure.this
+    operation = {exp.Avg: "average", exp.Min: "smallest", exp.Max: "largest"}.get(type(figure))
+    if operation is None or source is None or not isinstance(source.this, exp.Subquery):
+        return None
+    inner = source.this.this
+    if not isinstance(inner, exp.Select) or any(inner.args.get(k) for k in ("having", "order", "limit")):
+        return None
+    group = inner.args.get("group")
+    sums = [e.alias for e in inner.expressions if isinstance(e, exp.Alias) and isinstance(e.this, exp.Sum)]
+    wanted = figure.this.name.casefold() if isinstance(figure.this, exp.Column) else ""
+    if group is None or len(group.expressions) != 1 or [a.casefold() for a in sums] != [wanted]:
+        return None
+    return operation, inner
+
+
+def _per_form(operation: str, inner: Any, names: Names) -> dict[str, Any]:
+    """The form's `per`: added up for each record of a table, then averaged (or the smallest, largest) over those."""
+    from sqlglot import expressions as exp
+
+    key = inner.args["group"].expressions[0]
+    out = _form_of(inner, names)
+    used = {t.alias_or_name.casefold(): t.name.casefold() for t in inner.find_all(exp.Table)}
+    table = used.get(key.table.casefold()) if key.table else next(
+        (t for t in used.values() if (t, key.name.casefold()) in names.keys), None)
+    thing = names.keys.get((table, key.name.casefold()))
+    if thing not in names.tables:
+        raise Cannot("added up for something that is no table")
+    out.update(operation=operation, split=[], per=names.tables[thing], top=0)
+    return out
 
 
 def _conjuncts(node: Any) -> list[Any]:
@@ -616,13 +682,26 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
     def ident(column: Any) -> str:
         return names.columns[place(column)]
 
+    def end(column: Any) -> tuple[str, str]:
+        """(table, column) of any column, listed or a key."""
+        name = column.name.casefold()
+        table = used.get(column.table.casefold()) if column.table else next(
+            (t for t in used.values() if (t, name) in names.columns or (t, name) in names.keys), None)
+        if table is None:
+            raise Cannot("column not in the list")
+        return table, name
+
+    def unlisted_key(column: Any) -> bool:
+        where = end(column)
+        return where not in names.columns and where in names.keys
+
     up: dict[str, set[str]] = collections.defaultdict(set)
     conditions: list[Any] = []
 
     def joined(node: Any) -> bool:
         if not (isinstance(node, exp.EQ) and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Column)):
             return False
-        one, two = place(node.this), place(node.expression)
+        one, two = end(node.this), end(node.expression)
         if one[0] == two[0]:
             raise Cannot("column compared with column")
         link = names.links.get(frozenset({one, two}))
@@ -652,10 +731,10 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
         raise Cannot("join repeats rows")
 
     out: dict[str, Any] = {"filters": [], "split": [], "year": 0, "month": 0, "top": 0}
-    dated = re.compile(r"^STRFTIME\('(%Y|%Y-%m)',\s*(.+)\)$", re.IGNORECASE)
+    dated = re.compile(r"^STRFTIME\('(%Y|%Y-%m|%m)',\s*(.+)\)$", re.IGNORECASE)
 
     def date_of(node: Any) -> tuple[str, str] | None:
-        """(format, column id) of strftime('%Y' or '%Y-%m', column)."""
+        """(format, column id) of strftime('%Y', '%Y-%m' or '%m', column)."""
         if not dated.match(_render(node)):
             return None
         column = node.find(exp.Column)
@@ -663,6 +742,8 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
 
     signs = {exp.EQ: "=", exp.NEQ: "!=", exp.LT: "<", exp.LTE: "<=", exp.GT: ">", exp.GTE: ">="}
     turned = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
+    opened: dict[tuple[str, int], set[str]] = {}  # date ranges by (column, year): both ends = that year
+    months: list[tuple[str, int]] = []
     for node in conditions:
         op = signs.get(type(node))
         if op is None:
@@ -673,9 +754,23 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
         if not isinstance(right, (exp.Literal, exp.Neg)):
             raise Cannot("column compared with column" if isinstance(right, exp.Column) else "computed condition")
         value = _render(right) if isinstance(right, exp.Neg) else str(right.this)
+        day = re.fullmatch(r"(\d{4})-(01-01|12-31)(?: 00:00:00| 23:59:59)?", value)
+        if day and op != "=" and isinstance(left, exp.Column):
+            year = int(day.group(1)) - (1 if op == "<" and day.group(2) == "01-01" else 0)
+            if (op, day.group(2)) in ((">=", "01-01"), (">", "12-31")):
+                opened.setdefault((ident(left), year + (op == ">")), set()).add("from")
+                continue
+            if (op, day.group(2)) in (("<=", "12-31"), ("<", "01-01")):
+                opened.setdefault((ident(left), year), set()).add("to")
+                continue
         period = date_of(left)
         if period:
             form, column = period
+            if form == "%m":  # one month, meant of the year that another condition on the same date names
+                if op != "=" or not value.isdigit() or months:
+                    raise Cannot("date condition other than one year or month")
+                months.append((column, int(value)))
+                continue
             found = re.fullmatch(r"(\d{4})" if form == "%Y" else r"(\d{4})-(\d\d)", value)
             if op != "=" or not found:
                 raise Cannot("date condition other than one year or month")
@@ -690,6 +785,16 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
             out["filters"].append({"column": column, "op": op, "value": value})
         else:
             raise Cannot("computed condition")
+
+    for (column, year), ends in opened.items():
+        if ends != {"from", "to"} or out["year"]:
+            raise Cannot("date condition other than one year or month")
+        out["year"], out["date"] = year, column
+
+    for column, month in months:
+        if not out["year"] or out["month"] or out["date"] != column:
+            raise Cannot("a month without its year")
+        out["month"] = month
 
     aliases = {s.alias.casefold(): s.this for s in tree.expressions if isinstance(s, exp.Alias)}
 
@@ -746,23 +851,37 @@ def _form_of(tree: Any, names: Names) -> dict[str, Any]:
         out["operation"] = operation
 
     grouped: list[tuple[str, str]] = []  # (table, column id)
+    keyed: list[tuple[str, str]] = []  # (table, the table its unlisted key names)
     for node in group.expressions if group else ():
         node = plain(node)
         period = date_of(node)
         if period:
             out["split"].append("year" if period[0] == "%Y" else "month")
             out["date"] = period[1]
+        elif isinstance(node, exp.Column) and unlisted_key(node):
+            keyed.append((end(node)[0], names.keys[end(node)]))
         elif isinstance(node, exp.Column):
             grouped.append((place(node)[0], ident(node)))
         else:
             raise Cannot("computed group")
+    shown = [n for n in listed if isinstance(n, exp.Column) and not unlisted_key(n)]
+    for table, thing in keyed:  # the key only keeps equal names apart: the name shown is the split, else the record itself
+        if not any(t in (table, thing) for t, _ in grouped):
+            named = [(place(n)[0], ident(n)) for n in shown if place(n)[0] in (table, thing)]
+            if named:
+                grouped.extend(named)
+            elif thing in names.tables:
+                out["split"].append(names.tables[thing])
+            else:
+                raise Cannot("column not in the list")
     for table, column in grouped:  # a name and its key: the form splits by the name, the engine takes care of the key
         if column not in names.ids or not any(t == table and c not in names.ids for t, c in grouped):
             out["split"].append(column)
     for node in listed:
         if not group:
             raise Cannot("a column listed beside the figure")
-        if date_of(node) is None and (not isinstance(node, exp.Column) or place(node)[0] not in {t for t, _ in grouped}):
+        if date_of(node) is None and not (isinstance(node, exp.Column) and (
+                unlisted_key(node) or place(node)[0] in {t for t, _ in grouped})):
             raise Cannot("a column listed that is not grouped")
     if limit is not None:
         many = int(limit.expression.this)
@@ -902,7 +1021,8 @@ def ask(args: argparse.Namespace) -> int:
                     else:
                         if fmt in FORMS:
                             schema = form_schema(confirmed[name])
-                        got = llm.chat(system, user, profile_tokens if fmt == "A" else SQL_TOKENS, schema)
+                        cap = profile_tokens if fmt == "A" else FORM_TOKENS if fmt in FORMS else SQL_TOKENS
+                        got = llm.chat(system, user, cap, schema)
                     if fmt == "H":
                         first_sql = sql_of(got["raw"])
                         _, _, error = run_sql(database.path, first_sql) if first_sql else ([], [], "no SELECT statement")
@@ -910,7 +1030,7 @@ def ask(args: argparse.Namespace) -> int:
                             record.update(first_raw=got["raw"], first_why=error, repaired=True)
                             again = llm.chat(system, user, SQL_TOKENS, more=(
                                 {"role": "assistant", "content": got["raw"]},
-                                {"role": "user", "content": REPAIR.format(error=error.split(": ", 1)[-1])}))
+                                {"role": "user", "content": REPAIR.format(error=database_error(database.path, first_sql, error))}))
                             again["output_tokens"] = (again["output_tokens"] or 0) + (got["output_tokens"] or 0)
                             got = again
                     record["seconds"] = round(time.monotonic() - began, 2)

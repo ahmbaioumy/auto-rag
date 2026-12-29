@@ -30,7 +30,7 @@ jobs:
           if [[ "$GITHUB_REF_NAME" == *pilot* ]]; then
             matrix='{"format":["H","G","G4"],"set":["hard"],"limit":[5],"include":[{"format":"keys","set":"hard","limit":0},{"format":"keys","set":"new","limit":0}]}'
           else
-            matrix='{"format":["E","H","G","G4"],"set":["hard","new"],"limit":[0]}'
+            matrix='{"format":["E","H","G","G4"],"set":["hard","new"],"limit":[0],"include":[{"format":"keys","set":"hard","limit":0},{"format":"keys","set":"new","limit":0}]}'
           fi
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
       - name: SQLite files out of BIRD train (stay on the runner and in a one-day artifact)
@@ -48,7 +48,7 @@ jobs:
     timeout-minutes: 58
     strategy:
       fail-fast: false
-      max-parallel: 10
+      max-parallel: 8
       matrix: ${{ fromJSON(needs.setup.outputs.matrix) }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
