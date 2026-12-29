@@ -22,6 +22,7 @@ from autorag.engine.model_adapter import CancelToken
 from autorag.engine.sensitive import build_policy
 from autorag.engine.source_package import Envelope, Rights
 from autorag.engine.source_registry import SourceRegistry
+from autorag.engine.source_rows import Table
 from autorag.engine.sql_package_adapter import copy_columns, copy_template, package_snapshot
 
 SECTION = "build_route"
@@ -99,21 +100,48 @@ def _copy(copy: CopyBuilder, reader: Any, snapshot: Any, packages: Sequence[Enve
                             accept_unaligned=accept_unaligned, copy_table_template=template)
 
 
+def _copy_file_table(copy: CopyBuilder, package: Envelope, table: Table, *, svc: Any, registry: SourceRegistry) -> None:
+    """The typed rows of a table read out of a file or a scan, written into the copy like a database table. A cell
+    that may not be used is empty in the copy; what becomes of it is decided by the admin's answer."""
+    columns = copy_columns(package, unsupported_types=frozenset(svc.engine_setting("copy_writer", "unsupported_types")))
+    template = copy_template(package, columns, data_time_id=registry.get_id("time", (package.source_id, table.name)))
+    template = template.model_copy(update={"table_id": package.resource_id})
+    writer = copy.table(package.resource_id, columns=columns, copy_table_template=template, name=table.name)
+    places = {column.resource.id: int(column.resource.native_key) - 1 for column in package.payload.columns}
+    order = [places[column.id] for column in writer.columns]
+    batch: list[list[Any]] = []
+    for row in table._typed():  # noqa: SLF001 - no question is open for a table that is used
+        batch.append([row.cells[n].value if row.cells[n].state == "value" else None for n in order])
+        if len(batch) >= copy.batch_size:
+            writer.add(batch)
+            batch = []
+    writer.add(batch)
+    writer.close(consistency_basis="file")
+
+
 def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry,
-                      stopped: Callable[[], bool] = lambda: False) -> tuple[tuple, list[str], list[dict[str, Any]]]:
+                      stopped: Callable[[], bool] = lambda: False, copy: CopyBuilder | None = None,
+                      scan_cells: list | None = None) -> tuple[tuple, list[str], list[dict[str, Any]]]:
     """(packages of the files that could be read, names of those that could not)."""
     context = FilePackageContext(
         config=config, svc=svc, rights=_rights("documents"), policy=build_policy(config, svc), total_words=(),
         max_rows=int(svc.engine_setting(SECTION, "file_max_rows")),
         max_columns=int(svc.engine_setting(SECTION, "file_max_columns")),
         max_bytes=int(svc.engine_setting(SECTION, "file_max_bytes")),
-        preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")), stop_requested=stopped)
+        preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")), stop_requested=stopped,
+        select_all=copy is not None, judge_values=copy is not None)
     packages: list = []
     failed: list[str] = []
     ocr_reviews: list[dict[str, Any]] = []
     for path in paths:
         result = ingest_file(path, registry=registry, context=context)
         packages += result.packages
+        if copy is not None:
+            by_resource = {package.resource_id: package for package in result.packages if package.payload_kind == "TABLE"}
+            for resource_id, table in result.rows:
+                _copy_file_table(copy, by_resource[resource_id], table, svc=svc, registry=registry)
+        if scan_cells is not None:
+            scan_cells.extend(result.scan_cells)
         ocr_reviews.extend(dict(review, file=Path(path).name) for review in result.ocr_reviews)
         if not result.packages and not result.ocr_warnings:
             failed.append(Path(path).name)
@@ -139,6 +167,7 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     data_root = Path(data_root)
     registry = SourceRegistry(data_root / str(svc.engine_setting(SECTION, "registry_file")))
     packages: list = []
+    scan_cells: list = []
     try:
         with CopyBuilder(build_run.file_of(data_root, svc, "copy_file"),
                          batch_size=int(svc.engine_setting("copy_writer", "batch_size")),
@@ -150,13 +179,14 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                 with source.network():
                     packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit,
                                                 copy=copy, accept_unaligned=accept_unaligned)
+            documents, unread, ocr_reviews = document_packages(files, svc=svc, config=config, registry=registry,
+                                                                stopped=stopped, copy=copy,
+                                                                scan_cells=scan_cells) if files else ((), [], [])
             copy.finish()
     except CopyWriteError as exc:
         if exc.reason == "source_changed_during_copy":
             BuildJournal(build_run.file_of(data_root, svc, "journal_file")).note_copy("changed", "build")
         raise
-    documents, unread, ocr_reviews = document_packages(files, svc=svc, config=config, registry=registry,
-                                                        stopped=stopped) if files else ((), [], [])
     if stopped():
         raise ModelFailure("cancelled")
     packages += documents
@@ -175,7 +205,7 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
               "files": [[p.name, hashlib.sha256(p.read_bytes()).hexdigest()] for p in map(Path, files)],
               "tables": sorted(config.get("sources.selected_tables") or ())}
     outcome, stats = build_run.execute(data_root, svc, packages, model, tokens, run_id=project, stopped=stopped,
-                                       inputs=inputs)
+                                       inputs=inputs, scan_cells=scan_cells)
     journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))
     journal.note_copy("copied", "build")
     return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(ocr_reviews))

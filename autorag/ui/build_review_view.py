@@ -144,6 +144,32 @@ def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, ident
     return '<details><summary>{}</summary>{}</details>'.format(_say(t, "BUILD-REVIEW-OTHER-LABEL"), form)
 
 
+_PICTURE = "data:image/png;base64,"
+
+
+def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: str) -> str:
+    """The cut-out pictures of one scanned page, each with the value as read in a field."""
+    rows = []
+    for cell in item["other"]["cells"]:
+        pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
+                           for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
+        label = _say(t, "BUILD-REVIEW-SCAN-PLACE", column=cell["column"], row=cell["row"])
+        rows.append('<li><figure>{0}</figure><label for="f-{1}">{2}</label><input id="f-{1}" name="{1}" type="text" '
+                    'value="{3}" dir="auto"></li>'.format(pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
+                                                          _e(cell["key"]), label, _e(cell["read"])))
+    fix = identity + '<ul class="scan-cells">{}</ul>'.format("".join(rows)) + _button(
+        _say(t, "BUILD-REVIEW-SCAN-SAVE"), False, "choice", "other")
+    right = identity + _button(_say(t, "BUILD-REVIEW-SCAN-RIGHT"), True, "choice", "right")
+    unknown = identity + _button(_say(t, "BUILD-REVIEW-SCAN-CANNOT"), False, "choice", "dont_know")
+    body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-HOW"))
+    body += _form("answer", guard, fix) + _form("answer", guard, right) + _form("answer", guard, unknown)
+    if item["answer"]:
+        label = t({"right": "BUILD-REVIEW-SCAN-RIGHT", "other": "BUILD-REVIEW-SCAN-SAVE"}.get(
+            item["answer"], "BUILD-REVIEW-SCAN-CANNOT"))
+        body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-CURRENT", label=label))
+    return body
+
+
 def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
     item = data["question"]
     body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-COUNT", count=data["left"]) if data["left"]
@@ -166,6 +192,8 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
             for e in item["entries"])
         inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
+    if item["kind"] == "scan":
+        return body + _scan(item, t, guard, identity) + "</article>" + back
     body += _examples(item.get("columns") or [], t)
     if item.get("conversion"):
         body += _conversion(item["conversion"], t)

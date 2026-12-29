@@ -457,6 +457,37 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-SPLIT-GAP
+  ocr_cell_gap_ratio:
+    name: "Largest gap between two words of one table cell (times the letter height)"
+    default: 1.0
+    recommended: 1.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CELL-GAP
+  ocr_text_confidence:
+    name: "Minimum confidence for names read from a scanned table"
+    default: 60
+    recommended: 60
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TEXT-CONFIDENCE
+  ocr_sum_confirms:
+    name: "A column total that fits confirms its numbers"
+    default: true
+    recommended: true
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SUM-CONFIRMS
+  ocr_straighten_degrees:
+    name: "Largest slant of a scanned page that is straightened (degrees)"
+    default: 3
+    recommended: 3
+    range: [0, 10]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-STRAIGHTEN
   ocr_total_words:
     name: "Words that name a total line in a scanned table"
     default: "total,sum,المجموع,الإجمالي,إجمالي"

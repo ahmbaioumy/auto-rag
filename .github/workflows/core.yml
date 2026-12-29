@@ -16,6 +16,7 @@ env:
     autorag/tests/test_source_package_contract.py
     autorag/tests/test_file_package_adapter.py
     autorag/tests/test_ocr_reader.py
+    autorag/tests/test_scan_build.py
     autorag/tests/test_package_difficult.py
     autorag/tests/test_g6_docs.py
     autorag/tests/test_source_registry.py

@@ -14,7 +14,7 @@ if ($admin) { exit 10 }
 & $Python -c "import socket; socket.create_connection(('github.com', 443), 10)" 2>$null
 "PROOF network connection from this user: exit=$LASTEXITCODE (not 0 = blocked)"
 if ($LASTEXITCODE -eq 0) { exit 11 }
-& $Python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_ocr_reader.py autorag/tests/test_file_package_adapter.py autorag/tests/test_reader_registry.py autorag/tests/test_pdf_source.py autorag/tests/test_sources_page.py autorag/tests/test_build_layer.py autorag/tests/test_config.py
+& $Python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_ocr_reader.py autorag/tests/test_file_package_adapter.py autorag/tests/test_reader_registry.py autorag/tests/test_pdf_source.py autorag/tests/test_sources_page.py autorag/tests/test_build_layer.py autorag/tests/test_config.py autorag/tests/test_scan_build.py autorag/tests/test_build_review_pages.py autorag/tests/test_build_review_service.py
 $tests = $LASTEXITCODE
 "PROOF tests exit=$tests"
 & $Python -u scripts/coredata/ocr_compare.py out

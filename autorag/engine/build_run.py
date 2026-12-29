@@ -15,7 +15,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import plausibility
+from autorag.engine import plausibility, scan_answers
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
@@ -52,6 +52,12 @@ def load_packages(root: Path, svc: Any) -> tuple[Envelope, ...]:
     return tuple(Envelope.model_validate_json(line) for line in path.read_text(encoding="utf-8").splitlines() if line)
 
 
+def load_scans(root: Path, svc: Any) -> list[dict[str, Any]]:
+    """The cells of scanned tables nobody has confirmed, with their cut-out pictures."""
+    path = file_of(root, svc, "scan_file")
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+
 def not_one_moment(root: Path, svc: Any) -> bool:
     """A table of the copy was taken although it kept changing: its rows are not from one moment."""
     path = file_of(root, svc, "copy_file")
@@ -77,7 +83,7 @@ def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[s
 
 def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, tokenizer: Callable[[str], Any], *,
             run_id: str, stopped: Callable[[], bool] = lambda: False,
-            inputs: Mapping[str, Any] | None = None) -> tuple[BuildOutcome, Stats]:
+            inputs: Mapping[str, Any] | None = None, scan_cells: Sequence[Mapping[str, Any]] = ()) -> tuple[BuildOutcome, Stats]:
     """INVENTORY to ASK over the finished copy in `root`, and everything kept that the review needs."""
     root = Path(root)
     packages = tuple(packages)
@@ -92,7 +98,9 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
     used = _set_by_admin(svc)
-    outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts)
+    file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
+    outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
+                          scan_cells=scan_cells)
     file_of(root, svc, "packages_file").write_text(
         "".join(p.model_dump_json() + "\n" for p in packages), encoding="utf-8")
     file_of(root, svc, "run_file").write_text(
@@ -123,7 +131,7 @@ def replay(root: Path, svc: Any) -> BuildOutcome:
         shutil.copyfile(journal_file, again)
         facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
         outcome = build_chain(_work(run["run_id"], BuildJournal(again), _Silent(), tokens, lambda: False, Stats(), run),
-                              packages, facts)
+                              packages, facts, scan_cells=load_scans(root, svc))
     held = {(q["id"], q["proposal_hash"]) for q in (json.loads(p) for p, _s in BuildJournal(journal_file).questions())}
     if held != {(q.id, q.proposal_hash) for q in outcome.questions}:
         raise RunError("build_changed")
@@ -154,7 +162,9 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     _outcome, _packages, approved = approve(root, svc)
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
+    unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())
     result = materialize(ready, approved, service=svc)
+    scan_answers.block(ready, approved, unread, result.readiness, svc)
     report = reconcile(ready, approved, service=svc)
     if not report.ok:
         raise RunError("counts_do_not_match")

@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import build_run
+from autorag.engine import build_run, scan_answers
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_findings import month_span
@@ -171,7 +171,13 @@ class BuildReviewService:
             "unknown_consequence": next((c.consequence for c in question.choices if c.id == "dont_know"), ""),
             "previous": earlier[-1] if earlier else None}
         entries = self._entries(question)
-        if entries:
+        if question.kind == "scan":
+            item["other"] = self._own_fields(question)
+            held = {(c["column_id"], str(c["row"])): c["crops"] for c in build_run.load_scans(self.root, self.svc)}
+            values = next(c for c in question.choices if c.id == "other").effect.values
+            for cell, v in zip(item["other"]["cells"], values):
+                cell["crops"] = held.get((v.value[1], v.value[2]), [])
+        elif entries:
             item["entries"] = entries
         else:
             item["columns"] = self._examples(question, columns)
@@ -219,6 +225,9 @@ class BuildReviewService:
         other = next((c for c in question.choices if c.id == "other"), None)
         if other is None:
             return {}
+        if question.kind == "scan":
+            return {"type": "scan", "cells": [{"key": scan_answers.cell_key(n), "row": v.value[2], "read": v.value[3],
+                                               "column": v.value[4]} for n, v in enumerate(other.effect.values)]}
         if any(c.effect.kind == "set_unit" for c in question.choices):
             return {"type": "factor"}
         if question.kind == "codes":
@@ -329,6 +338,13 @@ class BuildReviewService:
             if set(values) != {"day"} or not first <= day < after:
                 return None
             return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]
+        if kind == "scan":
+            cells = {cell["key"]: cell for cell in wanted["cells"]}
+            if set(values) - set(cells):
+                return None
+            own = {key: value for key, value in values.items() if value}
+            shown = [("{} {}".format(cells[key]["column"], cells[key]["row"]), value) for key, value in own.items()]
+            return json.dumps({"scan": own}, ensure_ascii=False, sort_keys=True), shown
         if kind == "names":
             names = [values.get("name:{}".format(n), "") for n in range(len(wanted["names"]))]
             if len(values) != len(names) or not all(names) or len({n.casefold() for n in names}) != len(names):

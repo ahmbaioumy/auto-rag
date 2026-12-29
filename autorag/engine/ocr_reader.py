@@ -29,6 +29,8 @@ class OCRWord:
     confidence: float
     review_crop: str | None = None
     unsure: str = ""  # why a number of this word may not be used; empty = the readings agree
+    doubt: bool = False  # a word without a number that another reading reads differently (asked in tables only)
+    confirmed: bool = False  # the total line of its column confirms the number whatever the confidence says
 
 
 @dataclass(frozen=True)
@@ -84,7 +86,8 @@ def parse_tsv(value: str) -> tuple[OCRWord, ...]:
 
 
 def _is_unsure(word: OCRWord, minimum_confidence: float) -> bool:
-    return bool(word.unsure) or (word.confidence < minimum_confidence and bool(_NUMBER_RE.search(word.text)))
+    return bool(word.unsure) or (not word.confirmed and word.confidence < minimum_confidence
+                                 and bool(_NUMBER_RE.search(word.text)))
 
 
 def numeric_proposals(words: Iterable[OCRWord], *, minimum_confidence: float) -> tuple[NumericProposal, ...]:
@@ -163,15 +166,46 @@ def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_word
     return wrong
 
 
+def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_words: tuple[str, ...],
+                   column_tolerance: int) -> set[int]:
+    """Words of a column whose total line fits the values above it exactly, where nothing but a low confidence spoke
+    against any of them: all readings read the same and the page's own arithmetic agrees."""
+    fits: set[int] = set()
+    for index, line in enumerate(lines):
+        text = " ".join(word.text.casefold() for word in line)
+        if not any(re.search(rf"(?<!\w){re.escape(label)}(?!\w)", text) for label in total_words):
+            continue
+        for total in line:
+            if _value(total) is None:
+                continue
+            column: list[OCRWord] = []
+            for above in reversed(lines[:index]):
+                cell = next((word for word in above if _value(word) is not None
+                             and word.left <= total.left + total.width + column_tolerance
+                             and total.left <= word.left + word.width + column_tolerance), None)
+                if cell is None:
+                    if column:
+                        break
+                    continue
+                column.append(cell)
+            if len(column) < 2 or any(unsure.get(id(cell), "low_confidence") != "low_confidence"
+                                      for cell in (*column, total)):
+                continue
+            if sum(_value(cell) for cell in column) == _value(total):
+                fits.update(id(word) for word in (*column, total))
+    return fits
+
+
 def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]], *, minimum_confidence: float,
                 line_tolerance: int, split_gap_ratio: float, total_words: tuple[str, ...],
-                column_tolerance: int) -> tuple[OCRWord, ...]:
+                column_tolerance: int, sum_confirms: bool = False) -> tuple[OCRWord, ...]:
     """Mark every number that may not be used. No number is ever corrected.
 
     A number is unsure when its confidence is under the limit, when another reading of the same page reads
     something else at that place or nothing, when only another reading finds it, when it is printed as two
     words, when a letter stands among its digits, or when the total of its column does not fit."""
     words = list(primary)
+    confirmed: set[int] = set()
     others = [list(reading) for reading in others]
     unsure: dict[int, str] = {}
     for word in words:
@@ -200,6 +234,9 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
                 added = replace(item, unsure="one_reading_only")
                 words.append(added)
                 unsure[id(added)] = added.unsure
+    doubtful = {id(word) for word in words if not _NUMBER_RE.search(word.text) and any(
+        [item.text.casefold() for item in sorted((i for i in reading if _overlap(word, i)), key=lambda i: i.left)]
+        != [word.text.casefold()] for reading in others)}
     lines = group_lines(words, line_tolerance=line_tolerance)
     for line in lines:
         for first, second in zip(line, line[1:]):
@@ -208,9 +245,15 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
                     and _SPLIT_LEFT_RE.search(first.text) and _SPLIT_RIGHT_RE.search(second.text)):
                 for word in (first, second):
                     unsure.setdefault(id(word), "split_number")
+    if sum_confirms:
+        for ident in _sum_confirmed(lines, unsure, total_words, column_tolerance):
+            unsure.pop(ident, None)
+            confirmed.add(ident)
     for ident in _sum_failures(lines, unsure, total_words, column_tolerance):
         unsure.setdefault(ident, "total_does_not_fit")
-    return tuple(replace(word, unsure=unsure[id(word)]) if id(word) in unsure else word for word in words)
+    return tuple(replace(word, unsure=unsure.get(id(word), word.unsure), doubt=id(word) in doubtful,
+                         confirmed=id(word) in confirmed and id(word) not in unsure)
+                 if id(word) in unsure or id(word) in doubtful or id(word) in confirmed else word for word in words)
 
 
 def text_from_words(words: Iterable[OCRWord], *, line_tolerance: int, minimum_confidence: float,
@@ -415,13 +458,44 @@ def judge_settings(svc) -> dict[str, object]:
             "split_gap_ratio": float(_setting(svc, "ocr_split_gap_ratio")),
             "total_words": tuple(part.strip().casefold() for part in str(_setting(svc, "ocr_total_words")).split(",")
                                  if part.strip()),
-            "column_tolerance": int(_setting(svc, "ocr_table_column_tolerance_px"))}
+            "column_tolerance": int(_setting(svc, "ocr_table_column_tolerance_px")),
+            "sum_confirms": bool(_setting(svc, "ocr_sum_confirms"))}
+
+
+def skew_angle(image, maximum: float, step: float = 0.25) -> float:
+    """The small turn that makes the printed lines level: the one where dark and light rows differ most. 0 = level."""
+    from PIL import Image, ImageOps
+
+    small = ImageOps.invert(image.convert("L"))
+    small.thumbnail((800, 800))
+    small = small.point(lambda value: 255 if value > 96 else 0)
+
+    def spread(angle: float) -> float:
+        turned = small.rotate(angle, fillcolor=0, resample=Image.Resampling.BILINEAR)
+        rows = turned.resize((1, turned.height), resample=Image.Resampling.BOX).tobytes()
+        mean = sum(rows) / len(rows)
+        return sum((value - mean) ** 2 for value in rows)
+
+    count = int(maximum / step)
+    best = max((n * step for n in range(-count, count + 1)), key=lambda angle: (spread(angle), -abs(angle)))
+    return best if count and spread(best) > spread(0.0) * 1.02 else 0.0
+
+
+def straightened(image, maximum: float):
+    from PIL import Image
+
+    angle = skew_angle(image, maximum) if maximum else 0.0
+    if not angle:
+        return image, 0.0
+    return image.rotate(angle, fillcolor=(255, 255, 255) if image.mode == "RGB" else 255,
+                        resample=Image.Resampling.BICUBIC), angle
 
 
 def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
     """Read one picture in several ways and mark the numbers that may not be used."""
     further = parse_readings(str(_setting(svc, "ocr_extra_readings")))
     settings = judge_settings(svc)
+    image, _angle = straightened(image, float(_setting(svc, "ocr_straighten_degrees")))
     first = read_once(image, svc=svc, page_mode=int(_setting(svc, "ocr_page_segmentation")), stop=stop)
     others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
     words = judge_words(first, others, **settings)
@@ -433,7 +507,7 @@ def _attach_review_crops(words: tuple[OCRWord, ...], image, minimum_confidence: 
                          maximum_crop_pixels: int) -> tuple[OCRWord, ...]:
     enriched = []
     for word in words:
-        if _is_unsure(word, minimum_confidence):
+        if _is_unsure(word, minimum_confidence) or word.doubt:
             margin = word.height // 2  # a tight cut can not be judged by eye
             box = (max(0, word.left - margin), max(0, word.top - margin),
                    min(image.width, word.left + word.width + margin),

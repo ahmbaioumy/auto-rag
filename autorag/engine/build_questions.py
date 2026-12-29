@@ -105,14 +105,32 @@ class _Builder:
         return question
 
 
+def _scan_pages(build: _Builder, cells: Sequence[Mapping[str, Any]]) -> None:
+    """One question for one scanned page: all its cells that were not read for certain."""
+    pages: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
+    for cell in cells:
+        pages.setdefault((cell["file"], cell["page"]), []).append(cell)
+    for (file, page), held in pages.items():
+        columns = tuple(dict.fromkeys(cell["column_id"] for cell in held))
+        values = tuple(StringListValue(kind="string_list", value=(
+            cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"], cell["column"])) for cell in held)
+        again = "\n" + _t("BUILD-M-SCAN-AGAIN") if any(cell.get("weak") for cell in held) else ""
+        build.add("scan", (file, str(page), *(f"{c['column_id']}:{c['row']}:{c['read']}" for c in held)),
+                  _t("BUILD-Q-SCAN", file=file, page=page, count=len(held)) + again, build.span(columns, []),
+                  (("right", "BUILD-A-SCAN-RIGHT", _t("BUILD-C-SCAN-RIGHT"), "set_scan_values", columns, values),),
+                  other=(columns, values))
+
+
 def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]],
-                   settings: Mapping[str, Any], findings: Findings | None = None) -> tuple[Question, ...]:
+                   settings: Mapping[str, Any], findings: Findings | None = None,
+                   scan_cells: Sequence[Mapping[str, Any]] = ()) -> tuple[Question, ...]:
     """Questions in the order of section 5. `claims`: resource id -> {field: supported text}."""
     groups = ordered(groups)
     findings = findings or Findings()
-    if not groups:
-        return ()
     build = _Builder(int(settings["examples"]))
+    _scan_pages(build, scan_cells)  # first: what was not read for certain
+    if not groups:
+        return tuple(build.questions)
     periods_of = {m.id: m.period for g in groups for m in g.members}
 
     def group_line(group: ConnectedGroup) -> str:

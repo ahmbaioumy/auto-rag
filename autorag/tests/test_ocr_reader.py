@@ -503,3 +503,24 @@ def test_the_reading_program_holds_only_permissively_licensed_files(tmp_path):
         assert f"licence not allowed: libjbig-0.dll {licence}" in ocr_closure.problems(folder)
     if BUNDLE.is_dir():
         assert ocr_closure.problems(BUNDLE) == []
+
+
+def test_a_column_total_that_fits_confirms_only_numbers_that_were_merely_weak():
+    words = (_word("5", 0, 0, 50), _word("7", 0, 40, 95), _word("Total", -90, 80), _word("12", 0, 80, 50))
+    judge = {**JUDGE, "column_tolerance": 12}
+    assert set(_unsure(judge_words(words, [words], **judge))) == {"5", "12"}
+    confirmed = judge_words(words, [words], sum_confirms=True, **judge)
+    assert not any(ocr_reader._is_unsure(word, 70) for word in confirmed)
+    other = (_word("6", 0, 0, 50),) + words[1:]
+    assert set(_unsure(judge_words(words, [other], sum_confirms=True, **judge))) >= {"5", "12"}
+
+
+def test_a_slanted_page_is_turned_level():
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", (800, 600), 255)
+    draw = ImageDraw.Draw(image)
+    for y in range(60, 560, 50):
+        draw.rectangle((60, y, 740, y + 10), fill=0)
+    assert ocr_reader.skew_angle(image, 3.0) == 0.0
+    assert abs(ocr_reader.skew_angle(image.rotate(1.5, fillcolor=255), 3.0) + 1.5) <= 0.25

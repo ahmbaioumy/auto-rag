@@ -8,6 +8,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
+from autorag.engine import scan_table
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
@@ -55,6 +56,8 @@ class FilePackageContext:
     pdf_max_pages: int = 1000
     pdf_margin_share: float = 0.1
     stop_requested: Callable[[], bool] | None = None
+    select_all: bool = False  # the admin chose the files: every table without an open question is used
+    judge_values: bool = False  # judge each column's values as for a database, instead of leaving it unjudged
 
 
 @dataclass(frozen=True)
@@ -71,6 +74,9 @@ class FilePackageResult:
     limitations: tuple[str, ...]
     ocr_warnings: tuple[str, ...] = ()
     ocr_reviews: tuple[Mapping[str, Any], ...] = ()
+    rows: tuple[tuple[str, Table], ...] = ()  # (resource id of a table package, its typed rows)
+    scan_tables: tuple[Any, ...] = ()  # tables found on scanned pages, before they become packages
+    scan_cells: tuple[Mapping[str, Any], ...] = ()  # cells of a scan nobody has confirmed
 
 
 _OCR_REFUSALS = ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE", "UI-SOURCE-OCR-TOO-MANY-PAGES")
@@ -208,6 +214,9 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
     if suffix in (".txt", ".md", ".markdown"):
         return _encoded_text_file(source_path, registry=registry, context=context)
     result = _text_file(source_path, registry=registry, context=context)
+    if result.scan_tables:
+        return _with_scan_tables(result, source_path, registry=registry, context=context,
+                                 confirmed_tables=tuple(confirmed_tables))
     if suffix == ".pdf" and result.packages:
         return _with_pdf_tables(result, source_path, registry=registry, context=context,
                                 confirmed_tables=tuple(confirmed_tables))
@@ -316,7 +325,53 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
                             page=section.label,
                             maximum_numbers=int(context.svc.engine_setting("sources_admin", "ocr_review_max_numbers")))))
     return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts),
-                             limitations=tuple(limitations), ocr_warnings=ocr_warnings, ocr_reviews=ocr_reviews)
+                             limitations=tuple(limitations), ocr_warnings=ocr_warnings, ocr_reviews=ocr_reviews,
+                             scan_tables=tuple(scan_table.file_tables(extracted.sections, context.svc)))
+
+
+def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
+                      confirmed_tables: tuple[str, ...]) -> FilePackageResult:
+    """Add the typed tables of the scanned pages to their text packages, and list the cells nobody has confirmed."""
+    source_path = _path_key(path)
+    source_id = _id(registry, "source", *source_path)
+    units = [unit for unit in result.coverage.units if unit.reason != "typed_table_adapter_not_available_for_document_region"]
+    limitations = [item for item in result.coverage.reasons
+                   if item != "structured_table_cells_not_returned_as_typed_table_by_document_reader"]
+    tables: list[Envelope] = []
+    typed_rows: list[tuple[str, Table]] = []
+    cells: list[Mapping[str, Any]] = []
+    ids: list[str] = []
+    schema_complete = True
+    for number, scanned in enumerate(result.scan_tables):
+        table = scan_table.typed_table(scanned, scan_table.table_name(path, number))
+        selected = (context.select_all or table.name in confirmed_tables) and not table.questions
+        package, table_id, complete = _table_package(
+            table=table, path=path, registry=registry, context=context, source_id=source_id,
+            table_path=(*source_path, table.name), selected=selected, units=units, limitations=limitations)
+        schema_complete = schema_complete and complete
+        if not selected:
+            continue
+        ids.append(table_id)
+        tables.append(package)
+        typed_rows.append((package.resource_id, table))
+        columns = {column.resource.native_key: column for column in package.payload.columns}
+        for ordinal, row in enumerate(scanned.rows, start=1):
+            for position, cell in enumerate(row.cells, start=1):
+                column = columns.get(str(position))
+                if cell.unsure and column is not None and column.privacy == "public":
+                    cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
+                                  "page": row.page, "file": path.name, "column": column.resource.name,
+                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak})
+    coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
+                         reasons=tuple(dict.fromkeys(limitations)))
+    texts = []
+    for package in result.packages:
+        payload = package.payload.model_copy(update={"linked_table_ids": tuple(ids)})
+        rights = _rights(context.rights, source_id, package.resource_id, tuple(ids))
+        texts.append(package.model_copy(update={"payload": payload, "rights": rights, "related_resource_ids": tuple(ids)}))
+    return replace(result, packages=_finalize((*texts, *tables), coverage), coverage=coverage,
+                   limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows), scan_cells=tuple(cells),
+                   scan_tables=())
 
 
 def _pdf_page_count(path: Path) -> int:
@@ -340,6 +395,7 @@ _ERROR_REASONS = {
     "formula_no_stored_value": "uncached_formula_has_no_value",
     "field_missing_in_a_short_record": "short_csv_record_error",
     "record_longer_than_header": "csv_record_longer_than_header",
+    scan_table.NOT_READ: scan_table.NOT_READ,
 }
 _ROW_UNITS = 100  # places named one by one; the reason stands for the rest
 
@@ -384,6 +440,8 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
         decision = context.privacy_decisions.get(("column", *identity_path))
         sensitive_name = bool(policy.name_match(column.name))
         privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
+        if privacy == "unclassified" and context.judge_values:
+            privacy = _judged(context, table, index, column.name)
         if privacy not in ("public", "private", "unclassified"): raise AdapterError("invalid_privacy_decision")
         if sensitive_name:
             units.append(CoverageUnit(resource_id=_id(registry, "column", *identity_path), locator=place, selected=True,
@@ -423,6 +481,18 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
     envelope = _envelope(registry=registry, context=context, path=path, source_id=source_id, resource=resource,
                          payload=payload, kind="TABLE", coverage=coverage, fingerprint=fingerprint, part=part)
     return envelope, table_id, schema_complete
+
+
+def _judged(context: FilePackageContext, table: Table, index: int, name: str) -> str:
+    """The same checks a database column gets: too few values stay unjudged, personal values and record numbers close."""
+    values = [row.cells[index].value for row in table._typed() if row.cells[index].state == "value"]
+    if len(values) < int(context.config.get("auto_build.min_value_check_rows")):
+        return "unclassified"
+    written = [lexical(value) for value in values]
+    if context.policy.classify_column(name, written).sensitive or context.policy.is_opaque_id_column(
+            written, float(context.config.get("auto_build.inclusion_min_share"))):
+        return "private"
+    return "public"
 
 
 def _finalize(packages: Sequence[Envelope], coverage: Coverage) -> tuple[Envelope, ...]:
@@ -480,9 +550,11 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     artifacts: list[RetainedText] = []
     schema_complete = True
     table_ids: dict[str | None, list[str]] = {}
+    typed_rows: list[tuple[str, Table]] = []
     for table in tables:
         sheet_name = table.place.sheet or path.stem
-        selected = table.name in confirmed_tables or sheet_name in confirmed_tables
+        selected = table.name in confirmed_tables or sheet_name in confirmed_tables or (
+            context.select_all and not table.questions)
         package, table_id, complete = _table_package(
             table=table, path=path, registry=registry, context=context, source_id=source_id,
             table_path=(*source_path, sheet_name, table.name), selected=selected, units=units, limitations=limitations)
@@ -490,6 +562,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
         if selected:
             table_ids.setdefault(table.place.sheet, []).append(table_id)
             packages.append(package)
+            typed_rows.append((package.resource_id, table))
     by_sheet: dict[str | None, list[TextBlock]] = {}
     for block in texts:
         by_sheet.setdefault(block.place.sheet, []).append(block)
@@ -516,7 +589,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys((*limitations, "retained_row_copy_not_produced_in_adapter_step"))))
     return FilePackageResult(packages=_finalize(packages, coverage), coverage=coverage, artifacts=tuple(artifacts),
-                             limitations=tuple(dict.fromkeys(limitations)))
+                             limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows))
 
 
 def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
@@ -540,9 +613,10 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
     limitations.extend(read.notes)
     tables: list[Envelope] = []
     ids: list[str] = []
+    typed_rows: list[tuple[str, Table]] = []
     schema_complete = True
     for table in read.tables:
-        selected = table.name in confirmed_tables
+        selected = table.name in confirmed_tables or (context.select_all and not table.questions)
         package, table_id, complete = _table_package(
             table=table, path=path, registry=registry, context=context, source_id=source_id,
             table_path=(*source_path, table.name), selected=selected, units=units, limitations=limitations)
@@ -550,6 +624,7 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
         if selected:
             ids.append(table_id)
             tables.append(package)
+            typed_rows.append((package.resource_id, table))
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))
     texts = []
@@ -558,4 +633,4 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
         rights = _rights(context.rights, source_id, package.resource_id, tuple(ids))
         texts.append(package.model_copy(update={"payload": payload, "rights": rights, "related_resource_ids": tuple(ids)}))
     return FilePackageResult(_finalize((*texts, *tables), coverage), coverage, result.artifacts,
-                             tuple(dict.fromkeys(limitations)))
+                             tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows))
