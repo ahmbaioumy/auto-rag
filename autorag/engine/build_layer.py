@@ -4,27 +4,44 @@ It ends with the questions for the admin. Nothing is published here, so the laye
 unit is in the journal: Stop and then Build again goes on where it was."""
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import datetime as dt
 import hashlib
 import json
+import shutil
+import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from autorag.engine import discovery
+from autorag.engine import discovery, knowledge_build as kb
+from autorag.engine import generated_measures as gm
+from autorag.engine import package_publish, topic_answers
+from autorag.engine.build_cards import make_cards
+from autorag.engine.build_contract import Answer
+from autorag.engine.build_decide import decide, verify
+from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_prompts import Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, ModelReply, Stats, build_chain
+from autorag.engine.copy_writer import CopyBuilder, copy_from_connector
 from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
 from autorag.engine.knowledge_build import KnowledgeSource, allowed_tables
+from autorag.engine.knowledge_model import sha256_hex
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.mapped_reconcile import reconcile
+from autorag.engine.mapped_relation import materialize
 from autorag.engine.model_adapter import CancelToken
 from autorag.engine.sensitive import build_policy
 from autorag.engine.source_package import Envelope, Rights
 from autorag.engine.source_registry import SourceRegistry
-from autorag.engine.sql_package_adapter import package_snapshot
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+from autorag.engine.sql_package_adapter import copy_columns, copy_template, package_snapshot
 
 SECTION = "build_route"
+LAYER = "layer"  # the resource id of a layer fed by several sources
 
 
 class AppBuildModel:
@@ -53,8 +70,17 @@ def _rights(source_id: str) -> Rights:
                   row_scope_id="rows", allowed_roles=(), deny_roles=(), admin_only=True)
 
 
-def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry: SourceRegistry, audit: Any = None,
-                    captured_at: dt.datetime | None = None) -> tuple[Envelope, ...]:
+@dataclass(frozen=True)
+class Looked:
+    """One source as far as the Build may read it: its packages and the connector that copies exactly those tables."""
+
+    packages: tuple[Envelope, ...]
+    schemas: dict[str, str]  # table id -> schema
+    reader: Any
+
+
+def look(source: KnowledgeSource, *, svc: Any, config: Any, registry: SourceRegistry, audit: Any = None,
+         captured_at: dt.datetime | None = None) -> Looked:
     """The chosen tables of one source as packages; a column the privacy check hides carries no value."""
     catalog = source.connect(list(source.catalog_tables))
     try:
@@ -67,15 +93,40 @@ def source_packages(source: KnowledgeSource, *, svc: Any, config: Any, registry:
     finally:
         getattr(catalog, "close", lambda: None)()
     reader = source.connect(list(allowed_tables(snapshot)))
-    try:
-        if not reader.test_connection().ok:  # a new connector reads nothing before its probe
-            raise RuntimeError("source_not_reachable")
-        return package_snapshot(snapshot, registry=registry, server_name=source.source_id,
+    if not reader.test_connection().ok:  # a new connector reads nothing before its probe
+        raise RuntimeError("source_not_reachable")
+    packages = package_snapshot(snapshot, registry=registry, server_name=source.source_id,
                                 database_name=source.source_id, rights=_rights(source.source_id),
-                                captured_at=captured_at or dt.datetime.now(dt.timezone.utc),
-                                connector=reader)
-    finally:
-        getattr(reader, "close", lambda: None)()
+                                captured_at=captured_at or dt.datetime.now(dt.timezone.utc), connector=reader)
+    schemas = {t.name: t.schema_name for t in snapshot.tables}
+    return Looked(packages, {p.resource_id: schemas[p.payload.table.name] for p in packages}, reader)
+
+
+def copy_sources(looked: Sequence[Looked], target: Path, *, svc: Any, stopped: Callable[[], bool]) -> frozenset[str]:
+    """Every chosen table into one file, all rows. Returns the columns whose values are not copied."""
+    def setting(key: str) -> Any:
+        return svc.engine_setting("copy_writer", key)
+
+    unsupported = frozenset(setting("unsupported_types"))
+    closed: set[str] = set()
+    target.unlink(missing_ok=True)
+    with CopyBuilder(target, batch_size=int(setting("batch_size")), largest_copy_bytes=int(setting("largest_copy_bytes")),
+                     max_sqlite_columns=int(setting("max_sqlite_columns"))) as builder:
+        for source in looked:
+            for package in source.packages:
+                if stopped():
+                    raise ModelFailure("cancelled")
+                columns = copy_columns(package, unsupported_types=unsupported)
+                closed |= {c.id for c in columns if c.private or c.reason}
+                template = copy_template(package, columns, data_time_id=package.resource_id).model_copy(
+                    update={"table_id": package.resource_id})
+                copy_from_connector(builder, connector=source.reader, schema=source.schemas[package.resource_id],
+                                    table=package.payload.table.name, table_id=package.resource_id, columns=columns,
+                                    timeout_sec=float(setting("table_timeout_seconds")),
+                                    change_retries=int(setting("change_retries")), copy_table_template=template,
+                                    name=package.resource_id)
+        builder.finish()
+    return frozenset(closed)
 
 
 def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry) -> tuple[tuple, list[str]]:
@@ -102,6 +153,10 @@ class LayerBuild:
     failed_units: int
     calls: int
     unread_files: tuple[str, ...]
+    packages: tuple[Envelope, ...]
+    copy: Path
+    facts: CopyFacts
+    source_ids: tuple[str, ...]
 
 
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
@@ -110,11 +165,18 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal."""
     registry = SourceRegistry(Path(data_root) / str(svc.engine_setting(SECTION, "registry_file")))
     packages: list = []
-    for source in sources:
-        if stopped():
-            raise ModelFailure("cancelled")
-        with source.network():
-            packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit)
+    looked: list[Looked] = []
+    copy = Path(data_root) / str(svc.engine_setting(SECTION, "copy_file"))
+    with contextlib.ExitStack() as held:
+        for source in sources:
+            if stopped():
+                raise ModelFailure("cancelled")
+            held.enter_context(source.network())
+            looked.append(look(source, svc=svc, config=config, registry=registry, audit=audit))
+            held.callback(getattr(looked[-1].reader, "close", lambda: None))
+            packages += looked[-1].packages
+        closed = copy_sources(looked, copy, svc=svc, stopped=stopped)
+    facts = CopyFacts(copy, closed)
     documents, unread = document_packages(files, svc=svc, config=config, registry=registry) if files else ((), [])
     packages += documents
 
@@ -130,5 +192,76 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     work = Work(run_id=run_id, journal=BuildJournal(Path(data_root) / str(svc.engine_setting(SECTION, "journal_file"))),
                 model=model, instructions=Instructions(), settings=settings(), tokenizer=tokens, stats=stats,
                 stopped=stopped)
-    outcome = build_chain(work, tuple(packages))
-    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread))
+    outcome = build_chain(work, tuple(packages), facts)
+    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(packages), copy, facts,
+                      tuple(sorted(s.source_id for s in sources)))
+
+
+def saved_answers(journal_file: Path) -> dict[str, Answer]:
+    """The admin's answers as the journal holds them (the latest one per question)."""
+    journal = BuildJournal(journal_file)
+    with journal._connect() as db:  # noqa: SLF001 - the journal has no reader of whole answers
+        rows = db.execute("SELECT answer_id,question_id,proposal_hash,actor_id,verbatim,choice_id,answered_at FROM answers "
+                          "WHERE suspended=0 ORDER BY rowid").fetchall()
+    return {question: Answer(id=answer_id, question_id=question, proposal_hash=proposal, actor_id=actor,
+                             time=dt.datetime.fromisoformat(at), choice_id=choice, verbatim=words,
+                             confirmed_patch_hash=sha256_hex(words), decision_ids=())
+            for answer_id, question, proposal, actor, words, choice, at in rows}
+
+
+def layer_id(source_ids: Sequence[str]) -> str:
+    """Who may ask the layer. One source: the rights on that source hold. Several: the layer is its own resource, which the
+    admin grants by hand, so that a right on one database never shows the data of another."""
+    return source_ids[0] if len(source_ids) == 1 else LAYER
+
+
+def publish_layer(built: LayerBuild, answers: dict, *, svc: Any, config: Any, data_root: Path, store: KnowledgeStore,
+                  egress: Any, actor: str, audit: Any = None) -> KnowledgeSource:
+    """The admin's Publish: answers -> approved map -> the one table -> prepared beside the store -> valid as a whole.
+    Returns the source the chat reads from. Anything that fails leaves the layer in use as it was."""
+    approved = decide(built.outcome, answers, built.packages, built.facts, actor=actor,
+                      at=dt.datetime.now(dt.timezone.utc))
+    verify(approved, built.packages)
+    ident = layer_id(built.source_ids)
+    Path(data_root).mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=data_root, prefix="layer-", ignore_cleanup_errors=True) as name:
+        folder = Path(name)
+        work = folder / "copy.sqlite"
+        shutil.copyfile(built.copy, work)
+        result = materialize(work, approved)
+        report = reconcile(work, approved)
+        if not report.ok:
+            raise RuntimeError("layer_does_not_reconcile")
+        topic, facts_file = topic_answers.write_files(work, folder, result.table)
+        staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
+        merged = config.model_dump()
+        merged["sources"] = {**merged.get("sources", {}), "selected_tables": [], "sql_connections": [
+            {"id": ident, "dialect": "sqlite", "server": "local", "database": str(topic)}]}
+        prepared = svc._validate_and_build(merged)  # noqa: SLF001 - settings for this one reading, never saved
+        kb.build_knowledge(_reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=svc,
+                           config=prepared, audit_store=audit, pack={})
+        hidden = kb.read_hidden_names(staging, staging.active_generation())
+
+        def model() -> Any:
+            return gm.current_build(staging, ident, config_service=svc, pack={}, hidden_names=hidden)
+
+        # Publish is the admin's yes to the table as decided: its clear figures, and adding up where a number allows it
+        gm.confirm_all_clear(staging, model(), by=actor)
+        for proposal in gm.list_proposals(model()):
+            if not proposal.decision and gm.OP_SUM in proposal.allowed:
+                gm.confirm_one(staging, model(), proposal.subject, gm.OP_SUM, by=actor)
+        cards = json.dumps(make_cards(approved, result.readiness, built.outcome.statements), ensure_ascii=False)
+        package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"))
+
+    def topic_now() -> Path:
+        return store.gen_dir(store.active_generation()) / topic_answers.FILE_NAME
+
+    return _reading(ident, topic_now, svc, audit, egress)
+
+
+def _reading(ident: str, path: Callable[[], Path], svc: Any, audit: Any, egress: Any) -> KnowledgeSource:
+    def connect(allowed: Sequence[str]) -> ReadOnlySqlConnector:
+        return ReadOnlySqlConnector.for_sqlite(path(), allowed_tables=list(allowed), config_service=svc,
+                                               audit_store=audit, egress_guard=egress)
+
+    return KnowledgeSource(ident, connect)
