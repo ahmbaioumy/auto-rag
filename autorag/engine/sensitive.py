@@ -79,6 +79,15 @@ class ColumnVerdict:
     match_share: float = 0.0
 
 
+# "Hidden" reasons that only say nobody could judge the column. They never make another column private.
+UNJUDGED_REASONS = frozenset({"too_few_values", "not_checked", "value_check_failed"})
+
+
+def column_key(name: str) -> str:
+    """One column name, however it is written: CallerID, caller_id and "caller id" are the same column."""
+    return _SEPARATOR_RE.sub("", unicodedata.normalize("NFKC", str(name))).casefold()
+
+
 class SensitivePolicy:
     """Effective policy = built-in floor + admin add-ons (never fewer than the floor)."""
 

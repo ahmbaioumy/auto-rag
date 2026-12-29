@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import datetime as dt
+import uuid
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping
 
 from autorag.engine.discovery import Snapshot, TableInfo
+from autorag.engine.canonical_copy import CopyTable, Counts
+from autorag.engine.copy_writer import CopyColumn
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
+from autorag.engine.sensitive import UNJUDGED_REASONS
 from autorag.engine.source_package import (
     Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Key, Link, Locator, PackageError, Part, Profile,
     Resource, Rights, Scalar, TablePayload, TypeSpec, Version, assembly_inventory_hash, package_hash,
@@ -52,6 +56,8 @@ def _kind(name: str) -> str:
 def _scalar(kind: str, value: Any, spec: TypeSpec) -> Scalar | None:
     if value is None:
         return None
+    if isinstance(value, uuid.UUID):
+        value = str(value).upper()
     try:
         if kind == "bool":
             if type(value) is bool:
@@ -96,13 +102,11 @@ def _database_native_key(server: str, database: str, native_key: str | None) -> 
     return f"{server}\x1f{database}\x1f{native_key}" if native_key is not None else None
 
 
-def catalogue_from_connector(snapshot: Snapshot, connector: Any, *, batch_size: int, timeout_sec: float) -> dict[tuple[str, str, str], CatalogColumn]:
-    """Produce type details and proven native identities through the connector's verified catalog mode."""
+def catalogue_from_connector(snapshot: Snapshot, connector: Any) -> dict[tuple[str, str, str], CatalogColumn]:
+    """Type details and proven native identities of the discovered tables, from the connector's catalogue read."""
     catalogue: dict[tuple[str, str, str], CatalogColumn] = {}
     for table in snapshot.tables:
-        metadata = connector.stream_table(schema=table.schema_name, table=table.name,
-            columns=tuple(column.name for column in table.columns), batch_size=batch_size,
-            timeout_sec=timeout_sec, on_rows=None, catalog_only=True)
+        metadata = connector.read_table_catalogue(schema=table.schema_name, table=table.name)
         if metadata.get("table_native_key"):
             catalogue[(table.schema_name, table.name, "")] = CatalogColumn(None, None, None, None,
                 native_key=metadata["table_native_key"])
@@ -128,17 +132,16 @@ def _coverage(units: tuple[CoverageUnit, ...], *, schema_complete: bool, reasons
 def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_name: str, database_name: str,
                      rights: Rights, captured_at: dt.datetime,
                      catalogue: Mapping[tuple[str, str, str], CatalogColumn] | None = None,
-                     connector: Any | None = None, catalog_batch_size: int | None = None,
-                     catalog_timeout_sec: float | None = None,
+                     connector: Any | None = None,
+                     opened_columns: frozenset[tuple[str, str, str]] = frozenset(),
                      selected_tables: tuple[tuple[str, str], ...] | None = None) -> tuple[Envelope, ...]:
-    """Build packages only from selected tables in a discovery snapshot and catalog facts supplied by the SQL reader."""
+    """Build packages only from selected tables in a discovery snapshot and catalog facts supplied by the SQL reader.
+
+    `opened_columns` (schema, table, column) are the columns the administrator opened knowingly; nothing else opens one."""
     if captured_at.tzinfo is None or captured_at.utcoffset() != dt.timedelta(0):
         raise ValueError("time_not_utc")
     if catalogue is None and connector is not None:
-        if catalog_batch_size is None or catalog_timeout_sec is None:
-            raise ValueError("catalogue_limits_required")
-        catalogue = catalogue_from_connector(snapshot, connector, batch_size=catalog_batch_size,
-                                              timeout_sec=catalog_timeout_sec)
+        catalogue = catalogue_from_connector(snapshot, connector)
     catalogue = catalogue or {}
     server_path = (server_name,)
     database_path = (*server_path, database_name)
@@ -184,14 +187,18 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             comment = info.comment
             if looks_like_text_date or inferred_nontext:
                 comment = "value pattern differs from declared text type; source type remains text"
-            if info.sensitive:
-                privacy = "private"
-                comment = info.sensitive_reason or "sensitive column"
-            elif info.checked and not info.unreadable:
+            state = info.sensitive_reason or "sensitive column"
+            if info.sensitive_from:
+                state = f"{state}: same column name as {info.sensitive_from}"
+            if (table.schema_name, table.name, info.name) in opened_columns:
+                privacy, comment = "public", f"opened by the administrator (was: {state if info.sensitive else 'not judged'})"
+            elif info.sensitive and info.sensitive_reason not in UNJUDGED_REASONS:
+                privacy, comment = "private", state
+            elif info.checked and not info.unreadable and not info.sensitive:
                 privacy = "public"
             else:
                 privacy = "unclassified"
-                comment = comment or "privacy classification not complete; value profile withheld"
+                comment = f"please confirm: privacy could not be judged ({info.sensitive_reason or 'not checked'})"
             cpath = (*table_path, info.name)
             native_key = _database_native_key(server_name, database_name, meta.native_key if meta else None)
             column_id, incarnation = _identity(registry, "column", cpath, native_key)
@@ -213,21 +220,19 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
                 reason=(column_spots[0].reason_id if column_spots else "catalog_metadata_unavailable" if meta is None
                         else info.sensitive_reason if info.sensitive else None),
                 exclusion_decision_id=None))
-            if privacy == "public":
-                examples = []
-                for sample in table.samples:
-                    scalar = _scalar(kind, sample.get(info.name), spec)
-                    if scalar is not None:
-                        examples.append(scalar)
+            if privacy != "public":
+                profiles.append(_no_profile(column_id, rights.revision))
+                continue
+            try:
+                examples = tuple(scalar for sample in table.samples
+                                 if (scalar := _scalar(kind, sample.get(info.name), spec)) is not None)
                 profiles.append(Profile(column_id=column_id, scope_hash=rights.revision, method="sample",
                     examined_rows=len(table.samples), population_rows=None, truncated=True,
                     null_count=None, distinct_count=info.distinct_count, minimum=_scalar(kind, info.min_value, spec),
-                    maximum=_scalar(kind, info.max_value, spec), examples=tuple(examples),
+                    maximum=_scalar(kind, info.max_value, spec), examples=examples,
                     limitations=("discovery_profile_sample", "population_count_not_verified")))
-            else:
-                profiles.append(Profile(column_id=column_id, scope_hash=rights.revision, method="none", examined_rows=0,
-                    population_rows=None, truncated=False, null_count=None, distinct_count=None, minimum=None,
-                    maximum=None, examples=(), limitations=("privacy_or_classification_blocks_profile",)))
+            except PackageError:  # one odd value never stops the package; the column says it has no profile
+                profiles.append(_no_profile(column_id, rights.revision, "profile_value_invalid"))
         schema_complete = not relevant_spots and all(catalogue.get((table.schema_name, table.name, col.name)) is not None for col in table.columns)
         coverage_reasons = reasons + (("catalog_metadata_unavailable",) if not schema_complete and not relevant_spots else ())
         coverage_reasons += ("catalog_partition_estimate_not_source_count",)
@@ -289,3 +294,63 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             dependencies=(), coverage=coverage, part=part, retained=(), related_resource_ids=tuple(sorted(related_ids)), package_hash=fingerprint, payload=payload)
         packages.append(envelope.model_copy(update={"package_hash": package_hash(envelope)}))
     return tuple(packages)
+
+
+def apply_mapped_privacy(packages: tuple[Envelope, ...], same_meaning: tuple[tuple[str, ...], ...]) -> tuple[Envelope, ...]:
+    """Columns mapped to one meaning (column ids, one tuple per meaning) all take the strictest state: one private
+    member makes every member private, and its profile goes. The reason names the column it came from."""
+    columns = {column.resource.id: (package, column) for package in packages for column in package.payload.columns}
+    closed: dict[str, str] = {}
+    for group in same_meaning:
+        source = next((key for key in group if key in columns and columns[key][1].privacy == "private"), None)
+        if source is None:
+            continue
+        package, column = columns[source]
+        named = f"same meaning as {package.payload.table.name}.{column.resource.name}"
+        closed.update({key: named for key in group if key in columns and columns[key][1].privacy != "private"})
+    result: list[Envelope] = []
+    for package in packages:
+        payload = package.payload
+        if not any(column.resource.id in closed for column in payload.columns):
+            result.append(package)
+            continue
+        payload = payload.model_copy(update={
+            "columns": tuple(column.model_copy(update={"privacy": "private", "comment": closed[column.resource.id]})
+                             if column.resource.id in closed else column for column in payload.columns),
+            "profiles": tuple(_no_profile(profile.column_id, profile.scope_hash)
+                              if profile.column_id in closed else profile for profile in payload.profiles)})
+        envelope = package.model_copy(update={"payload": payload, "content_fingerprint":
+                                              sha256_hex(canonical_json(payload.model_dump(mode="json")))})
+        result.append(envelope.model_copy(update={"package_hash": package_hash(envelope)}))
+    return tuple(result)
+
+
+def _no_profile(column_id: str, scope_hash: str, why: str = "privacy_or_classification_blocks_profile") -> Profile:
+    return Profile(column_id=column_id, scope_hash=scope_hash, method="none", examined_rows=0, population_rows=None,
+                   truncated=False, null_count=None, distinct_count=None, minimum=None, maximum=None, examples=(),
+                   limitations=(why,))
+
+
+def copy_columns(package: Envelope, *, unsupported_types: frozenset[str] = frozenset()) -> tuple[CopyColumn, ...]:
+    """Every column of the table for the writer: what is not copied carries the reason."""
+    result = []
+    for column in package.payload.columns:
+        native = column.type.native_name.casefold()
+        reason = ""
+        if column.privacy != "public":
+            reason = f"{column.privacy}: {column.comment or ''}".rstrip(": ")
+        elif native in unsupported_types:
+            reason = f"type_not_supported: {native}"
+        result.append(CopyColumn(column.resource.id, column.resource.name, column.type.kind, precision=column.type.precision,
+                                 scale=column.type.scale, private=column.privacy == "private", native=native,
+                                 reason=reason))
+    return tuple(result)
+
+
+def copy_template(package: Envelope, columns: tuple[CopyColumn, ...], *, data_time_id: str) -> CopyTable:
+    return CopyTable(table_id=package.payload.copy_table_id, schema_hash=package.payload.schema_hash,
+        source_column_ids=tuple(column.id for column in columns if not column.private and not column.reason),
+        canonical_column_ids=(), group_id=None, map_hash=None,
+        counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash="0" * 64,
+        coverage=package.coverage.model_copy(update={"copy_complete": False}), rights=package.rights,
+        data_time_id=data_time_id)

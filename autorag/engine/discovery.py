@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from autorag.engine.audit import AuditStore
 from autorag.engine.config import ConfigError, ConfigService, EngineConfig
 from autorag.engine.egress_guard import EgressBlockedError
-from autorag.engine.sensitive import SensitivePolicy, build_policy
+from autorag.engine.sensitive import UNJUDGED_REASONS, SensitivePolicy, build_policy, column_key
 from autorag.engine.sql_connector import (
     Unreadable,
     CatalogColumn,
@@ -79,6 +79,8 @@ class ColumnInfo(_SnapModel):
     ordinal: int
     sensitive: bool = False
     sensitive_reason: str | None = None
+    # the column whose state this one took over, because both have the same name ("schema.table.column")
+    sensitive_from: str = Field(default="", exclude_if=lambda value: not value)
     unreadable: bool = False
     checked: bool = False  # True once the column went through the value check (S2-m1)
     # R13: hidden only because it has too few values, no name pattern matches, and it sits in a declared PK/unique/FK constraint.
@@ -1016,11 +1018,34 @@ class _Scanner:
                     exempt_cols.add(key)
                 else:
                     c.sensitive, c.sensitive_reason = True, "opaque_id"
+        exempt_cols -= self._strictest_by_name(tables)
         for t in tables:
             for c in t.columns:
                 if c.sensitive:
                     c.distinct_count = None
         return exempt_cols
+
+    def _strictest_by_name(self, tables: list[TableInfo]) -> set[tuple[str, str, str]]:
+        """A column name that is private in one table is private in every table: the copies of one value (a month, a
+        running total, a wide table) look like a link to each other and would else be left open. A column nobody could
+        judge (too few rows, for example) closes nothing elsewhere."""
+        private: dict[str, tuple[str, str]] = {}
+        for t in tables:
+            for c in t.columns:
+                if self.policy.name_match(c.name):  # private by its name, however few rows the table has
+                    if c.sensitive and c.sensitive_reason in UNJUDGED_REASONS:
+                        c.sensitive_reason = "name"
+                if c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS | {"binary_value"}:
+                    private.setdefault(column_key(c.name), (str(c.sensitive_reason), f"{t.schema_name}.{t.name}.{c.name}"))
+        closed: set[tuple[str, str, str]] = set()
+        for t in tables:
+            for c in t.columns:
+                found = private.get(column_key(c.name))
+                if found is None or c.unreadable or (c.sensitive and c.sensitive_reason not in UNJUDGED_REASONS):
+                    continue
+                c.sensitive, (c.sensitive_reason, c.sensitive_from), c.checked = True, found, True
+                closed.add((t.schema_name, t.name, c.name))
+        return closed
 
     def remask_known_values(self, tables: list[TableInfo], values: dict[tuple[str, str, str], list[Any]]) -> None:
         """Mask sampled values of hidden columns inside comments and view/procedure text before storage (B1a, A7)."""

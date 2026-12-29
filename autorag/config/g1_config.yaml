@@ -67,35 +67,14 @@ sql_connector:
   sqlite_probe_token_bytes: 12
   sqlite_readonly_error_text: "attempt to write a readonly database"
 
+# The complete local copy. Names, ranges and help: autorag/ui/settings.proposal.yaml (section copy_writer).
 copy_writer:
-  batch_size:
-    name: "Rows written per copy batch"
-    default: 512
-    recommended: 512
-    range: [1, 20000]
-    topic: "Source copy"
-    help: "Rows buffered before the local copy is flushed. Larger batches use more memory."
-  table_timeout_seconds:
-    name: "Maximum time to copy one source table"
-    default: 3600
-    recommended: 3600
-    range: [1, 86400]
-    topic: "Source copy"
-    help: "A table that exceeds this time is refused and the last good copy is kept."
-  largest_copy_bytes:
-    name: "Largest permitted source copy"
-    default: 10737418240
-    recommended: 10737418240
-    range: [1048576, 1099511627776]
-    topic: "Source copy"
-    help: "The complete staged copy must fit this size before it replaces the last good copy."
-  max_sqlite_columns:
-    name: "SQLite columns per physical copy table"
-    default: 2000
-    recommended: 2000
-    range: [2, 32767]
-    topic: "Source copy"
-    help: "Wide source tables are split into physical tables sharing row_ordinal."
+  batch_size: 512
+  table_timeout_seconds: 3600
+  largest_copy_bytes: 10737418240
+  max_sqlite_columns: 2000
+  # SQL Server types the reader cannot bring over exactly: the column is named as not copied.
+  unsupported_types: [sql_variant, hierarchyid, geography, geometry]
 
 tds_tls:
   conn_timeout_sec: 5.0
