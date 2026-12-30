@@ -6,9 +6,10 @@ steps with the new Build and its question pages, publishes, a normal user signs 
 handwritten SQL run here, apart from the app. No test doubles, no scripted model: a real pinned model on 127.0.0.1
 (with the smallest one the new Build reads too little to ask anything; the job "small" keeps that in sight).
 
-    python scripts/web/real_flow.py chat|life OUTPUT-FOLDER [small|4b|8b]   (exit 0 = every check of that part is right)
+    python scripts/web/real_flow.py chat|months|life OUTPUT-FOLDER [small|4b|8b]   (exit 0 = every check of that part is right)
 
 chat: the whole way, the questions of the invented topic, a right taken away, the AI model's own page and faults.
+months: the same way on a database that holds the shipments as one table per month, 12 questions.
 life: first Build killed, second Build (question during it, stopped, app closed, app killed), "Update now", the daily
       time, a lost and a returned database file, a killed update, the app's own users file, the connection removed.
 """
@@ -69,6 +70,15 @@ ASKED = (
 )
 STAFF = ("What is total staff cost in March 2025?",
          "SELECT SUM(cost_amount) FROM staff_cost WHERE cost_date >= '2025-03-01' AND cost_date < '2025-04-01'")
+MONTHLY = ("month", "by-zone", "average", "latest-day", "one-zone", "year", "charge-january", "one-day", "count")
+ASKED_MONTHS = tuple(a for a in ASKED if a[0] in MONTHLY) + (
+    ("february", "What is total units in February 2025?",
+     "SELECT SUM(units) FROM shipment WHERE ship_date >= '2025-02-01' AND ship_date < '2025-03-01'"),
+    ("charge-march", "What is total charge amount in March 2025?", f"SELECT SUM(charge_amount) FROM shipment WHERE {MARCH}"),
+    ("zone-year", "What is total units by zone in 2025?",
+     "SELECT d.zone_label, SUM(s.units) FROM shipment s JOIN depot d ON d.depot_id = s.depot_id "
+     "WHERE s.ship_date >= '2025-01-01' AND s.ship_date < '2026-01-01' GROUP BY d.zone_label"),
+)
 HOW = {"month": ("unit", "2025"), "returned": ("return", "2025"), "latest-stock": ("stock", "2026")}
 
 
@@ -80,8 +90,9 @@ def numbers(text: str) -> list[str]:
 
 
 class Flow:
-    def __init__(self, out: Path, size: str) -> None:
+    def __init__(self, out: Path, size: str, months: bool = False) -> None:
         self.out, self.run, self.size, self.published = out, rs.Run(out), size, False
+        self.months, self.granted, self.tables = months, list(rs.GRANTED), 6
         self.work = Path(tempfile.mkdtemp(prefix="realflow_", dir=os.environ.get("RUNNER_TEMP") or None))
         self.database = BASES / "depot.sqlite"
         self.passwords = {k: "Aa1-" + secrets.token_urlsafe(18) for k in ("admin", "first", "chosen")}
@@ -111,7 +122,7 @@ class Flow:
             self.run.crashed(name, exc)
 
     def sql(self, statement: str) -> list[tuple]:
-        with contextlib.closing(sqlite3.connect(self.database)) as db:
+        with contextlib.closing(sqlite3.connect(self.truth)) as db:
             return db.execute(statement).fetchall()
 
     def change(self, *statements: str) -> None:
@@ -127,6 +138,11 @@ class Flow:
         rs.make_database(self.database)
         self.change("ALTER TABLE depot ADD COLUMN contact_email TEXT",
                     f"UPDATE depot SET contact_email = '{MAILS}' || depot_id || '@example.invalid'")
+        self.truth = self.database
+        if self.months:  # the own SQL reads the untouched copy, the app reads one table per month
+            self.truth = self.work / "truth.sqlite"
+            shutil.copyfile(self.database, self.truth)
+            self.split_by_month()
         rs.make_pack(BASES / "packs" / rs.PACK_ID)
         rs.make_pack(BASES / "packs" / "shop_pack")  # the START file names this one while nothing is connected
         manifest = BASES / "packs" / "shop_pack" / "manifest.yaml"
@@ -149,6 +165,19 @@ class Flow:
         self.url = f"http://127.0.0.1:{int(svc.load().get('network.engine_port'))}"
         os.environ["WALK2_MODEL"] = self.size  # a pinned, hash-checked model of scripts/bench/settings.yaml
         self.model = stage_walk_model(self.work, self.models)
+
+    def split_by_month(self) -> None:
+        found = [m for m, in self.sql("SELECT DISTINCT substr(ship_date, 1, 7) FROM shipment ORDER BY 1")]
+        names = []
+        for month in found:
+            name = "shipment_" + month.replace("-", "_")
+            names.append(name)
+            self.change(f"CREATE TABLE {name} (shipment_id INTEGER PRIMARY KEY, ship_date DATE, depot_id INTEGER, "
+                        f"item_id INTEGER, units INTEGER, charge_amount INTEGER)",
+                        f"INSERT INTO {name} SELECT * FROM shipment WHERE substr(ship_date, 1, 7) = '{month}'")
+        self.change("DROP TABLE shipment")
+        self.tables += len(names) - 1
+        self.granted = [t for t in self.granted if t != "shipment"] + names
 
     def start_file(self, *words: str, limit: float = 300.0) -> int:
         said = self.work / "start-file.txt"
@@ -361,7 +390,7 @@ class Flow:
         count = boxes.count()
         self.press(page, self.button(page, "UI-SOURCE-SAVE-TABLES"))
         self.shot(page, tag + "-3-tables-chosen")
-        self.ok("step 2: tables chosen and saved", count == 6 and rs.text("UI-SOURCE-TABLES-DONE") in
+        self.ok("step 2: tables chosen and saved", count == self.tables and rs.text("UI-SOURCE-TABLES-DONE") in
                 page.locator("main").inner_text(), f"{count} tables")
 
     def press_build(self) -> None:
@@ -418,6 +447,12 @@ class Flow:
                     self.wrong_suggestions.append(title[:80])
                 elif title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in page.locator("main article").first.inner_text():
                     pick = "button[name=choice][value=no]"
+                elif title.startswith(rs.text("BUILD-Q-IDENTITY").split("{")[0]) and re.match(r'Can "[a-z_]*(amount|units)"', title):
+                    pick = "button[name=choice][value=no]"  # an amount is no record number
+                elif page.locator("button[name=choice][value=same]").count():  # no unit changed in the invented data
+                    pick = "button[name=choice][value=same]"
+                elif page.locator("button[name=choice][value=both]").count():  # no line replaces another one
+                    pick = "button[name=choice][value=both]"
                 self.press(page, pick, 120_000)
             clicks += 1
             if page.locator("input[name=confirmed]").count():
@@ -441,6 +476,12 @@ class Flow:
         self.published = self.ok("step 3: the figures are published", rs.text("BUILD-REVIEW-PUBLISHED")
                                  in page.locator("main").inner_text(), page.locator("main").inner_text()[:400])
         print(f"CLICKS on question pages: {clicks}, questions {len(seen)}", flush=True)
+        said = page.locator("main").inner_text()
+        print("READY PAGE " + " ".join(said.split())[:900], flush=True)
+        used = re.search(r"(\d+) of (\d+) tables are used", said)
+        self.ok("step 3: every chosen table is used or named", bool(used) and int(used[2]) == self.tables, said[:600])
+        self.ok("step 3: nothing of the published figures is held back", rs.text("BUILD-REVIEW-BLOCKED") not in said,
+                " ".join(said.split())[:700])
         body = self.go(page, REVIEW + "/private")
         self.shot(page, "33-private-columns")
         self.ok("the personal column is listed as private", "contact_email" in body, body[:400])
@@ -499,12 +540,12 @@ class Flow:
         form = self.rights_form(rs.ROLE)
         names = [box.get_attribute("name") for box in form.locator("input[type=checkbox][name^='r:']").all()]
         print("RIGHTS boxes: " + ", ".join(names), flush=True)
-        self.boxes = [n for n in names if re.split(r"[/.]", n)[-1] in rs.GRANTED]
+        self.boxes = [n for n in names if re.split(r"[/.]", n)[-1] in self.granted]
         for name in self.boxes:
             form.locator(f"input[type=checkbox][name='{name}']").check()
         self.press(page, form.locator("button[type=submit]"))
         self.shot(page, "35-users")
-        self.ok("step 6: a normal user with rights on five tables, not on staff cost", len(self.boxes) == len(rs.GRANTED),
+        self.ok("step 6: a normal user with rights on five tables, not on staff cost", len(self.boxes) == len(self.granted),
                 f"ticked {self.boxes} of {names}")
 
     def user_sign_in(self) -> None:
@@ -541,6 +582,11 @@ class Flow:
         self.ok("step 4: the own number is the same", rs.text("UI-FLOW-NUMBER-SAME") in said and rs.shows(said, known), said[:500])
 
     def step_update(self) -> None:
+        said = self.update_page()
+        if rs.text("UI-ADMIN-UPDATE-BY-BUILD") in said:
+            self.shot(self.admin, "50-update")
+            self.ok("step 5: the update page says how these figures are renewed", True)
+            return
         row = self.update_now("50-update")
         self.ok("step 5: Update now ends with a successful run", self.succeeded(row), " | ".join(row))
 
@@ -622,7 +668,8 @@ class Flow:
                 self.ok("the user can ask after Publish", False, f"HTTP {response.status}; the questions below are asked by the admin")
                 page = self.admin
         right = 0
-        for name, question, statement in ASKED:
+        asked = ASKED_MONTHS if self.months else ASKED
+        for name, question, statement in asked:
             with self.part(f"question {name}"):
                 rows = self.sql(statement)
                 figure, said, status = self.ask(page, question)
@@ -639,7 +686,9 @@ class Flow:
                     how.locator("summary").click(timeout=5_000)
                     words = how.inner_text(timeout=5_000)
                     self.ok(f"how I got this: {name}", all(w in words.lower() for w in HOW[name]), words[:400])
-        print(f"CHAT RIGHT {right} of {len(ASKED)}", flush=True)
+        print(f"CHAT RIGHT {right} of {len(asked)}", flush=True)
+        if self.months:
+            return
         with self.part("table without rights"):
             figure, said, status = self.ask(page, STAFF[0])
             named = [n for n in rs.FORBIDDEN_NAMES if n != "staff cost" and n in said.lower()]
@@ -699,7 +748,8 @@ class Flow:
                 handle.write(b"x")
             try:
                 self.start()
-                self.both_sign_in()
+                self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+                self.sign_in(self.user, rs.PLAIN_USER, self.passwords["chosen"])
                 seen = wait_status("UI-ADMIN-MODEL-STATE-FAILED", 120)
                 body = self.go(self.admin, "/admin/model")
                 self.shot(self.admin, "M3-changed-file")
@@ -767,7 +817,9 @@ class Flow:
         return self.first_row() if self.rows() > before else []
 
     def press_update(self) -> int:
-        self.update_page()
+        said = self.update_page()
+        if not self.admin.locator("form[action='/admin/update/run'] button").count():
+            raise RuntimeError("the update page offers no Update now: " + " ".join(said.split())[-250:])
         before = self.rows()
         self.press(self.admin, "form[action='/admin/update/run'] button", 60_000)
         return before
@@ -827,6 +879,9 @@ class Flow:
             self.same_number("after a killed second build the old number is shown", "60-after-kill")
 
     def updates(self) -> None:
+        if rs.text("UI-ADMIN-UPDATE-BY-BUILD") in self.update_page():
+            self.ok("NOT BUILT: 'Update now' and the daily update for figures of the new Build (app-coreref is not joined)", False)
+            return
         with self.part("Update now"):
             old = self.sql(ASKED[0][2])[0][0]
             self.change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER", "UPDATE shipment SET pallet_count = shipment_id % 5 + 1")
@@ -969,9 +1024,10 @@ class Flow:
                 self.setup(kill_first_build=job == "life")
                 if not self.published:
                     pass
-                elif job == "chat":
+                elif job in ("chat", "months"):
                     self.chat()
-                    self.model_faults()
+                    if job == "chat":
+                        self.model_faults()
                 else:
                     self.second_builds()
                     self.updates()
@@ -1001,9 +1057,9 @@ class Flow:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("chat", "life"):
-        raise SystemExit("usage: real_flow.py chat|life output-folder [model of scripts/bench/settings.yaml, default 4b]")
+    if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("chat", "months", "life"):
+        raise SystemExit("usage: real_flow.py chat|months|life output-folder [model of scripts/bench/settings.yaml, default 4b]")
     rs.configure_utf8_output()
     out_dir = Path(sys.argv[2]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    raise SystemExit(Flow(out_dir, (sys.argv + ["4b"])[3]).go_all(sys.argv[1]))
+    raise SystemExit(Flow(out_dir, (sys.argv + ["4b"])[3], sys.argv[1] == "months").go_all(sys.argv[1]))
