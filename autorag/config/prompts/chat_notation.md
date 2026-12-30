@@ -9,7 +9,11 @@ THE STATEMENT
 - Use only the tables and columns of the SCHEMA. Write a name in double quotes when the SCHEMA does.
 - Tables: join only along the LINKS, with JOIN ... ON a.key = b.key (never LEFT JOIN). The column inside SUM, AVG, MIN,
   MAX or COUNT(DISTINCT) comes from the most detailed table of the statement (the one with the most rows), or is the key
-  that this table points at.
+  that this table points at; COUNT(DISTINCT) may also take the key of a table further along the LINKS.
+- A link over two columns is joined with both: ON a.x = b.x AND a.y = b.y.
+- Through a linking table (one that links to two tables), SUM, AVG, MIN or MAX of one of them may be chosen or grouped by
+  one column of the other: each thing counts once for each value, and the groups are not added up to a total.
+- A table kept in parts is asked for as one table: a thing that stands in several parts is one thing.
 - Things that appear on several rows are counted with COUNT(DISTINCT key column).
 - WHERE: conditions joined by AND only; each compares one column with one value: = <> < <= > >=.
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
@@ -17,7 +21,7 @@ THE STATEMENT
   second for elapsed time; use it inside AVG, SUM, MIN or MAX, or compare it with a number in WHERE. "Later than" or
   "before" between two dates of one row: WHERE end_column > start_column.
 - Compare a text column with a stored value written exactly as stored.
-- GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too.
+- GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too. The key of a linked thing groups by that thing.
 - "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N
   (LIMIT 1 when no number is asked). Use ORDER BY and LIMIT for nothing else.
 - Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column >= '2019-01-15' AND date_column < '2019-01-16'.

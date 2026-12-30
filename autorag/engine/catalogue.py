@@ -216,7 +216,8 @@ def parts(first: _dt.date, last: _dt.date, unit: str) -> list[tuple[str, tuple[_
 def _names_a_row(table: str, columns: Sequence[str]) -> bool:
     """Whether these columns together are the NAME of one row: "name", "title", "CompanyName", "ContactName", a table's own
     word with "name", or first and last name. A first name alone, or a name of something else ("ShipName"), is a value."""
-    own = {w.casefold().rstrip("s") for w in gm.words_of(table.split(".")[-1])}
+    own = {form.rstrip("s") for w in gm.words_of(table.split(".")[-1])  # "presses" is also said "press"
+           for form in (w.casefold(), w.casefold().removesuffix("es"))}
     said = [{w.casefold().rstrip("s") for w in gm.words_of(c)} - own for c in columns]
     if len(columns) > 1:
         return all("name" in {w.casefold() for w in gm.words_of(c)} for c in columns)

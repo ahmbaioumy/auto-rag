@@ -86,15 +86,15 @@ def _shop(db) -> None:
     for place, (year, month) in enumerate(MONTHS):
         table = f"orders_{year}_{month:02d}"
         db.execute(f"CREATE TABLE {table} (line_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, "
-                   "customer_id INTEGER NOT NULL REFERENCES customers, order_date DATE NOT NULL, pieces INTEGER NOT NULL)")
+                   "customer_id INTEGER NOT NULL REFERENCES customers, order_date DATE NOT NULL, amount INTEGER NOT NULL)")
         rows = []
         for number in range(12):
             order = place * 100 + number + 1
-            customer = rng.randrange(1, 90)  # the same people come back in other months
+            customer = rng.randrange(1, 9) + place % 6 * 5  # the same people come back in other months
             day = 29 if (year, month, number) == (2024, 2, 0) else rng.randrange(1, 28)
             for _ in range(rng.randrange(1, 4)):  # several lines of one order
                 line += 1
-                rows.append((line, order, customer, f"{year}-{month:02d}-{day:02d}", rng.randrange(1, 200)))
+                rows.append((line, order, customer, f"{year}-{month:02d}-{day:02d}", rng.randrange(10, 900)))
         db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?)", rows)
     db.execute("CREATE VIEW every_order AS " + " UNION ALL ".join(
         f"SELECT * FROM orders_{year}_{month:02d}" for year, month in MONTHS))
@@ -104,9 +104,9 @@ def _workshop(db) -> None:
     """Two branches that number their tickets on their own, without any list the numbers point at."""
     for place, branch in enumerate(("north", "south")):
         db.execute(f"CREATE TABLE repairs_{branch} (entry_id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL, "
-                   "device_id INTEGER NOT NULL, fault TEXT NOT NULL, minutes INTEGER NOT NULL)")
+                   "device_id INTEGER NOT NULL, fault TEXT NOT NULL, amount INTEGER NOT NULL)")
         db.executemany(f"INSERT INTO repairs_{branch} VALUES (?,?,?,?,?)", [
-            (i + 1, i // 2 + 1, place * 1000 + i // 3 + 1, ("glass", "hinge", "lock", "seal")[(i + place) % 4], i % 9 + 1)
+            (i + 1, i // 2 + 1, place * 1000 + i // 3 + 1, ("glass", "hinge", "lock", "seal")[(i + place) % 4], random.Random(i * 7 + place).randrange(10, 900))
             for i in range(60)])
     db.execute("CREATE VIEW every_repair AS SELECT * FROM repairs_north UNION ALL SELECT * FROM repairs_south")
 
@@ -147,7 +147,7 @@ def test_a_customer_in_many_month_tables_is_one_customer(shop):
 
 def test_a_figure_per_thing_is_made_over_all_parts(shop):
     for key in ("order_id", "customer_id"):
-        inner = f"(SELECT {key}, SUM(pieces) AS t FROM {{table}} GROUP BY {key}) q"
+        inner = f"(SELECT {key}, SUM(amount) AS t FROM {{table}} GROUP BY {key}) q"
         _check(shop, "SELECT AVG(t) FROM " + inner.format(table="orders"),
                "SELECT AVG(t) FROM " + inner.format(table="every_order"))
     inner = "(SELECT customer_id FROM {table} GROUP BY customer_id HAVING COUNT(*) > 4) q"
@@ -157,11 +157,11 @@ def test_a_figure_per_thing_is_made_over_all_parts(shop):
 
 def test_the_same_number_is_the_same_thing_only_if_it_is_known(workshop):
     for statement in ("SELECT COUNT(DISTINCT ticket_id) FROM repairs",
-                      "SELECT AVG(t) FROM (SELECT ticket_id, SUM(minutes) AS t FROM repairs GROUP BY ticket_id) q"):
+                      "SELECT AVG(t) FROM (SELECT ticket_id, SUM(amount) AS t FROM repairs GROUP BY ticket_id) q"):
         _refused(workshop, statement, "CAT-REFUSE-SAME-NUMBER")
     _check(workshop, "SELECT COUNT(DISTINCT device_id) FROM repairs", "SELECT COUNT(DISTINCT device_id) FROM every_repair")
     _check(workshop, "SELECT COUNT(DISTINCT fault) FROM repairs", "SELECT COUNT(DISTINCT fault) FROM every_repair")
-    inner = "(SELECT device_id, SUM(minutes) AS t FROM {table} GROUP BY device_id) q"
+    inner = "(SELECT device_id, SUM(amount) AS t FROM {table} GROUP BY device_id) q"
     _check(workshop, "SELECT MAX(t) FROM " + inner.format(table="repairs"),
            "SELECT MAX(t) FROM " + inner.format(table="every_repair"))
 
@@ -415,13 +415,14 @@ def test_dates_of_two_records_are_not_compared(parcels):
 # ---- shape 4: by the number of a linked thing; a needless inner list -----------------------------------------------------------
 
 def _billing(db) -> None:
+    """The link column is part of the paying table's own key, so it could also be read as naming the payment."""
     rng = random.Random(41)
-    db.execute("CREATE TABLE customers (customerNumber INTEGER PRIMARY KEY, customerName TEXT NOT NULL, country TEXT NOT NULL)")
-    db.execute("CREATE TABLE payments (customerNumber INTEGER NOT NULL REFERENCES customers, checkNumber TEXT NOT NULL, "
-               "paymentDate DATE NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY (customerNumber, checkNumber))")
-    db.executemany("INSERT INTO customers VALUES (?,?,?)",
-                   [(100 + i, f"Firm {chr(65 + i)}{chr(75 + i % 7)}", TOWNS[i % 3]) for i in range(20)])
-    db.executemany("INSERT INTO payments VALUES (?,?,?,?)", [
+    db.execute("CREATE TABLE depots (depotNumber INTEGER PRIMARY KEY, depotName TEXT NOT NULL, region TEXT NOT NULL)")
+    db.execute("CREATE TABLE receipts (depotNumber INTEGER NOT NULL REFERENCES depots, slipNumber TEXT NOT NULL, "
+               "receiptDate DATE NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY (depotNumber, slipNumber))")
+    db.executemany("INSERT INTO depots VALUES (?,?,?)",
+                   [(100 + i, f"Depot {chr(65 + i)}{chr(75 + i % 7)}", TOWNS[i % 3]) for i in range(20)])
+    db.executemany("INSERT INTO receipts VALUES (?,?,?,?)", [
         (100 + rng.randrange(20), f"C{i:04d}", f"2024-{i % 12 + 1:02d}-{i % 27 + 1:02d}", rng.randrange(1, 900))
         for i in range(150)])
 
@@ -429,18 +430,18 @@ def _billing(db) -> None:
 def test_a_linked_number_stands_for_the_linked_thing(tmp_path_factory):
     world, app = _database(tmp_path_factory, "billing", _billing)
     try:
-        _check(app, "SELECT customerNumber, SUM(amount) FROM payments GROUP BY customerNumber",
-               "SELECT c.customerName, SUM(p.amount) FROM payments p JOIN customers c "
-               "ON p.customerNumber = c.customerNumber GROUP BY c.customerNumber")
-        _check(app, "SELECT AVG(v) FROM (SELECT amount AS v FROM payments WHERE YEAR(paymentDate) = 2024 "
-                    "AND amount > 100) q", "SELECT AVG(amount) FROM payments WHERE amount > 100")
-        _check(app, "SELECT COUNT(*) FROM (SELECT checkNumber FROM payments WHERE amount > 500) AS q",
-               "SELECT COUNT(*) FROM payments WHERE amount > 500")
-        _check(app, "SELECT SUM(q.amount) FROM (SELECT amount, customerNumber FROM payments) q WHERE q.customerNumber = 105",
-               "SELECT SUM(amount) FROM payments WHERE customerNumber = 105")
-        for statement in ("SELECT COUNT(*) FROM (SELECT DISTINCT amount FROM payments) q",
-                          "SELECT SUM(amount) FROM (SELECT amount FROM payments LIMIT 3) q",
-                          "SELECT SUM(amount) FROM (SELECT checkNumber FROM payments) q"):
+        _check(app, "SELECT depotNumber, SUM(amount) FROM receipts GROUP BY depotNumber",
+               "SELECT d.depotName, SUM(r.amount) FROM receipts r JOIN depots d "
+               "ON r.depotNumber = d.depotNumber GROUP BY d.depotNumber")
+        _check(app, "SELECT AVG(v) FROM (SELECT amount AS v FROM receipts WHERE YEAR(receiptDate) = 2024 "
+                    "AND amount > 100) q", "SELECT AVG(amount) FROM receipts WHERE amount > 100")
+        _check(app, "SELECT COUNT(*) FROM (SELECT slipNumber FROM receipts WHERE amount > 500) AS q",
+               "SELECT COUNT(*) FROM receipts WHERE amount > 500")
+        _check(app, "SELECT SUM(q.amount) FROM (SELECT amount, depotNumber FROM receipts) q WHERE q.depotNumber = 105",
+               "SELECT SUM(amount) FROM receipts WHERE depotNumber = 105")
+        for statement in ("SELECT COUNT(*) FROM (SELECT DISTINCT amount FROM receipts) q",
+                          "SELECT SUM(amount) FROM (SELECT amount FROM receipts LIMIT 3) q",
+                          "SELECT SUM(amount) FROM (SELECT slipNumber FROM receipts) q"):
             got = _ran(app, statement)[0]
             if "DISTINCT" in statement:  # the figure-per-thing form: it may answer, and then as the database would
                 assert got is None or got[0][1] == _hand(app, statement)[0][1], (statement, got)
@@ -510,13 +511,13 @@ def test_a_link_over_two_columns(tmp_path_factory):
 def _labels_of(db) -> None:
     rng = random.Random(61)
     db.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, order_date DATE NOT NULL, amount INTEGER NOT NULL)")
-    db.execute("CREATE TABLE tags (tag_id INTEGER PRIMARY KEY, tag_name TEXT NOT NULL)")
-    db.execute("CREATE TABLE order_tags (order_id INTEGER NOT NULL REFERENCES orders, tag_id INTEGER NOT NULL REFERENCES tags)")
+    db.execute("CREATE TABLE topics (topic_id INTEGER PRIMARY KEY, theme TEXT NOT NULL)")
+    db.execute("CREATE TABLE order_topics (order_id INTEGER NOT NULL REFERENCES orders, topic_id INTEGER NOT NULL REFERENCES topics)")
     db.executemany("INSERT INTO orders VALUES (?,?,?)",
                    [(i, f"{2023 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d}", rng.randrange(10, 500)) for i in range(1, 121)])
-    db.executemany("INSERT INTO tags VALUES (?,?)", list(enumerate(("gift", "rush", "bulk", "new"), 1)))
-    pairs = [(o, t) for o in range(1, 101) for t in rng.sample(range(1, 5), rng.randrange(0, 4))]
-    db.executemany("INSERT INTO order_tags VALUES (?,?)", pairs + pairs[::3])  # the same pair written twice
+    db.executemany("INSERT INTO topics VALUES (?,?)", [(i, ("gift", "rush", "bulk", "new")[i % 4]) for i in range(1, 13)])
+    pairs = [(o, t) for o in range(1, 101) for t in rng.sample(range(1, 13), rng.randrange(0, 5))]
+    db.executemany("INSERT INTO order_topics VALUES (?,?)", pairs + pairs[::3])  # the same pair written twice
 
 
 def _courses(db) -> None:
@@ -534,7 +535,7 @@ def _courses(db) -> None:
 
 def test_linking_rows_never_multiply_money(tmp_path_factory):
     for name, make, bridge, fact, key, money, goal, goal_key, value in (
-            ("labels", _labels_of, "order_tags", "orders", "order_id", "amount", "tags", "tag_id", "tag_name"),
+            ("labels", _labels_of, "order_topics", "orders", "order_id", "amount", "topics", "topic_id", "theme"),
             ("courses", _courses, "enrolments", "students", "student_id", "grant_amount", "courses", "course_id", "subject")):
         world, app = _database(tmp_path_factory, name, make)
         try:

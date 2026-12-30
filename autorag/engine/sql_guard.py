@@ -116,6 +116,12 @@ def _is_member_collation(node: exp.Expression, dialect: str) -> bool:
     return type(item) is exp.Alias and type(item.parent) is exp.Select and item.arg_key == "expressions"
 
 
+def _is_date_reading(node: exp.Expression, dialect: str) -> bool:
+    """The parser's own wrapper around a column of SQL Server's DATEDIFF (it reads the column as a date); nowhere else."""
+    return (dialect in _SERVER_DIALECTS and type(node) is exp.TimeStrToTime and type(node.parent) is exp.DateDiff
+            and type(node.this) is exp.Column)
+
+
 _HOMOGLYPH_MAP = str.maketrans({
     "\u0430": "a", "\u0410": "a",
     "\u0435": "e", "\u0415": "e",
@@ -200,7 +206,7 @@ def _validate_ast_allowlist(stmt: exp.Expression, allowed_functions: frozenset[s
         # N'...' only: a Unicode string literal carries text, no expression (needed for non-ASCII filter values).
         if type(node) is exp.National and isinstance(node.this, str):
             continue
-        if _is_member_collation(node, dialect):
+        if _is_member_collation(node, dialect) or _is_date_reading(node, dialect):
             continue
         if isinstance(node, exp.Func):
             if isinstance(node, exp.Anonymous):

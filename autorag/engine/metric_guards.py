@@ -642,7 +642,11 @@ class _World:
         # the admin's usual way where two certain ways exist: (from table, to table, key of that stretch); unknown keys count for nothing
         self.usual = tuple(model.usual_ways)
         self.usual_taken: list[tuple[str, str, list[Link]]] = []
-        for link in dict.fromkeys((*model.links, *model.composites)):  # the same link listed twice is one way, not two
+        # one column of a declared link over several is no way of its own while nobody has confirmed it as one
+        halves = {(k.child_table, child, k.parent_table, parent) for k in model.composites for child, parent in k.pairs()}
+        singles = [k for k in model.links
+                   if k.accepted or (k.child_table, k.child_column, k.parent_table, k.parent_column) not in halves]
+        for link in dict.fromkeys((*singles, *model.composites)):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
