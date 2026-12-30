@@ -180,7 +180,6 @@ class StrictNotation(unittest.TestCase):
                    "SELECT SUM(Amount) FROM Sales WHERE Region = NULL",
                    "SELECT SUM(Amount) FROM Sales WHERE Amount > 1 OR Amount < 0",
                    "SELECT DISTINCT Region FROM Sales",
-                   "SELECT SUM(Amount) FROM (SELECT Amount FROM Sales) AS inner_rows",
                    "SELECT SUM(Amount) FROM Sales UNION SELECT SUM(Amount) FROM Sales",
                    "SELECT SUM(Amount) FROM Sales WHERE Amount NOT BETWEEN 1 AND 2",
                    "SELECT SUM(Amount) OVER () FROM Sales", "SELECT * FROM Sales",
@@ -251,8 +250,8 @@ class SeveralLinksAndDateWritings(unittest.TestCase):
 
     def test_a_figure_of_a_table_above_the_root_refuses(self):
         self.assertEqual(self.translate("SELECT SUM(o.buyer_id) " + self.JOINED).refusal.code, "unsupported_shape")
-        self.assertEqual(self.translate("SELECT COUNT(DISTINCT b.buyer_id) " + self.JOINED).refusal.code,
-                         "unsupported_shape")  # two links away: no column of the root holds it
+        far = self.translate("SELECT COUNT(DISTINCT b.buyer_id) " + self.JOINED)  # two links away: the things of the rows
+        self.assertEqual((far.plan.per, far.plan.things), ("orders.buyer_id", True), far.refusal)
 
     def test_the_key_of_a_joined_table_is_counted_on_the_root(self):
         result = self.translate("SELECT COUNT(DISTINCT o.order_id) " + self.JOINED)
@@ -291,7 +290,7 @@ class ConfirmationIdentity(unittest.TestCase):
     def test_every_catalogue_plan_field_is_listed_in_confirmation_identity(self):
         from autorag.engine import plan_rules
         plan_fields = {field.name for field in fields(cg.Plan)}
-        mapped = {"operation", "column", "filters", "split", "year", "month", "date_column", "top", "per", "typed", "compare", "days", "low", "things", "having"}
+        mapped = {"operation", "column", "filters", "split", "year", "month", "date_column", "top", "per", "typed", "compare", "days", "low", "things", "having", "parts"}
         self.assertLessEqual(plan_fields, mapped)
         self.assertTrue(set(plan_rules._READING_FIELDS) >= {"date", "typed", "compare", "grain", "unit", "population"})
 
