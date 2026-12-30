@@ -163,6 +163,8 @@ class Answer(StrictModel):
     verbatim: Text
     confirmed_patch_hash: Hash | None
     decision_ids: tuple[ID, ...]
+    # the list confirmed as one: the columns the admin left in it; None = the question is no such list
+    selected_ids: tuple[ID, ...] | None = None
     @model_validator(mode="after")
     def _time(self):
         if self.time.tzinfo is None or self.time.utcoffset() != dt.timedelta(0): raise ValueError("answer_time_must_be_utc")
@@ -242,12 +244,21 @@ def validate_reply(reply: Reply, expected_slice: str, ordered_handles: tuple[str
 class EvidenceQuote(StrictModel):
     ref: ID
     quote: Annotated[str, Field(max_length=240)] | None
+_NOT_KNOWN = frozenset({"", "unknown", "not known", "not stated", "not specified", "not mentioned", "none", "n/a"})
+
+
 class Assertion(StrictModel):
     value: str | tuple[str, ...] | None
     evidence: tuple[EvidenceQuote, ...]
     unknown_reason: Annotated[str, Field(max_length=160)] | None
     @model_validator(mode="after")
     def _support(self):
+        # a model writes null and no reason, or the word "unknown" with a reason or without a citation: that says
+        # "not known", not that the whole reply is wrong
+        if (isinstance(self.value, str) and self.value.strip().casefold() in _NOT_KNOWN
+                and (self.unknown_reason is not None or not self.evidence)):
+            object.__setattr__(self, "value", None)
+        if self.value is None and self.unknown_reason is None: object.__setattr__(self, "unknown_reason", "not stated")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
         if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")
@@ -292,6 +303,7 @@ class TransformCode(StrictModel):
     source: str
     target: str
     meaning: str
+_DECIMAL = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
 class Transform(StrictModel):
     cast: Literal["identity", "exact"]
     scale: str
@@ -300,8 +312,11 @@ class Transform(StrictModel):
     unknown_code: Literal["block"]
     @model_validator(mode="after")
     def _exact_values(self):
-        decimal = r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]*[1-9])?"
-        if not re.fullmatch(decimal, self.scale) or not re.fullmatch(decimal, self.offset): raise ValueError("invalid_affine_value")
+        # a model writes a mark like ":" where nothing is to be converted: read as "0", which drops the conversion only
+        for name in ("scale", "offset"):
+            if not re.search(r"\d", getattr(self, name)): object.__setattr__(self, name, "0")
+        if self.scale == "0": object.__setattr__(self, "cast", "exact")
+        if not re.fullmatch(_DECIMAL, self.scale) or not re.fullmatch(_DECIMAL, self.offset): raise ValueError("invalid_affine_value")
         sources = tuple(item.source for item in self.codes)
         if len(set(sources)) != len(sources): raise ValueError("duplicate_code_source")
         if self.cast == "identity" and (self.scale != "1" or self.offset != "0" or self.codes): raise ValueError("invalid_identity_transform")
@@ -316,6 +331,7 @@ class TransformAssertion(StrictModel):
         if self.value is not None and Decimal(self.value.scale) == 0:
             object.__setattr__(self, "value", None)
             object.__setattr__(self, "unknown_reason", "no usable conversion")
+        if self.value is None and self.unknown_reason is None: object.__setattr__(self, "unknown_reason", "not stated")
         if len(self.evidence) > 3: raise ValueError("too_many_evidence_refs")
         if (self.value is None) != (self.unknown_reason is not None): raise ValueError("assertion_reason_mismatch")
         if self.value is not None and not self.evidence: raise ValueError("assertion_evidence_required")

@@ -13,6 +13,7 @@ from autorag.engine.build_contract import ColumnReply, TextLinkReply, parse_repl
 from autorag.engine.build_prompts import schema
 from autorag.engine.build_read import Statement, Work, _dump, checked_evidence, open_items
 from autorag.engine.build_runner import Call
+from autorag.engine.build_texts import dated_from, segments
 from autorag.engine.group_candidates import CandidateSettings, detect_unit_jump, parse_period
 from autorag.engine.package_render import Item, Slice, _record, column_line, shown
 from autorag.engine.source_package import Envelope
@@ -148,6 +149,13 @@ class ConnectedGroup:
     @property
     def series(self) -> bool:
         return sum(m.period is not None for m in self.members) >= 2
+
+
+def stated_meanings(code: str, text: str) -> str | None:
+    """`B = business`, `B: business`, `B means business` in a comment or a passage."""
+    match = re.search(rf"(?<![\w]){re.escape(code)}(?![\w])[\"']?\s*(?:=|:|\bmeans\b|\bstands for\b)\s*[\"']?([^,;.\"'\n]+)",
+                      text)
+    return match[1].strip() if match else None
 
 
 def members_of(packages: Mapping[str, Envelope], ids: Sequence[str]) -> tuple[Member, ...]:
@@ -381,6 +389,28 @@ class _Connector:
                                                 canonical.members[before_table].resource.id, proposal.source_column_id,
                                                 "not seen in the values", "as the AI reads it", float(proposal.scale)))
 
+    # ---- what looks different although nothing explains it
+    def looks(self, differs: Mapping[str, str]) -> None:
+        """A column that was read again because its values look different, or a renamed one whose numbers jump by a
+        factor that is no known unit: the admin is asked whether it still means the same."""
+        ratio = float(self.work.settings["reread_ratio"])
+        for canonical in self.canonicals:
+            if canonical.private:
+                continue
+            explained = {c.after_table for c in canonical.changes if c.kind in ("unit", "codes", "type")}
+            previous = None
+            for table_id, column in canonical.members.items():
+                why = differs.get(column.resource.id)
+                if why is None and previous and previous[1].resource.name != column.resource.name:
+                    old, new = self.numbers_of([previous]), self.numbers_of([(table_id, column)])
+                    if old and new and median(old) > 0 and not 1 / ratio <= median(new) / median(old) <= ratio:
+                        why = "size"
+                if why and previous and table_id not in explained and not self.is_key(table_id, column.resource.id):
+                    canonical.changes.append(Change("differs", previous[0], table_id, previous[1].resource.id,
+                                                    column.resource.id, why, ""))
+                    break
+                previous = (table_id, column)
+
     # ---- the AI's comparison
     def compare(self, member: Member, items) -> dict[str, tuple[Proposal, str | None]]:
         result: dict[str, tuple[Proposal, str | None]] = {}
@@ -481,16 +511,21 @@ class _Connector:
                 if transform is not None:
                     states.append(cited(item, item.transform, transform.scale))
                 validation = "unsupported" if "unsupported" in states else "unknown" if "unknown" in states else "supported"
+                said = " ".join(c.comment or "" for m in self.members for c in m.package.payload.columns
+                                if c.resource.id in (columns.get(h) for h in (detail[item.item][0], *detail[item.item][1])))
+                stated = tuple((c.source, c.target) for c in (transform.codes if transform else ())
+                               if c.source == c.target or stated_meanings(c.source, said) == c.target)
                 proposal = Proposal(source, item.relation, meaning if isinstance(meaning, str) else None,
                                     transform.scale if transform else None, transform.offset if transform else None,
-                                    tuple((c.source, c.target) for c in transform.codes) if transform else (),
+                                    stated,
                                     validation, item.reason)
                 target = ids.get(item.target) if item.target and validation != "unsupported" else None
                 result[source] = (proposal, target)
 
 
 def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[str], facts: Facts,
-            claims: Mapping[str, Mapping[str, str]], identity_claims: Mapping[str, tuple[str, ...]]) -> ConnectedGroup:
+            claims: Mapping[str, Mapping[str, str]], identity_claims: Mapping[str, tuple[str, ...]],
+            differs: Mapping[str, str] | None = None) -> ConnectedGroup:
     """One group: every member is walked in the order of its period.
 
     `claims`: column id -> {field: supported text}; `identity_claims`: table id -> column ids the AI proposed."""
@@ -499,6 +534,7 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     walker.walk()
     walker.join_by_unit()
     walker.units()
+    walker.looks(differs or {})
     canonicals = tuple(walker.canonicals)
     of_column = {column.resource.id: c for c in canonicals for column in c.members.values()}
     names = {p.resource_id: p.payload.table.name for p in packages.values()}
@@ -523,7 +559,9 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
             if column_id in of_column and column_id not in primary:
                 wanted[of_column[column_id].id] = wanted.get(of_column[column_id].id, 0) + 2
         for column in member.package.payload.columns:
-            found = facts.unique_share(member.id, column.resource.id) if column.privacy == "public" else None
+            countable = getattr(facts, "countable", None)
+            open_to_count = column.privacy == "public" or bool(countable) and countable(column.resource.id)
+            found = facts.unique_share(member.id, column.resource.id) if open_to_count else None
             if found is not None and found >= share and column.resource.id not in primary:
                 wanted[of_column[column.resource.id].id] = wanted.get(of_column[column.resource.id].id, 0) + 1
     result = []
@@ -560,24 +598,55 @@ def _side_tables(packages, members, facts) -> tuple[tuple[str, tuple[str, ...]],
     return tuple(sorted((name, tuple(sorted(ids))) for name, ids in found.items()))
 
 
-def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGroup) -> tuple[dict, ...]:
-    """Statements of documents against columns they name; at most the configured pairs per call. Nothing is applied."""
-    pairs = [(statement, canonical) for statement in statements if statement.validation == "supported"
-             for canonical in group.canonicals if not canonical.private
-             and any(name.casefold() in statement.text.casefold() for name in canonical.names)]
+# the fields of a column a statement of a document can say something else about; codes and dated changes have their own way
+_COMPARED = {"definition": "meaning", "unit": "unit", "formula": "formula"}
+_CODE_SAID = re.compile(r"(?<!\w)\w{1,3}\s*=\s*\w")
+_SMALL_WORDS = frozenset({"the", "and", "for", "per"})
+
+
+def _words(text: str) -> set[str]:
+    return {w.rstrip("s") for w in re.findall(r"\w+", text.casefold()) if len(w) > 2 and w not in _SMALL_WORDS}
+
+
+def text_pairs(statements: Sequence[Statement], group: ConnectedGroup,
+               claims: Mapping[str, Mapping[str, str]]) -> list[tuple[Statement, Any, str, str]]:
+    """(statement, column, field, what the lists read it as): only where a contradiction is possible at all. The statement
+    names the column in its own words, the app holds a reading of the column, and the statement repeats none of it."""
+    columns = [c for c in group.canonicals if not c.private]
+    every = [name for c in columns for name in c.names]
+    pairs = []
+    for statement in statements:
+        field = _COMPARED.get(statement.kind)
+        if (field is None or statement.validation != "supported" or statement.period is not None
+                or dated_from(statement.text) is not None or _CODE_SAID.search(statement.text)):
+            continue
+        for canonical in columns:
+            said = " ".join(segments(statement.text, canonical.names, [n for n in every if n not in canonical.names]))
+            read = next((claims[c.resource.id][field] for c in canonical.members.values()
+                         if claims.get(c.resource.id, {}).get(field)), None)
+            if said and read and not _words(str(read)) & _words(said):
+                pairs.append((statement, canonical, field, str(read)))
+    return pairs
+
+
+def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGroup,
+                 claims: Mapping[str, Mapping[str, str]]) -> tuple[dict, ...]:
+    """The AI says of each possible contradiction whether it is one; at most the configured pairs per call. Nothing is
+    applied."""
+    pairs = text_pairs(statements, group, claims)
     size = int(work.settings["text_link_pairs"])
     links: list[dict] = []
     for number, start in enumerate(range(0, len(pairs), size), 1):
         batch = pairs[start:start + size]
         subjects, evidence, detail, lines, items = {}, {}, {}, [], []
-        for index, (statement, canonical) in enumerate(batch, 1):
+        for index, (statement, canonical, field, read) in enumerate(batch, 1):
             table_id, column = canonical.last()
             source, target, item = f"T{index}", f"C{index}", f"I{index}"
             subjects[source], subjects[target] = statement.id, column.resource.id
             member = next(m for m in group.members if m.id == table_id)
             for ref, record_id, subject, text in ((f"E{2 * index - 1}", statement.id, statement.id, statement.text),
                                                   (f"E{2 * index}", column.resource.id, column.resource.id,
-                                                   column_line(column, None, 0))):
+                                                   f"{column_line(column, None, 0)} | {field} read as: {read}")):
                 record = _record(member.package, column, text, False)
                 evidence[ref] = type(record)(record_id, subject, text, record.artifact_hash, True, quote_required=False)
                 lines.append(f"{ref} {source if subject == statement.id else target}: {text}")
@@ -603,7 +672,7 @@ def connect_text(work: Work, statements: Sequence[Statement], group: ConnectedGr
                          tuple(detail), make, "text_output_tokens")
         for raw in data or ():
             for item in TextLinkReply.model_validate_json(_dump(raw)).items:
-                statement, canonical = batch[int(item.item[1:]) - 1]
+                statement, canonical, field, _read = batch[int(item.item[1:]) - 1]
                 links.append({"statement": statement.id, "canonical": canonical.id, "relation": item.relation,
-                              "affected_field": item.affected_field})
+                              "affected_field": field})
     return tuple(links)

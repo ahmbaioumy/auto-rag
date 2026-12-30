@@ -6,11 +6,12 @@ import json
 from functools import cache
 from importlib.resources import files
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 import yaml
 
 from autorag.engine.build_contract import ColumnReply, QuestionWording, TableReply, TextLinkReply, TextReply
+from autorag.engine.config import SETTINGS_FILE
 
 KINDS = ("read_table", "read_text", "connect_columns", "connect_text", "question_wording")
 COMMON = "common"
@@ -18,7 +19,7 @@ COMMON = "common"
 
 @cache
 def _config() -> dict[str, Any]:
-    text = files("autorag").joinpath("config", "g1_config.yaml").read_text(encoding="utf-8")
+    text = SETTINGS_FILE.read_text(encoding="utf-8")
     return yaml.safe_load(text)["build"]
 
 
@@ -41,8 +42,9 @@ class Instructions:
     """Start values are files; the admin's own wording is kept in one JSON file and `reset` removes it.
     The checks of the app are code and cannot be changed here."""
 
-    def __init__(self, override_file: Path | None = None):
+    def __init__(self, override_file: Path | None = None, prompt_loader: Callable[[str], str] | None = None):
         self.override_file = Path(override_file) if override_file is not None else None
+        self.prompt_loader = prompt_loader
 
     def _own(self) -> dict[str, str]:
         if self.override_file is None or not self.override_file.is_file():
@@ -56,6 +58,10 @@ class Instructions:
         return files("autorag").joinpath("config", "prompts", f"build_{kind}.md").read_text(encoding="utf-8").strip()
 
     def get(self, kind: str) -> str:
+        if self.prompt_loader is not None and kind != COMMON:
+            if kind not in KINDS:
+                raise ValueError("unknown_instruction")
+            return self.prompt_loader("build_" + kind + "_prompt")
         start = self.start_value(kind)
         return self._own().get(kind) or start
 
@@ -113,6 +119,8 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
     defs = result["$defs"]
     items, evidence = list(call["items"]), list(call["evidence"])
     result["properties"]["slice"] = _enum([call["slice"]])
+    if kind in ("read_table", "connect_columns"):  # the line is named by its handle; repeating its text costs time
+        defs["EvidenceQuote"]["properties"]["quote"] = {"type": "null"}
     result["properties"]["remaining"] = {"type": "array", "items": _enum(items), "maxItems": len(items)}
     defs["EvidenceQuote"]["properties"]["ref"] = _enum(evidence)
     for name in ("Assertion", "TransformAssertion"):
@@ -141,8 +149,10 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
             elif field == "row_kind":
                 value = _enum(["event", "snapshot", "cumulative"])
             else:
-                value = {"type": "string", "maxLength": 200}
+                value = {"type": "string", "maxLength": 120}
             assertion["properties"]["value"] = {"anyOf": [value, {"type": "null"}]}
+            if subject in call["columns"]:  # one line says what a column is; the same handle again costs time
+                assertion["properties"]["evidence"]["maxItems"] = 1
             props["assertion"] = assertion
         elif kind == "connect_columns":
             source, targets = call["detail"][handle]
@@ -152,8 +162,16 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
         else:
             statement, target = call["detail"][handle]
             props["statement"], props["target"] = _enum([statement]), _enum([target])
+            # the app asks on the relation alone: words about it are not read, so none are written
+            unasked = copy.deepcopy(defs["Assertion"])
+            unasked["properties"]["value"] = {"type": "null"}
+            unasked["properties"]["evidence"] = {"type": "array", "items": {"$ref": "#/$defs/EvidenceQuote"}, "maxItems": 0}
+            unasked["properties"]["unknown_reason"] = _enum(["not asked"])
+            props["applicability"], props["explanation"] = unasked, unasked
         variants.append(one)
     if kind == "connect_columns":
+        # what a code stands for is read by the app from the data itself, never proposed here
+        defs["Transform"]["properties"]["codes"] = {"type": "array", "items": {"$ref": "#/$defs/TransformCode"}, "maxItems": 0}
         # one place per column, in order: a model cannot answer a column twice (once per candidate) or leave one out
         result["properties"]["items"] = {"type": "array", "prefixItems": variants, "minItems": len(items), "maxItems": len(items)}
         result["properties"]["remaining"] = {"type": "array", "items": _enum(items), "maxItems": 0}

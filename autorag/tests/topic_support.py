@@ -50,7 +50,7 @@ def codes(pairs: dict, kind: str) -> tuple:
 
 def template(table_id: str, columns) -> CopyTable:
     return CopyTable(table_id=table_id, schema_hash=HASH,
-                     source_column_ids=tuple(c.id for c in columns if not c.private and not c.reason),
+                     source_column_ids=tuple(c.id for c in columns if c.copied),
                      canonical_column_ids=(), group_id=None, map_hash=None,
                      counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash=HASH,
                      coverage=Coverage(inventory_complete=True, inventory_hash=HASH, units=(), copy_complete=False,
@@ -63,9 +63,11 @@ _KINDS = {"INTEGER": "int", "REAL": "float64", "DATE": "date", "TEXT": "text"}
 
 
 def copy_sqlite(databases: dict[str, Path], target: Path, *, private: frozenset = frozenset(),
-                decimals: dict[str, tuple[int, int]] | None = None, skip: frozenset = frozenset()) -> dict:
+                decimals: dict[str, tuple[int, int]] | None = None, skip: frozenset = frozenset(),
+                ids: dict | None = None) -> dict:
     """All tables of all database files into one copy. Table id "database.table", column id "table id.column".
-    `decimals`: column -> (precision, scale), stored as text in the source. Returns (database, table) -> (id, columns)."""
+    `decimals`: column -> (precision, scale), stored as text in the source. Returns (database, table) -> (id, columns).
+    `ids`: the ids to use instead, in the same shape (those the app's packages carry)."""
     done: dict = {}
     decimals = decimals or {}
     with CopyBuilder(target, batch_size=512, largest_copy_bytes=10_000_000_000, max_sqlite_columns=2000) as copy:
@@ -74,12 +76,12 @@ def copy_sqlite(databases: dict[str, Path], target: Path, *, private: frozenset 
                 for table, in source.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
                     if f"{database}.{table}" in skip:
                         continue
-                    table_id = f"{database}.{table}"
+                    table_id, given = ids[(database, table)] if ids else (f"{database}.{table}", {})
                     columns = []
                     for _n, name, declared, *_rest in source.execute(f'PRAGMA table_info("{table}")'):
                         kind = "decimal" if name in decimals else _KINDS[declared]
                         precision, scale = decimals.get(name, (None, None))
-                        columns.append(CopyColumn(f"{table_id}.{name}", name, kind, precision, scale,
+                        columns.append(CopyColumn(given.get(name, f"{table_id}.{name}"), name, kind, precision, scale,
                                                   private=name in private))
                     writer = copy.table(table_id, columns=columns, copy_table_template=template(table_id, columns),
                                         name=table_id)

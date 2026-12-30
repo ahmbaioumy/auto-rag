@@ -3,13 +3,17 @@ from __future__ import annotations
 
 import json
 import logging
+import sqlite3
+from contextlib import closing
+from types import SimpleNamespace
 
 import pytest
 
+from autorag.engine.build_connect import text_pairs
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_prompts import KINDS, Instructions, schema, settings
 from autorag.engine.build_questions import count_clicks, make_questions, question_states
-from autorag.engine.build_read import Work, read_text
+from autorag.engine.build_read import Statement, Work, read_text
 from autorag.engine.build_runner import ModelFailure, Stats, build_chain
 from autorag.engine.package_render import table_slices, text_slices
 from autorag.engine.source_package import Profile, Scalar, package_hash
@@ -119,6 +123,51 @@ def test_a_passage_gives_a_located_statement(tmp_path):
     assert claims[0].validation == "supported" and statements[0].text == "delay in minutes"
 
 
+class UnknownInWords(Depot):
+    """What a small model really writes where nothing says when a statement holds."""
+
+    def complete(self, instruction, evidence, schema_, limits):
+        reply = json.loads(super().complete(instruction, evidence, schema_, limits))
+        for item in reply["items"]:
+            for statement in item["statements"]:
+                statement["effective_period"] = {"value": "unknown", "evidence": [], "unknown_reason": "no period mentioned"}
+        return json.dumps(reply)
+
+
+def test_unknown_written_as_a_word_does_not_lose_the_reply(tmp_path):
+    run = work(tmp_path, UnknownInWords())
+    run.journal.create_run("run", "a" * 64)
+    _claims, statements = read_text(run, _text_package(("Loading delay is recorded in minutes.",)))
+    assert statements[0].text == "delay in minutes" and statements[0].period is None
+    assert "recorded in minutes" in statements[0].passage
+
+
+def test_a_layout_note_of_the_reader_does_not_unverify_an_exact_quote(tmp_path):
+    for reason, expected in (("markdown_full_heading_path_not_returned_by_reader", "supported"),
+                             ("pdf_page_has_no_readable_text", "pending")):
+        package = _text_package(("Loading delay is recorded in minutes.",))
+        payload = package.payload.model_copy(update={"extraction_limitations": (reason,)})
+        package = package.model_copy(update={"payload": payload})
+        package = package.model_copy(update={"package_hash": package_hash(package)})
+        run = work(tmp_path, Depot(), name=expected)
+        run.journal.create_run(expected, "a" * 64)
+        claims, _statements = read_text(run, package)
+        assert claims[0].validation == expected
+
+
+def test_a_statement_is_compared_only_where_it_can_contradict_a_reading():
+    column = lambda i, name: SimpleNamespace(id=i, private=False, names=(name,),
+                                             members={"t": SimpleNamespace(resource=SimpleNamespace(id=i))})
+    group = SimpleNamespace(canonicals=(column("a", "f1"), column("b", "nights"), column("c", "ward")))
+    claims = {"a": {"meaning": "school identifier"}, "b": {"meaning": "length in nights", "unit": "night"}, "c": {}}
+    said = lambda kind, text, period=None: Statement(text, "d", kind, text, period, "supported")
+    pairs = text_pairs([said("definition", "f1 is the pupil number, nights is the length of the stay"),
+                        said("unit", "A stay is counted in nights"), said("definition", "ward is the station"),
+                        said("definition", "In f1, A = acute"), said("unit", "nights are entered in hours", "from May 2025")],
+                       group, claims)
+    assert [(p[1].id, p[2], p[3]) for p in pairs] == [("a", "meaning", "school identifier")]
+
+
 @pytest.fixture(scope="module")
 def months(tmp_path_factory):
     return step2_world.World(tmp_path_factory.mktemp("world"), 100, months=None)
@@ -218,6 +267,24 @@ def test_minutes_called_different_are_still_asked_as_a_unit(tmp_path, months):
     family = next(q for q in outcome.questions if "differently named" in q.wording and "wait_minutes" in q.wording)
     assert unit.choices[0].effect.values[0].value == "60" and unit.dependencies[0].id == family.id
     assert report["right"] == report["columns"] and report["failed_units"] == 0 and report["wrong_executable"] == 0
+
+
+def test_values_that_jump_by_an_unknown_factor_are_asked(tmp_path):
+    two = step2_world.World(tmp_path / "world", months=("2024-01", "2024-02"))
+    later = next(i for i, month in two.month_tables().items() if month == "2024-02")
+    database, table = two.where[later]
+    with closing(sqlite3.connect(two.files[database])) as db, db:
+        db.execute(f'UPDATE "{table}" SET hold_seconds = hold_seconds * 7')
+    outcome = build_chain(work(tmp_path, scripted.GoodModel()), two.packages, two,
+                          read_scope=frozenset(two.month_tables()))
+    asked = [q for q in outcome.questions if "looks different" in q.wording]
+    assert len(asked) == 1 and "hold_seconds" in asked[0].wording and "another size" in asked[0].wording
+
+
+def test_a_long_list_of_clear_matches_is_grouped_by_kind(tmp_path, months):
+    outcome = build_chain(work(tmp_path, scripted.GoodModel(), clear_list_group_from=2), months.packages, months)
+    clear = next(q for q in outcome.questions if q.wording.startswith("Do all the entries"))
+    assert "- numbers, in every one (" in clear.wording and "- texts and yes/no, " in clear.wording
 
 
 def test_the_read_units_ask_the_conversion_when_the_values_alone_do_not_show_it(tmp_path, months, monkeypatch):

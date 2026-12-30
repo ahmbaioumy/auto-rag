@@ -11,7 +11,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(REPO)]
 
-from autorag.engine.build_connect import Repeats  # noqa: E402
+from autorag.engine.build_facts import SqlFacts  # noqa: E402
 from autorag.engine.discovery import ColumnInfo, ForeignKeyInfo, Snapshot, TableInfo  # noqa: E402
 from autorag.engine.knowledge_model import sha256_hex  # noqa: E402
 from autorag.engine.source_package import Rights  # noqa: E402
@@ -42,10 +42,12 @@ def meaning(name: str) -> tuple[str, str | None]:
     return MEANING.get(name, (name.replace("_", " "), None))
 
 
-class World:
+class World(SqlFacts):
     def __init__(self, folder: Path, calls_per_month: int = 200, months: tuple[str, ...] | None = None):
         self.folder = Path(folder)
-        built = make_data.build(self.folder, calls_per_month)
+        self._load(make_data.build(self.folder, calls_per_month), months, "calls", "coredata-test")
+
+    def _load(self, built: dict, months, schema: str, role: str) -> None:
         registry = SourceRegistry(self.folder / "ids.sqlite")
         self.files: dict[str, Path] = {}
         self.where: dict[str, tuple[str, str]] = {}  # table id -> (database, table)
@@ -60,13 +62,13 @@ class World:
                     name = table["name"]
                     if months is not None and not any(name == f"calls_{m.replace('-', '_')}" for m in months):
                         continue
-                    tables.append(self._table(db, table, catalogue))
-                    foreign += [ForeignKeyInfo(schema_name="calls", table=name, columns=(column,), ref_schema="calls",
+                    tables.append(self._table(db, table, catalogue, schema))
+                    foreign += [ForeignKeyInfo(schema_name=schema, table=name, columns=(column,), ref_schema=schema,
                                                ref_table=target, ref_columns=(there,))
                                 for column, target, there in table["foreign_keys"]]
             db.close()
-            rights = Rights(policy_id="coredata-test", revision=sha256_hex(database), resource_ids=(), row_scope_id="rows",
-                            allowed_roles=("coredata-test",), deny_roles=(), admin_only=False)
+            rights = Rights(policy_id=role, revision=sha256_hex(database), resource_ids=(), row_scope_id="rows",
+                            allowed_roles=(role,), deny_roles=(), admin_only=False)
             made = package_snapshot(Snapshot(dialect="tsql", tables=tables, foreign_keys=foreign), registry=registry,
                                     server_name="local-test", database_name=database, rights=rights, catalogue=catalogue,
                                     captured_at=dt.datetime.now(dt.timezone.utc))
@@ -76,8 +78,9 @@ class World:
                     self.column_name[column.resource.id] = (package.resource_id, column.resource.name)
             packages += made
         self.packages = tuple(packages)
+        self.private = frozenset(i for i, (_t, name) in self.column_name.items() if name == make_data.PRIVATE_COLUMN)
 
-    def _table(self, db, table, catalogue) -> TableInfo:
+    def _table(self, db, table, catalogue, schema="calls") -> TableInfo:
         name, columns, rows = table["name"], [], table["rows"]
         step = max(1, rows // SAMPLES)
         for ordinal, (column, kind) in enumerate(table["columns"], 1):
@@ -91,7 +94,7 @@ class World:
                                       min_value=None if private else low, max_value=None if private else high))
             precision, _, scale = kind.partition("(")[2].rstrip(")").partition(",")
             exact = type_name == "decimal"
-            catalogue[("calls", name, column)] = CatalogColumn(
+            catalogue[(schema, name, column)] = CatalogColumn(
                 precision=int(precision) if exact else None, scale=int(scale) if exact else None,
                 declared_length=None, collation=None)
         names = [column for column, _ in table["columns"]]
@@ -99,60 +102,14 @@ class World:
         samples = [dict(zip(names, row)) for row in db.execute(f'SELECT {quoted} FROM "{name}"').fetchall()[::step][:SAMPLES]]
         for sample in samples:
             sample.pop(make_data.PRIVATE_COLUMN, None)
-        return TableInfo(schema_name="calls", name=name, columns=columns, primary_key=tuple(table["primary_key"]),
+        return TableInfo(schema_name=schema, name=name, columns=columns, primary_key=tuple(table["primary_key"]),
                          row_count=rows, samples=samples)
 
-    # ---- facts counted over all rows (the app will count them from its complete copy)
-    def _rows(self, table_id: str, sql: str) -> list[tuple]:
+    # ---- facts counted over all rows (the app counts them from its complete copy)
+    def locate(self, table_id):
         database, table = self.where[table_id]
-        db = sqlite3.connect(self.files[database])
-        try:
-            return db.execute(sql.format(table=f'"{table}"')).fetchall()
-        finally:
-            db.close()
-
-    def codes(self, table_id, column_id, limit):
-        name = self.column_name[column_id][1]
-        found = self._rows(table_id, f'SELECT DISTINCT "{name}" FROM {{table}} WHERE "{name}" IS NOT NULL LIMIT {limit + 1}')
-        return None if len(found) > limit else tuple(sorted(str(row[0]) for row in found))
-
-    def numbers(self, table_id, column_id):
-        name = self.column_name[column_id][1]
-        try:
-            return tuple(float(row[0]) for row in self._rows(
-                table_id, f'SELECT "{name}" FROM {{table}} WHERE "{name}" IS NOT NULL LIMIT 500'))
-        except ValueError:
-            return ()
-
-    def unique_share(self, table_id, column_id):
-        name = self.column_name[column_id][1]
-        (distinct, rows), = self._rows(table_id, f'SELECT COUNT(DISTINCT "{name}"), COUNT("{name}") FROM {{table}}')
-        return distinct / rows if rows > 1 else None
-
-    def repeats(self, table_id, column_id, ignore):
-        database, table = self.where[table_id]
-        key = self.column_name[column_id][1]
-        skipped = {self.column_name[c][1] for c in ignore}
-        ids = {name: c for c, (t, name) in self.column_name.items() if t == table_id}
-        names = [n for n in ids if n != key and n not in skipped]
-        grouped: dict[object, list[tuple]] = {}
-        quoted = ", ".join(f'"{n}"' for n in (key, *names))
-        for row in self._rows(table_id, f"SELECT {quoted} FROM {{table}}"):
-            grouped.setdefault(row[0], []).append(row[1:])
-        identical = conflicting = 0
-        markers = set()
-        for rows in grouped.values():
-            if len(rows) < 2:
-                continue
-            if len(set(rows)) == 1:
-                identical += 1
-                continue
-            conflicting += 1
-            for index, name in enumerate(names):
-                values = {row[index] for row in rows}
-                if None in values and len(values) == 2 and name != make_data.PRIVATE_COLUMN:
-                    markers.add((ids[name], str(next(v for v in values if v is not None))))
-        return Repeats(identical, conflicting, tuple(sorted(markers)))
+        columns = {i: f'"{name}"' for i, (owner, name) in self.column_name.items() if owner == table_id}
+        return self.files[database], f'"{table}"', columns
 
     def month_tables(self) -> dict[str, str]:
         """table id -> YYYY-MM for the monthly call tables."""
@@ -162,3 +119,27 @@ class World:
             if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
                 result[table_id] = f"{parts[1]}-{parts[2]}"
         return result
+
+
+class ParcelWorld(World):
+    """The second invented topic (weekly parcel lists, three databases), to see whether anything is made for calls."""
+
+    def __init__(self, folder: Path):
+        from autorag.tests import test_topic_parcels as parcels
+        self.folder = Path(folder)
+        self.folder.mkdir(parents=True, exist_ok=True)
+        delivered, _truth = parcels.generate()
+        outputs = []
+        for database, path in parcels.write_sources(self.folder, delivered).items():
+            tables = []
+            with sqlite3.connect(path) as db:
+                for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                    columns = [(c[1], {"TEXT": "NVARCHAR(40)", "INTEGER": "BIGINT", "DATE": "DATE"}[c[2]])
+                               for c in db.execute(f'PRAGMA table_info("{name}")')]
+                    rows = db.execute(f'SELECT COUNT(*) FROM "{name}"').fetchone()[0]
+                    tables.append({"name": name, "columns": columns, "rows": rows, "foreign_keys": [],
+                                   "primary_key": ["scan_id"] if name.startswith("parcels_") else ["depot_code"]})
+            db.close()
+            outputs.append({"database": database, "sqlite": str(path), "tables": tables})
+        self._load({"outputs": outputs}, None, "parcels", "coredata-test")
+

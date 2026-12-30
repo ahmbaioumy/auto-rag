@@ -21,6 +21,55 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  core_options_suffix:
+    default: ".core-options.yaml"
+    name: "Core settings file ending"
+    recommended: ".core-options.yaml"
+    range: "a file ending"
+    topic: "build"
+    help: "The app stores core settings in a separate file beside your settings file."
+  finished_layer_suffix:
+    default: ".finished-layer.json"
+    name: "Joined table description file ending"
+    recommended: ".finished-layer.json"
+    range: "a file ending"
+    topic: "build"
+    help: "The data page reads what was published from a file beside your settings file."
+  build_read_table_prompt:
+    default: "autorag/config/prompts/build_read_table.md"
+    name: "Read tables and columns"
+    recommended: "autorag/config/prompts/build_read_table.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read a table and its columns."
+  build_read_text_prompt:
+    default: "autorag/config/prompts/build_read_text.md"
+    name: "Read scanned pages"
+    recommended: "autorag/config/prompts/build_read_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read scanned page text."
+  build_connect_columns_prompt:
+    default: "autorag/config/prompts/build_connect_columns.md"
+    name: "Join columns across months"
+    recommended: "autorag/config/prompts/build_connect_columns.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to compare columns across months."
+  build_connect_text_prompt:
+    default: "autorag/config/prompts/build_connect_text.md"
+    name: "Match statements to columns"
+    recommended: "autorag/config/prompts/build_connect_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to match written statements to columns."
+  build_question_wording_prompt:
+    default: "autorag/config/prompts/build_question_wording.md"
+    name: "Write questions for review"
+    recommended: "autorag/config/prompts/build_question_wording.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to word questions for your review."
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
   layer_words_prompt:
     name: "Instructions for learning meanings and everyday names"
@@ -83,6 +132,8 @@ copy_writer:
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
   # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
   change_retries: 2
+  # the slot of the app's key store that holds the secret key of the one-way codes of private columns
+  private_code_key_slot: private_code_key
 
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
@@ -136,6 +187,10 @@ topic_table:
     column_not_in_table: "{column} is not available for questions."
     period_not_recorded: "The data does not cover the whole period {start} to {end}."
     number_too_large: "The number is larger than the app can add up exactly."
+    private_column: "{column} is private: it is used only to recognise repeated entries and to count different ones. It is never shown, filtered, grouped or compared."
+    private_key_changed: "The secret key of the private columns is missing or changed: build again."
+    marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
+    marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
@@ -2509,6 +2564,10 @@ build_route:
   new_build: false
   journal_file: build_journal.sqlite
   registry_file: build_ids.sqlite
+  copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
+  packages_file: build_packages.jsonl   # what the Build read about the tables
+  run_file: build_run.json
+  ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
   file_max_bytes: 100000000
@@ -2655,6 +2714,118 @@ build:
     recommended: 3
     range: "1..12"
     help: "Months a column may be gone and still come back under another name."
+    topic: "build"
+  code_length:
+    name: "A column whose values are all at most this long is asked for their meaning"
+    default: 3
+    recommended: 3
+    range: "1..10"
+    help: "A column whose values are all at most this long is asked for their meaning."
+    topic: "build"
+  list_rows:
+    name: "Largest list the app reads to find what a value stands for"
+    default: 5000
+    recommended: 5000
+    range: "10..100000"
+    help: "Largest list the app reads to find what a value stands for."
+    topic: "build"
+  list_columns:
+    name: "Most columns such a list may have"
+    default: 8
+    recommended: 8
+    range: "2..40"
+    help: "Most columns such a list may have."
+    topic: "build"
+  partial_gap_days:
+    name: "Days missing at the end of a month before the app asks whether it is recorded in full"
+    default: 3
+    recommended: 3
+    range: "0..15"
+    help: "Days missing at the end of a month before the app asks whether it is recorded in full."
+    topic: "build"
+  not_units:
+    name: "Words the AI may give as a unit that are none"
+    default: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
+    recommended: ["none", "no unit", "n/a", "not applicable", "unitless", "text", "string", "integer", "int", "number", "boolean", "binary", "flag", "date", "date format", "id", "identifier", "category", "code", "priority code", "channel", "count"]
+    range: "list of words"
+    help: "Words the AI may give as a unit that are none."
+    topic: "build"
+  vague_units:
+    name: "Words for a unit that say none"
+    default: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    recommended: ["currency", "currency unit", "monetary unit", "unit of currency", "money", "unit", "amount"]
+    range: "list of words"
+    help: "When the AI can only give one of these as a unit, the app asks the administrator."
+    topic: "build"
+  money_units:
+    name: "Currencies the AI may give only when the source says them"
+    default: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    recommended: ["usd", "eur", "euro", "euros", "gbp", "dollar", "dollars", "pound", "pounds", "sar", "aed", "egp"]
+    range: "list of words"
+    help: "A currency that stands neither in a column's name nor in its comment is asked, not taken."
+    topic: "build"
+  text_change_share:
+    name: "Share of rows that may stand on the other side of a date a document names"
+    default: 0.2
+    recommended: 0.2
+    range: "0..0.45"
+    help: "A list counts as before or after a date of a document when at most this share of its rows is on the other side."
+    topic: "build"
+  code_share_points:
+    name: "A code is shown when its share of the rows moves by this much"
+    default: 0.15
+    recommended: 0.15
+    range: "0.05..1"
+    help: "A code that keeps its letter but becomes much more or less frequent is shown to the administrator."
+    topic: "build"
+  code_share_times:
+    name: "and by this factor"
+    default: 1.4
+    recommended: 1.4
+    range: "1..100"
+    help: "The share of a code must also grow or shrink by this factor before it is shown."
+    topic: "build"
+  take_over:
+    name: "A column that looks the same in another table is read once"
+    default: true
+    recommended: true
+    range: "true or false"
+    help: "A column that looks the same in another table is read once."
+    topic: "build"
+  reread_ratio:
+    name: "A column is read again when its typical value is this many times higher or lower"
+    default: 3
+    recommended: 3
+    range: "1.5..100"
+    help: "A column is read again when its typical value is this many times higher or lower."
+    topic: "build"
+  reread_empty_share:
+    name: "A column is read again when its share of empty values moves by more than this"
+    default: 0.2
+    recommended: 0.2
+    range: "0.01..1"
+    help: "A column is read again when its share of empty values moves by more than this."
+    topic: "build"
+  clear_list_group_from:
+    name: "Fields from which the list of clear matches is grouped by kind"
+    default: 12
+    recommended: 12
+    range: "2..10000"
+    help: "Fields from which the list of clear matches is grouped by kind."
+    topic: "build"
+  profile_rows:
+    name: "Rows looked at to compare a column between two tables"
+    default: 20000
+    recommended: 20000
+    range: "100..1000000"
+    help: "Rows looked at to compare a column between two tables."
+    topic: "build"
+  profile_values:
+    name: "Different values or ways of writing up to which they are compared"
+    default: 30
+    recommended: 30
+    range: "2..1000"
+    help: "Different values or ways of writing up to which they are compared."
     topic: "build"
   period_tables_min:
     name: "Members from which a group is a series over time"

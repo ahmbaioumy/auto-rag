@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
+from autorag.engine import private_codes
+from autorag.engine.config import ConfigService
 from autorag.engine.execution_map import Readiness, check_period, read_readiness
 
 FILE_NAME = "topic.sqlite"
@@ -25,6 +28,20 @@ class TopicFacts:
     ids: dict[str, str]  # column name -> column id
     scales: dict[tuple[str, str], int]  # (table, column name) -> decimals of a whole number
     named: dict[str, str] = field(default_factory=dict)  # id column -> the approved column that is the NAME of that thing
+    private: frozenset[str] = frozenset()  # column names held as one-way codes: only different ones are counted
+
+    def refuse_private(self, asked: Any) -> None:
+        """A private column is never shown, filtered, grouped or compared; the true reason is said."""
+        def name(entry: str) -> str:
+            return entry.rpartition(".")[2]
+
+        used = [*(entry for entry, _value in asked.filters), *asked.split, asked.date_column]
+        if asked.operation != gm.DIFFERENT:
+            used.append(asked.column)
+        for entry in used:
+            if entry and name(entry) in self.private:
+                why = str(ConfigService().engine_setting("topic_table", "texts")["private_column"])
+                raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
 
     def require(self, prepared: Any, period: tuple[dt.date, dt.date] | None) -> None:
         """Refused unless every column the plan reads is proven over the asked days (all days of the data when none)."""
@@ -58,15 +75,17 @@ def facts(path: str | Path) -> TopicFacts:
         described = db.execute("SELECT column_id,name,scale FROM topic_columns WHERE group_id=?", (group_id,)).fetchall()
         pairs = db.execute("SELECT via,named FROM topic_lookups WHERE group_id=?", (group_id,)).fetchall() \
             if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_lookups'").fetchone() else []
+        private = db.execute("SELECT name FROM topic_columns WHERE group_id=? AND sql_type=?",
+                             (group_id, private_codes.CODE_SQL_TYPE)).fetchall()
         # only a name OF the thing the column points at: "queue name" for "queue id", never "team name" for "agent id"
-        return TopicFacts(table, read_readiness(db), {name: column_id for column_id, name, _s in described},
+        return TopicFacts(table, read_readiness(db, group_id), {name: column_id for column_id, name, _s in described},
                           {(table, name): int(scale) for _i, name, scale in described if scale},
-                          {via: name for via, name in pairs if cg._names_a_row(via, [name])})
+                          {via: name for via, name in pairs if cg._names_a_row(via, [name])},
+                          frozenset(name for name, in private))
 
 
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
-          "topic_coverage", "topic_blocks", "topic_code_coverage",
-          "topic_lookups")
+          "topic_coverage", "topic_blocks", "topic_code_coverage", "topic_links", "topic_lookups")
 
 
 def write_files(copy_path: str | Path, folder: str | Path, table: str) -> tuple[Path, Path]:

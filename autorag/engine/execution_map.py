@@ -60,6 +60,7 @@ class ApprovedMap:
     table_name: str = ""  # the name of the one table; "" = the group's name
     accepted_code_gaps: frozenset[str] = frozenset()  # columns where the admin said differing code sets are expected
     confirmed_far: frozenset[str] = frozenset()  # columns whose far-looking conversion the admin confirmed a second time
+    private: frozenset[str] = frozenset()  # columns held as one-way codes: only counted, never a card
 
 
 @dataclass(frozen=True)
@@ -274,33 +275,45 @@ def check_period(ready: Readiness, columns: Sequence[str], first: dt.date, after
 
 # ---- the readiness as it is published with the table ----------------------------------------------------------------------
 
-def write_readiness(connection: sqlite3.Connection, ready: Readiness) -> None:
+def write_readiness(connection: sqlite3.Connection, ready: Readiness, group_id: str = "") -> None:
+    """Kept group by group: writing one group leaves the others as they are."""
     for name, definition in (("topic_ready_columns", "column_id TEXT,name TEXT,is_date INTEGER"),
                              ("topic_coverage", "column_id TEXT,start TEXT,after TEXT"),
                              ("topic_blocks", "column_id TEXT,start TEXT,after TEXT,code TEXT,reason TEXT"),
                              ("topic_code_coverage", "column_id TEXT,value TEXT,start TEXT,after TEXT")):
-        connection.execute(f"DROP TABLE IF EXISTS {name}")
-        connection.execute(f"CREATE TABLE {name} ({definition})")
-    connection.executemany("INSERT INTO topic_ready_columns VALUES(?,?,?)",
-                           [(key, name, int(key == ready.date_column_id)) for key, name in ready.columns.items()])
-    connection.executemany("INSERT INTO topic_coverage VALUES(?,?,?)", [
-        (column, a.isoformat(), b.isoformat()) for column, spans in ready.proven.items() for a, b in merge(spans)])
-    connection.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?)", [
-        (b.column_id, b.start and b.start.isoformat(), b.end and b.end.isoformat(), b.code, b.reason) for b in ready.blocks])
-    connection.executemany("INSERT INTO topic_code_coverage VALUES(?,?,?,?)", [
-        (column, value, a.isoformat(), b.isoformat()) for (column, value), spans in ready.code_values.items()
+        connection.execute(f"CREATE TABLE IF NOT EXISTS {name} ({definition},group_id TEXT)")
+        connection.execute(f"DELETE FROM {name} WHERE group_id=?", (group_id,))
+    connection.executemany("INSERT INTO topic_ready_columns VALUES(?,?,?,?)",
+                           [(key, name, int(key == ready.date_column_id), group_id) for key, name in ready.columns.items()])
+    connection.executemany("INSERT INTO topic_coverage VALUES(?,?,?,?)", [
+        (column, a.isoformat(), b.isoformat(), group_id) for column, spans in ready.proven.items() for a, b in merge(spans)])
+    connection.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?,?)", [
+        (b.column_id, b.start and b.start.isoformat(), b.end and b.end.isoformat(), b.code, b.reason, group_id)
+        for b in ready.blocks])
+    connection.executemany("INSERT INTO topic_code_coverage VALUES(?,?,?,?,?)", [
+        (column, value, a.isoformat(), b.isoformat(), group_id) for (column, value), spans in ready.code_values.items()
         for a, b in merge(spans)])
 
 
-def read_readiness(connection: sqlite3.Connection) -> Readiness:
+def read_readiness(connection: sqlite3.Connection, group_id: str | None = None) -> Readiness:
+    """The readiness of one group. Without `group_id` the file must hold one group only."""
     day = dt.date.fromisoformat
-    rows = connection.execute("SELECT column_id,name,is_date FROM topic_ready_columns").fetchall()
+    if group_id is None:
+        found = [g for g, in connection.execute("SELECT DISTINCT group_id FROM topic_ready_columns")]
+        if len(found) > 1:
+            raise ValueError("readiness_of_several_groups")
+        group_id = found[0] if found else ""
+    wanted = (group_id,)
+    rows = connection.execute("SELECT column_id,name,is_date FROM topic_ready_columns WHERE group_id=?", wanted).fetchall()
     out = Readiness(date_column_id=next((key for key, _n, is_date in rows if is_date), ""),
                     columns={key: name for key, name, _d in rows})
-    for column, start, after in connection.execute("SELECT * FROM topic_coverage"):
+    for column, start, after in connection.execute(
+            "SELECT column_id,start,after FROM topic_coverage WHERE group_id=?", wanted):
         out.proven.setdefault(column, []).append((day(start), day(after)))
-    for column, start, after, code, reason in connection.execute("SELECT * FROM topic_blocks"):
+    for column, start, after, code, reason in connection.execute(
+            "SELECT column_id,start,after,code,reason FROM topic_blocks WHERE group_id=?", wanted):
         out.blocks.append(Block(column, start and day(start), after and day(after), code, reason))
-    for column, value, start, after in connection.execute("SELECT * FROM topic_code_coverage"):
+    for column, value, start, after in connection.execute(
+            "SELECT column_id,value,start,after FROM topic_code_coverage WHERE group_id=?", wanted):
         out.code_values.setdefault((column, value), []).append((day(start), day(after)))
     return out

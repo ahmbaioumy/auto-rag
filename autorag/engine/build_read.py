@@ -1,6 +1,7 @@
 """READ units: the AI says what columns, tables and passages mean; every statement is checked against this call."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Callable
 
@@ -97,9 +98,40 @@ def _strict_first(check_all: Callable[[Any], bool]):
     return decide
 
 
-def read_table(work: Work, package: Envelope) -> list[Claim]:
+_CODE_CLAIM = re.compile(r"\s*\([^()]*(?<![\w])[A-Z0-9]{1,3}['\"]?\s*(?:=|:|\bfor\b|\bmeans\b)[^()]*\)")
+
+
+def supported_text(value: str, comment: str | None) -> str:
+    """A meaning may say what single codes stand for only when the source says it itself."""
+    found = _CODE_CLAIM.search(value)
+    if found is None or (comment and found[0].strip(" ()").casefold() in comment.casefold()):
+        return value
+    return _CODE_CLAIM.sub("", value).strip() or value
+
+
+def not_a_unit(value: str, settings: dict[str, Any]) -> bool:
+    """A type, a format or "none" is no unit."""
+    text = value.strip().casefold()
+    return any(text == word or text.startswith(word + " ") for word in (w.casefold() for w in settings["not_units"]))
+
+
+VAGUE = "only a general word for a unit"
+
+
+def vague_unit(value: str, source: str, settings: dict[str, Any]) -> bool:
+    """A general word for a unit, or a currency that neither the name nor the comment says."""
+    text = value.strip().casefold()
+    if text in (w.casefold() for w in settings["vague_units"]):
+        return True
+    return text in (w.casefold() for w in settings["money_units"]) and text.rstrip("s") not in source.casefold()
+
+
+def read_table(work: Work, package: Envelope, only: frozenset[str] | None = None,
+               table_level: bool = True) -> list[Claim]:
     claims: list[Claim] = []
-    for part in table_slices(package, work.settings, work.tokenizer):
+    comments = {column.resource.id: column.comment for column in package.payload.columns}
+    lines = {column.resource.id: f"{column.resource.name} {column.comment or ''}" for column in package.payload.columns}
+    for part in table_slices(package, work.settings, work.tokenizer, only, table_level):
         expected = {item.handle: (item.subject, item.field) for item in part.items}
         handles = tuple(expected)
         columns = tuple(h for h in part.subjects if h.startswith("C"))
@@ -112,10 +144,17 @@ def read_table(work: Work, package: Envelope) -> list[Claim]:
                     if item.field == "identity" and value is not None:
                         value = tuple(part.subjects[h] for h in value)
                     subject = part.subjects[item.subject]
+                    reason = item.assertion.unknown_reason
+                    if item.field == "meaning" and value is not None:
+                        value = supported_text(value, comments.get(subject))
+                    if item.field == "unit" and value is not None and not_a_unit(value, work.settings):
+                        value, reason = None, "not a unit"
+                    if item.field == "unit" and value is not None and vague_unit(value, lines.get(subject, ""), work.settings):
+                        value, reason = None, VAGUE
                     shown = value if value is None or isinstance(value, str) else "+".join(value)
                     state, cited = checked_evidence(item.assertion.evidence, subject, shown, item.field, part)
                     made.append(_claim(f"{work.run_id}:{package.package_id}:{part.handle}:{item.item}", package, subject,
-                                       item.field, value, item.assertion.unknown_reason, state, cited))
+                                       item.field, value, reason, state if value is not None else "unknown", cited))
             return made
 
         def good(reply, part=part):
@@ -163,6 +202,7 @@ class Statement:
     text: str
     period: str | None
     validation: str
+    passage: str = ""  # the whole passage it was quoted from
 
 
 def read_text(work: Work, package: Envelope) -> tuple[list[Claim], list[Statement]]:
@@ -186,7 +226,8 @@ def read_text(work: Work, package: Envelope) -> tuple[list[Claim], list[Statemen
                         if value is not None:
                             period = statement.effective_period.value
                             found.append(Statement(claim_id, part.subjects["D1"], statement.kind, value,
-                                                   period if isinstance(period, str) else None, state))
+                                                   period if isinstance(period, str) else None, state,
+                                                   "\n".join(record.text for record, _quote in cited)))
             return found_claims, found
 
         def make(open_handles, part=part):

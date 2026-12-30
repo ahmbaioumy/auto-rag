@@ -1,0 +1,395 @@
+# The settings of the new core: every setting of the sections in engine/core_options.py stands here exactly once.
+# shown: changeable on the settings pages. min/max or choices = what is allowed; protects: numbers|privacy = warning and a
+# second confirmation; rare = closed under "more"; scale = the page shows value / scale; unit = a word of the page.
+# left_out: not on any page, with the reason. A test fails when a new setting stands in neither.
+shown:
+  build.read_columns: {min: 1, max: 16, unit: columns}
+  build.read_fields: {choices: [meaning, unit, alias], protects: numbers}
+  build.read_max_items: {min: 1, max: 8, rare: true, unit: items}
+  build.read_text_tokens: {min: 64, max: 4096, rare: true, unit: pieces}
+  build.connect_items: {min: 1, max: 4, rare: true, unit: columns}
+  build.connect_variants: {min: 1, max: 6, rare: true, unit: columns}
+  build.text_link_pairs: {min: 1, max: 4, rare: true, unit: pairs}
+  build.examples: {min: 0, max: 3, unit: values}
+  build.instruction_tokens: {min: 256, max: 4096, rare: true, unit: pieces}
+  build.evidence_tokens: {min: 256, max: 16384, rare: true, unit: pieces}
+  build.output_tokens: {min: 256, max: 8192, rare: true, unit: pieces}
+  build.text_output_tokens: {min: 256, max: 8192, rare: true, unit: pieces}
+  build.reserve_tokens: {min: 0, max: 4096, rare: true, unit: pieces}
+  build.context_tokens: {min: 2048, max: 131072, rare: true, unit: pieces}
+  build.timeout_seconds: {min: 30, max: 3600, unit: seconds}
+  build.max_no_progress: {min: 1, max: 5, rare: true, unit: replies}
+  build.max_codes: {min: 2, max: 100, unit: values}
+  build.identity_unique_share: {min: 0.5, max: 1, protects: numbers, decimal: true, unit: share}
+  build.rename_gap: {min: 1, max: 12, unit: months}
+  build.code_length: {min: 1, max: 10, rare: true, unit: letters}
+  build.list_rows: {min: 10, max: 100000, rare: true, unit: rows}
+  build.list_columns: {min: 2, max: 40, rare: true, unit: columns}
+  build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
+  build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
+  build.take_over: {protects: numbers, rare: true}
+  build.vague_units: {protects: numbers, rare: true}
+  build.money_units: {protects: numbers, rare: true}
+  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_points: {min: 0.05, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_times: {min: 1, max: 100, decimal: true, protects: numbers, rare: true}
+  build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
+  build.reread_empty_share: {min: 0.01, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
+  build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
+  build.profile_values: {min: 2, max: 1000, rare: true, unit: values}
+  build_route.new_build: {}
+  build_route.file_max_rows: {min: 1, max: 5000000, unit: rows}
+  build_route.file_max_columns: {min: 1, max: 2000, unit: columns}
+  build_route.file_max_bytes: {min: 1, max: 2000, unit: MB, scale: 1000000}
+  build_route.file_preview_rows: {min: 0, max: 1000, rare: true, unit: rows}
+  topic_table.batch_size: {min: 100, max: 100000, rare: true, unit: rows}
+  topic_table.build_cache_kib: {min: 2, max: 4096, rare: true, unit: MB, scale: 1024}
+  topic_table.max_indexes: {min: 0, max: 20, rare: true}
+  topic_table.distinct_by_value_days: {min: 1, max: 100000, rare: true, unit: days}
+  topic_table.index_columns: {rare: true}
+  topic_table.unit_jump_factors: {protects: numbers, rare: true}
+  topic_table.unit_jump_tolerance: {min: 1.01, max: 2, protects: numbers, decimal: true, unit: times}
+  topic_table.unit_jump_min_values: {min: 1, max: 100000, protects: numbers, unit: values}
+  topic_table.unit_jump_sample_step: {min: 1, max: 1000, protects: numbers, rare: true, unit: rows}
+  topic_table.conversion_min_values: {min: 5, max: 100000, protects: numbers, rare: true, unit: values}
+  topic_table.conversion_min_distinct: {min: 2, max: 1000, protects: numbers, rare: true, unit: values}
+  topic_table.conversion_far_ratio: {min: 1.1, max: 10, protects: numbers, decimal: true, unit: times}
+  topic_table.conversion_better_margin: {min: 1.01, max: 3, protects: numbers, rare: true, decimal: true, unit: times}
+  topic_table.conversion_spread_limit: {min: 1.2, max: 100, protects: numbers, rare: true, decimal: true, unit: times}
+  topic_table.conversion_usual_factors: {protects: numbers, rare: true}
+  copy_writer.batch_size: {min: 1, max: 20000, rare: true, unit: rows}
+  copy_writer.table_timeout_seconds: {min: 1, max: 86400, unit: seconds}
+  copy_writer.largest_copy_bytes: {min: 1, max: 1048576, unit: MB, scale: 1048576}
+  copy_writer.max_sqlite_columns: {min: 2, max: 2000, rare: true, unit: columns}
+  copy_writer.change_retries: {min: 0, max: 10, rare: true, unit: times}
+  generated_measures.enabled: {protects: numbers}
+  generated_measures.confirm_groups: {protects: numbers}
+  generated_measures.search_from: {min: 1, max: 100000, rare: true, unit: columns}
+  generated_measures.pack_min_fit: {min: 0, max: 1, protects: numbers, rare: true, decimal: true, unit: share}
+  generated_measures.score_group_max_range: {min: 1, max: 100000, rare: true}
+  generated_measures.date_complete_fill_rate: {min: 0, max: 1, protects: numbers, rare: true, decimal: true, unit: share}
+  generated_measures.running_total_rise_share: {min: 0.5, max: 1, protects: numbers, decimal: true, unit: share}
+  generated_measures.max_time_parts: {min: 1, max: 1200, unit: parts}
+  generated_measures.min_persons_in_group: {min: 2, max: 1000, protects: privacy, unit: persons}
+  generated_measures.protected_word_similarity: {min: 0.5, max: 1, protects: privacy, decimal: true, unit: share}
+  generated_measures.person_model_enabled: {protects: privacy}
+  generated_measures.person_value_share: {min: 0, max: 1, protects: privacy, decimal: true, unit: share}
+  generated_measures.person_model_columns_per_call: {min: 1, max: 50, rare: true, unit: columns}
+  generated_measures.person_model_shapes: {min: 0, max: 10, protects: privacy, rare: true, unit: forms}
+  generated_measures.person_model_shape_length: {min: 4, max: 100, protects: privacy, rare: true, unit: letters}
+  generated_measures.person_model_tokens_per_column: {min: 20, max: 400, rare: true, unit: pieces}
+  generated_measures.person_model_timeout_seconds: {min: 5, max: 3600, rare: true, unit: seconds}
+  generated_measures.person_sentence_words: {min: 2, max: 100, protects: privacy, rare: true, unit: words}
+  generated_measures.person_account_distinct_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_key_rows: {min: 1, max: 100000000, protects: privacy, rare: true, unit: rows}
+  generated_measures.person_list_max_values: {min: 1, max: 1000, protects: privacy, rare: true, unit: values}
+  generated_measures.person_list_repeat: {min: 2, max: 100, protects: privacy, rare: true, unit: times}
+  generated_measures.person_distinct_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_min_values: {min: 2, max: 1000, protects: privacy, rare: true, unit: rows}
+  generated_measures.person_text_length: {min: 10, max: 1000, protects: privacy, rare: true, unit: letters}
+  generated_measures.person_shared_word_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_name_part_length: {min: 1, max: 50, protects: privacy, rare: true, unit: letters}
+  generated_measures.person_compare_rows: {min: 1, max: 100000, protects: privacy, rare: true, unit: rows}
+  generated_measures.person_coordinate_decimals: {min: 1, max: 10, protects: privacy, rare: true, unit: places}
+  generated_measures.person_start_after_birth_years: {min: 1, max: 100, protects: privacy, rare: true, unit: years}
+  generated_measures.person_birth_first_year: {min: 1800, max: 2100, protects: privacy, rare: true}
+  generated_measures.person_birth_youngest_age: {min: 0, max: 100, protects: privacy, rare: true, unit: years}
+  generated_measures.person_birth_span_years: {min: 1, max: 100, protects: privacy, rare: true, unit: years}
+  generated_measures.group_distinct_share: {min: 0.01, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.group_max_length: {min: 1, max: 1000, protects: privacy, rare: true, unit: letters}
+  generated_measures.address_value_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  answer.max_empty_value_share: {min: 0, max: 1, protects: numbers, decimal: true, unit: share}
+  answer.stock_lookback_days: {min: 1, max: 366, protects: numbers, unit: days}
+  answer.stock_missing_refuse_share: {min: 0, max: 1, protects: numbers, decimal: true, unit: share}
+  answer.suggested_measure_limit: {min: 0, max: 5, unit: figures}
+  answer.note_name_limit: {min: 1, max: 20, rare: true, unit: names}
+  answer.common_day_search_steps: {min: 1, max: 100, rare: true, unit: steps}
+  answer.ask_back_max_choices: {min: 1, max: 5, unit: choices}
+  answer.ask_back_max_in_row: {min: 1, max: 5, unit: questions}
+  answer.ask_back_similarity: {min: 0.6, max: 1, protects: numbers, decimal: true, unit: share}
+  answer.ask_back_obvious_typo: {choices: [answer_and_say, always_ask], protects: numbers}
+  answer.ask_back_typo_min_letters_to_correct: {min: 2, max: 6, rare: true, unit: letters}
+  answer.ask_back_typo_min_letters: {min: 3, max: 10, rare: true, unit: letters}
+  answer.ask_back_typo_min_letters_single_word: {min: 4, max: 12, rare: true, unit: letters}
+  answer.missing_right_reason: {protects: privacy}
+  answer.question_plan_ai: {choices: [plan, 'off']}
+  answer.question_plan_choices: {min: 1, max: 3, unit: choices}
+  answer.question_plan_thinking: {choices: [automatic, always, 'off'], rare: true}
+  answer.question_plan_ai_seconds: {min: 5, max: 600, unit: seconds}
+  answer.question_plan_think_seconds: {min: 5, max: 600, rare: true, unit: seconds}
+  answer.question_plan_ai_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.question_plan_think_tokens: {min: 64, max: 4096, rare: true, unit: pieces}
+  answer.question_plan_list_tokens: {min: 500, max: 20000, rare: true, unit: pieces}
+  answer.question_plan_retries: {min: 0, max: 2, rare: true, unit: times}
+  answer.dialog_way: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.dialog_friendly_replies: {choices: ['on', 'off']}
+  answer.dialog_rounds: {min: 1, max: 5, rare: true, unit: questions}
+  answer.dialog_list_tokens: {min: 600, max: 20000, rare: true, unit: pieces}
+  answer.w2_chat_examples: {min: 1, max: 6, rare: true, unit: examples}
+  answer.w2_chat_sentences: {min: 1, max: 4, rare: true, unit: sentences}
+  answer.chars_per_token: {min: 1, max: 8, rare: true, unit: letters}
+  answer.read_whole_sentence: {choices: ['on', 'off'], protects: numbers}
+  answer.whole_sentence_call_seconds: {min: 1, max: 30, rare: true, unit: seconds}
+  answer.whole_sentence_deadline_seconds: {min: 1, max: 30, rare: true, unit: seconds}
+  answer.whole_sentence_list_tokens: {min: 500, max: 20000, rare: true, unit: pieces}
+  answer.whole_sentence_rewrite_tokens: {min: 64, max: 512, rare: true, unit: pieces}
+  answer.whole_sentence_direct_tokens: {min: 64, max: 512, rare: true, unit: pieces}
+  answer.whole_sentence_rewrite_chars: {min: 80, max: 2000, rare: true, unit: letters}
+  answer.one_reader: {choices: [ask, card], protects: numbers, rare: true}
+  answer.second_reading: {choices: [always, when_needed], protects: numbers}
+  answer.readers_differ: {choices: [choices, ask], protects: numbers}
+  answer.read_stable_beginning: {choices: ['on', 'off'], rare: true}
+  answer.stable_beginning_people: {min: 0, max: 8, rare: true, unit: lists}
+  answer.stable_beginning_slots: {min: 0, max: 4, rare: true, unit: places}
+  answer.stable_beginning_stop_seconds: {min: 0.1, max: 10, rare: true, decimal: true, unit: seconds}
+  answer.stable_beginning_check_seconds: {min: 5, max: 600, rare: true, unit: seconds}
+  answer.stable_beginning_warm_seconds: {min: 10, max: 900, rare: true, unit: seconds}
+  answer.read_words: {choices: ['on', 'off']}
+  answer.read_words_asks: {min: 1, max: 2, rare: true, unit: times}
+  answer.read_words_most: {min: 1, max: 6, rare: true, unit: words}
+  answer.read_words_seconds: {min: 5, max: 600, rare: true, unit: seconds}
+  answer.read_words_tokens: {min: 8, max: 64, rare: true, unit: pieces}
+  answer.read_words_spelling_letters: {min: 3, max: 8, rare: true, unit: letters}
+  answer.meanings: {choices: ['on', 'off']}
+  answer.meanings_answer_published: {choices: ['on', 'off'], protects: numbers}
+  answer.meanings_most_per_person: {min: 1, max: 10000, unit: words}
+  answer.meanings_pairs_shown: {min: 0, max: 50, unit: questions}
+  answer.meanings_wording_letters: {min: 20, max: 500, rare: true, unit: letters}
+  update.history_limit: {min: 1, max: 500, rare: true, unit: runs}
+  update.poll_wait_seconds: {min: 1, max: 300, rare: true, unit: seconds}
+  update.retry_max_tries_per_day: {min: 1, max: 10, unit: tries}
+  update.question_tries_during_update: {min: 1, max: 10, rare: true, unit: tries}
+  update.retry_base_wait_minutes: {min: 1, max: 120, unit: minutes}
+  doc_retrieval.pdf_search_min_word_share: {min: 0.1, max: 1, protects: numbers, decimal: true, unit: share}
+  doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
+left_out:
+  - reason: "A list of words the AI gives that are no unit; longer than one page holds."
+    settings:
+      - build.not_units
+  - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
+    settings:
+      - build_route.journal_file
+      - build_route.registry_file
+      - copy_writer.private_code_key_slot
+      - build_route.copy_file
+      - build_route.packages_file
+      - build_route.run_file
+      - build_route.ready_file
+      - generated_measures.person_model_memory_file
+      - generated_measures.audit_rule_id
+      - doc_retrieval.fts_table
+      - doc_retrieval.chunk_table
+      - doc_retrieval.parent_table
+      - doc_retrieval.vector_table
+      - doc_retrieval.vector_fts_table
+      - doc_retrieval.meta_table
+      - doc_retrieval.pending_table
+      - doc_retrieval.sources_table
+      - doc_retrieval.change_log_table
+      - doc_retrieval.meta_mode_key
+      - doc_retrieval.meta_model_hash_key
+      - doc_retrieval.meta_notice_key
+      - doc_retrieval.meta_chunk_fingerprint_key
+      - doc_retrieval.meta_adapter_version_key
+      - doc_retrieval.adapter_pad_fix_version
+      - doc_retrieval.missing_gate_reason
+      - doc_retrieval.mode_change_catchup
+      - doc_retrieval.mode_change_reread
+      - doc_retrieval.tokenizer
+      - doc_retrieval.hidden_gap_marker
+      - doc_retrieval.table_layout_version
+      - doc_retrieval.table_layout_meta_key
+      - doc_retrieval.table_regions_column
+      - doc_retrieval.table_regions_definition
+      - doc_retrieval.embedding_manifest_name
+  - reason: "Part of the safety checks and the reading of files; a change can break reading or open a way in."
+    settings:
+      - doc_ingest.text_extensions
+      - doc_ingest.office_extensions
+      - doc_ingest.image_extensions
+      - doc_ingest.xml_extensions
+      - doc_ingest.forbidden_xml_markers
+      - doc_ingest.xlsx_visible_state
+      - doc_ingest.xlsx_cell_separator
+      - doc_ingest.xlsx_uncached_formula_token
+      - doc_ingest.table_empty_cell_token
+      - doc_ingest.table_cell_break_replacement
+      - doc_ingest.table_repeat_note
+      - doc_ingest.table_row_too_long_note
+      - doc_ingest.nested_table_cell_separator
+      - doc_ingest.nested_table_row_separator
+      - doc_ingest.pdf_page_label_prefix
+      - doc_ingest.pdf_extension
+      - doc_ingest.pdf_unreadable_marker
+      - doc_ingest.markdown_extensions
+      - doc_ingest.table_split_number_mark
+      - doc_ingest.table_match_cell_join
+      - doc_ingest.change_column_exempt_formats
+      - doc_ingest.table_change_run_min_filled_cells
+      - doc_ingest.table_negative_signs
+      - doc_ingest.number_wrap_end_chars
+      - doc_ingest.number_wrap_start_chars
+      - doc_ingest.bytes_per_mb
+      - doc_ingest.structure_separator
+      - doc_ingest.admin_role_name
+      - doc_ingest.chunk_id_separator
+      - doc_ingest.parent_id_separator
+      - doc_ingest.piece_id_separator
+      - doc_ingest.special_token_reserve
+      - doc_ingest.max_heading_prefix_tokens
+      - doc_ingest.index_mode_tokens
+      - doc_ingest.index_mode_words
+      - doc_ingest.missing_gate_reason
+      - doc_ingest.path_separator
+      - doc_ingest.parent_path_part
+      - doc_ingest.current_path_part
+  - reason: "A technical search pattern; a mistake can open personal columns or break reading."
+    settings:
+      - generated_measures.person_account_pattern
+      - generated_measures.person_date_pattern
+      - generated_measures.address_value_pattern
+      - generated_measures.person_mail_pattern
+      - generated_measures.person_web_pattern
+      - generated_measures.person_phone_pattern
+      - doc_ingest.table_cell_break_pattern
+      - doc_ingest.markdown_fence_pattern
+      - doc_ingest.markdown_setext_pattern
+      - doc_ingest.markdown_atx_pattern
+      - doc_ingest.markdown_fence_close_pattern
+      - doc_ingest.markdown_non_paragraph_pattern
+      - doc_ingest.markdown_indented_code_pattern
+      - doc_ingest.markdown_html_start_pattern
+      - doc_ingest.markdown_front_matter_open_pattern
+      - doc_ingest.markdown_front_matter_close_pattern
+      - doc_ingest.markdown_table_row_pattern
+      - doc_ingest.heading_pattern
+      - doc_ingest.word_pattern
+      - doc_ingest.absolute_folder_pattern
+      - doc_retrieval.query_word_pattern
+      - doc_retrieval.unsafe_path_pattern
+  - reason: "A structured table of values or sentences; there is no safe simple editor for it."
+    settings:
+      - build.unit_sizes
+      - topic_table.texts
+      - answer.question_plan_words
+      - answer.ranking_bindings
+      - answer.relative_periods
+      - answer.followup
+      - answer.dialog_profiles
+      - answer.verb_families
+      - answer.question_plan_limits
+      - answer.meanings_pair_wordings
+      - answer.latest_word_is_a_verb
+  - reason: "A long word list the app keeps itself; one wrong word changes which numbers are added up, which columns stay closed or how a question is read."
+    settings:
+      - copy_writer.unsupported_types
+      - generated_measures.rate_words
+      - generated_measures.stock_words
+      - generated_measures.amount_words
+      - generated_measures.no_measure_words
+      - generated_measures.doubtful_words
+      - generated_measures.average_words
+      - generated_measures.money_words
+      - generated_measures.currency_words
+      - generated_measures.personal_words
+      - generated_measures.identity_words
+      - generated_measures.person_tables
+      - generated_measures.person_columns
+      - generated_measures.key_words
+      - generated_measures.thing_words
+      - generated_measures.person_name_words
+      - generated_measures.lookup_words
+      - generated_measures.name_words
+      - generated_measures.unit_words
+      - generated_measures.score_words
+      - generated_measures.count_number_words
+      - generated_measures.count_joiners
+      - generated_measures.singular_endings
+      - generated_measures.quantity_words
+      - generated_measures.price_words
+      - generated_measures.no_sum_words
+      - generated_measures.discount_words
+      - generated_measures.discount_hint_words
+      - generated_measures.per_piece_words
+      - generated_measures.whole_amount_words
+      - generated_measures.later_date_words
+      - generated_measures.date_start_words
+      - generated_measures.date_end_words
+      - generated_measures.non_usual_date_words
+      - generated_measures.person_label_words
+      - generated_measures.person_private_words
+      - generated_measures.person_title_words
+      - generated_measures.person_thing_words
+      - generated_measures.person_group_words
+      - generated_measures.person_open_words
+      - generated_measures.person_life_words
+      - generated_measures.account_words
+      - generated_measures.physical_words
+      - generated_measures.measure_unit_words
+      - generated_measures.date_year_words
+      - generated_measures.running_order_words
+      - generated_measures.person_reference_words
+      - generated_measures.age_words
+      - generated_measures.band_words
+      - generated_measures.value_words
+      - generated_measures.person_part_words
+      - generated_measures.person_fact_words
+      - generated_measures.open_group_words
+      - generated_measures.person_group_never_words
+      - generated_measures.person_post_words
+      - generated_measures.person_role_words
+      - generated_measures.change_date_words
+      - generated_measures.period_words
+      - generated_measures.bookkeeping_date_words
+      - generated_measures.yesno_types
+      - generated_measures.integer_types_without_fraction
+      - generated_measures.table_prefixes
+      - generated_measures.irregular_words
+      - generated_measures.plural_endings
+      - generated_measures.link_code_words
+      - generated_measures.address_words
+      - generated_measures.region_words
+      - generated_measures.status_words
+      - answer.ask_back_never_correct_words
+      - answer.condition_words
+      - answer.second_question_openings
+      - answer.second_question_joiners
+      - answer.whole_store_words
+      - answer.whole_store_openings
+      - answer.question_plan_after
+      - answer.question_plan_after_column
+      - answer.question_plan_nothing_after
+      - answer.leave_out_words
+      - answer.question_plan_no_data
+      - answer.question_plan_no_split_after
+      - answer.question_plan_reason_after
+      - answer.question_plan_core_reasons
+      - answer.friendly_greeting_phrases
+      - answer.friendly_capability_phrases
+      - answer.friendly_date_phrases
+      - answer.friendly_model_phrases
+      - answer.dialog_reply_words
+      - answer.dialog_no_matter_words
+      - answer.dialog_small_words
+      - answer.dialog_yes_words
+      - answer.dialog_first_choice_words
+      - answer.dialog_code_final
+      - answer.state_words
+      - answer.event_period_words
+      - answer.pure_relationship_verbs
+      - answer.place_prepositions
+      - answer.ask_back_compare_words
+      - answer.ask_back_vague_carrier_words
+      - answer.period_part_words
+      - answer.exclusion_phrases
+      - answer.ask_back_vague_phrases
+      - doc_retrieval.pdf_search_ignore_words
+  - reason: "An instruction to the AI that protects personal data; a wrong wording can open personal columns."
+    settings:
+      - generated_measures.person_model_prompt
+  - reason: "A technical detail with no effect a person could judge."
+    settings:
+      - generated_measures.person_model_reason_length
+      - generated_measures.date_year_digits
+      - update.stop_join_seconds

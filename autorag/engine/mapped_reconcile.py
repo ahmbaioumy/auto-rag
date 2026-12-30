@@ -89,7 +89,8 @@ def reconcile(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigSe
         for mapping in group.mappings:  # the source column again, straight from the copy
             key = (mapping.table_id, mapping.canonical_column_id)
             place = layout.get(mapping.table_id, {}).get(mapping.source_column_id)
-            if key not in converted or place is None or mapping.codes:
+            # a mapping that was not approved puts nothing into the table (mapped_relation), so there is nothing to compare
+            if key not in converted or place is None or mapping.codes or mapping.decision.state != "approved":
                 continue
             physical, short, storage, scale = place
             if sum(m.table_id == key[0] and m.canonical_column_id == key[1] for m in group.mappings) > 1:
@@ -124,7 +125,7 @@ def reconcile(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigSe
                                f"o.table_id=t.source_table GROUP BY {by} HAVING COUNT(*)>1)").fetchone()[0]
             if twice:
                 fail("identity_repeats", count=twice, start="")
-        ready = read_readiness(db)
+        ready = read_readiness(db, group.id)
         exceptions = db.execute("SELECT state,reason,COUNT(*) FROM copy_exceptions GROUP BY state,reason").fetchall()
 
     sums = tuple((columns[c][0], *(format(x, "f") for x in

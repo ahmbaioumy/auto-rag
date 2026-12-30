@@ -96,6 +96,10 @@ class _WorkbookRefreshConnector:
         self._lock = managed_refresh_lock(database)
         self._notice = threading.local()
 
+    def stream_table(self, **wanted: Any) -> dict[str, Any]:
+        self._refresh_before_read()
+        return self._connector.stream_table(**wanted)
+
     def consume_refresh_notice(self) -> str:
         """What the last reads have to say about the file: "" (current), "refreshing" or its stored state."""
         pending = str(getattr(self._notice, "pending", "") or "")

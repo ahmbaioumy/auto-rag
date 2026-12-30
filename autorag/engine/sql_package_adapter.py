@@ -10,9 +10,10 @@ from typing import Any, Mapping
 
 from autorag.engine.discovery import Snapshot, TableInfo
 from autorag.engine.canonical_copy import CopyTable, Counts
+from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyColumn
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
-from autorag.engine.sensitive import UNJUDGED_REASONS
+from autorag.engine.sensitive import UNJUDGED_REASONS, build_policy, column_key
 from autorag.engine.source_package import (
     Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Key, Link, Locator, PackageError, Part, Profile,
     Resource, Rights, Scalar, TablePayload, TypeSpec, Version, assembly_inventory_hash, package_hash,
@@ -149,6 +150,7 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
     server_id, server_incarnation = _identity(registry, "server", server_path)
     database_id, database_incarnation = _identity(registry, "database", database_path)
     packages: list[Envelope] = []
+    opened_names = registry.opened_names()  # opened on the page "Columns kept private", by name, before this copy
     selected = set(selected_tables) if selected_tables is not None else {(table.schema_name, table.name) for table in snapshot.tables}
     for table in snapshot.tables:
         if (table.schema_name, table.name) not in selected:
@@ -190,7 +192,8 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             state = info.sensitive_reason or "sensitive column"
             if info.sensitive_from:
                 state = f"{state}: same column name as {info.sensitive_from}"
-            if (table.schema_name, table.name, info.name) in opened_columns:
+            if (table.schema_name, table.name, info.name) in opened_columns or \
+                    info.sensitive and column_key(info.name) in opened_names:
                 privacy, comment = "public", f"opened by the administrator (was: {state if info.sensitive else 'not judged'})"
             elif info.sensitive and (info.sensitive_from or info.sensitive_reason not in UNJUDGED_REASONS):
                 privacy, comment = "private", state
@@ -295,7 +298,19 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             rights=scoped_rights, content_fingerprint=fingerprint, extraction_name="discovery_snapshot", extraction_version="1",
             dependencies=(), coverage=coverage, part=part, retained=(), related_resource_ids=tuple(sorted(related_ids)), package_hash=fingerprint, payload=payload)
         packages.append(envelope.model_copy(update={"package_hash": package_hash(envelope)}))
-    return tuple(packages)
+    return apply_mapped_privacy(tuple(packages), _same_name(packages))
+
+
+def _same_name(packages: list[Envelope]) -> tuple[tuple[str, ...], ...]:
+    """Column ids by column name. A name that is private in one table is private in every table that is copied: a running
+    total or a wide table that declares it as its key would else put the same values into the copy as they are. A name the
+    administrator opened anywhere is left to that choice."""
+    found: dict[str, list[Column]] = {}
+    for package in packages:
+        for column in package.payload.columns:
+            found.setdefault(column_key(column.resource.name), []).append(column)
+    return tuple(tuple(column.resource.id for column in columns) for columns in found.values()
+                 if not any(str(column.comment or "").startswith("opened by the administrator") for column in columns))
 
 
 def apply_mapped_privacy(packages: tuple[Envelope, ...], same_meaning: tuple[tuple[str, ...], ...]) -> tuple[Envelope, ...]:
@@ -333,26 +348,40 @@ def _no_profile(column_id: str, scope_hash: str, why: str = "privacy_or_classifi
                    limitations=(why,))
 
 
-def copy_columns(package: Envelope, *, unsupported_types: frozenset[str] = frozenset()) -> tuple[CopyColumn, ...]:
-    """Every column of the table for the writer: what is not copied carries the reason."""
+def _countable(column: Column, config_service: ConfigService) -> bool:
+    """May a private column be copied as one-way codes, to recognise repeats and count different ones? Not a secret (a
+    password, a token) and not a picture or a file."""
+    said = str(column.comment or "").split(":")[0]
+    if column.type.kind == "binary" or said == "binary_value":
+        return False
+    if said in set(config_service.engine_setting("sensitive_floor", "secret_value_ids")):
+        return False
+    return not build_policy(config_service.load(), config_service).secret_name(column.resource.name)
+
+
+def copy_columns(package: Envelope, *, unsupported_types: frozenset[str] = frozenset(),
+                 config_service: ConfigService | None = None) -> tuple[CopyColumn, ...]:
+    """Every column of the table for the writer: a private one goes in as one-way codes, what is not copied carries the
+    reason."""
     result = []
     for column in package.payload.columns:
         native = column.type.native_name.casefold()
-        reason = ""
-        if column.privacy != "public":
-            reason = f"{column.privacy}: {column.comment or ''}".rstrip(": ")
-        elif native in unsupported_types:
+        reason, coded = "", False
+        if native in unsupported_types:
             reason = f"type_not_supported: {native}"
+        elif column.privacy != "public":
+            coded = _countable(column, config_service or ConfigService())
+            reason = "" if coded else f"{column.privacy}: {column.comment or ''}".rstrip(": ")
         result.append(CopyColumn(column.resource.id, column.resource.name, column.type.kind, precision=column.type.precision,
                                  scale=column.type.scale, private=column.privacy == "private", native=native,
-                                 reason=reason))
+                                 reason=reason, coded=coded))
     return tuple(result)
 
 
 def copy_template(package: Envelope, columns: tuple[CopyColumn, ...], *, data_time_id: str) -> CopyTable:
     return CopyTable(table_id=package.payload.copy_table_id, schema_hash=package.payload.schema_hash,
-        source_column_ids=tuple(column.id for column in columns if not column.private and not column.reason),
+        source_column_ids=tuple(column.id for column in columns if column.copied),
         canonical_column_ids=(), group_id=None, map_hash=None,
-        counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash="0" * 64,
+        counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash=sha256_hex(b""),  # no row is copied yet
         coverage=package.coverage.model_copy(update={"copy_complete": False}), rights=package.rights,
         data_time_id=data_time_id)

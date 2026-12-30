@@ -12,6 +12,7 @@ from typing import Any, Mapping
 import yaml
 
 from autorag.engine.config import ConfigService
+from autorag.engine.config import SETTINGS_FILE
 from autorag.engine.source_rows import ReadError
 from autorag.engine.text_source import file_bytes
 
@@ -25,7 +26,6 @@ SECTION = "sources_admin"
 LIMIT_KEYS = ("excel_max_file_bytes", "excel_max_rows", "excel_max_columns", "excel_preview_rows", "excel_total_words",
               "file_max_unpacked_bytes", "pdf_page_limit", "pdf_margin_percent", "web_enabled", "web_max_bytes",
               "web_timeout_sec", "web_max_pages", "web_max_redirects")
-_SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml"
 
 
 def reader_for(name: str) -> str:
@@ -39,7 +39,7 @@ def reader_for(name: str) -> str:
 
 def setting_specs() -> dict[str, dict[str, Any]]:
     """Default, recommended, range and help of every limit, as written in the settings file."""
-    section = yaml.safe_load(_SETTINGS_FILE.read_text(encoding="utf-8"))[SECTION]
+    section = yaml.safe_load(SETTINGS_FILE.read_text(encoding="utf-8"))[SECTION]
     return {key: section[key] for key in LIMIT_KEYS}
 
 
