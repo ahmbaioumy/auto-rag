@@ -415,7 +415,7 @@ class Answers:
                             self._active_answer_uses.pop(key, None)
                             connector = self._retired_connectors.pop(key, None)
                     self._close_connector(connector)
-        return ae.Answer(ae.REFUSAL, message_id=ae.pg.MSG_CHANGED)
+        return ae.Answer(ar.REFUSAL, message_id=ae.pg.MSG_CHANGED)
 
     def _store_generation(self) -> int | None:
         return self._store.active_generation() if self._store is not None else None

@@ -321,7 +321,7 @@ class _Switch:
         self.allowed = True
 
     def check(self, principal_id, resources):
-        return SimpleNamespace(allowed=self.allowed)
+        return SimpleNamespace(allowed=self.allowed, effective_role_scope=(), acl_version="1")
 
 
 class _Store:
