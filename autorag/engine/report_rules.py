@@ -205,7 +205,8 @@ def _bound_formula(rule: Any, bound: Any, say: Callable[..., str]) -> Any:
         bind_formula_measure(measure, next(iter(tables)))
     else:
         measure.state, measure.reason, measure.form = "needs_answer", "formula_binding_missing", None
-        measure.said = say("not_in_data", column=", ".join(dict.fromkeys(n for _s, _r, names in rule.ranges for n in names)))
+        key = "several_lists" if len(tables) > 1 else "not_in_data"
+        measure.said = say(key, column=", ".join(dict.fromkeys(n for _s, _r, names in rule.ranges for n in names)))
     return measure
 
 

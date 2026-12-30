@@ -369,7 +369,9 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
                 table_candidate, matched_columns = matches[0]
                 table_results.append(table_candidate)
                 column_results.extend(matched_columns)
-                ambiguous = ambiguous or not table_candidate.evidence[0].startswith("exact_sheet")
+                # the only table that holds every column of a list of two or more columns is that list's table
+                ambiguous = ambiguous or not (table_candidate.evidence[0].startswith("exact_sheet")
+                                              or len(listed.get(sheet_name, ())) > 1)
         private = any(privacy.get(item.target_id, False) for item in column_results)
         if private:
             return UnitBinding(unit.id, unit.locator, "bound_closed", _REASON_PRIVATE, (), (), (), True)

@@ -70,6 +70,61 @@ def grant(pages: Pages, url: str) -> None:
             pages.press(rights.locator("button[type=submit]"))
 
 
+def cards(pages: Pages, url: str) -> list[str]:
+    """The text of every card of the overview, page by page."""
+    found: list[str] = []
+    for number in range(8):
+        pages.page.goto(url + PATH + f"?page={number}")
+        here = pages.page.locator("main section.card").all_inner_texts()
+        if not here or all(text in found for text in here):
+            break
+        found += [text for text in here if text not in found]
+    return [" ".join(text.split()) for text in found]
+
+
+def planted(pages: Pages, url: str, work: Path, fixture) -> None:
+    """A workbook with six planted errors and 200 equal formulas, through the pages; then one right figure in the chat."""
+    page = pages.page
+    book = work / "data" / fixture.PLANTED
+    book.write_bytes(fixture.planted_workbook())
+    page.goto(url + PATH + "/add")
+    page.set_input_files("#report", str(book))
+    pages.press(page.locator("#rule-add button[type=submit]"))
+    pages.picture("planted-overview")
+    said = cards(pages, url)
+    for text in said:
+        print("CARD " + text[:400], flush=True)
+
+    def expect(what: str, *words: str) -> None:
+        if not any(all(word.casefold() in text.casefold() for word in words) for text in said):
+            pages.finding("planted", f"{what}: no card says {words}")
+
+    expect("range too short", "does not cover the whole list", "799")
+    expect("total counted twice", "does not cover the whole list", "901")
+    expect("typed number", "typed value at B3")
+    expect("wrong condition limit", "quick calls", "Differs from your report")
+    expect("wrong column", "caller talk time", "Differs from your report")
+    expect("old saved result", "talk entries", "Differs from your report")
+    groups = [text for text in said if "number of rows" in text.casefold() and "Answer" in text]
+    print(f"QUESTIONS for the 200 equal formulas: {len(groups)}", flush=True)
+    if len(groups) != 1:
+        pages.finding("planted", f"200 equal formulas make {len(groups)} questions, not 1")
+    open_question(pages, url, "overall talk time")
+    pages.picture("planted-question")
+    pages.press(page.locator("button[name=choice][value=yes]"))
+    page.goto(url + PATH)
+    pages.press(page.locator(f"form[action='{PATH}/publish'] button"))
+    page.goto(url + "/chat")
+    page.fill("#question", "What is the overall talk time?")
+    with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=600000):
+        page.locator("form[action='/ask'] button[type=submit]").first.click()
+    page.wait_for_timeout(1500)
+    pages.picture("chat-by-formula")
+    said_now = page.locator("body").inner_text()
+    if str(fixture.TALK) not in said_now.replace(",", "") or fixture.PLANTED not in said_now:
+        pages.finding("chat", f"the chat does not show {fixture.TALK} with the report's name")
+
+
 def main(out_arg: str) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -175,6 +230,7 @@ def main(out_arg: str) -> int:
             wanted = sum(1 for row in fixture.rows() if row[2] <= 30)
             if str(wanted) not in said.replace(",", "") or fixture.BOOK not in said:
                 pages.finding("chat", f"the chat does not show {wanted} with the report's name")
+            planted(pages, url, work, fixture)
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join(pages.findings) + "\n", encoding="utf-8")
