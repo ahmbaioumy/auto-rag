@@ -197,7 +197,7 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
         rows = "".join(
             '<div><label><input type="checkbox" name="include:{}" value="yes" checked> {}{}</label></div>'.format(
                 _e(e["key"]), _say(t, "BUILD-REVIEW-ENTRY", name=e["name"], count=e["months"], table=e["table"]),
-                " " + _say(t, "BUILD-M-PRIVATE") if e.get("private") else "")
+                " " + _say(t, "BUILD-M-PRIVATE-MARK") if e.get("private") else "")
             for e in item["entries"])
         inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back

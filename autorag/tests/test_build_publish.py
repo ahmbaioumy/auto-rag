@@ -280,6 +280,7 @@ def test_a_unit_changed_in_an_old_month_is_asked_again_and_the_layer_goes_on(bui
     again = build(sources, svc=built["svc"], data=built["data"])
     old = {(q.id, q.proposal_hash) for q in built["made"].outcome.questions}
     asked = [q for q in again.outcome.questions if (q.id, q.proposal_hash) not in old]
-    assert asked and all(q.kind == "unit" for q in asked), [(q.kind, q.wording) for q in asked]
+    assert asked and {q.kind for q in asked} <= {"unit", "mapping"}, [  # mapping: the clear list without it
+        (q.kind, q.wording) for q in asked]
     assert any("September 2025" in q.wording for q in asked)
     assert published._answer(built["engine"], "wait_2025") == before  # noqa: SLF001 - nothing was published

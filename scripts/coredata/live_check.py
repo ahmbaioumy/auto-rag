@@ -71,7 +71,7 @@ def say(text: str) -> None:
 
 
 def check(label: str, good: bool, detail: str = "") -> None:
-    say(f"{'ok   ' if good else 'WRONG'} {label} {detail[:600]}")
+    say(f"{'ok   ' if good else 'WRONG'} {label} {detail[:6000]}")
     if not good:
         WRONG.append(label)
 
@@ -135,9 +135,10 @@ class World:
         with CopyBuilder(copy, batch_size=setting("batch_size"), largest_copy_bytes=setting("largest_copy_bytes"),
                          max_sqlite_columns=setting("max_sqlite_columns")) as builder:
             for source in sources:
+                # reading the source uses the settings that switch the runner's SQL Server on
                 with source.network(), pytest.MonkeyPatch.context() as patched:
                     patched.setattr(build_layer, "package_snapshot", tb.opening)
-                    looked.append((source, build_layer.source_packages(source, svc=self.svc, config=self.config,
+                    looked.append((source, build_layer.source_packages(source, svc=self.sql, config=self.sql.load(),
                                                                        registry=registry, audit=self.audit, copy=builder)))
             builder.finish()
         unsupported = frozenset(self.svc.engine_setting("copy_writer", "unsupported_types"))

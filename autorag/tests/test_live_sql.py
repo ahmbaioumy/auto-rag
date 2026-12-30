@@ -53,6 +53,9 @@ def test_the_statement_passes_the_guard(built, ask):
     guarded = validate_and_bound_sql(statement.sql, allowed_tables=allowed, dialect="tsql")
     assert len(members) == 24 and len(guarded.referenced_tables) >= 24
     assert "COLLATE Latin1_General_100_BIN2" in guarded.sql and "NOLOCK" not in guarded.sql.upper()
+    # the guard writes the statement again: what keeps figures exact must still be there
+    assert guarded.sql.count("DATALENGTH(") == statement.sql.count("DATALENGTH("), guarded.sql[:3000]
+    assert "COUNT_BIG(" in guarded.sql, guarded.sql[-3000:]
 
 
 def test_linked_names_are_joined_in_the_source(built):
