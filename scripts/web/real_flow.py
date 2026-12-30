@@ -477,6 +477,8 @@ class Flow:
                        rs.text("BUILD-REVIEW-READY") in page.locator("main").inner_text(), page.locator("main").inner_text()[:400]):
             self.why_no_figures()
             raise RuntimeError("no figures were prepared")
+        if not self.button(page, "BUILD-REVIEW-PUBLISH").count():
+            raise RuntimeError("nothing can be published: " + " ".join(page.locator("main").inner_text().split())[:600])
         self.press(page, self.button(page, "BUILD-REVIEW-PUBLISH"), SLOW)
         clicks += 1
         self.shot(page, "32-published")

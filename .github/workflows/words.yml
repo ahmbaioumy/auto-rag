@@ -21,7 +21,7 @@ jobs:
       matrix:
         model: [4b, 8b]
         db: [chat, months]
-        way: [asconfirm, asdelivered]
+        way: [asconfirm]  # asdelivered was read on 8a57c61f: refused without the AI
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false}
