@@ -75,6 +75,7 @@ env:
     autorag/tests/test_live_sql.py
     autorag/tests/test_live_execute.py
     autorag/tests/test_live_scan.py
+    autorag/tests/test_short_list_without_key.py
     autorag/tests/test_web_package_adapter.py
     autorag/tests/test_web_proof.py
   # the tests of the protection of personal columns and of discovery: they stay green
