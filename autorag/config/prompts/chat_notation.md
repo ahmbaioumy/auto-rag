@@ -21,7 +21,13 @@ THE STATEMENT
 - Comparing two periods or two values: the same SELECT twice, once for each, joined by UNION ALL.
 - A share or percentage of rows: SELECT COUNT(CASE WHEN column = value THEN 1 END) * 100.0 / COUNT(*); the WHERE holds
   only the conditions of both the part and the whole.
-- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, a UNION for anything else, CASE anywhere else, CAST,
+- A figure for each thing first, then over the things (the average order total, the largest number of visits of one
+  member): SELECT AVG(t) FROM (SELECT key, SUM(column) AS t FROM ... GROUP BY key) q. Also MIN, MAX; the inner figure is
+  SUM(column), SUM(column * column) or COUNT(*). The key is the column that tells the things apart.
+- How many different things have rows, or have more than n of them: SELECT COUNT(*) FROM (SELECT key FROM ...
+  GROUP BY key HAVING COUNT(*) > 3) q; without the HAVING when no number is said. HAVING compares COUNT(*),
+  COUNT(DISTINCT column) or SUM(column) with one number. Use this to count things that are reached over two LINKS.
+- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING anywhere else, a UNION for anything else, CASE anywhere else, CAST,
   ROUND or a calculation other than the ones above. Nothing after the statement; end it with ;
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 
@@ -37,6 +43,10 @@ QUESTION: How many visits were made in 2019 at clubs in Northside?
 SELECT COUNT(*) FROM visits v JOIN members m ON m.member_id = v.member_id JOIN clubs c ON c.club_id = m.club_id WHERE c.district = 'Northside' AND YEAR(v.visit_date) = 2019
 QUESTION: How many different members visited, per tier?
 SELECT m.tier, COUNT(DISTINCT v.member_id) FROM visits v JOIN members m ON m.member_id = v.member_id GROUP BY m.tier
+QUESTION: What is the average number of minutes a member spent in visits in 2019?
+SELECT AVG(t) FROM (SELECT member_id, SUM(minutes) AS t FROM visits WHERE YEAR(visit_date) = 2019 GROUP BY member_id) q
+QUESTION: How many members visited more than 10 times?
+SELECT COUNT(*) FROM (SELECT member_id FROM visits GROUP BY member_id HAVING COUNT(*) > 10) q
 QUESTION: What percentage of the visits in 2018 were short, under 30 minutes?
 SELECT COUNT(CASE WHEN minutes < 30 THEN 1 END) * 100.0 / COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018;
 QUESTION: Were there more visits in May 2019 than in May 2018?

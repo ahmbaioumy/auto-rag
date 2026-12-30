@@ -345,6 +345,10 @@ def _form(plan: Any) -> dict[str, Any]:
         "split": list(plan.split), "year": plan.year, "month": plan.month, "top": plan.top}
     if plan.per:
         form["per"] = plan.per
+    if plan.things:
+        form["things"] = True
+    if plan.having:
+        form["having"] = list(plan.having)
     if plan.date_column:
         form["date"] = plan.date_column
     if plan.days:
@@ -419,6 +423,7 @@ def _period_said(layer: Layer, year: int, month: int) -> bool:
 
 
 def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
+    """The tables a plan reads or whose things it names (the key it groups by names the table above it)."""
     named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("per", "")]
     used = {layer.table_of(i) for i in named if i and i not in (cg.YEAR, cg.MONTH)}
     for link in layer.links:  # a key of a linked table is that table named
@@ -444,6 +449,15 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         return str(shown["name"]) if shown else identifier.split(".")[-1]
 
     same_figure = kept and (kept["column"], kept["operation"]) == (form["column"], form["operation"])
+    per = layer.raw.get(form.get("per", ""))
+    if per is not None and per.kind == gm.COLUMN and form.get("per") != kept.get("per"):  # the things: named or said
+        above = [k.parent for k in layer.parents(per.table) if k.column == per.column]
+        if not (layer.names_column(per.id) or any(layer.names_table(p) for p in above)
+                or (per.key_member and layer.names_table(per.table))):
+            marks.append(get_message("CONFIRM-M-GROUP", column=title(per.id)))
+    if form.get("having") and form["having"][1] not in layer.numbers and form["having"] != kept.get("having"):
+        marks.append(get_message("CONFIRM-M-FILTER", column=title(per.id if per is not None else table),
+                                 value=cg.shown(form["having"][1], form["having"][0])))
     if not same_figure:
         if form["operation"] == gm.ROWS:
             if not layer.names_table(table):
@@ -554,6 +568,7 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
                 taken.add(word)
                 break
     used_numbers = {f["value"] for f in form["filters"]} | {str(form["year"]), str(form["top"])}
+    used_numbers |= {str(v) for v in form.get("having", ())[1:]}
     used_numbers |= {v[:4] for v in (form.get("from", ""), form.get("to", "")) if v}
     # the parts of the plan's own days, and of a month written as 2019-04: no other small number is a period's
     ends = [v for v in (form.get("from", ""), form.get("to", "")) if v]
@@ -615,7 +630,9 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     said = layer.names_table(table)
     lines = layer.line_links(table)
     operation = form["operation"]
-    if operation == gm.ROWS:
+    if form.get("things"):
+        pass  # a number of things has no other reading of this kind
+    elif operation == gm.ROWS:
         for link in layer.parents(table):
             # a table named beside the counted one and used by no condition: it may be what is to be counted
             parent = layer.names_table(link.parent) and link.parent not in used_tables(layer, {**form, "column": table}) \
@@ -1098,6 +1115,8 @@ class ConfirmWay:
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
+        if taken.kind != compound.ONE and any(form.get("per") for form, _ in found):
+            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
             return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
         if taken.kind == compound.PARTS:

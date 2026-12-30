@@ -719,10 +719,140 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         raise _Reject("unsupported_shape") from error
 
 
+_HAVING = {**_COMPARE}
+
+
+def _said_in(node: exp.Expression) -> set[str]:
+    return {key for key, value in node.args.items() if value is not None and value is not False and value != [] and value != ""}
+
+
+def _bare(node: Any) -> Any:
+    while isinstance(node, (exp.Paren, exp.Alias)):
+        node = node.this
+    return node
+
+
+def _key_of(inner: exp.Select, node: Any, card: Relation) -> Column:
+    """The column the inner statement makes its things by, named as the inner statement names its tables."""
+    node = _bare(node)
+    if not isinstance(node, exp.Column) or _said_in(node) - _CONSUMED_FIELDS[exp.Column]:
+        raise _Reject("unsupported_shape")
+    named: dict[str, str] = {}
+    for table in [inner.args["from_"].this, *(join.this for join in inner.args.get("joins") or ())]:
+        named[(table.alias_or_name or "").casefold()] = table.name.casefold()
+    if node.table and node.table.casefold() not in named:
+        raise _Reject("unknown_qualifier")
+    tables = {named[node.table.casefold()]} if node.table else set(named.values())
+    name = node.name.casefold()
+    found = [c for c in card.columns if _table_of(c) in tables
+             and (c.name.casefold() == name or _last(c.id).casefold() == name)]
+    if len(found) != 1:
+        raise _Reject("ambiguous_name" if found else "unknown_name")
+    return found[0]
+
+
+def _per_thing(tree: exp.Select, card: Relation, max_chars: int) -> tuple[cg.Plan, tuple[tuple[str, str, str, str], ...]]:
+    """SELECT figure FROM (SELECT key [, figure] ... GROUP BY key [HAVING figure op number]) name: first a figure for each
+    thing, then over the things their average, smallest or largest, or how many there are. Every part of both statements
+    is read here or by the flat translator; anything else refuses."""
+    source = tree.args["from_"]
+    sub = source.this
+    if _said_in(tree) - {"expressions", "from_"} or _said_in(source) - {"this"} or _said_in(sub) - {"this", "alias"} \
+            or len(tree.expressions) != 1:
+        raise _Reject("unsupported_shape")
+    inner = sub.this
+    if not isinstance(inner, exp.Select) \
+            or _said_in(inner) - {"expressions", "from_", "joins", "where", "group", "having", "distinct"} \
+            or not isinstance(getattr(inner.args.get("from_"), "this", None), exp.Table) \
+            or any(not isinstance(j.this, exp.Table) for j in inner.args.get("joins") or ()):
+        raise _Reject("unsupported_shape")
+    group, having, distinct = inner.args.get("group"), inner.args.get("having"), inner.args.get("distinct")
+    columns = [e for e in inner.expressions if isinstance(_bare(e), exp.Column)]
+    figures = [e for e in inner.expressions if e not in columns]
+    if distinct is not None:  # SELECT DISTINCT key = GROUP BY key
+        if group is not None or having is not None or figures or len(columns) != 1 or _said_in(distinct):
+            raise _Reject("unsupported_shape")
+        key_node = columns[0]
+    else:
+        if group is None or _said_in(group) != {"expressions"} or len(group.expressions) != 1:
+            raise _Reject("unsupported_shape")
+        key_node = group.expressions[0]
+    key = _key_of(inner, key_node, card)
+    if len(figures) > 1 or len(columns) > 1 or any(_key_of(inner, c, card).id != key.id for c in columns):
+        raise _Reject("unsupported_shape")
+    if key.entity_key and cg._names_a_row(key.id.rsplit(".", 1)[0], [_last(key.id)]):  # noqa: SLF001
+        raise _Reject("entity_grouping")  # equal names would be one thing
+    threshold: list[str] = []
+    figure = _bare(figures[0]) if figures else None
+    if having is not None:
+        test = having.this
+        while isinstance(test, exp.Paren):
+            test = test.this
+        op = _HAVING.get(type(test))
+        if _said_in(having) != {"this"} or not op:
+            raise _Reject("unsupported_node")
+        left, right = test.this, test.expression
+        if isinstance(left, exp.Literal):
+            left, right, op = right, left, _SWAPPED.get(op, op)
+        if not isinstance(right, exp.Literal) or right.is_string or not cg._STORED_NUMBER.fullmatch(str(right.this)):  # noqa: SLF001
+            raise _Reject("unsupported_value")
+        if figure is not None and figure.sql() != left.sql():
+            raise _Reject("unsupported_shape")
+        figure, threshold = left, [op, str(right.this)]
+    flat = inner.copy()
+    for part in ("group", "having", "distinct"):
+        flat.set(part, None)
+    flat.set("expressions", [figure.copy() if figure is not None else exp.Count(this=exp.Star())])
+    plan, whole = _translate(flat.sql(dialect=_Notation), card, max_chars)
+    if plan.split or plan.operation not in ("rows", "different", "sum"):
+        raise _Reject("unsupported_shape")
+    outer = _bare(tree.expressions[0])
+    form: dict[str, Any] = {"column": plan.column, "split": [], "year": plan.year, "month": plan.month, "per": key.id,
+                            "filters": [{"column": c, "value": v, "op": dict(plan.compare).get(c, "=")}
+                                        for c, v in plan.filters]}
+    if plan.date_column:
+        form["date"] = plan.date_column
+    if plan.days:
+        form["from"] = plan.days[0].isoformat()
+        form["to"] = (plan.days[1] - _dt.timedelta(1)).isoformat()
+    alias = figures[0].alias.casefold() if figures and isinstance(figures[0], exp.Alias) else ""
+    if isinstance(outer, exp.Count) and _said_in(outer) <= {"this", "big_int"}:
+        counted = outer.this
+        if isinstance(counted, exp.Column) and counted.name.casefold() in {key.name.casefold(),
+                                                                          *(c.alias.casefold() for c in columns if c.alias)}:
+            pass  # COUNT(key) leaves out the things without a key, as the calculation does
+        elif not isinstance(counted, exp.Star) or key.nullable:
+            raise _Reject("nullable_count" if key.nullable else "unsupported_shape")
+        form |= {"operation": plan.operation, "things": True, **({"having": threshold} if threshold else {})}
+    elif type(outer) in (exp.Avg, exp.Min, exp.Max) and _said_in(outer) == {"this"}:
+        if threshold or not alias or not isinstance(outer.this, exp.Column) or outer.this.name.casefold() != alias \
+                or plan.operation == "different":
+            raise _Reject("unsupported_shape")
+        if key.nullable:
+            raise _Reject("empty_link")  # SQL would average the rows without a key as one more thing
+        form["operation"] = _AGGREGATES[type(outer)]
+    else:
+        raise _Reject("unsupported_shape")
+    try:
+        return cg.read_plan(form), whole
+    except cg.Refused as error:
+        raise _Reject("unsupported_shape") from error
+
+
+def _nested(text: str) -> exp.Select | None:
+    try:
+        tree = parse_ast(text)
+    except Exception:  # noqa: BLE001 - the flat reading says why
+        return None
+    source = tree.args.get("from_") if isinstance(tree, exp.Select) else None
+    return tree if source is not None and isinstance(source.this, exp.Subquery) else None
+
+
 def translate(text: str, card: Relation, *, max_chars: int) -> Translation:
     """Return an exact catalogue PLAN or a user-displayable refusal; never execute or repair SQL."""
     try:
-        plan, whole = _translate(text, card, max_chars)
+        nested = _nested(text) if len(text) <= max_chars else None
+        plan, whole = _per_thing(nested, card, max_chars) if nested is not None else _translate(text, card, max_chars)
         return Translation(plan=plan, joins=whole)
     except _Reject as error:
         code = error.code if error.code in _REASONS else "unsupported_shape"
