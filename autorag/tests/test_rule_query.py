@@ -125,7 +125,7 @@ class RuleQueryInventoryTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         texts = yaml.safe_load((root / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8"))
         codes: set[str] = set()
-        for name in ("rule_query.py", "rule_form.py"):
+        for name in ("rule_query.py", "rule_form.py", "rule_rows.py"):
             source = (root / "engine" / name).read_text(encoding="utf-8")
             codes |= set(re.findall(r'(?:Refuse\(|blocked or |failed = |reason = |notes\.append\()"([a-z_]{6,})"', source))
         self.assertTrue(codes)
