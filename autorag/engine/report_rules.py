@@ -5,6 +5,7 @@ Glue only: rule_contract reads, rule_bind binds, rule_chain calculates and compa
 calculation make every figure. Nothing enters the layer without a Yes."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import logging
@@ -19,8 +20,9 @@ from typing import Any, Callable, Mapping
 from autorag.engine import build_run, confirm_way, rule_chain as chain
 from autorag.engine import generated_measures as gm
 from autorag.engine.rule_bind import bind_rule
-from autorag.engine.rule_formula import bind_formula_measure, formula_rule
+from autorag.engine.rule_formula import bind_formula_measure, formula_rules
 from autorag.engine.rule_contract import rules_payload
+from autorag.engine.rule_vba_lex import split_comment
 from autorag.engine.rule_redact import redact_text
 
 FILE = "report_rules.json"  # in the generation of a published layer: the approved rules
@@ -73,7 +75,10 @@ def part_values(engine: Any, principal: str, answers: list) -> Callable[[str], d
         if any(note.kind == "group_rows_limited" for note in out.answer_notes):
             raise NotCalculated(gm.get_message("CAT-REFUSE-TOO-MANY"))
         answers.append(out)
-        return {tuple(str(v).strip().casefold() for v in labels): value for labels, value in calculation.rows}
+        found = {tuple(str(v).strip().casefold() for v in labels): value for labels, value in calculation.rows}
+        if len(found) != len(calculation.rows):  # two groups that differ only in spelling: no figure for either
+            raise NotCalculated(gm.get_message("CONFIRM-UNSURE"))
+        return found
 
     return values
 
@@ -117,14 +122,106 @@ def _whole(value: Any) -> Any:
     return int(value) if value is not None and value == int(value) else value
 
 
-def _lines(evidence: str, closed: Any) -> str:
-    """The lines of a calculation as a person may see them: secrets and private addresses removed, and no written value on
-    a line that names a column the app keeps closed."""
-    lines = redact_text(evidence).text.splitlines()
+_LITERAL = re.compile(r"'(?:[^'\n]|'')*'|\"(?:[^\"\n]|\"\")*\"")
+_QUERY_WORDS = frozenset("select from where group order by inner left right full outer cross join on and or not is null "
+                         "as count sum avg min max case when then else end distinct top into values insert update set "
+                         "delete having union between like in asc desc with".split())
+
+
+def _without_comments(evidence: str, kind: str) -> list[str]:
+    """The lines without comments: what a comment says is never shown (it may name a person)."""
+    if kind == "formula":
+        return evidence.splitlines()
+    if kind == "query":
+        kept = re.sub(r"'(?:[^']|'')*'|(/\*.*?\*/|--[^\n]*)", lambda m: "" if m.group(1) else m.group(0), evidence,
+                      flags=re.DOTALL)
+        return kept.splitlines()
+    lines, swallowed = [], False
+    for line in evidence.splitlines():
+        code, comment = ("", line) if swallowed else split_comment(line)
+        swallowed = comment is not None and line.rstrip().endswith(" _")
+        if code.strip() or comment is None:
+            lines.append(code.rstrip())
+    return lines
+
+
+def _person_like(text: str) -> bool:
+    """Two capitalised words in a row that are not words of a query: taken as a person's name (rather hide too much)."""
+    for first, second in re.findall(r"\b([^\W\d_][^\W\d_]+)[ ,]+(?=([^\W\d_][^\W\d_]+)\b)", text):
+        if all(word[0].isupper() and word[1:].islower() and word.casefold() not in _QUERY_WORDS
+               for word in (first, second)):
+            return True
+    return False
+
+
+def _lines(evidence: str, closed: Any, kind: str = "procedure", clean: Callable[[str], str] = str,
+           hide: bool = False) -> str:
+    """The lines of a calculation as a person may see them: no comments, secrets and private addresses removed, no written
+    text that the app's check for private values changes or that reads like a person's name, and no written value on a
+    line that names a column the app keeps closed."""
+    def checked(match: "re.Match[str]") -> str:
+        written = match.group(0)
+        inside = re.sub(r"--[^\n]*|/\*.*?(\*/|$)", "", written[1:-1])
+        if inside != written[1:-1] or clean(inside) != inside or _person_like(inside):
+            return written[0] + "…" + written[0]
+        return written
+
+    lines = _without_comments(redact_text(evidence).text, kind)
     for at, line in enumerate(lines):
-        if any(re.search(rf"\b{re.escape(column)}\b", line, re.IGNORECASE) for column in closed):
-            lines[at] = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", "'…'", line)
+        if hide or any(re.search(rf"\b{re.escape(column)}\b", line, re.IGNORECASE) for column in closed):
+            lines[at] = _LITERAL.sub(lambda m: m.group(0)[0] + "…" + m.group(0)[0], line)
+        else:
+            lines[at] = _LITERAL.sub(checked, line)
     return "\n".join(lines).strip()
+
+
+def _formula_units(bundle: Any, files: Mapping[str, bytes]) -> tuple[dict[str, list], Any]:
+    """(the formula rules of each formula unit, the bundle the binder reads: one unit for each rule, holding the columns
+    that rule really uses)."""
+    formulas: dict[str, list] = {}
+    units = []
+    for unit in bundle.units:
+        if unit.kind != "formula" or unit.module not in files:
+            units.append(unit)
+            continue
+        formulas[unit.id] = formula_rules(files[unit.module], unit)
+        for number, rule in enumerate(formulas[unit.id]):
+            metadata = {**dict(unit.metadata),
+                        "input_ranges": json.dumps([[s, r, list(names)] for s, r, names in rule.ranges]),
+                        "list_headings": json.dumps(dict(rule.lists))}
+            units.append(replace(unit, id=f"{unit.id}#{number}", metadata=tuple(metadata.items())))
+    return formulas, replace(bundle, units=type(bundle.units)(units))
+
+
+def _bound_formula(rule: Any, bound: Any, say: Callable[..., str]) -> Any:
+    """The rule's measure on the table the binder found; else why there is none."""
+    measure = copy.deepcopy(rule.measure)
+    if measure.form is None:
+        return measure
+    tables = {item.display_name for item in bound.tables} if bound is not None else set()
+    if bound is not None and bound.state == "bound_closed":
+        measure.state, measure.reason, measure.form = "closed", "private_dependency_closed", None
+    elif bound is not None and bound.state == "bound" and len(tables) == 1:
+        bind_formula_measure(measure, next(iter(tables)))
+    else:
+        measure.state, measure.reason, measure.form = "needs_answer", "formula_binding_missing", None
+        measure.said = say("not_in_data", column=", ".join(dict.fromkeys(n for _s, _r, names in rule.ranges for n in names)))
+    return measure
+
+
+def _formula_saved(rule: Any, measure: Any) -> Any:
+    """Where the workbook holds the figures of a formula rule: its own cells."""
+    from autorag.engine.rule_compare import OutputBinding
+
+    sheet, first = rule.output_place
+    outputs = rule.grouped_outputs or tuple((sheet, cell, "") for cell in (first, *rule.same_cells))
+    measure.formula_output_cells = {}
+    bindings = {}
+    for sheet_name, cell, label in outputs:
+        group = chain.group_label((label,)) if measure.group_names else ""
+        measure.formula_output_cells[group] = (*measure.formula_output_cells.get(group, ()), cell)
+        bindings[(sheet_name, cell)] = OutputBinding(measure.name, group, measure.period, (("output_place", cell),))
+    return chain.Saved(sheet, bindings)
 
 
 def answer(question: str, principal: str, engine: Any, store: Any, say: Callable[..., str]) -> Any:
@@ -241,79 +338,21 @@ class ReportRules:
         bundle = rules_payload(files)
         catalog = chain.catalog_of(packages)
         best: dict[tuple[str, str], Any] = {}
-        formula_places: dict[str, tuple[str, str]] = {}
-        formula_groups: dict[str, tuple[tuple[str, str, str], ...]] = {}
+        formulas, to_bind = _formula_units(bundle, files)
+        formula_rules_of: dict[tuple[str, str], Any] = {}
         others: list = []
         for one in maps:  # a rule belongs to the group that holds its table
-            binding = bind_rule(bundle, one.map.group, packages)
+            binding = bind_rule(to_bind, one.map.group, packages)
             questions = chain.hole_questions(binding)
             cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
             measures, others = chain.measures(bundle, binding, cells, catalog)
+            measures = [m for m in measures if m.unit_id not in formulas]  # a formula is read by its own reader
             bound_by_id = {item.unit_id: item for item in binding.units}
-            formula_units = {unit.id: unit for unit in bundle.units if unit.kind == "formula"}
-            formula_cells = {}
-            for candidate in formula_units.values():
-                sheet = candidate.locator.split("!", 1)[0].rsplit(":", 1)[-1] if "!" in candidate.locator else ""
-                formula_cells[(candidate.module, sheet.casefold(), candidate.name.casefold())] = candidate
-
-            def inherited_formula_binding(candidate, seen=None):
-                seen = set() if seen is None else seen
-                if candidate.id in seen:
-                    return set(), set(), False
-                seen.add(candidate.id)
-                tables, headings, closed = set(), set(), False
-                candidate_bound = bound_by_id.get(candidate.id)
-                if candidate_bound is not None and candidate_bound.state == "bound":
-                    tables.update(item.display_name for item in candidate_bound.tables)
-                    metadata = dict(candidate.metadata)
-                    for _sheet, _range, names in json.loads(metadata.get("input_ranges", "[]")):
-                        headings.update(str(name).casefold() for name in names)
-                    if headings:
-                        return tables, headings, False
-                if candidate_bound is not None and candidate_bound.state == "bound_closed":
-                    closed = True
-                metadata = dict(candidate.metadata)
-                dependencies = json.loads(metadata.get("dependencies", "[]"))
-                source_sheet = candidate.locator.split("!", 1)[0].rsplit(":", 1)[-1] if "!" in candidate.locator else ""
-                for dependency in dependencies:
-                    dep_sheet, marker, dep_place = str(dependency).rpartition("!")
-                    if not marker:
-                        dep_sheet, dep_place = source_sheet, str(dependency)
-                    child = formula_cells.get((candidate.module, dep_sheet.strip("'").casefold(), dep_place.replace("$", "").casefold()))
-                    if child is not None:
-                        child_tables, child_headings, child_closed = inherited_formula_binding(child, seen)
-                        tables.update(child_tables)
-                        headings.update(child_headings)
-                        closed = closed or child_closed
-                return tables, headings, closed
-
-            for unit in bundle.units:
-                if unit.kind != "formula" or unit.module not in files:
-                    continue
-                outcome = formula_rule(files[unit.module], unit)
-                if outcome.measure is None:
-                    continue
-                bound = bound_by_id.get(unit.id)
-                if outcome.measure.form is not None:
-                    if bound is not None and bound.state == "bound" and len(bound.tables) == 1:
-                        table_name = bound.tables[0].display_name
-                    else:
-                        tables, headings, private = inherited_formula_binding(unit)
-                        required = {ref.column.casefold() for part in outcome.measure.form.parts for ref in part.columns}
-                        if private:
-                            outcome.measure.state, outcome.measure.reason, outcome.measure.form = "closed", "private_dependency_closed", None
-                            table_name = ""
-                        elif len(tables) == 1 and required <= headings:
-                            table_name = next(iter(tables))
-                        else:
-                            outcome.measure.state = "needs_answer"
-                            outcome.measure.reason = bound.reason if bound is not None else "formula_binding_missing"
-                            table_name = ""
-                    if table_name:
-                        bind_formula_measure(outcome.measure, table_name)
-                        formula_places[unit.id] = outcome.output_place
-                        formula_groups[unit.id] = outcome.grouped_outputs
-                measures.append(outcome.measure)
+            for unit_id, rules_here in formulas.items():
+                for number, rule in enumerate(rules_here):
+                    measure = _bound_formula(rule, bound_by_id.get(f"{unit_id}#{number}"), self.say)
+                    measures.append(measure)
+                    formula_rules_of[(unit_id, measure.name)] = rule
             for measure in measures:
                 key = (measure.unit_id, measure.name)
                 if key not in best or _rank(measure) > _rank(best[key]):
@@ -325,10 +364,14 @@ class ReportRules:
             unit = units[measure.unit_id]
             report, macro = place_of(measure.place)
             mark_id = hashlib.sha256(f"{report}|{unit.evidence_hash}|{measure.name}".encode()).hexdigest()[:16]
+            used = [heading for _sheet, _range, names in getattr(formula_rules_of.get((unit.id, measure.name)), "ranges", ())
+                    for heading in names]
+            text = "\n".join([unit.evidence, *used])
             needs = tuple(said for column, said in shut.items()
-                          if re.search(rf"\b{re.escape(column)}\b", unit.evidence, re.IGNORECASE))
+                          if re.search(rf"\b{re.escape(column)}\b", text, re.IGNORECASE))
+            hide = unit.kind == "formula" and bool(needs or measure.state == "closed")
             rules.append({"id": mark_id, "measure": measure, "report": report, "macro": macro, "needs": needs,
-                          "saved": None, "lines": _lines(unit.evidence, shut)})
+                          "saved": None, "lines": _lines(unit.evidence, shut, unit.kind, self._clean, hide)})
         for report, content in files.items():
             if PurePosixPath(report).suffix.casefold() not in {".xlsm", ".xlsx"}:
                 continue
@@ -340,29 +383,14 @@ class ReportRules:
                 _LOG.info("report_rules_no_figures reason=%s", type(error).__name__)
                 continue
             for number, rule in enumerate(here):
-                formula_place = formula_places.get(rule["measure"].unit_id)
-                if formula_place is not None:
-                    from autorag.engine.rule_chain import Saved
-                    from autorag.engine.rule_compare import OutputBinding
-
-                    grouped = formula_groups.get(rule["measure"].unit_id, ())
-                    outputs = grouped or ((formula_place[0], formula_place[1], ""),)
-                    if grouped:
-                        output_cells = {}
-                        for sheet_name, cell, label in grouped:
-                            output_cells.setdefault(chain.group_label((label,)), []).append(cell)
-                        rule["measure"].formula_output_cells = {
-                            label: tuple(cells) for label, cells in output_cells.items()}
-                    saved = Saved(formula_place[0], {(sheet, cell): OutputBinding(
-                        rule["measure"].name,
-                        chain.group_label((label,)) if rule["measure"].group_names else "",
-                        rule["measure"].period,
-                        (("output_place", cell),) if grouped else ()) for sheet, cell, label in outputs})
-                    rule["saved"] = (content, saved)
+                formula = formula_rules_of.get((rule["measure"].unit_id, rule["measure"].name))
+                if formula is not None:
+                    rule["saved"] = (content, _formula_saved(formula, rule["measure"]))
                 else:
                     rule["saved"] = None if isinstance(places[number], str) else (content, places[number])
-        read = {"rules": rules, "others": [(p.locator, _lines(units[p.unit_id].evidence, shut)) for p in others
-                                           if p.reason == "part_of_the_report_unreadable"],
+        read = {"rules": rules, "others": [(p.locator, _lines(units[p.unit_id].evidence, shut, units[p.unit_id].kind,
+                                                              self._clean)) for p in others
+                                           if p.reason == "part_of_the_report_unreadable" and p.unit_id not in formulas],
                 "files": tuple(files)}
         self._seen = (mark, read)
         return read
@@ -500,7 +528,15 @@ class ReportRules:
             changed = {r["id"] for r in read["rules"] if self._state(r, answers) == "approved"} != published
             return {"screen": "overview", "reports": list(reports.values()), "waiting": waiting, "changed": changed}
 
+    def _clean(self, text: str) -> str:
+        """The app's own check for private values, as for every other text it shows."""
+        engine = self.engine()
+        cleaner = getattr(engine, "_clean", None)
+        return cleaner(text) if cleaner is not None else text
+
     def _why(self, measure: Any) -> str:
+        if getattr(measure, "said", ""):
+            return measure.said
         names = ", ".join(n.split(".")[-1] for n in measure.names)
         for key in (measure.reason if "_" in measure.reason and not measure.state == "not_understood"
                     else "RULE-QUERY-" + measure.reason,):

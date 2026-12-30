@@ -279,7 +279,7 @@ def compare(workbook: bytes, measure: Measure, place: Saved,
     saved = read_saved_values(workbook, place.bindings)
     if saved.unclear_labels or len(saved.values) != len(place.bindings):
         return RuleComparison(measure.name, "can_not_be_compared", reasons=("unclear_label",)), 0
-    kind = "count" if measure.form.combine.divide == "" and all(
+    kind = "count" if measure.form.combine.divide == "" and "'/'" not in str(measure.form.combine.expression) and all(
         part.operation in ("rows", "count_values", "different") for part in measure.form.parts) else "decimal"
     formula_output_cells = getattr(measure, "formula_output_cells", {})
     figures = []

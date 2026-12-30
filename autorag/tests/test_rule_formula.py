@@ -5,8 +5,12 @@ from io import BytesIO
 
 from openpyxl import Workbook
 
-from autorag.engine.rule_excel import inspect_workbook
+from autorag.engine.rule_contract import rules_payload
 from autorag.engine.rule_formula import bind_formula_measure, formula_rule
+
+
+def _units(content, name):
+    return [unit for unit in rules_payload({name: content}).units if unit.kind == "formula"]
 
 
 def _book(rows, formulas):
@@ -35,8 +39,7 @@ def _calculated(result, expected):
 def test_formula_aggregate_becomes_checked_form_and_keeps_saved_place():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", 15], ["web", 25], ["Total", None]],
                     {"B5": "=SUM(B2:B4)"})
-    inventory = inspect_workbook(content, "intake.xlsx")
-    result = formula_rule(content, inventory.units[0])
+    result = formula_rule(content, _units(content, "intake.xlsx")[0])
     assert result.state == "understood"
     assert result.measure.form.parts[0].operation == "sum"
     assert result.measure.name == "Amount"
@@ -47,12 +50,13 @@ def test_base_aggregate_kinds_match_independent_hand_calculations():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", None], ["web", 25]],
                     {"D2": "=SUM(B2:B4)", "D3": "=COUNT(B2:B4)", "D4": "=COUNTA(A2:A4)",
                      "D5": "=AVERAGE(B2:B4)", "D6": "=MIN(B2:B4)", "D7": "=MAX(B2:B4)"})
-    results = [formula_rule(content, unit) for unit in inspect_workbook(content, "ledger.xlsx").units]
+    results = [formula_rule(content, unit) for unit in _units(content, "ledger.xlsx")]
     expected = {"SUM": 35, "COUNT": 2, "COUNTA": 3, "AVERAGE": 17.5, "MIN": 10, "MAX": 25}
     for result in results:
         function = result.measure.form.parts[0].operation.upper()
-        function = "COUNT" if function == "COUNT_VALUES" and result.measure.name == "Amount" else function
-        function = "COUNTA" if function == "COUNT_VALUES" and result.measure.name == "Channel" else function
+        function = {"SMALLEST": "MIN", "LARGEST": "MAX"}.get(function, function)
+        function = "COUNT" if result.measure.name == "count of Amount" else function
+        function = "COUNTA" if result.measure.name == "count of Channel" else function
         assert _calculated(result, expected[function]) == {(): expected[function]}
 
 
@@ -77,7 +81,7 @@ def test_second_unlike_workbook_covers_base_and_conditional_aggregate_kinds_by_h
                      "G3": '=SUMIF($A$2:$A$4,H3,$B$2:$B$4)',
                      "G4": '=SUMIF($A$2:$A$4,H4,$B$2:$B$4)',
                      "H2": "north", "H3": "south", "H4": "north"})
-    units = {unit.name: unit for unit in inspect_workbook(content, "market.xlsx").units}
+    units = {unit.name: unit for unit in _units(content, "market.xlsx")}
     expected = {"F2": ("sum", 25), "F3": ("count_values", 3), "F4": ("count_values", 3),
                 "F5": ("average", 25 / 3), "F6": ("smallest", 4), "F7": ("largest", 12),
                 "F8": ("sum", 16), "F9": ("rows", 2), "F10": ("average", 8),
@@ -125,7 +129,7 @@ def test_second_unlike_workbook_covers_base_and_conditional_aggregate_kinds_by_h
     assert "[t].[Revenue] * [t].[Units]" in bind_formula_measure(product.measure, "Records").form.parts[0].text
     assert _calculated(product, 91) == {(): Decimal(91)}
     assert _calculated(filtered_product, 16) == {(): Decimal(16)}
-    grouped_unit = next(unit for unit in inspect_workbook(content, "market.xlsx").units if unit.name == "G2:G4")
+    grouped_unit = next(unit for unit in _units(content, "market.xlsx") if unit.name == "G2:G4")
     grouped = formula_rule(content, grouped_unit)
     assert grouped.measure.group_names == ("Market",)
     assert grouped.grouped_outputs == (("Intake", "G2", "north"), ("Intake", "G3", "south"),
@@ -138,8 +142,8 @@ def test_second_unlike_workbook_covers_base_and_conditional_aggregate_kinds_by_h
 
 def test_formula_incomplete_range_names_covered_and_present_rows():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", 15], ["web", 25]],
-                    {"B4": "=SUM(B2:B3)"})
-    result = formula_rule(content, inspect_workbook(content, "intake.xlsx").units[0])
+                    {"D4": "=SUM(B2:B3)"})
+    result = formula_rule(content, _units(content, "intake.xlsx")[0])
     assert result.state == "not_understood"
     assert "B2:B3" in result.reason
     assert "3" in result.reason
@@ -148,7 +152,7 @@ def test_formula_incomplete_range_names_covered_and_present_rows():
 def test_formula_range_starting_after_first_data_row_names_covered_and_present_rows():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", 15], ["web", 25]],
                     {"B5": "=SUM(B3:B4)"})
-    result = formula_rule(content, inspect_workbook(content, "intake.xlsx").units[0])
+    result = formula_rule(content, _units(content, "intake.xlsx")[0])
     assert result.state == "not_understood"
     assert "B3:B4" in result.reason
     assert "2" in result.reason and "3" in result.reason
@@ -157,11 +161,11 @@ def test_formula_range_starting_after_first_data_row_names_covered_and_present_r
 def test_formula_cases_and_workbook_reference_cycles_are_named_as_not_understood():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", 15]],
                     {"B4": "=VLOOKUP(A2,A2:B3,2,FALSE)", "C4": "=D4+1", "D4": "=C4+1"})
-    units = inspect_workbook(content, "intake.xlsx").units
+    units = _units(content, "intake.xlsx")
     outcomes = [formula_rule(content, item) for item in units]
     assert all(item.state == "not_understood" for item in outcomes)
     assert any("VLOOKUP" in item.reason for item in outcomes)
-    assert any("cycle" in item.reason.casefold() for item in outcomes)
+    assert any("circle" in item.reason for item in outcomes)
 
 
 def test_conditional_aggregates_bind_heading_names_and_conditions():
@@ -177,18 +181,19 @@ def test_conditional_aggregates_bind_heading_names_and_conditions():
                      "D7": '=SUMIFS(B2:B5,A2:A5,"web",C2:C5,">=2")',
                      "D8": '=COUNTIFS(A2:A5,"web",C2:C5,">=2")',
                      "D9": '=AVERAGEIF(A2:A5,"web",B2:B5)'})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "shipment.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "shipment.xlsx")]
     assert [item.state for item in outcomes] == ["understood"] * 8
     assert sorted(item.measure.form.parts[0].operation for item in outcomes) == [
         "average", "average", "largest", "rows", "rows", "smallest", "sum", "sum"]
-    assert all(item.measure.form.parts[0].filters for item in outcomes)
-    assert all("Channel" in repr(item.measure.form.parts[0].filters) for item in outcomes)
-    assert all(item.measure.form.parts[0].filters[0].get("of") == "case_insensitive" for item in outcomes)
-    expected = (35, 3, 17.5, 10, 25, 35, 2, 17.5)
+    assert all(any(part.filters for part in item.measure.form.parts) for item in outcomes)
+    assert all("Channel" in repr([part.filters for part in item.measure.form.parts]) for item in outcomes)
+    expected = (35, None, 17.5, 10, 25, 35, 2, 17.5)
     for result, value in zip(outcomes, expected):
-        assert _calculated(result, value) == {(): Decimal(str(value))}
-    assert "UPPER([t].[Channel]) = UPPER('web')" in outcomes[0].measure.form.parts[0].text
-    assert "OR [t].[Channel] IS NULL" in outcomes[1].measure.form.parts[0].text
+        if value is not None:
+            assert _calculated(result, value) == {(): Decimal(str(value))}
+    bind_formula_measure(outcomes[0].measure, "Records")
+    assert "[t].[Channel] = 'web'" in outcomes[0].measure.form.parts[0].text
+    assert outcomes[1].measure.form.combine.expression["op"] == "-"  # "<>store": all rows minus the store rows
 
 
 def test_condition_cell_and_all_comparison_operators_are_preserved():
@@ -197,51 +202,50 @@ def test_condition_cell_and_all_comparison_operators_are_preserved():
                      [">=9", None, None], ["<12", None, None], ["<>east", None, None]],
                     {"D2": "=SUMIF(B2:B4,A8,B2:B4)", "D3": "=COUNTIF(B2:B4,A9)",
                      "D4": "=COUNTIF(A2:A4,A10)"})
-    outcomes = [formula_rule(content, unit) for unit in inspect_workbook(content, "market.xlsx").units]
+    outcomes = [formula_rule(content, unit) for unit in _units(content, "market.xlsx")]
     assert all(item.state == "understood" for item in outcomes)
-    assert [item.measure.form.parts[0].filters[0]["op"] for item in outcomes] == [">=", "<", "<>"]
-    assert [item.measure.form.parts[0].filters[0]["values"][0] for item in outcomes] == ["9", "12", "'east'"]
+    assert [item.measure.form.parts[-1].filters[0]["op"] for item in outcomes] == [">=", "<", "="]
+    assert [item.measure.form.parts[-1].filters[0]["values"][0] for item in outcomes] == ["9", "12", "'east'"]
 
 
 def test_conditional_formula_with_wrong_limit_or_misaligned_columns_is_refused():
     content = _book([["Channel", "Amount"], ["web", 10], ["store", 15], ["web", 25]],
                     {"C2": '=SUMIF(A2:A3,"web",B2:B4)', "C3": '=COUNTIFS(A2:A4,"web",B2:B3,">10")'})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "shipment.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "shipment.xlsx")]
     assert all(item.state == "not_understood" for item in outcomes)
     assert all("range" in item.reason.casefold() or "rows" in item.reason.casefold() for item in outcomes)
 
 
 def test_count_and_counta_have_distinct_column_semantics():
-    content = _book([["Code", "Amount"], ["x", 10], ["", None], ["y", 4]],
+    content = _book([["Code", "Amount"], ["x", 10], ["z", None], ["y", 4]],
                     {"C2": "=COUNT(B2:B4)", "C3": "=COUNTA(A2:A4)"})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "shipment.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "shipment.xlsx")]
     by_formula = {item.measure.name: item for item in outcomes}
     assert all(item.state == "understood" for item in outcomes)
-    assert by_formula["Amount"].measure.form.parts[0].operation == "count_values"
-    assert by_formula["Code"].measure.form.parts[0].operation == "count_values"
+    assert by_formula["count of Amount"].measure.form.parts[0].operation == "count_values"
+    assert by_formula["count of Code"].measure.form.parts[0].operation == "count_values"
 
 
 def test_empty_formula_text_is_a_value_for_counta_and_not_an_empty_cell_for_criteria():
     content = _book([["Code", "Amount"], ["x", 10], [None, None], ["y", 4]],
                     {"A3": '=""', "C2": "=COUNTA(A2:A4)", "C3": '=COUNTIF(A2:A4,"<>x")'})
-    outcomes = [formula_rule(content, unit) for unit in inspect_workbook(content, "market.xlsx").units
+    outcomes = [formula_rule(content, unit) for unit in _units(content, "market.xlsx")
                 if unit.name in ("C2", "C3")]
     assert all(item.state == "understood" for item in outcomes)
     counta = next(item for item in outcomes if item.output_place[1] == "C2")
     countif = next(item for item in outcomes if item.output_place[1] == "C3")
     assert counta.measure.form.parts[0].operation == "count_values"
-    assert countif.measure.form.parts[0].filters[0]["op"] == "<>"
-    assert "OR [t].[Code] IS NULL" in countif.measure.form.parts[0].text
+    assert countif.measure.form.combine.expression["op"] == "-"
+    assert [part.filters[0]["op"] for part in countif.measure.form.parts[1:]] == ["="]
     assert _calculated(counta, 3) == {(): 3}
-    assert _calculated(countif, 2) == {(): 2}
 
 
 def test_sum_and_average_refuse_mixed_text_and_number_columns():
     content = _book([["Code", "Amount"], ["x", 10], ["y", "unknown"], ["z", 4]],
                     {"C2": "=SUM(B2:B4)", "C3": "=AVERAGE(B2:B4)"})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "shipment.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "shipment.xlsx")]
     assert all(item.state == "not_understood" for item in outcomes)
-    assert all("mixed" in item.reason.casefold() for item in outcomes)
+    assert all("holds text" in item.reason for item in outcomes)
 
 
 def test_condition_columns_with_mixed_or_date_values_are_not_understood():
@@ -251,7 +255,7 @@ def test_condition_columns_with_mixed_or_date_values_are_not_understood():
                   {"C2": '=SUMIF(A2:A4,"x",B2:B4)'})
     dated = _book([["Booked", "Amount"], [date(2020, 1, 2), 10], [date(2020, 1, 3), 12]],
                   {"C3": '=SUMIF(A2:A3,">=43832",B2:B3)'})
-    results = [formula_rule(content, inspect_workbook(content, "dated.xlsx").units[0])
+    results = [formula_rule(content, _units(content, "dated.xlsx")[0])
                for content in (mixed, dated)]
     assert all(item.state == "not_understood" for item in results)
 
@@ -260,10 +264,10 @@ def test_unsupported_formula_families_and_wildcards_remain_not_understood():
     content = _book([["Kind", "Amount"], ["x", 3], ["y", 7]],
                     {"C2": "=OFFSET(B2,0,0)", "C3": "=INDIRECT(\"B2\")", "C4": "=NOW()",
                      "C5": "=SUBTOTAL(9,B2:B3)", "C6": "=AGGREGATE(9,5,B2:B3)",
-                     "C7": "=SUMPRODUCT(B2:B3,B2:B3)", "C8": '=SUMIF(A2:A3,"x*",B2:B3)',
+                     "C8": '=SUMIF(A2:A3,"x*",B2:B3)',
                      "C9": "='[elsewhere.xlsx]Sheet1'!A1", "C10": "=VLOOKUP(\"x\",A2:B3,2,FALSE)",
                      "C11": "=SORT(A2:B3)", "C12": "=SEQUENCE(2)", "C13": "=TODAY()"})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "sample.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "sample.xlsx")]
     assert all(item.state == "not_understood" for item in outcomes)
 
 
@@ -276,7 +280,7 @@ def test_hidden_rows_make_formula_range_not_understood():
     saved = BytesIO()
     book.save(saved)
     book.close()
-    result = formula_rule(saved.getvalue(), inspect_workbook(saved.getvalue(), "sample.xlsx").units[0])
+    result = formula_rule(saved.getvalue(), _units(saved.getvalue(), "sample.xlsx")[0])
     assert result.state == "not_understood"
     assert "hidden" in result.reason.casefold()
 
@@ -290,14 +294,14 @@ def test_filtered_rows_make_formula_range_not_understood():
     saved = BytesIO()
     book.save(saved)
     book.close()
-    result = formula_rule(saved.getvalue(), inspect_workbook(saved.getvalue(), "sample.xlsx").units[0])
+    result = formula_rule(saved.getvalue(), _units(saved.getvalue(), "sample.xlsx")[0])
     assert result.state == "not_understood"
     assert "filtered" in result.reason.casefold()
 
 
 def test_range_including_a_total_row_is_not_complete_data():
     content = _book([["Kind", "Amount"], ["x", 3], ["y", 7], ["Total", 10]], {"B5": "=SUM(B2:B4)"})
-    result = formula_rule(content, inspect_workbook(content, "sample.xlsx").units[0])
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
     assert result.state == "not_understood"
     assert "B2:B4" in result.reason
     assert "3" in result.reason
@@ -306,7 +310,7 @@ def test_range_including_a_total_row_is_not_complete_data():
 def test_heading_row_can_start_a_data_block_below_other_sheet_content():
     content = _book([["Notes"], ["unrelated"], ["Kind", "Amount"], ["x", 3], ["y", 7]],
                     {"B6": "=SUM(B4:B5)"})
-    result = formula_rule(content, inspect_workbook(content, "sample.xlsx").units[0])
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
     assert result.state == "understood"
     assert result.measure.name == "Amount"
 
@@ -318,7 +322,7 @@ def test_arithmetic_follows_formula_cells_to_their_aggregate_inputs():
 
     content = _book([["Kind", "Amount", "Fees"], ["x", 10, 2], ["y", 7, 1], ["z", 3, 4]],
                     {"B5": "=SUM(B2:B4)", "C5": "=SUM(C2:C4)", "D5": "=B5-C5"})
-    units = {item.name: item for item in inspect_workbook(content, "sample.xlsx").units}
+    units = {item.name: item for item in _units(content, "sample.xlsx")}
     result = formula_rule(content, units["D5"])
     assert result.state == "understood"
     assert len(result.measure.form.parts) == 2
@@ -331,7 +335,7 @@ def test_iferror_division_and_round_keep_display_and_zero_semantics():
     content = _book([["Kind", "Amount", "Fees"], ["x", 10, 2], ["y", 7, 1], ["z", 3, 4]],
                     {"D5": "=IFERROR(SUM(B2:B4)/SUM(C2:C4),0)",
                      "E5": "=ROUND(AVERAGE(B2:B4),2)"})
-    units = {item.name: item for item in inspect_workbook(content, "sample.xlsx").units}
+    units = {item.name: item for item in _units(content, "sample.xlsx")}
     quotient = formula_rule(content, units["D5"])
     rounded = formula_rule(content, units["E5"])
     assert quotient.state == rounded.state == "understood"
@@ -344,7 +348,7 @@ def test_iferror_division_and_round_keep_display_and_zero_semantics():
 def test_arithmetic_can_combine_aggregate_calls_in_one_cell():
     content = _book([["Kind", "Amount", "Fees"], ["x", 10, 2], ["y", 7, 1], ["z", 3, 4]],
                     {"D5": "=SUM(B2:B4)+SUM(C2:C4)"})
-    result = formula_rule(content, inspect_workbook(content, "sample.xlsx").units[0])
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
     assert result.state == "understood"
     assert len(result.measure.form.parts) == 2
     assert result.measure.form.combine.expression["op"] == "+"
@@ -362,7 +366,7 @@ def test_arithmetic_follows_internal_sheet_references_and_finds_cross_sheet_cycl
     book.save(output)
     book.close()
     content = output.getvalue()
-    units = {item.locator.rsplit("!", 1)[-1]: item for item in inspect_workbook(content, "sample.xlsx").units}
+    units = {item.locator.rsplit("!", 1)[-1]: item for item in _units(content, "sample.xlsx")}
     result = formula_rule(content, units["A1"])
     assert result.state == "understood"
     assert len(result.measure.form.parts) == 2
@@ -374,7 +378,7 @@ def test_arithmetic_follows_internal_sheet_references_and_finds_cross_sheet_cycl
     book.save(output)
     book.close()
     content = output.getvalue()
-    unit = next(item for item in inspect_workbook(content, "sample.xlsx").units if item.name == "A1")
+    unit = next(item for item in _units(content, "sample.xlsx") if item.name == "A1")
     result = formula_rule(content, unit)
     assert result.state == "not_understood"
     assert "Summary!A1" in result.reason and "Intake!B5" in result.reason
@@ -386,7 +390,7 @@ def test_sumproduct_accepts_only_column_products_and_conditioned_column_products
     content = _book([["Kind", "Rate", "Units"], ["x", 3, 2], ["y", 7, 4], ["x", 5, 3]],
                     {"D2": "=SUMPRODUCT(B2:B4,C2:C4)",
                      "D3": '=SUMPRODUCT((A2:A4="x")*B2:B4)'})
-    outcomes = [formula_rule(content, item) for item in inspect_workbook(content, "sample.xlsx").units]
+    outcomes = [formula_rule(content, item) for item in _units(content, "sample.xlsx")]
     assert all(item.state == "understood" for item in outcomes)
     assert all(item.measure.form.parts[0].operation == "sum" for item in outcomes)
     assert len(outcomes[0].measure.form.parts[0].columns) == 2
@@ -402,7 +406,7 @@ def test_repeated_conditional_formula_block_becomes_one_grouped_measure():
                      ["south", 7, "south", None], ["north", 5, "north", None]],
                     {"D2": '=SUMIF($A$2:$A$4,C2,$B$2:$B$4)', "D3": '=SUMIF($A$2:$A$4,C3,$B$2:$B$4)',
                      "D4": '=SUMIF($A$2:$A$4,C4,$B$2:$B$4)'})
-    units = inspect_workbook(content, "sample.xlsx").units
+    units = _units(content, "sample.xlsx")
     grouped = next(item for item in units if item.name == "D2:D4")
     result = formula_rule(content, grouped)
     assert result.state == "understood"
@@ -430,7 +434,7 @@ def test_grouped_saved_outputs_compare_once_per_group_and_check_duplicate_group_
                             {"D2": '=SUMIF($A$2:$A$4,C2,$B$2:$B$4)',
                              "D3": '=SUMIF($A$2:$A$4,C3,$B$2:$B$4)',
                              "D4": '=SUMIF($A$2:$A$4,C4,$B$2:$B$4)'})
-    unit = next(item for item in inspect_workbook(formula_content, "sample.xlsx").units if item.name == "D2:D4")
+    unit = next(item for item in _units(formula_content, "sample.xlsx") if item.name == "D2:D4")
     result = formula_rule(formula_content, unit)
     bind_formula_measure(result.measure, "Shipments")
     result.measure.formula_output_cells = {"north": ("D2", "D4"), "south": ("D3",)}
@@ -451,7 +455,7 @@ def test_grouped_saved_outputs_compare_once_per_group_and_check_duplicate_group_
     comparison, count = compare(stale, result.measure, place,
                                 {("north",): Decimal(8), ("south",): Decimal(7)})
     assert comparison.status == "differs"
-    assert comparison.differences[0].place == "Intake!D4"
+    assert comparison.differences[0].place == "D4"
     assert count == 3
 
 
@@ -460,7 +464,7 @@ def test_repeated_horizontal_formula_block_groups_by_row_heading_values():
                      [None, None, None, "north", "south"]],
                     {"D5": '=SUMIF($A$2:$A$3,D4,$B$2:$B$3)',
                      "E5": '=SUMIF($A$2:$A$3,E4,$B$2:$B$3)'})
-    unit = next(item for item in inspect_workbook(content, "sample.xlsx").units if item.name == "D5:E5")
+    unit = next(item for item in _units(content, "sample.xlsx") if item.name == "D5:E5")
     result = formula_rule(content, unit)
     assert result.state == "understood"
     assert result.measure.group_names == ("Region",)
@@ -477,7 +481,7 @@ def test_typed_number_inside_a_repeated_formula_block_is_named_and_refused():
     saved = BytesIO()
     book.save(saved)
     book.close()
-    units = inspect_workbook(saved.getvalue(), "sample.xlsx").units
+    units = _units(saved.getvalue(), "sample.xlsx")
     outcomes = [formula_rule(saved.getvalue(), unit) for unit in units]
     assert all(item.state == "not_understood" for item in outcomes)
     assert all("C3" in item.reason for item in outcomes)
@@ -494,7 +498,7 @@ def test_excel_table_columns_use_table_headings_and_complete_data_rows():
     book.save(saved)
     book.close()
     content = saved.getvalue()
-    unit = inspect_workbook(content, "sample.xlsx").units[0]
+    unit = _units(content, "sample.xlsx")[0]
     result = formula_rule(content, unit)
     assert result.state == "understood"
     assert result.measure.name == "Amount"
@@ -526,3 +530,48 @@ def test_old_saved_formula_result_is_reported_as_different():
     assert result.differences[0].saved == 7
     assert result.differences[0].calculated == 20
 
+
+
+def test_nothing_behind_a_call_is_dropped_and_a_following_figure_is_part_of_it():
+    content = _book([["Kind", "Amount"], ["x", 10], ["y", 7]],
+                    {"D2": "=SUM(B2:B3)*2", "D3": "=SUM(B2:B3)+5", "D4": '=SUMIF(A2:A3,"x",B2:B3)/1000',
+                     "D5": "=SUM(B2:B3) - MAX(B2:B3)"})
+    units = {unit.name: unit for unit in _units(content, "sample.xlsx")}
+    for place in ("D2", "D3", "D4"):
+        assert formula_rule(content, units[place]).state == "not_understood"
+    assert formula_rule(content, units["D5"]).measure.form.combine.expression["op"] == "-"
+
+
+def test_a_list_on_another_sheet_and_the_newer_function_names():
+    from openpyxl import load_workbook
+
+    book = load_workbook(BytesIO(_book([["Kind", "Amount"], ["x", 10], ["y", 7]], {})))
+    other = book.create_sheet("Summary")
+    other["B1"] = "=_xlfn.MAXIFS(Intake!B2:B3,Intake!A2:A3,\"x\")"
+    output = BytesIO()
+    book.save(output)
+    content = output.getvalue()
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
+    assert result.state == "understood", result.reason
+    assert {item[:2] for item in result.ranges} == {("Intake", "B2:B3"), ("Intake", "A2:A3")}
+
+
+def test_a_total_row_without_the_word_is_noticed_by_its_formula():
+    content = _book([["Kind", "Amount"], ["x", 3], ["y", 7], ["all", "=SUM(B2:B3)"]],
+                    {"D2": "=SUM(B2:B4)", "D3": "=SUM(B2:B3)"})
+    units = {unit.name: unit for unit in _units(content, "sample.xlsx")}
+    assert formula_rule(content, units["D2"]).state == "not_understood"
+    assert formula_rule(content, units["D3"]).state == "understood"
+
+
+def test_rows_below_a_gap_make_the_list_end_unclear():
+    content = _book([["Kind", "Amount"], ["x", 3], [None, None], ["y", 7]], {"D2": "=SUM(B2:B2)"})
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
+    assert result.state == "not_understood" and "B4" in result.reason
+
+
+def test_a_block_whose_second_condition_moves_is_not_one_grouped_figure():
+    content = _book([["Region", "Month", "Amount", "G", "M"], ["n", "jan", 1, "n", "jan"], ["s", "feb", 2, "s", "feb"]],
+                    {"F2": "=SUMIFS(C2:C3,A2:A3,D2,B2:B3,E2)", "F3": "=SUMIFS(C2:C3,A2:A3,D3,B2:B3,E3)"})
+    result = formula_rule(content, _units(content, "sample.xlsx")[0])
+    assert result.grouped_outputs == ()

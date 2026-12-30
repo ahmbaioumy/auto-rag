@@ -317,6 +317,10 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
                 ranges = tuple(item for item in ranges if rows_in(item))
         if not ranges:
             return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_QUESTION, (), (), _holes(unit), False)
+        try:
+            listed = json.loads(metadata.get("list_headings", "{}"))  # every heading of the list a column belongs to
+        except (TypeError, ValueError):
+            listed = {}
         table_results: list[Candidate] = []
         column_results: list[Candidate] = []
         unresolved = False
@@ -345,7 +349,9 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
                         break
                     resolved_headers.append(next(iter(found)))
                 table_columns = {canonical_id for _, canonical_id in available}
-                if len(resolved_headers) == len(headers) and len(set(resolved_headers)) == len(headers) \
+                named = {_norm(name) for name, _ in available}
+                whole_list = all(_norm(name) in named for name in listed.get(sheet_name, ()))
+                if whole_list and len(resolved_headers) == len(headers) and len(set(resolved_headers)) == len(headers) \
                         and set(resolved_headers) <= table_columns:
                     sheet_match = _norm(package.payload.table.name) == _norm(sheet_name)
                     evidence = ("exact_sheet_and_header_set",) if sheet_match else ("same_column_set:" + ",".join(headers),)
