@@ -71,7 +71,7 @@ class ConditionBasisTests(unittest.TestCase):
     def test_period_start_and_end_each_need_own_evidence(self) -> None:
         text = "calls between March 3 and March 9"
         start = PeriodEndpoint("start", "2024-03-03", located(text, 14, 21, "period.start"))
-        end = PeriodEndpoint("end", "2024-03-09", located(text, 27, 34, "period.end"))
+        end = PeriodEndpoint("end", "2024-03-09", located(text, 26, 33, "period.end"))
         self.assertEqual(period_endpoint_basis(start).kind, BasisKind.QUESTION)
         self.assertEqual(period_endpoint_basis(end).kind, BasisKind.QUESTION)
         self.assertEqual(period_endpoint_basis(PeriodEndpoint("end", "2024-03-09")).kind, BasisKind.NONE)

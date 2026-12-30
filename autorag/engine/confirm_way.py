@@ -922,6 +922,7 @@ def _described(layer: Layer, reading: Reading, unbased: bool) -> reading_order.R
     """One reading for the rule of the first button: what it calculates, its conditions and period, and what of the
     question it leaves out."""
     form = reading.form
+    dated = bool(form["year"] or form.get("from")) and (not unbased or _period_carried(layer, form))
     conditions = [reading_order.make_condition_description(
         f["column"], f.get("op", "="), f["value"], not unbased or _condition_said(layer, form, f))
         for f in form["filters"]]
@@ -930,7 +931,7 @@ def _described(layer: Layer, reading: Reading, unbased: bool) -> reading_order.R
             "period", "=", period_words(form), not unbased or _period_carried(layer, form)))
     return reading_order.make_reading(
         reading.sentence, form["operation"], form["column"], str(form.get("per", "")),
-        date=str(form.get("date", "")) if form["year"] or form.get("from") else "", conditions=tuple(conditions),
+        date=str(form.get("date", "")) if dated else "", conditions=tuple(conditions),  # a period nobody said has no date
         groups=(*form["split"], str(form["top"]), str(form.get("low", "")), str(form.get("having", ""))),
         contradictions=tuple(word for word, _kind, _what in unused(layer, form)),
         unbased_conditions=tuple(c.target for c in conditions if not c.has_basis))
@@ -1472,7 +1473,10 @@ class ConfirmWay:
         def made(sql: str) -> Any:
             table = re.search(r"\bFROM\s+((?:\"[^\"]+\"|\[[^\]]+\]|`[^`]+`|[\w.]+))", sql, re.IGNORECASE)
             card = layer.relation(table.group(1) if table else "")
-            return sql_notation.translate(sql, card, max_chars=len(sql))
+            got = sql_notation.translate(sql, card, max_chars=len(sql))
+            if got.refusal is not None and not card.columns:  # no such table: a naming fault, not a right that is refused
+                return replace(got, refusal=replace(got.refusal, code="unknown_relation"))
+            return got
 
         translated = made(statement)
         if translated.accepted:

@@ -29,6 +29,7 @@ import aiprobe as A
 import notation_check as N
 import runner as R
 
+from autorag.engine import answer_engine as ae
 from autorag.engine.config import get_message
 
 VERDICT = {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["ONE", "ASK"]}},
@@ -112,6 +113,7 @@ class Asked:
         self.ai.calls.clear()
         began = time.monotonic()
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
+        text = str(out.text or "")
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
@@ -155,8 +157,15 @@ class Asked:
         else:
             rows = last.get("rows")
             record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12])
-            if rows is None:
-                record["outcome"] = "other_way_number"
+            record["text"] = text[:600]
+            if rows is None:  # the app's own reading of the words answered: judged by the lines of its figure
+                shown = [ae._CARD_LINE.fullmatch(line) for line in text.split("\n")]  # noqa: SLF001
+                lines = [(m[1], m[2].replace(",", "")) for m in shown if m]
+                single = len(key) == 1 and len(key[0]) == 1
+                rows = [(() if single else (label,), float(value)) for label, value in lines
+                        if not value.endswith("%")]
+                record["own_reading"] = True
+                record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"
             else:
                 record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"
         return record
