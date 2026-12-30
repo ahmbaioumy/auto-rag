@@ -228,14 +228,20 @@ def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
             continue
         if any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
             continue
+        with_days = False
         for member in dated or sure:
-            span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+            column = canonical.members[member.id].resource.id
+            span = facts.date_range(member.id, column)
             if span is None:
+                if facts.rows(member.id, (column,), 0) == []:  # an emptied month says nothing about the column
+                    continue
                 break
             if member.period and member.held is None and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
                 break
+            with_days = True
         else:
-            result.append(canonical.id)
+            if with_days:
+                result.append(canonical.id)
     return tuple(result)
 
 

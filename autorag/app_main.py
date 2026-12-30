@@ -39,6 +39,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
 from autorag.engine import layer_publish
+from autorag.engine import refresh_wire
 from autorag.engine import catalogue as cg
 from autorag.engine import wording
 from autorag.engine import knowledge_model as km
@@ -1380,6 +1381,32 @@ class AdminKnowledge:
         return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
+def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
+                  publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
+    """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
+    def sources() -> list[Any]:
+        config, found = parts.config_service.load(), []
+        for entry in config.get("sources.sql_connections") or ():
+            try:
+                found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
+                                                  entry=entry, data_root=data_root, protected_roots=protected_roots))
+            except src.SourceRefused:  # a file that is gone: the update names it as not read
+                pass
+        return found
+
+    def files() -> list[Path]:
+        state = controller.state()
+        folder = str(state.get("pdf_folder") or "")
+        return [Path(folder) / str(name) for name in state.get("pdf_files", [])] if folder else []
+
+    def adapter() -> Any:
+        reader = getattr(parts.model_service, "answering_adapter", None)
+        return reader() if callable(reader) else None
+
+    return refresh_wire.LayerUpdates(data_root, svc=parts.config_service, store=parts.store, sources=sources,
+                                     adapter=adapter, publish=publish, files=files, audit=parts.audit)
+
+
 def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
                             config_service: ConfigService, pack: Mapping[str, Any], egress: EgressGuard,
                             audit: AuditStore, gate: Any, auth: AuthStore) -> tuple[ae.AnswerEngine, Any, AdminKnowledge]:
@@ -1529,6 +1556,9 @@ class WebServer:
                 source_ready(source, settings=settings)
 
             review.publisher = publish
+            if parts.update_service is not None:
+                parts.update_service.layer = layer_updates(parts, source_controller, data_root, protected_roots,
+                                                           publish)
             review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)

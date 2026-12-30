@@ -205,8 +205,34 @@ def _pdf_notice(ctx: AdminContext) -> str:
     return '<p class="error-card">{}</p>'.format(_escape(notice)) if notice else ""
 
 
+def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> str:
+    """What the daily update of the published layer did last, its one sentence, and the question about rows that are gone."""
+    def at(key: str) -> str:
+        return _date_time(ctx, layer[key]) if layer.get(key) else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME")
+
+    out = "<p>{}</p>".format(_t(ctx, "UI-UPDATE-LAYER-DATA", read=at("data_read_at"), published=at("published_at"),
+                                tried=at("last_run_at")))
+    status, error = layer.get("status"), layer.get("error")
+    if status in ("published", "unchanged"):
+        out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-DONE-" + status.upper()))
+    if status == "answered":
+        out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-ANSWERED"))
+    if error:
+        out += '<p class="error-card">{}</p>'.format(_t(ctx, error["key"], **error.get("values", {})))
+    if status in ("waiting", "ready"):
+        out += '<p><a href="/admin/build">{}</a></p>'.format(_t(ctx, "UI-UPDATE-WAITING-LINK"))
+    if layer.get("question"):
+        out += '<div class="button-row">'
+        for choice in ("deleted", "kept"):
+            out += ('<form method="post" action="/admin/update/missing"><input type="hidden" name="csrf_token" '
+                    'value="{}"><input type="hidden" name="choice" value="{}"><button type="submit">{}</button></form>'
+                    ).format(csrf, choice, _t(ctx, "UI-UPDATE-ANSWER-" + choice.upper()))
+        out += '</div>'
+    return out
+
+
 async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
-    if ctx.update is None or ctx.update.source is None:
+    if ctx.update is None or (ctx.update.source is None and not getattr(ctx.update, "layer_id", str)()):
         return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     time_form = _schedule_form(ctx, request, snapshot["schedule"])
@@ -229,7 +255,11 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
             reason = _text(ctx.config, reason_id)
         action_id = classify_update_action(failed.failure_kind)
         next_step = _text(ctx.config, action_id, error_id=failed.message_id or "MSG-REF-04")
+        valid_at = snapshot["active_data"].get("read_at")
         failure = "<p class=\"error-card\">{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
+                             source=_source(ctx, failed.source_id),
+                             valid_at=_date_time(ctx, valid_at) if valid_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME"),
+                             next_run=_date_time(ctx, snapshot["next_run"]),
                              reason=reason,
                              next_step=next_step)) + structure_button(ctx, failed)
     running = ""
@@ -237,8 +267,17 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
         running = "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-RUNNING", at=_date_time(ctx, snapshot["running_since"])))
     poll = ctx.config.engine_setting("update", "poll_wait_seconds")
     attrs = _text(ctx.config, "UI-ADMIN-UPDATE-POLL-ATTRIBUTE", seconds=poll)
+    published_at = snapshot.get("published_at")
+    published_text = "<p>{}</p>".format(_t(
+        ctx, "UI-ADMIN-UPDATE-PUBLISHED",
+        at=_date_time(ctx, published_at) if published_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME")))
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
-        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"), _rows(ctx, snapshot["runs"], admin), active_text)
+        attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"),
+        _rows(ctx, snapshot["runs"], admin), active_text + published_text)
+    layer = snapshot.get("layer")
+    if layer is not None:  # one data date and one publish time: the layer's own
+        said = _layer_part(ctx, request, layer, _escape(request.cookies.get("csrf", "")))
+        panel = panel.replace(active_text + published_text, said)
     found = snapshot.get("summary") or {}
     if found:  # run-layer L6: one sentence after each update, with the way to what waits
         said = _t(ctx, "UI-ADMIN-UPDATE-SUMMARY", tables=found["tables"], new=found["new"], waiting=found["waiting"]) \
@@ -251,7 +290,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     panel = _pdf_notice(ctx) + panel
     return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
             '<h2>{}</h2>{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
-        _t(ctx, "UI-ADMIN-UPDATE"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
+        _t(ctx, "UI-ADMIN-UPDATE" if layer is None else "UI-UPDATE-PLAN"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
         _t(ctx, "UI-ADMIN-UPDATE-NEXT", at=_date_time(ctx, snapshot["next_run"])), time_form,
         _t(ctx, "UI-ADMIN-UPDATE-RUN"), action, panel)
 
@@ -296,6 +335,19 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             ctx.keep_session(result, token)
             return result
         ctx.auth.audit_admin_action(admin, "refresh_schedule", "refresh.schedule")
+        return done(ctx, token, "/admin/update")
+
+    @app.post("/admin/update/missing")
+    async def update_missing(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        choice = str(data.get("choice") or "")
+        layer = getattr(ctx.update, "layer", None) if ctx.update is not None else None
+        if layer is not None and await run_in_threadpool(layer.answer, choice):
+            ctx.auth.audit_admin_action(admin, "refresh_missing_rows", choice)
+            await run_in_threadpool(ctx.update.request_update)
         return done(ctx, token, "/admin/update")
 
     @app.post("/admin/update/changes")

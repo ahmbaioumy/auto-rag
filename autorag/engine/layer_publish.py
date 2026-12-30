@@ -17,7 +17,7 @@ from autorag.engine import build_run
 from autorag.engine import finished_layer
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
-from autorag.engine import package_publish, topic_answers
+from autorag.engine import package_publish, refresh_wire, topic_answers
 from autorag.engine.build_cards import make_cards
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.execution_map import ApprovedMap, read_readiness
@@ -95,7 +95,14 @@ class LayerSettings:
         if held != key:
             merged = self._svc.load().model_dump()
             connection = {"id": self._ident, "dialect": "sqlite", "server": "local", "database": topic}
-            merged["sources"] = {**merged.get("sources", {}), "selected_tables": [], "sql_connections": [connection]}
+            # the layer is a local file: what a proof unlocked for its SQL source (locked in the app) is not carried
+            locked = {key.split(".", 1)[1]: value for key, value in getattr(self._svc, "_locked_keys", {}).items()
+                      if key.startswith("sources.")}
+            merged["sources"] = {**merged.get("sources", {}), **locked, "selected_tables": [],
+                                 "sql_connections": [connection]}
+            if merged["sources"].get("sql_driver") == "python-tds" and not merged["sources"].get("python_tds_enabled"):
+                driver = self._svc._schema["sources"]["sql_driver"]["default"]  # noqa: SLF001 - the proof's driver goes too
+                merged["sources"]["sql_driver"] = driver
             config = self._svc._validate_and_build(merged)  # noqa: SLF001 - the service's own check of a settings tree
             self._built = (key, config)
         return config
@@ -203,6 +210,8 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     if ready is None or ready[0] != approved.map.hash:
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
-    return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
-                         source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
-                         audit=audit, packages=packages)
+    served = publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+                           source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress,
+                           actor=actor, audit=audit, packages=packages)
+    refresh_wire.remember_published(root, svc, approved)  # the daily update compares with this
+    return served

@@ -161,8 +161,10 @@ class LayerBuild:
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
                 token: CancelToken, stopped: Callable[[], bool] = lambda: False, audit: Any = None,
                 files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None,
-                accept_unaligned: bool = False) -> LayerBuild:
-    """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
+                accept_unaligned: bool = False,
+                after_copy: Callable[[Path, Sequence[Envelope]], None] | None = None) -> LayerBuild:
+    """`after_copy` (the daily update): sees the finished copy before anything is read by the AI; what it raises ends the
+    Build there. Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
     "source_changed_during_copy": a table kept changing; the admin chooses on the questions page."""
     data_root = Path(data_root)
     registry = SourceRegistry(data_root / str(svc.engine_setting(SECTION, "registry_file")))
@@ -189,6 +191,8 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
         raise
     if stopped():
         raise ModelFailure("cancelled")
+    if after_copy is not None:
+        after_copy(build_run.file_of(data_root, svc, "copy_file"), packages)
     packages += documents
 
     characters = int(svc.engine_setting("w2.ai", "chars_per_token_estimate"))

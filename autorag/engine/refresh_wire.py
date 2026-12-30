@@ -1,0 +1,616 @@
+"""The daily update of a published layer: one function, `update_layer`, for "Update now", the daily task and the app's start.
+
+It runs the app's own Build (journalled: what did not change asks the AI nothing), compares the new copy with the copy the
+layer was published from, carries the admin's answers over to the questions that mean the same, and publishes one new
+generation the way the Publish button does. Anything else leaves the published layer answering as before."""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import re
+import logging
+import os
+import shutil
+import sqlite3
+from collections import Counter
+from contextlib import closing
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import AbstractSet as Set, Any, Callable, Mapping, Sequence
+
+from autorag.engine import build_layer as layer
+from autorag.engine import build_run
+from autorag.engine.build_contract import Question
+from autorag.engine.build_journal import BuildJournal
+from autorag.engine.build_questions import question_states
+from autorag.engine.build_runner import ModelFailure
+from autorag.engine.copy_writer import CopyWriteError
+from autorag.engine.model_adapter import CancelToken
+
+_LOG = logging.getLogger(__name__)
+
+# Fixed names inside the app's data folder
+BASE = "update_base.sqlite"      # the copy the published layer was made from
+BASE_INFO = "update_base.json"   # which columns name a row and which one dates it
+STATE = "update_state.json"
+MIRROR, RETAIN = "mirror_source", "retain_history"
+DELETED, KEPT = "deleted", "kept"  # the admin's two answers about rows that are gone
+
+
+class UpdateStopped(Exception):
+    """The update ends here; the published layer stays. `key` is a sentence of the strings file."""
+
+    def __init__(self, result: str, key: str = "", **values: Any) -> None:
+        self.result, self.key, self.values = result, key, values
+        super().__init__(key or result)
+
+
+@dataclass(frozen=True)
+class Update:
+    result: str                 # published | unchanged | waiting | ready | question | stopped | failed
+    key: str = ""               # sentence for the admin
+    values: Mapping[str, Any] = field(default_factory=dict)
+    tables_read: tuple[str, ...] = ()
+    tables_changed: tuple[str, ...] = ()
+    built: bool = False
+    calls: int = 0
+
+
+# ---- what is kept ------------------------------------------------------------------------------------------------------
+
+def read_state(data_root: Path) -> dict[str, Any]:
+    try:
+        return json.loads((Path(data_root) / STATE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_json(path: Path, value: Any) -> None:
+    partial = path.with_suffix(".part")
+    partial.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(partial, path)
+
+
+def _save(data_root: Path, **values: Any) -> None:
+    state = read_state(data_root)
+    state.update(values)
+    _write_json(Path(data_root) / STATE, state)
+
+
+def remember_published(data_root: Path, svc: Any, approved: Any) -> None:
+    """Called by every Publish: the copy it was made from is what the next update is compared with."""
+    root = Path(data_root)
+    copy = build_run.file_of(root, svc, "copy_file")
+    shutil.copyfile(copy, root / (BASE + ".part"))
+    os.replace(root / (BASE + ".part"), root / BASE)
+    group, date = approved.map.group, approved.map.period_binding.canonical_date_column_id
+    found: dict[str, Any] = {"identity": {}, "date": {}}
+    for member in group.members:
+        of = {m.canonical_column_id: m.source_column_id for m in group.mappings if m.table_id == member.table_id}
+        keys = [of.get(key) for key in group.identity.canonical_key_ids]
+        if keys and all(keys) and group.identity.decision.state == "approved":
+            found["identity"][member.table_id] = keys
+        if date in of:
+            found["date"][member.table_id] = of[date]
+    _write_json(root / BASE_INFO, found)
+    state = read_state(root)
+    removed = dict(state.get("removed") or {})
+    for table, gone in (state.get("removing") or {}).items():
+        removed[table] = removed.get(table, 0) + gone
+    now = _now()
+    if state.get("answer"):  # the admin approved: counted from here on
+        removed, state["full"] = {}, {}
+    _write_json(root / STATE, {**state, "removed": removed, "removing": {}, "answer": "", "question": None,
+                               "status": "published", "error": None, "published_at": now,
+                               "data_read_at": state.get("read_at") or now})
+
+
+def answer_missing(data_root: Path, choice: str) -> bool:
+    """The admin's answer to the question about vanished rows; the next update acts on it."""
+    if choice not in (DELETED, KEPT) or not read_state(data_root).get("question"):
+        return False
+    _save(data_root, answer=choice, question=None, status="answered")
+    return True
+
+
+def only_in_layer(data_root: Path, svc: Any) -> list[dict[str, Any]]:
+    """The rows the layer holds that the source no longer has (the live way must not ask the source for them)."""
+    path = Path(data_root) / BASE
+    if not path.is_file():
+        return []
+    found = []
+    with closing(sqlite3.connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='copy_retained'").fetchone():
+            return []
+        layout = _layout(db, "main")
+        for table_id, name in db.execute("SELECT table_id,source_name FROM copy_tables").fetchall():
+            columns = sorted(layout.get(table_id, {}))
+            kept = dict(db.execute("SELECT row_ordinal,last_seen FROM copy_retained WHERE table_id=?", (table_id,)))
+            if not kept or not columns:
+                continue
+            for row in db.execute(_select(layout[table_id], columns, "main") +
+                                  " WHERE p0.row_ordinal IN (SELECT row_ordinal FROM copy_retained WHERE table_id=?)",
+                                  (table_id,)):
+                found.append({"table": name, "last_seen": kept[row[0]], "values": dict(zip(columns, row[1:]))})
+    return found
+
+
+def _now() -> str:
+    return dt.datetime.now(dt.timezone.utc).isoformat()
+
+
+# ---- comparing two copies ------------------------------------------------------------------------------------------------
+
+def _select(held: Mapping[str, tuple], columns: Sequence[str], schema: str) -> str:
+    """One table of a copy as (row_ordinal, the columns in the order given)."""
+    parts = sorted({place[0] for place in held.values()})
+    alias = {name: f"p{number}" for number, name in enumerate(parts)}
+    source = f"{schema}.{parts[0]} p0" + "".join(f" JOIN {schema}.{n} {alias[n]} USING(row_ordinal)" for n in parts[1:])
+    chosen = ["p0.row_ordinal"] + [f"{alias[held[c][0]]}.{held[c][1]}" if c in held else "NULL" for c in columns]
+    return f"SELECT {','.join(chosen)} FROM {source}"
+
+
+def _text_of(held: Mapping[str, tuple], columns: Sequence[str]) -> str:
+    parts = sorted({place[0] for place in held.values()})
+    alias = {name: f"p{number}" for number, name in enumerate(parts)}
+    return "||'|'||".join(f"quote({alias[held[c][0]]}.{held[c][1]})" for c in columns) or "''"
+
+
+def _fill(db: sqlite3.Connection, name: str, schema: str, held: Mapping[str, tuple], columns: Sequence[str],
+          identity: Sequence[str], date: str | None) -> None:
+    parts = sorted({place[0] for place in held.values()})
+    source = f"{schema}.{parts[0]} p0" + "".join(f" JOIN {schema}.{n} p{i} USING(row_ordinal)"
+                                                 for i, n in enumerate(parts) if i)
+    row = _text_of(held, columns)
+    key = _text_of(held, identity) if identity else row
+    day = "NULL"
+    if date in held:
+        day = f"substr(p{parts.index(held[date][0])}.{held[date][1]},1,10)"
+    db.execute(f"DROP TABLE IF EXISTS temp.{name}")
+    db.execute(f"CREATE TEMP TABLE {name} AS SELECT p0.row_ordinal AS id,{key} AS k,{row} AS r,{day} AS day FROM {source}")
+    db.execute(f"CREATE INDEX temp.{name}_k ON {name}(k)")
+
+
+def _one(db: sqlite3.Connection, sql: str, *values: Any) -> Any:
+    return db.execute(sql, values).fetchone()[0]
+
+
+def _named(held: Mapping[str, tuple], db: sqlite3.Connection, schema: str, table_id: str,
+           names: Sequence[str]) -> list[str]:
+    """Column ids for the column names the admin wrote; [] unless every one is there."""
+    of = {str(n).casefold(): c for c, n in db.execute(
+        f"SELECT column_id,column_name FROM {schema}.copy_layout WHERE table_id=?", (table_id,))}
+    found = [of.get(str(name).casefold()) for name in names]
+    return found if found and all(c in held for c in found) else []
+
+
+def _how(svc: Any, source_name: str) -> tuple[str, int, tuple[str, ...]]:
+    """(what vanished rows mean for this table, how many days the source keeps, its identity as the admin wrote it)."""
+    by_table = {str(k).casefold(): v for k, v in (svc.engine_setting("update", "missing_rows_by_table") or {}).items()}
+    own = by_table.get(source_name.casefold()) or by_table.get(source_name.split(".")[-1].casefold()) or {}
+    return (str(own.get("mode") or svc.engine_setting("update", "missing_rows")),
+            int(own.get("keeps_days") or svc.engine_setting("update", "missing_rows_keeps_days")),
+            tuple(own.get("identity") or ()))
+
+
+def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any],
+                   today: dt.date, read_at: str) -> tuple[list[str], dict[str, int]]:
+    """(the tables that changed, {table id: rows that are really gone}). Rows that are kept (history, or the admin's
+    "only cleaned up") are written into `new`. UpdateStopped: a table is missing, or the admin has to say something."""
+    answer = str(state.get("answer") or "")
+    once = float(svc.engine_setting("update", "removed_percent_once"))
+    total = float(svc.engine_setting("update", "removed_percent_total"))
+    changed: list[str] = []
+    gone: dict[str, int] = {}
+    asks: list[dict[str, Any]] = []
+    with closing(sqlite3.connect(new)) as db:
+        db.execute("ATTACH DATABASE ? AS old", (str(base),))
+        db.execute("CREATE TABLE IF NOT EXISTS copy_retained(table_id TEXT,row_ordinal INTEGER,last_seen TEXT)")
+        was_kept = bool(db.execute("SELECT 1 FROM old.sqlite_master WHERE name='copy_retained'").fetchone())
+        old_layout, new_layout = _layout(db, "old"), _layout(db, "main")
+        old_tables = dict(db.execute("SELECT table_id,source_name FROM old.copy_tables"))
+        new_tables = dict(db.execute("SELECT table_id,source_name FROM main.copy_tables"))
+        missing = [old_tables[t] for t in old_tables if t not in new_tables]
+        if missing:  # never a deletion
+            raise UpdateStopped("failed", "UI-UPDATE-TABLE-MISSING", tables=", ".join(sorted(missing)))
+        changed += [new_tables[t] for t in new_tables if t not in old_tables]
+        for table_id, source_name in old_tables.items():
+            held_old, held_new = old_layout.get(table_id, {}), new_layout.get(table_id, {})
+            columns = sorted(set(held_old) & set(held_new))
+            if not columns:
+                raise UpdateStopped("failed", "UI-UPDATE-TABLE-MISSING", tables=source_name)
+            mode, days, written = _how(svc, source_name)
+            identity = (_named(held_old, db, "old", table_id, written) if written
+                        else list(info.get("identity", {}).get(table_id) or ()))
+            identity = identity if all(c in columns for c in identity) else []
+            date = info.get("date", {}).get(table_id)
+            _fill(db, "o", "old", held_old, columns, identity, date)
+            _fill(db, "n", "main", held_new, columns, identity, date)
+            before = _one(db, "SELECT COUNT(*) FROM o")
+            if set(held_old) == set(held_new) and _same_rows(db):
+                continue
+            if identity:
+                db.execute("CREATE TEMP TABLE lost AS SELECT id,day FROM o WHERE k NOT IN (SELECT k FROM n)")
+                fewer = _one(db, "SELECT COUNT(*) FROM (SELECT k,COUNT(*) c FROM o GROUP BY k) a JOIN "
+                                 "(SELECT k,COUNT(*) c FROM n GROUP BY k) b USING(k) WHERE b.c<a.c")
+            else:
+                db.execute("CREATE TEMP TABLE lost AS SELECT a.id,a.day FROM (SELECT id,day,r,ROW_NUMBER() OVER "
+                           "(PARTITION BY r ORDER BY id) AS place FROM o) a LEFT JOIN (SELECT r,COUNT(*) c FROM n "
+                           "GROUP BY r) b USING(r) WHERE a.place>IFNULL(b.c,0)")
+                fewer = 0
+            keep = "0"
+            values: list[Any] = []
+            if was_kept:  # once kept, kept
+                keep += " OR id IN (SELECT row_ordinal FROM old.copy_retained WHERE table_id=?)"
+                values.append(table_id)
+            if mode == RETAIN and identity and days > 0:
+                newest = _one(db, "SELECT MAX(day) FROM n")
+                last = dt.date.fromisoformat(newest) if newest else today
+                keep += " OR day<=?"
+                values.append((last - dt.timedelta(days=days - 1)).isoformat())
+            if answer == KEPT:
+                keep = "1"
+                values = []
+            db.execute(f"CREATE TEMP TABLE keep AS SELECT id FROM lost WHERE {keep}", values)
+            removed = _one(db, "SELECT COUNT(*) FROM lost WHERE id NOT IN (SELECT id FROM keep)")
+            _keep_rows(db, table_id, held_old, held_new, was_kept, read_at)
+            if removed:
+                gone[table_id] = removed
+            if answer != DELETED and (removed or fewer):
+                period = "substr(day,1,7)" if date in held_old else "'all'"
+                lost_periods = [row[0] for row in db.execute(
+                    f"SELECT {period} FROM o WHERE id NOT IN (SELECT id FROM keep) GROUP BY 1 EXCEPT "
+                    f"SELECT {period} FROM n GROUP BY 1")]
+                full = (state.get("full") or {}).get(table_id) or before
+                so_far = (state.get("removed") or {}).get(table_id, 0) + removed
+                if fewer or lost_periods or removed * 100 > once * before or so_far * 100 > total * full:
+                    asks.append({"table": source_name, "rows": removed or fewer,
+                                 "period": ", ".join(str(p) for p in lost_periods if p and p != "all")})
+            _fill(db, "n", "main", held_new, columns, identity, date)  # with the rows that are kept
+            if set(held_old) != set(held_new) or not _same_rows(db):
+                changed.append(source_name)
+            db.execute("DROP TABLE temp.lost")
+            db.execute("DROP TABLE temp.keep")
+        db.commit()
+    if asks:
+        raise UpdateStopped("question", "UI-UPDATE-QUESTION-ROWS", table=", ".join(a["table"] for a in asks),
+                            rows=sum(a["rows"] for a in asks),
+                            period=", ".join(sorted({a["period"] for a in asks if a["period"]})) or "-")
+    return changed, gone
+
+
+def _same_rows(db: sqlite3.Connection) -> bool:
+    """temp.o and temp.n hold the same rows, as often."""
+    if _one(db, "SELECT COUNT(*) FROM o") != _one(db, "SELECT COUNT(*) FROM n"):
+        return False
+    return not _one(db, "SELECT EXISTS(SELECT r,COUNT(*) FROM o GROUP BY r EXCEPT SELECT r,COUNT(*) FROM n GROUP BY r)")
+
+
+def _layout(db: sqlite3.Connection, schema: str) -> dict[str, dict[str, tuple[str, str]]]:
+    found: dict[str, dict[str, tuple[str, str]]] = {}
+    for table_id, column_id, physical, short in db.execute(
+            f"SELECT table_id,column_id,physical_table,physical_column FROM {schema}.copy_layout"):
+        found.setdefault(table_id, {})[column_id] = (physical, short)
+    return found
+
+
+def _keep_rows(db: sqlite3.Connection, table_id: str, held_old: Mapping[str, tuple], held_new: Mapping[str, tuple],
+               was_kept: bool, read_at: str) -> None:
+    """The rows of temp.keep are copied from the old copy behind the rows of the new one, with when they were last seen."""
+    count = _one(db, "SELECT COUNT(*) FROM keep")
+    if not count:
+        return
+    parts = sorted({place[0] for place in held_new.values()})
+    start = _one(db, f"SELECT IFNULL(MAX(row_ordinal),0) FROM main.{parts[0]}")
+    db.execute("CREATE TEMP TABLE moved AS SELECT id,?+ROW_NUMBER() OVER (ORDER BY id) AS new_id FROM keep", (start,))
+    old_parts = sorted({place[0] for place in held_old.values()})
+    source = "moved m" + "".join(f" JOIN old.{n} p{i} ON p{i}.row_ordinal=m.id" for i, n in enumerate(old_parts))
+    for part in parts:
+        columns = [(c, short) for c, (physical, short) in held_new.items() if physical == part]
+        read = [f"p{old_parts.index(held_old[c][0])}.{held_old[c][1]}" if c in held_old else "NULL" for c, _s in columns]
+        db.execute(f"INSERT INTO main.{part}(row_ordinal,{','.join(s for _c, s in columns)}) "
+                   f"SELECT m.new_id,{','.join(read)} FROM {source}")
+    seen = "?"
+    values: list[Any] = [table_id, read_at]
+    if was_kept:
+        seen = "IFNULL((SELECT last_seen FROM old.copy_retained WHERE table_id=? AND row_ordinal=moved.id),?)"
+        values = [table_id, table_id, read_at]
+    db.execute(f"INSERT INTO main.copy_retained SELECT ?,new_id,{seen} FROM moved", values)
+    db.execute("UPDATE main.copy_tables SET rows=rows+? WHERE table_id=?", (count, table_id))
+    db.execute("DROP TABLE temp.moved")
+
+
+def looks_like_window(copy: Path, info: Mapping[str, Any], most_days: int, today: dt.date) -> int:
+    """The number of days when everything read lies evenly within the last `most_days` days up to today, else 0."""
+    days: set[str] = set()
+    with closing(sqlite3.connect(copy)) as db:
+        layout = _layout(db, "main")
+        for table_id, date in info.get("date", {}).items():
+            if date not in layout.get(table_id, {}):
+                continue
+            physical, short = layout[table_id][date]
+            days.update(str(r[0]) for r in db.execute(f"SELECT DISTINCT substr({short},1,10) FROM {physical}") if r[0])
+    try:
+        read = sorted(dt.date.fromisoformat(d) for d in days)
+    except ValueError:
+        return 0
+    if not read:
+        return 0
+    span = (read[-1] - read[0]).days + 1
+    inside = (today - read[0]).days < most_days and (today - read[-1]).days <= 2
+    return span if inside and span >= 14 and len(read) >= 0.9 * span else 0
+
+
+# ---- the admin's answers to questions that mean the same -------------------------------------------------------------------
+
+def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
+    """What a question decides, without the figures that grow with every day (row counts, the last day read). `aside`:
+    ids of tables and columns that only one of the two runs has (a new month, a month that is gone)."""
+    choices = []
+    for choice in question.choices:
+        values = [value.model_dump(mode="json")["value"] for value in choice.effect.values]
+        if choice.effect.kind == "set_codes" or (question.kind == "codes" and choice.id == "other"):
+            rows = [tuple(v[:3]) for v in values]  # table, code, meaning
+            stay = [r for r in rows if r[0] not in aside]
+            known = {r[1:] for r in stay}
+            values = sorted({json.dumps(r[1:]) for r in stay} | {json.dumps(r[1:]) for r in rows if r[1:] not in known})
+        elif choice.id == "through":
+            values = []
+        elif question.kind == "mapping" and choice.effect.kind == "set_mapping":  # list entries: table, name, columns
+            values = sorted(json.dumps([v[1], sorted(set(v[2:]) - aside)]) if isinstance(v, list) else json.dumps(v)
+                            for v in values)
+        else:
+            values = [[x for x in v if x not in aside] if isinstance(v, list) else v for v in values]
+        choices.append([choice.id, choice.effect.kind, sorted(set(choice.effect.target_ids) - aside), values])
+    return json.dumps([question.kind, choices], sort_keys=True)
+
+
+def answered_before(journal: BuildJournal) -> dict[str, tuple[Question, dict]]:
+    """question id -> (question, the answer that holds)."""
+    asked = {q.id: q for q in (Question.model_validate_json(p) for p, _s in journal.questions())}
+    return {key: (asked[key], record) for key, record in journal.answer_records().items() if key in asked}
+
+
+def table_series(packages: Sequence[Any]) -> dict[str, tuple[str, frozenset[str]]]:
+    """table id -> (its series: the source and the name without its numbers, the ids of the table and its columns)."""
+    return {p.resource_id: (f"{p.source_id} {re.sub('[0-9]+', '#', p.payload.table.name.casefold())}",
+                            frozenset([p.resource_id, *(c.resource.id for c in p.payload.columns)]))
+            for p in packages if p.payload_kind == "TABLE"}
+
+
+def month_changes(old: Sequence[Any], new: Sequence[Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """(added, gone) ids. Added counts only a further table of a series that was there (the next month): any other new
+    table or column is asked about."""
+    before, now = table_series(old), table_series(new)
+    series = {name for name, _ids in before.values()}
+    everything = frozenset(i for _name, ids in before.values() for i in ids)
+    added = frozenset(i for table, (name, ids) in now.items() if table not in before and name in series for i in ids)
+    gone = everything - frozenset(i for _name, ids in now.values() for i in ids)
+    return added, gone
+
+
+def _prerequisites_first(asked: Sequence[Question]) -> list[Question]:
+    """`question_states` needs what a question depends on before it; the journal keeps the questions in another order."""
+    by_id, order = {q.id: q for q in asked}, {}
+
+    def place(question: Question) -> None:
+        if question.id not in order:
+            for needed in question.dependencies:
+                if needed.id in by_id:
+                    place(by_id[needed.id])
+            order[question.id] = question
+
+    for question in asked:
+        place(question)
+    return list(order.values())
+
+
+def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[Question, dict]],
+                  added: Set[str] = frozenset(), gone: Set[str] = frozenset()) -> list[Question]:
+    """Gives the earlier answers to the questions that decide the same; returns what is still open."""
+    asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
+    held = journal.answer_records()
+    then = {key: _meaning(question, gone) for key, (question, _record) in before.items()}
+    now = {question.id: _meaning(question, added) for question in asked}
+    once_then, once_now = Counter(then.values()), Counter(now.values())
+    by_meaning = {meaning: key for key, meaning in then.items() if once_then[meaning] == 1}
+    for question in asked:
+        meaning = now[question.id]
+        key = question.id if then.get(question.id) == meaning else (
+            by_meaning.get(meaning) if once_now[meaning] == 1 else None)  # its id names the tables, so it moved
+        if question.id in held or key is None:
+            continue
+        record = before[key][1]
+        selected = record["selected_ids"]
+        if selected is not None:  # a ticked entry of a list takes its column of the new month with it
+            yes = next(c for c in question.choices if c.id == "yes")
+            selected = tuple(i for v in yes.effect.values if v.kind == "string_list"
+                             and set(v.value[2:]) & set(selected) for i in v.value[2:])
+        journal.submit_answer(question.id, question.proposal_hash, record["actor_id"], record["verbatim"],
+                              record["choice_id"], selected=selected,
+                              confirmed_hash=record["confirmed_patch_hash"], replace=True)
+    states = question_states(_prerequisites_first(asked), journal.answers())
+    return [q for q in asked if states[q.id] in ("open", "waiting")]
+
+
+# ---- the update ------------------------------------------------------------------------------------------------------------
+
+def _file_marks(files: Sequence[Path]) -> list[list[str]]:
+    return [[Path(p).name, hashlib.sha256(Path(p).read_bytes()).hexdigest()] for p in files]
+
+
+def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[Any]], adapter: Any,
+                 publish: Callable[[str], None], cancelled: Callable[[], bool], files: Sequence[Path] = (),
+                 config: Any = None, audit: Any = None, actor: str = "update",
+                 today: dt.date | None = None) -> Update:
+    """`sources`: () -> the configured sources; `publish`: what the Publish button does. Never raises for a source, a
+    Stop or a full disk: the result says it, and the published layer goes on answering."""
+    root, today = Path(data_root), today or dt.date.today()
+    last_status = read_state(root).get("status")
+    _save(root, status="running", last_run_at=_now(), error=None)
+    try:
+        made = _update(root, svc, sources, adapter, publish, cancelled, tuple(map(Path, files)), config, audit, actor,
+                       today, last_status)
+    except UpdateStopped as stop:
+        made = Update(stop.result, stop.key, stop.values)
+    except ModelFailure as failure:
+        made = (Update("stopped", "UI-UPDATE-STOPPED") if cancelled() or failure.reason == "cancelled"
+                else Update("failed", "UI-UPDATE-AI-FAILED"))
+    except CopyWriteError as failure:
+        made = Update("failed", "UI-UPDATE-CHANGED-WHILE-READ" if failure.reason == "source_changed_during_copy"
+                      else "UI-UPDATE-COPY-FAILED")
+    except OSError:
+        made = Update("failed", "UI-UPDATE-DISK")
+    except Exception as failure:  # noqa: BLE001 - the update never takes the app down; only the kind is logged
+        at = failure.__traceback__
+        while at.tb_next is not None:  # the place only: a message can hold a value of the data
+            at = at.tb_next
+        _LOG.error("update_failed err=%s at=%s:%d", type(failure).__name__,
+                   Path(at.tb_frame.f_code.co_filename).name, at.tb_lineno)
+        made = Update("stopped" if cancelled() else "failed",
+                      "UI-UPDATE-STOPPED" if cancelled() else "UI-UPDATE-FAILED")
+    if made.result not in ("published", "unchanged"):
+        base = root / BASE
+        if made.result == "question" and base.is_file():  # the question pages go on with the published data
+            shutil.copyfile(base, build_run.file_of(root, svc, "copy_file"))
+        _save(root, status=made.result, removing=read_state(root).get("removing") if made.result in
+              ("waiting", "ready") else {}, error={"key": made.key, "values": dict(made.values)} if made.key else None,
+              question=({"key": made.key, "values": dict(made.values)} if made.result == "question" else None))
+    return made
+
+
+def _with_declared_keys(info: Mapping[str, Any], packages: Sequence[Any]) -> dict[str, Any]:
+    """A table whose row name the approved map does not say: the primary key the source itself declares names it."""
+    identity = {p.resource_id: list(key.columns) for p in packages if p.payload_kind == "TABLE"
+                for key in p.payload.keys if key.kind == "primary"}
+    return {**info, "identity": {**identity, **info.get("identity", {})}}
+
+
+def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter: Any, publish: Callable[[str], None],
+            cancelled: Callable[[], bool], files: tuple[Path, ...], config: Any, audit: Any, actor: str,
+            today: dt.date, last_status: str | None) -> Update:
+    copy, base = build_run.file_of(root, svc, "copy_file"), root / BASE
+    run_file = build_run.file_of(root, svc, "run_file")
+    if not run_file.is_file() or not copy.is_file():
+        raise UpdateStopped("failed", "UI-UPDATE-NOTHING-PUBLISHED")
+    last_run = json.loads(run_file.read_text(encoding="utf-8"))
+    if not base.is_file():
+        shutil.copyfile(copy, base)
+    try:
+        info = json.loads((root / BASE_INFO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    config = config if config is not None else svc.load()
+    chosen = {s.source_id: s for s in sources()}
+    lost = sorted(set(last_run.get("sources") or ()) - set(chosen))
+    if lost or not chosen:
+        raise UpdateStopped("failed", "UI-UPDATE-SOURCE-FAILED", source=", ".join(lost) or "-")
+    for ident, source in chosen.items():
+        if cancelled():
+            raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
+        try:
+            with source.network():
+                catalog = source.connect(list(source.catalog_tables))
+                try:
+                    reachable = catalog.test_connection().ok
+                finally:
+                    getattr(catalog, "close", lambda: None)()
+        except Exception as failure:  # noqa: BLE001
+            _LOG.warning("update_source_not_read err=%s", type(failure).__name__)
+            reachable = False
+        if not reachable:
+            raise UpdateStopped("failed", "UI-UPDATE-SOURCE-FAILED", source=ident)
+    journal = BuildJournal(build_run.file_of(root, svc, "journal_file"))
+    before, packages_before = answered_before(journal), build_run.load_packages(root, svc)
+    read_at = _now()
+    found: dict[str, Any] = {"read": (), "changed": []}
+    state = read_state(root)
+
+    def after_copy(path: Path, packages: Sequence[Any]) -> None:
+        with closing(sqlite3.connect(path)) as db:
+            found["read"] = tuple(sorted(r[0] for r in db.execute("SELECT source_name FROM copy_tables")))
+        most = int(svc.engine_setting("update", "rolling_window_days"))
+        if not state.get("window_asked") and state.get("answer") != DELETED:
+            _save(root, window_asked=True)
+            span = looks_like_window(path, info, most, today)
+            if span and svc.engine_setting("update", "missing_rows") != RETAIN:
+                raise UpdateStopped("question", "UI-UPDATE-QUESTION-WINDOW", days=span)
+        changed, gone = compare_copies(base, path, _with_declared_keys(info, packages), svc, state, today, read_at)
+        found["changed"] = changed
+        with closing(sqlite3.connect(base)) as db:
+            full = dict(db.execute("SELECT table_id,rows FROM copy_tables"))
+        _save(root, removing=gone, read_at=read_at, full={**full, **(state.get("full") or {})})
+        same_files = _file_marks(files) == last_run.get("files", [])
+        published = last_status not in ("waiting", "ready", "answered")
+        if not changed and same_files and published:
+            _save(root, status="unchanged", data_read_at=read_at)
+            raise UpdateStopped("unchanged")
+
+    token = CancelToken()
+    if cancelled():
+        raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
+    try:
+        # a source without a snapshot: what the admin accepted for the data in use holds for its updates too
+        built = layer.build_layer(list(chosen.values()), svc=svc, config=config, data_root=root, adapter=adapter,
+                                  token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy,
+                                  accept_unaligned=build_run.not_one_moment(root, svc))
+    except UpdateStopped as stop:
+        if stop.result == "unchanged":
+            return Update("unchanged", tables_read=found["read"])
+        raise
+    if built.failed_units:
+        raise UpdateStopped("failed", "UI-UPDATE-AI-FAILED")
+    open_questions = carry_answers(journal, before,
+                                   *month_changes(packages_before, build_run.load_packages(root, svc)))
+    common = {"tables_read": found["read"], "tables_changed": tuple(found["changed"]), "built": True,
+              "calls": built.calls}
+    if open_questions:
+        return Update("waiting", "UI-UPDATE-WAITING", {"count": len(open_questions)}, **common)
+    if cancelled():
+        raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
+    try:
+        build_run.finish(root, svc, actor)
+    except build_run.RunError:
+        raise UpdateStopped("failed", "UI-UPDATE-COUNTS") from None
+    if svc.engine_setting("update", "publish_by_itself") != "on":
+        return Update("ready", "UI-UPDATE-READY", **common)
+    if cancelled():
+        raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
+    publish(actor)
+    return Update("published", **common)
+
+
+class LayerUpdates:
+    """What the app's update service needs while what the chat reads is a published layer."""
+
+    def __init__(self, data_root: Path, *, svc: Any, store: Any, sources: Callable[[], Sequence[Any]],
+                 adapter: Callable[[], Any], publish: Callable[[str], None],
+                 files: Callable[[], Sequence[Path]] = lambda: (), audit: Any = None) -> None:
+        self.root, self.svc, self.store, self.audit = Path(data_root), svc, store, audit
+        self.sources, self.adapter, self.publish, self.files = sources, adapter, publish, files
+
+    def source_id(self) -> str:
+        from autorag.engine import layer_publish  # late: that module imports this one
+
+        record = layer_publish.served_record(self.store)
+        return str(record["source_id"]) if record else ""
+
+    def status(self) -> dict[str, Any]:
+        return read_state(self.root)
+
+    def answer(self, choice: str) -> bool:
+        return answer_missing(self.root, choice)
+
+    def run(self, cancelled: Callable[[], bool]) -> Update:
+        from autorag.engine.build_model_lease import LEASE
+        from autorag.engine.knowledge_refresh import source_operation_lock
+
+        adapter = self.adapter()
+        if adapter is None:
+            made = Update("failed", "UI-UPDATE-NO-MODEL")
+            _save(self.root, status="failed", last_run_at=_now(), error={"key": made.key, "values": {}})
+            return made
+        with source_operation_lock(self.store), LEASE.build():
+            return update_layer(self.root, svc=self.svc, sources=self.sources, adapter=adapter, publish=self.publish,
+                                cancelled=cancelled, files=self.files(), audit=self.audit)

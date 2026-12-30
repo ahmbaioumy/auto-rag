@@ -443,6 +443,41 @@ connection_errors:
 
 # Topic: Daily update. Names and ranges: autorag/ui/settings.proposal.yaml
 update:
+  publish_by_itself:          # a daily update without open questions publishes; off = the admin presses Publish
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: daily_update
+  missing_rows:               # rows that are gone at the source: mirror_source removes them, retain_history keeps them
+    default: mirror_source
+    recommended: mirror_source
+    range: [mirror_source, retain_history]
+    topic: daily_update
+  missing_rows_keeps_days:    # with retain_history: how many days the source keeps; 0 = not stated
+    default: 0
+    recommended: 0
+    range: [0, 36500]
+    topic: daily_update
+  missing_rows_by_table:      # per table: {mode, keeps_days, identity: [column names]}
+    default: {}
+    recommended: {}
+    range: "table name to choice"
+    topic: daily_update
+  removed_percent_once:       # more than this share of a table gone in one update: ask first
+    default: 5
+    recommended: 5
+    range: [0, 100]
+    topic: daily_update
+  removed_percent_total:      # and this much gone since the last approved state
+    default: 5
+    recommended: 5
+    range: [0, 100]
+    topic: daily_update
+  rolling_window_days:        # first update: everything inside this many days up to today looks like a short window
+    default: 100
+    recommended: 100
+    range: [14, 3660]
+    topic: daily_update
   history_limit:
     default: 50
     recommended: 50

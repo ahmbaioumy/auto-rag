@@ -175,6 +175,12 @@ settings:
   answer.meanings_most_per_person: ["Saved words per person", "Most words remembered for one person.", "More is remembered.", "Old words are forgotten sooner."]
   answer.meanings_pairs_shown: ["Suggested questions after a Build", "How many example questions are proposed after a Build.", "More to review.", "Fewer proposals."]
   answer.meanings_wording_letters: ["Longest published question", "Most letters of a published question.", "Longer wording is possible.", "Only short questions."]
+  update.publish_by_itself: ["Publish daily updates by themselves", "An update without open questions is published at once.", "New data is answered without a click.", "You press Publish after every update."]
+  update.missing_rows: ["Rows that are gone at the source", "Whether the answers follow the source or keep the history.", "Keep history: rows the source cleaned up stay.", "Follow the source: rows gone there are gone here."]
+  update.missing_rows_keeps_days: ["Days the source keeps", "With keep history: how long the source holds a row. 0 = not stated.", "Only older rows are kept when they vanish.", "More vanished rows are kept."]
+  update.removed_percent_once: ["Rows gone in one update before you are asked", "Above this share of a table the update asks first.", "Larger removals pass without a question.", "You are asked sooner."]
+  update.removed_percent_total: ["Rows gone since your last answer before you are asked", "The same, added up over several updates.", "Slow removals pass longer.", "You are asked sooner."]
+  update.rolling_window_days: ["Window that looks cleaned up", "At the first update: if all rows lie within this many days up to today, you are asked about it.", "More sources are asked about.", "Fewer sources are asked about."]
   update.history_limit: ["Update runs remembered", "How many past updates are listed.", "Longer history.", "Shorter history."]
   update.poll_wait_seconds: ["How often the update plan is checked", "Time between two looks at the clock for a planned update.", "A planned update may start a little later.", "Updates start more exactly."]
   update.retry_max_tries_per_day: ["Update tries per day", "How often a failed update is tried again on one day.", "More chances to succeed.", "Stops sooner."]
@@ -183,6 +189,8 @@ settings:
   doc_retrieval.pdf_search_min_word_share: ["Words a document passage must contain", "Share of the words of a question a passage of a document must hold to be shown.", "Only close matches are shown.", "Loose matches are shown too."]
   doc_retrieval.pdf_search_pool: ["Passages looked at per search", "How many passages are compared before the best are shown.", "Better results, slower.", "Faster, a good passage may be missed."]
 choices:
+  mirror_source: "Follow the source"
+  retain_history: "Keep the history"
   meaning: "What it means"
   unit: "Its unit"
   alias: "Other names for it"
@@ -198,6 +206,7 @@ choices:
   when_needed: "Only when needed"
   choices: "Show both to choose"
 units:
+  percent: "percent"
   columns: "columns"
   items: "items"
   pieces: "word pieces"
