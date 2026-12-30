@@ -181,6 +181,7 @@ topic_table:
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
     scan_number_not_read: "{count} values of {column} from {start} were read from a scan and nobody has confirmed them."
+    scan_number_not_read_undated: "{count} values of {column} were read from a scan and nobody has confirmed them."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
     conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
     marker_missing: "{count} events from {start} have a delivery without the correction mark."
@@ -850,8 +851,8 @@ sources_admin:
     help: UI-SOURCE-OCR-TEXT-CONFIDENCE
   ocr_sum_confirms:
     name: "A column total that fits confirms its numbers"
-    default: true
-    recommended: true
+    default: false
+    recommended: false
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-SUM-CONFIRMS

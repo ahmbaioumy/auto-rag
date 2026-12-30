@@ -244,3 +244,71 @@ def test_a_build_with_nothing_to_ask_is_not_a_dead_end(tmp_path, monkeypatch):
     monkeypatch.setattr(build_run, "finish", lambda root, svc, actor: "made")
     assert service.overview()["screen"] == "finish"
     assert service.finish("admin") == "saved"
+
+
+def _scan_cells(reads=("18", "7"), size=100):
+    return [{"file": "report.pdf", "page": 1, "table_id": "t", "column_id": "c", "row": str(n + 1), "read": read,
+             "column": "Revenue", "review_page_size": size} for n, read in enumerate(reads)]
+
+
+def _scan_run(tmp_path, world, cells):
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    builder = _Builder(0)
+    _scan_pages(builder, cells)
+    journal, service = run_dir(tmp_path, world, builder.questions)
+    build_run.file_of(tmp_path, SVC, "scan_file").write_text(json.dumps(cells), encoding="utf-8")
+    return journal, service
+
+
+def test_all_shown_values_are_right_uses_what_stands_in_the_fields(built, tmp_path):
+    world, _outcome = built
+    journal, service = _scan_run(tmp_path, world, _scan_cells())
+    item = service.page(0)["question"]
+    q, h, same = item["id"], item["proposal_hash"], {"cell:0": "18", "cell:1": "7"}
+    assert service.answer("ada", q, h, "right", same, False, None, item["seen"])[0] == "saved"
+    assert journal.answer_records()[q]["choice_id"] == "right"
+    item = service.page(0)["question"]
+    changed = {"cell:0": "13", "cell:1": "7"}
+    result, shown = service.answer("ada", q, h, "right", changed, False, None, item["seen"])
+    assert result == "confirm" and shown["typed"] == [("Revenue 1", "13"), ("Revenue 2", "7")]
+    assert journal.answer_records()[q]["choice_id"] == "right"  # nothing changed before the second click
+    assert service.answer("ada", q, h, "right", changed, True, shown["confirmation_hash"], item["seen"])[0] == "saved"
+    again = service.page(0)["question"]  # the saved corrections stand in the fields, not the first reading
+    assert [c["value"] for c in again["other"]["cells"]] == ["13", "7"]
+
+
+def test_a_second_window_cannot_overwrite_an_answer_it_did_not_show(built, tmp_path):
+    world, _outcome = built
+    journal, service = _scan_run(tmp_path, world, _scan_cells())
+    first, second = service.page(0)["question"], service.page(0)["question"]
+    q, h = first["id"], first["proposal_hash"]
+    assert service.answer("ada", q, h, "dont_know", {}, False, None, second["seen"])[0] == "saved"
+    same = {"cell:0": "18", "cell:1": "7"}
+    assert service.answer("ada", q, h, "right", same, False, None, first["seen"])[0] == "stale"
+    assert journal.answer_records()[q]["choice_id"] == "dont_know"
+
+
+def test_a_document_read_again_refuses_the_page_that_showed_the_old_values(built, tmp_path):
+    world, _outcome = built
+    _journal, service = _scan_run(tmp_path, world, _scan_cells())
+    old = service.page(0)["question"]
+    journal, service = _scan_run(tmp_path, world, _scan_cells(("19", "7")))
+    same = {"cell:0": "18", "cell:1": "7"}
+    assert service.answer("ada", old["id"], old["proposal_hash"], "right", same, False, None, old["seen"])[0] == "stale"
+    assert journal.answers() == {}
+
+
+def test_two_hundred_values_are_two_review_pages_and_two_clicks(built, tmp_path):
+    world, _outcome = built
+    reads = tuple(str(n) for n in range(200))
+    journal, service = _scan_run(tmp_path, world, _scan_cells(reads))
+    clicks = 0
+    for at in (0, 1):
+        item = service.page(at)["question"]
+        fields = {c["key"]: c["value"] for c in item["other"]["cells"]}
+        assert len(fields) == 100
+        assert service.answer("ada", item["id"], item["proposal_hash"], "right", fields, False, None,
+                              item["seen"])[0] == "saved"
+        clicks += 1
+    assert clicks == 2 and len(journal.answers()) == 2

@@ -83,14 +83,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     def answer(service: Any, admin: str, form: dict[str, str]):
         fields = {k: v for k, v in form.items() if k in _FIELDS or k.startswith(_NUMBERED)}
         if set(form) - set(fields) - {"csrf_token", "question_id", "proposal_hash", "choice", "confirmed",
-                                     "confirmation_hash"}:
+                                     "confirmation_hash", "seen"}:
             return "invalid"
         if form.get("confirmed", "yes") != "yes":
             return "invalid"
         if not (form.get("question_id") and form.get("proposal_hash") and form.get("choice")):
             return "invalid"
         return service.answer(admin, form["question_id"], form["proposal_hash"], form["choice"], fields,
-                              "confirmed" in form, form.get("confirmation_hash"))
+                              "confirmed" in form, form.get("confirmation_hash"), form.get("seen"))
 
     def batch(service: Any, admin: str, form: dict[str, str]) -> str:
         kept = [k[len("include:"):] for k in form if k.startswith("include:")]

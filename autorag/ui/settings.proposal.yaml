@@ -18,8 +18,8 @@ build_review:
   scan_values_per_page:
     name: "Doubtful scan values shown on one review page"
     type: int
-    default: 24
-    recommended: 24
+    default: 100
+    recommended: 100
     range: [1, 200]
     topic: "Build review"
     help: "Limits how many doubtful values are shown and confirmed together on one scanned-page review screen."
@@ -499,8 +499,8 @@ sources_admin:
     help: UI-SOURCE-OCR-TEXT-CONFIDENCE
   ocr_sum_confirms:
     name: "A column total that fits confirms its numbers"
-    default: true
-    recommended: true
+    default: false
+    recommended: false
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-SUM-CONFIRMS

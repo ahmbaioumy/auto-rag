@@ -120,6 +120,10 @@ summary { min-height: 2.75rem; padding: .6rem 0; cursor: pointer; color: var(--a
 .folder-nav form { margin: 0; }
 .admin-forms form > button, .admin-forms form + a { margin-top: .75rem; }
 .table-scroll { overflow-x: auto; max-width: 100%; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.table-scroll figure { margin: 0; }
+.table-scroll figure img { max-width: 12rem; height: auto; }
+.table-scroll td input { min-width: 7rem; }
 .run-table th, .run-table td { overflow-wrap: normal; } /* on a narrow screen the table scrolls; words stay whole */
 .run-table td:last-child { min-width: 18rem; }
 .run-table td:last-child * { overflow-wrap: anywhere; } /* a long list of table names breaks, it is not cut */

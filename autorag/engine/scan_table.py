@@ -98,7 +98,8 @@ def _sum_proofs(lines: Sequence[Sequence[OCRWord]], spans: Sequence[tuple[float,
 
 
 def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float, text_confidence: float,
-               line_tolerance: int, gap_ratio: float, minimum_rows: int, total_words: Sequence[str]) -> ScanTable | None:
+               line_tolerance: int, gap_ratio: float, minimum_rows: int, total_words: Sequence[str],
+               sum_proofs: bool = True) -> ScanTable | None:
     """The first table of a page: a line of names without numbers, and under it lines with numbers. A total line ends it."""
     lines = group_lines(words, line_tolerance=line_tolerance)
     sureness = sorted(word.confidence for word in words)
@@ -135,7 +136,7 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
                          " ".join(w.alternate_text for w in cell if w.alternate_text))
                 for cell in found), weak))
         proofs = _sum_proofs(lines, spans, page=page, total_words=total_words,
-                             minimum_confidence=minimum_confidence)
+                             minimum_confidence=minimum_confidence) if sum_proofs else ()
         return ScanTable(tuple(_text(cell) for cell in header), tuple(rows), proofs)
     return None
 
@@ -155,7 +156,8 @@ def file_tables(sections: Sequence[Any], svc: Any) -> list[ScanTable]:
                            text_confidence=float(setting("ocr_text_confidence")),
                            line_tolerance=int(setting("ocr_line_tolerance_px")),
                            gap_ratio=float(setting("ocr_cell_gap_ratio")),
-                           minimum_rows=int(setting("ocr_table_minimum_rows")), total_words=total_words)
+                           minimum_rows=int(setting("ocr_table_minimum_rows")), total_words=total_words,
+                           sum_proofs=bool(setting("ocr_sum_confirms")))
         if table is None:
             continue
         same = next((n for n, held in enumerate(found) if held.header == table.header), None)

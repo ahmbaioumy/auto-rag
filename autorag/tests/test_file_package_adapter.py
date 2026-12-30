@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from autorag.engine.config import ConfigService
-from autorag.engine.file_package_adapter import FilePackageContext, _public_sum_proofs, ingest_file
+from autorag.engine.file_package_adapter import FilePackageContext, _public_sum_proofs, _row_name, ingest_file
 from autorag.engine.source_package import Rights
 
 
@@ -145,3 +145,12 @@ def test_invalid_csv_encoding_returns_incomplete_coverage(tmp_path: Path):
     assert not result.packages
     assert not result.coverage.inventory_complete
     assert any("encoding_uncertain" in reason for reason in result.coverage.reasons)
+
+
+def test_a_row_heading_never_comes_from_a_private_or_doubtful_cell():
+    from types import SimpleNamespace as N
+
+    row = N(cells=(N(text="North", unsure=False), N(text="5", unsure=True)))
+    assert _row_name(row, {"1": N(privacy="public")}, 2) == "North"
+    assert _row_name(row, {"1": N(privacy="personal")}, 2) == ""
+    assert _row_name(N(cells=(N(text="N0rth", unsure=True),)), {"1": N(privacy="public")}, 2) == ""

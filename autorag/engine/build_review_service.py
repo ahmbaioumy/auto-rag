@@ -184,10 +184,16 @@ class BuildReviewService:
             item["other"] = self._own_fields(question)
             held = {(c["column_id"], str(c["row"])): c for c in build_run.load_scans(self.root, self.svc)}
             values = next(c for c in question.choices if c.id == "other").effect.values
+            record = answers.get(question.id, {})
+            item["seen"] = record.get("id", "none")  # the answer this page was drawn over
+            saved = (json.loads(record["verbatim"]).get("scan", {}) if record.get("choice_id") == "other" else None)
             for cell, v in zip(item["other"]["cells"], values):
                 source = held.get((v.value[1], v.value[2]), {})
                 cell["crops"] = source.get("crops", [])
                 cell["second_read"] = source.get("second_read", "")
+                cell["page"] = source.get("page", "")
+                cell["row_name"] = source.get("row_name", "")
+                cell["value"] = cell["read"] if saved is None else saved.get(cell["key"], "")
                 item["proofs"] = source.get("proofs", [])
         elif entries:
             for entry in entries:
@@ -284,7 +290,7 @@ class BuildReviewService:
     # ---- answering
     def answer(self, principal: str, question_id: str, proposal_hash: str, choice_id: str,
                fields: Mapping[str, str], confirmed: bool,
-               confirmation_hash: str | None = None) -> tuple[str, dict[str, Any]]:
+               confirmation_hash: str | None = None, seen: str | None = None) -> tuple[str, dict[str, Any]]:
         """("saved" | "stale" | "invalid" | "confirm", what the confirmation page shows)."""
         journal, questions, states, _answers = self._load()
         question = next((q for q in questions if q.id == question_id), None)
@@ -294,6 +300,17 @@ class BuildReviewService:
             return "stale", {}
         if states[question_id] in ("waiting", "not_needed"):
             return "stale", {}
+        if question.kind == "scan":
+            if seen is not None and seen != journal.answer_records().get(question_id, {}).get("id", "none"):
+                return "stale", {}  # answered in another window meanwhile: that answer was not on this page
+            if choice_id == "right" and fields:  # "all shown values are right": the values standing in the fields
+                cells = self._own_fields(question)["cells"]
+                if set(fields) - {c["key"] for c in cells}:
+                    return "invalid", {}
+                if all(fields.get(c["key"], "").strip() == c["read"].strip() for c in cells):
+                    fields = {}
+                else:
+                    choice_id = "other"
         choice = next((c for c in question.choices if c.id == choice_id), None)
         if choice is None or self._entries(question):
             return "invalid", {}

@@ -4,6 +4,7 @@ A confirmed or corrected value is written into its cell. A cell nobody confirmed
 closed for the months it belongs to, with that reason: a number is never added up over such a gap."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 from contextlib import closing
@@ -87,14 +88,16 @@ def block(ready: Path, approved: ApprovedMap, unread: Sequence[tuple[str, str]],
     for (table_id, column_id), count in _counted(unread).items():
         member = next((m for m in group.members if m.table_id == table_id), None)
         for mapping in group.mappings:
-            if mapping.table_id != table_id or mapping.source_column_id != column_id or member is None \
-                    or member.period_start is None:
+            if mapping.table_id != table_id or mapping.source_column_id != column_id or member is None:
                 continue
             canonical = next(c for c in group.columns if c.id == mapping.canonical_column_id)
-            start, after = member.period_start.date(), member.period_end.date()
+            dated = member.period_start is not None  # a table without a period: closed for every day, never added over
+            start, after = ((member.period_start.date(), member.period_end.date()) if dated
+                            else (dt.date.min, dt.date.max))
             keys = approved.map.group.identity.canonical_key_ids
             everything = canonical.id == approved.map.period_binding.canonical_date_column_id or canonical.id in keys
-            reason = text(service, "scan_number_not_read", count=count, column=canonical.name, start=start)
+            reason = text(service, "scan_number_not_read" if dated else "scan_number_not_read_undated", count=count,
+                          column=canonical.name, **({"start": start} if dated else {}))
             rows.append(Block(ALL if everything else canonical.id, start, after, "scan_number_not_read", reason))
     readiness.blocks += rows
     with closing(sqlite3.connect(ready)) as db:

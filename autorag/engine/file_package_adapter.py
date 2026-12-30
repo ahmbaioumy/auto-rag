@@ -365,6 +365,7 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
                                   "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
+                                  "row_name": _row_name(row, columns, position),
                                   "proofs": _public_sum_proofs(scanned, columns, row.page),
                                   "review_page_size": int(context.svc.engine_setting("build_review", "scan_values_per_page")),
                                   "weak": row.weak, "why": cell.why})
@@ -378,6 +379,14 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
     return replace(result, packages=_finalize((*texts, *tables), coverage), coverage=coverage,
                    limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows), scan_cells=tuple(cells),
                    scan_tables=())
+
+
+def _row_name(row: Any, columns: Mapping[str, Any], position: int) -> str:
+    """The heading of a row: its first cell, only when it is surely read, from a public column and not the cell asked."""
+    first = columns.get("1")
+    if position == 1 or first is None or first.privacy != "public" or not row.cells or row.cells[0].unsure:
+        return ""
+    return row.cells[0].text
 
 
 def _public_sum_proofs(scanned: Any, columns: Mapping[str, Any], page: int) -> list[dict[str, Any]]:

@@ -122,6 +122,28 @@ def page(index: int, kind: str) -> tuple[Image.Image, list[tuple[str, tuple[floa
     return image.convert("RGB"), turn(truth, angle)
 
 
+def dense_page(index: int) -> tuple[Image.Image, list]:
+    """A clean A4 page at 300 dpi: a table of 40 lines with five numbers each."""
+    rng = random.Random(index)
+    image = Image.new("L", (2480, 3508), 255)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("C:/Windows/Fonts/" + rng.choice(FONTS), 42, layout_engine=ImageFont.Layout.BASIC)
+    truth: list = []
+    columns = (800, 1150, 1500, 1850, 2200)
+    draw.text((150, 150), "Queue", font=font, fill=0)
+    for right, head in zip(columns, ("Calls", "Seconds", "Amount", "Parcels", "Share")):
+        draw.text((right - draw.textlength(head, font=font), 150), head, font=font, fill=0)
+    for row in range(40):
+        y = 230 + row * 76
+        draw.text((150, y), ("North", "South", "East", "West", "Port", "Hill", "Lake", "Bay")[row % 8], font=font, fill=0)
+        for right in columns:
+            text = number(rng)
+            x = right - draw.textlength(text, font=font)
+            draw.text((x, y), text, font=font, fill=0)
+            truth.append((text, draw.textbbox((x, y), text, font=font)))
+    return image.convert("RGB"), truth
+
+
 def score(words, truth, limit: float) -> tuple[list[tuple[str, str]], set[int]]:
     """(wrong numbers that pass as sure, numbers of the page that are usable and right)."""
     wrong: list[tuple[str, str]] = []
@@ -184,11 +206,13 @@ def run() -> None:
     chosen_names = tuple(str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(","))
     chosen_limit = int(settings["minimum_confidence"])
     reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    size = int(svc.engine_setting("build_review", "scan_values_per_page"))
     report, wrong_lines, seconds, pages_done = {}, [], 0.0, 0
     for kind, first_page, count in QUALITIES:
         totals: dict[str, dict[str, int]] = {}
         numbers = 0
         reasons: dict[str, int] = {}
+        doubted, asking = 0, 0  # for the clicks of the review page
         for index in range(first_page, first_page + count):
             image, truth = page(index, kind)
             numbers += len(truth)
@@ -217,6 +241,8 @@ def run() -> None:
                         total["asked"] += bool(asked)
                         if names == chosen_names and limit == chosen_limit and sums == settings["sum_confirms"]:
                             wrong_lines += [(kind, index, expected, got) for expected, got in wrong]
+                            doubted += len(asked)
+                            asking += bool(asked)
                             for item in asked:
                                 key = item.unsure or "low_confidence"
                                 reasons[key] = reasons.get(key, 0) + 1
@@ -227,7 +253,23 @@ def run() -> None:
             print(f"NUMBERS [{kind}] {label}: wrong_sure={total['wrong']} right_sure={total['right']} "
                   f"({100 * total['right'] / numbers:.1f}%) pages_asked={total['asked']} of {count}")
         print(f"NUMBERS [{kind}] why the chosen setting asks: {reasons}")
+        print(f"CLICKS [{kind}] {count} pages as one document: doubtful numbers={doubted}; before (one question a "
+              f"page) {asking} clicks, now (one page of {size}) {math.ceil(doubted / size)} clicks")
         report[kind] = {"pages": count, "numbers": numbers, "totals": totals, "reasons": reasons}
+    for index in range(13000, 13005):  # one clean page that holds 200 numbers
+        image, truth = dense_page(index)
+        readings = {"first": ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)}
+        for name in chosen_names:
+            percent, page_mode = FURTHER[name]
+            readings[name] = ocr_reader.read_scaled(image, svc=svc, percent=percent, page_mode=page_mode)
+        judged = ocr_reader.judge_words(readings["first"], [readings[name] for name in chosen_names], **settings)
+        judged = ocr_reader.mark_ink_beside(image, judged, reach=reach)
+        wrong, right = score(judged, truth, chosen_limit)
+        wrong_lines += [("dense clean", index, expected, got) for expected, got in wrong]
+        asked = sum(1 for item in judged if ocr_reader._is_unsure(item, chosen_limit)
+                    and ocr_reader._NUMBER_RE.search(item.text))
+        print(f"DENSE page {index}: numbers={len(truth)} wrong_sure={len(wrong)} right_sure={len(right)} "
+              f"doubtful={asked} clicks_all_right={math.ceil(asked / size)}")
     print(f"SECONDS per page {seconds / pages_done:.2f}")
     print(f"NUMBERS chosen = {'+'.join(chosen_names)}, limit {chosen_limit}, total confirms {settings['sum_confirms']}")
     for kind, index, expected, got in wrong_lines:
