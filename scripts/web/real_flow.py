@@ -856,7 +856,9 @@ class Flow:
             if not page.locator("input[name=question_id]").count():
                 break
             print("UPDATE QUESTION " + " ".join(page.locator("main article h2").first.inner_text().split())[:200], flush=True)
-            self.press(page, "button[name=choice]:not([value=other])", 120_000)
+            batch = page.locator("input[name^='include:']").count()  # a list of ticked entries has its own button
+            self.press(page, self.button(page, "BUILD-REVIEW-BATCH-CONFIRM") if batch
+                       else "button[name=choice]:not([value=other])", 120_000)
             if page.locator("input[name=confirmed]").count():
                 self.press(page, self.button(page, "BUILD-REVIEW-CONFIRM"), 120_000)
 
