@@ -7,6 +7,7 @@ phone, answered with the keyboard, and answered from two windows. Pictures and o
 from __future__ import annotations
 
 import json
+import random
 import sys
 import tempfile
 import threading
@@ -19,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web"), str(ROOT / "scripts" / "coredata")]
 
 import uvicorn  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
 from playwright.sync_api import sync_playwright  # noqa: E402
 
 from autorag.engine import build_run  # noqa: E402
@@ -28,7 +30,6 @@ from autorag.tests.test_app8_admin_users import AdminWorld, _PASSWORD  # noqa: E
 from autorag.tests.test_build_review_service import SVC, run_dir  # noqa: E402
 from autorag.tests.test_file_package_adapter import RegistryFixture, _context  # noqa: E402
 from autorag.ui.server import create_app  # noqa: E402
-from ocr_numbers import dense_page, page as scan_page  # noqa: E402
 from walk_build import LAYOUT  # noqa: E402
 
 URL = "http://127.0.0.1:8000"
@@ -42,6 +43,34 @@ def check(name: str, good: bool, more: object = "") -> None:
         found.append(name)
 
 
+def table_page(seed: int, bad: bool):
+    """An A4 page at 300 dpi: 40 lines, five columns with one kind of number each (mixed kinds give no figures)."""
+    rng = random.Random(seed)
+    image = Image.new("L", (2480, 3508), 255)
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.truetype("C:/Windows/Fonts/arial.ttf", 40 if bad else 44, layout_engine=ImageFont.Layout.BASIC)
+    columns = (800, 1150, 1500, 1850, 2200)
+    kinds = (lambda: str(rng.randrange(10, 900)), lambda: str(rng.randrange(1000, 90000)),
+             lambda: f"{rng.randrange(1000, 999999) / 100:,.2f}", lambda: str(rng.randrange(1, 90)),
+             lambda: f"{rng.randrange(100, 999) / 10:.1f}")
+    draw.text((150, 150), "Queue", font=font, fill=0)
+    for right, head in zip(columns, ("Calls", "Seconds", "Amount", "Parcels", "Waiting")):
+        draw.text((right - draw.textlength(head, font=font), 150), head, font=font, fill=0)
+    for row in range(40):
+        y = 230 + row * 76
+        draw.text((150, y), ("North", "South", "East", "West", "Port", "Hill", "Lake", "Bay")[row % 8], font=font, fill=0)
+        for right, kind in zip(columns, kinds):
+            text = kind()
+            draw.text((right - draw.textlength(text, font=font), y), text, font=font, fill=0)
+    if bad:
+        image = image.resize((1488, 2105)).resize((2480, 3508)).filter(ImageFilter.GaussianBlur(1.0))
+        pixels = image.load()
+        for _ in range(40000):
+            x, y = rng.randrange(2480), rng.randrange(3508)
+            pixels[x, y] = max(0, min(255, pixels[x, y] + rng.randint(-160, 90)))
+    return image.convert("RGB")
+
+
 def scanned(folder: Path, name: str, image) -> tuple[Path, object]:
     path = folder / f"{name}.pdf"
     image.save(path, "PDF", resolution=300)
@@ -53,8 +82,8 @@ def main() -> int:
     out.mkdir(parents=True, exist_ok=True)
     case = unittest.TestCase()
     folder = Path(tempfile.mkdtemp())
-    # a clean page with 200 numbers, and a bad page of the measurement that holds a table (even numbers do)
-    scans = {"clean": [dense_page(13000)[0]], "bad": [scan_page(n, "bad")[0] for n in (12800, 12802, 12804, 12806)]}
+    # a clean page with 200 numbers, and worse scans of such pages
+    scans = {"clean": [table_page(13000, False)], "bad": [table_page(n, True) for n in (13100, 13101)]}
     runs = {}
     for kind, images in scans.items():
         cells, packages = [], []
@@ -67,6 +96,9 @@ def main() -> int:
         check(f"{kind} scan gives doubtful values", bool(cells))
         runs[kind] = (cells, packages)
 
+    if any(not cells for cells, _packages in runs.values()):
+        print(f"FINDINGS {len(found)}: {found}")
+        return 1
     admin = AdminWorld(case)
     _gate, _entry, answers = admin.app.parts()
 
