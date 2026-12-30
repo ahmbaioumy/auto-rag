@@ -37,6 +37,7 @@ GROUPS = {  # page -> (title, sections)
     "chat": ("CORE-GROUP-CHAT", ("answer",)),
     "copy": ("CORE-GROUP-COPY", ("copy_writer", "update")),
     "pages": ("CORE-GROUP-PAGES", ("doc_ingest", "doc_retrieval")),
+    "web": ("CORE-GROUP-WEB", ("web_read",)),
 }
 _PROMPT_NAMES = {key: "CORE-PROMPT-" + key.removeprefix("build_").removesuffix("_prompt").replace("_", "-").upper()
                  for key in core_options.PROMPTS}

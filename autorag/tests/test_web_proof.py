@@ -60,6 +60,12 @@ class Handler(BaseHTTPRequestHandler):
 class Writer:
     """Stands for the chat's AI: it writes the statement; the app checks and calculates it over the published figures."""
 
+    def enabled(self):
+        return True
+
+    def ready_adapter(self):
+        return None
+
     def count_tokens(self, text):
         return len(text) // 4 + 1
 

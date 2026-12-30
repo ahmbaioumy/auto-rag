@@ -159,6 +159,8 @@ def connection_result(result: Mapping[str, Any]) -> str:
 
 
 def web_reason(messages: Callable[..., str], reason: str) -> str:
+    if reason.startswith("server_status_"):
+        reason = "server_error"
     key = "UI-WEB-REASON-" + reason
     said = messages(key)
     return messages("UI-WEB-REASON-other") if said in ("", key) or said.startswith("[") else said

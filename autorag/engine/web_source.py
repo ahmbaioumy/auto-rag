@@ -327,14 +327,13 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
     tables, contexts, written = [], [], []
     outside = "ancestor::nav | ancestor::footer | ancestor::aside | ancestor::noscript"
     table_elements = [e for e in root.xpath("//table[not(.//table)]") if not e.xpath(outside)]
-    stack: list[str] = []
+    stack: list[tuple[int, str]] = []
     heading_of = {}
     for element in root.iter("h1", "h2", "h3", "h4", "h5", "h6", "table"):
         if element.tag == "table":
-            heading_of[element] = tuple(stack)
+            heading_of[element] = tuple(text for _level, text in stack)
         elif not element.xpath(outside + " | ancestor::header | ancestor::table"):
-            stack = stack[:int(element.tag[1]) - 1]
-            stack.append(" ".join(element.text_content().split()))
+            _under(stack, int(element.tag[1]), " ".join(element.text_content().split()))
     for element in table_elements:
         name = f"page{number}_table{len(tables) + 1}"
         caption = element.find("caption")
@@ -348,7 +347,7 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
     had_script = bool(root.xpath("//script"))
     blocks: list[TextBlock] = []
     heading_paths: list[tuple[str, ...]] = []
-    heading_stack: list[str] = []
+    heading_stack: list[tuple[int, str]] = []
     for element in root.xpath(
             "//h1 | //h2 | //h3 | //h4 | //h5 | //h6 | //p | //li | //blockquote | //pre"
             " | //div[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
@@ -361,12 +360,10 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         if not text:
             continue
         if element.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
-            level = int(element.tag[1])
-            heading_stack = heading_stack[:level - 1]
-            heading_stack.append(text)
+            _under(heading_stack, int(element.tag[1]), text)
         else:
             blocks.append(TextBlock(text, Place(url=url)))
-            heading_paths.append(tuple(heading_stack))
+            heading_paths.append(tuple(title for _level, title in heading_stack))
     if not blocks and not tables:
         return refused("page_needs_scripts_to_show_its_text" if had_script else "page_has_no_readable_text")
     return WebPage(url, now, "read", title=title, texts=tuple(blocks), tables=tuple(tables),
@@ -376,6 +373,13 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
 
 
 _PERCENT = ("%", "\u066a")
+
+
+def _under(stack: list[tuple[int, str]], level: int, text: str) -> None:
+    """A heading ends the earlier ones of its own level and deeper."""
+    while stack and stack[-1][0] >= level:
+        stack.pop()
+    stack.append((level, text))
 
 
 def _table(element: Any, name: str, url: str, choices: Mapping[str, Any],
@@ -436,7 +440,7 @@ def _table(element: Any, name: str, url: str, choices: Mapping[str, Any],
             for _place, values in data:
                 if isinstance(values[column], str):
                     values[column] = values[column].strip().rstrip("".join(_PERCENT)).strip()
-            if not any(sign in names[column] for sign in _PERCENT):
+            if not any(sign in names[column].lower() for sign in (*_PERCENT, "percent")):
                 names[column] += " (%)"
     table = finish_table(name=name, header=names, data=data, positions=list(range(1, width + 1)),
                          place=Place(row=1, url=url), region=name, choices=choices, words=words)

@@ -129,12 +129,14 @@ def main(out_arg: str) -> int:
                 consent = page.locator("form[action='/admin/sources/storage-consent'] button")
                 if consent.count():
                     pages.press(consent)
+                running = page.locator("form[action='/admin/sources/stop']")
                 button = page.locator("form[action='/admin/sources/build'] button")
-                if not button.count():
-                    pages.look(f"{name}-no-build-button", own=False)
-                    pages.finding(name, "no Build button with only web pages added")
-                    return
-                pages.press(button)
+                if not running.count():  # the consent above may already have started it
+                    if not button.count():
+                        pages.look(f"{name}-no-build-button", own=False)
+                        pages.finding(name, "no Build button with only web pages added")
+                        return
+                    pages.press(button)
                 time.sleep(3)
                 began = time.monotonic()
                 while page.locator("form[action='/admin/sources/stop']").count() and time.monotonic() - began < 600:

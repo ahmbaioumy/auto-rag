@@ -97,7 +97,7 @@ def test_pages_make_text_and_table_packages_with_topics_and_exact_values(server)
     assert sum(package.payload_kind == "TABLE" for package in result.packages) == 2
     assert any(package.payload.spans[0].heading_path == ("Calls",) for package in result.packages
                if package.payload_kind == "TEXT")
-    assert any("Calls (units)" in [column.resource.name for column in package.payload.columns]
+    assert any(any(column.resource.name.endswith("Calls (units)") for column in package.payload.columns)
                for package in result.packages if package.payload_kind == "TABLE")
     first, second = result.tables
     assert first.written == (("North", "1,234"), ("", "\u0664\u0665\u066a"))  # as written; the merged cell is empty
@@ -201,6 +201,13 @@ def test_a_table_added_above_and_a_new_footer_date_change_no_other_table(server)
     assert after["south"].fingerprint != before["south"].fingerprint
 
 
+def test_a_heading_of_a_skipped_level_does_not_pile_up(server):
+    _put("/h", _table_html([("a", "1")], "north", heading="One"), _table_html([("b", "2")], "south", heading="Two"))
+    result = ingest_web(_reader(server), (server + "/h",), registry=Registry(), context=_context())
+    assert [t.envelope.payload.table.name for t in result.tables] == ["north", "south"]
+    assert result.pages[0].notes == () and not result.questions
+
+
 def test_tables_that_can_not_be_told_apart_are_asked_about(server):
     _put("/two", _table_html([("a", "1")]), _table_html([("b", "2")]))
     result = ingest_web(_reader(server), (server + "/two",), registry=Registry(), context=_context())
@@ -239,7 +246,7 @@ def test_only_not_found_says_missing_and_a_failed_reading_keeps_the_last_state(s
         kept = ingest(first)
         page = kept.pages[0]
         assert (page.state, page.reason, page.read_at) == ("not_read", reason, first.pages[0].read_at)
-        assert kept.packages == first.packages and kept.tables[0].rows == (("1",),)
+        assert kept.packages == first.packages and kept.tables[0].rows == (("a", "1"),)
         assert not any(q.startswith("page_missing:") for q in kept.questions)
     PAGES["/s"] = (404, {}, "")
     gone = ingest(first)
