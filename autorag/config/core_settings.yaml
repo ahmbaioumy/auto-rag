@@ -167,6 +167,9 @@ shown:
   update.retry_base_wait_minutes: {min: 1, max: 120, unit: minutes}
   doc_retrieval.pdf_search_min_word_share: {min: 10, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
+  chat_history.max_turns: {min: 1, max: 10000, unit: answers}
+  chat_history.retention_days: {min: 1, max: 3650, unit: days}
+  chat_history.feedback_admin_visible: {protects: privacy}
 left_out:
   - reason: "Lists of words that decide which unit of the AI is taken; a wrong word changes which numbers are added up."
     settings:

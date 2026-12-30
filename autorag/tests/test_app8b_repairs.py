@@ -519,10 +519,12 @@ class CommonLimit(unittest.TestCase):
         self.assertFalse(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source", "release_id": first}))
         self.assertTrue(answers.can_release("ann", {"text": "MSG-REP-CLI-need-source", "release_id": second}))
 
-    def test_the_web_history_uses_the_same_limit(self) -> None:
-        answers = app_main.Answers(None, "MSG-REP-CLI-need-source", None, max_records=3)
-        client = _App(self).web(answers)
-        self.assertEqual(client.app.state.history._max, 3)  # noqa: SLF001
+    def test_the_stored_chats_have_the_limit_the_admin_set(self) -> None:
+        """Stored chats outlive the release registry (a dropped record is restored from the chat row), so their limit is the
+        setting of the chat history, not the registry's."""
+        app = _App(self)
+        client = app.web(app_main.Answers(None, "MSG-REP-CLI-need-source", None, max_records=3))
+        self.assertEqual(client.app.state.history._max(), app.svc.engine_setting("chat_history", "max_turns"))  # noqa: SLF001
 
 
 class SameRightsReads(unittest.TestCase):

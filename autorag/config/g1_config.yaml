@@ -3059,3 +3059,9 @@ build:
     range: "1..100"
     help: "Members from which a group is a series over time."
     topic: "build"
+
+# Chats that stay after a restart. Changeable on the settings pages (config/core_settings.yaml).
+chat_history:
+  max_turns: 500
+  retention_days: 365
+  feedback_admin_visible: false
