@@ -214,7 +214,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_yes: list[Question] = []
     for question in asked("set_duplicate_rule"):
         chosen = given.chosen(question)
-        if chosen is None or chosen.id == "other":
+        if chosen is None or chosen.id in ("other", "copies"):  # double lines in the source: no figure until removed
             correction_open.append(question)
         else:
             correction_yes.append(question)

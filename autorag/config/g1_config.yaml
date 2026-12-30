@@ -2712,6 +2712,13 @@ build:
     range: "0.5..1"
     help: "Share of lines that must find their entry before the app proposes a link it found itself."
     topic: "build"
+  step_seconds:
+    name: "Longest time one step of the Build may take, in seconds"
+    default: 1800
+    recommended: 1800
+    range: "60..86400"
+    help: "Longest time one step of the Build may take, in seconds."
+    topic: "build"
   link_rows:
     name: "Largest table read to check a link or an amount"
     default: 200000

@@ -217,3 +217,42 @@ def test_a_many_to_many_table_is_recognised(tmp_path):
     build_layer.build_layer([source], svc=svc, config=svc.load(), data_root=data, adapter=NoModel(), token=CancelToken())
     packages = build_run.load_packages(data, svc)
     assert build_links.bridges(packages) == (("written", ("books", "writers")),)
+
+
+def test_the_same_line_under_a_second_record_number_is_asked_about(tmp_path, monkeypatch):
+    plain = make
+
+    def twice(path, shape, seed):
+        truth = plain(path, shape, seed)
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute("INSERT INTO sale_2024_02 SELECT line_id+5000,sale_date,brand,product_code,price,quantity "
+                       "FROM sale_2024_02 LIMIT 12")
+            db.commit()
+        return truth
+
+    monkeypatch.setitem(globals(), "make", twice)
+    outcome, packages, facts, data, svc, truth, _seconds = run(tmp_path, Shape(), seed=8)
+    (question,) = [q for q in asked(outcome, "correction") if "record number" in q.wording]
+    assert question.wording.startswith("12 lines") and [c.id for c in question.choices][:2] == ["separate", "copies"]
+    approved, ready, rows = table(tmp_path, data, svc, outcome, packages, facts, admin(outcome))
+    assert len(rows) == len(truth) + 12 and ready.usable(approved.amounts[0].id)
+    for choice in ("copies", "dont_know"):
+        answers = admin(outcome)
+        answers[question.id] = answers[question.id].model_copy(update={"choice_id": choice, "verbatim": choice})
+        approved, ready, _rows = table(tmp_path, data, svc, outcome, packages, facts, answers)
+        assert not ready.usable(approved.amounts[0].id)  # never counted twice
+
+
+def test_without_double_lines_nothing_is_asked_about_them(tmp_path):
+    outcome = run(tmp_path, Shape(), seed=9)[0]
+    assert not [q for q in outcome.questions if "record number" in q.wording]
+
+
+def test_a_step_that_takes_too_long_stops_the_build_and_is_named(tmp_path, monkeypatch):
+    from autorag.engine import build_runner
+
+    seconds = iter(range(0, 10**9, 4000))  # every look at the clock is an hour later
+    monkeypatch.setattr(build_runner, "time", type("Clock", (), {"monotonic": staticmethod(lambda: next(seconds))}))
+    with pytest.raises(build_runner.StepTooSlow) as stopped:
+        run(tmp_path, Shape(), seed=10)
+    assert stopped.value.step

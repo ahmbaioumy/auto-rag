@@ -119,7 +119,7 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
     running = state.get("state") == "running"
     reason = str(state.get("reason") or "")
-    failure = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
+    failure = '<p role="alert">{}</p>'.format(t(reason, **(state.get("reason_values") or {}))) if reason and reason != state.get("step_text") else ""
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))

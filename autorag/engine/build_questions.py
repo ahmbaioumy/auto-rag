@@ -149,7 +149,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if g.series and (n == 0 or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if g.series and (n == 0 or g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -165,6 +165,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
                   after=base)
+        if group.twins:  # the same line under two record numbers: two events, or one list loaded twice
+            build.add("correction", ("twins", *tables), _t("BUILD-Q-TWINS", count=group.twins), scope,
+                      (("separate", "BUILD-A-TWINS-SEPARATE", _t("BUILD-C-TWINS-SEPARATE"), "set_duplicate_rule", tables,
+                        (_s("keep_all"),)),
+                       ("copies", "BUILD-A-TWINS-COPIES", _t("BUILD-C-TWINS-COPIES"), "set_duplicate_rule", tables,
+                        (_s("copies"),))), after=base)
         if not group.identity:
             continue
         column, repeats = chosen_identity(group)
@@ -514,12 +520,12 @@ def _sale_amounts(build, findings: Findings, periods_of, base) -> None:
         parts = StringListValue(kind="string_list", value=tuple(
             next(iter(by_id[i].members.values())).resource.id if i else "" for i in
             (amount.price, amount.quantity, amount.discount)))
-        offered = {"piece": ("piece", "BUILD-A-PIECE", _t("BUILD-C-PIECE", **names), "set_amount", ids, (_s("piece"), parts)),
+        by_mode = {"piece": ("piece", "BUILD-A-PIECE", _t("BUILD-C-PIECE", **names), "set_amount", ids, (_s("piece"), parts)),
                    "line": ("line", "BUILD-A-LINE", _t("BUILD-C-LINE", **names), "set_amount", ids, (_s("line"), parts))}
         if amount.quantity:
             key = "BUILD-C-PRODUCT-DISCOUNT" if amount.discount else "BUILD-C-PRODUCT"
-            offered["product"] = ("product", "BUILD-A-PRODUCT", _t(key, **names), "set_amount", ids, (_s("product"), parts))
-        choices = [offered.pop(amount.proposal), *offered.values()]  # what the data suggests stands first
+            by_mode["product"] = ("product", "BUILD-A-PRODUCT", _t(key, **names), "set_amount", ids, (_s("product"), parts))
+        choices = [by_mode.pop(amount.proposal), *by_mode.values()]  # what the data suggests stands first
         build.add("amount", (price.id,), wording, build.span(ids, scope_periods(price, periods_of)), tuple(choices),
                   after=base)
 

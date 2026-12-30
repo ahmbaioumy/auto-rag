@@ -146,6 +146,7 @@ class ConnectedGroup:
     identity: tuple[tuple[str, Repeats], ...]  # (canonical id, repeats counted by the app)
     side_tables: tuple[tuple[str, tuple[str, ...]], ...]  # (table name, ids) of lists that speak about these months
     text_links: tuple[dict, ...] = ()
+    twins: int = 0  # lines equal in all but the record number, where no other column names an event
     doubtful: tuple[str, ...] = ()  # members that only resemble the others: each is asked before it counts
 
     @property
@@ -555,9 +556,9 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
                            for left, right in zip(link.left_columns, link.right_columns))
             found.add((tuple(via for _k, via in pairs), names[owner[link.right_columns[0]]], tuple(k for k, _v in pairs)))
     links = sorted(found)
-    return ConnectedGroup(members, canonicals, tuple(links),
-                          _identity(work, walker, members, of_column, identity_claims, facts),
-                          _side_tables(packages, members, facts))
+    identity = _identity(work, walker, members, of_column, identity_claims, facts)
+    return ConnectedGroup(members, canonicals, tuple(links), identity, _side_tables(packages, members, facts),
+                          twins=0 if identity else _twins(members, facts))
 
 
 def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple[tuple[str, Repeats], ...]:
@@ -587,6 +588,20 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
                 markers |= set(found.markers)
         result.append((canonical.id, Repeats(identical, conflicting, tuple(sorted(markers)))))
     return tuple(result)
+
+
+def _twins(members, facts) -> int:
+    """Only where the database numbers the records itself (a key of one column): a line told apart by nothing but that
+    number may be a second import. A key of several columns already says what differs."""
+    count = getattr(facts, "twins", None)
+    if count is None:
+        return 0
+    total = 0
+    for member in members:
+        key = next((k for k in member.package.payload.keys if k.kind == "primary"), None)
+        if key is not None and len(key.columns) == 1:
+            total += count(member.id, key.columns) or 0
+    return total
 
 
 def _side_tables(packages, members, facts) -> tuple[tuple[str, tuple[str, ...]], ...]:

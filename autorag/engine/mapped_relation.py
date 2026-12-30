@@ -650,8 +650,8 @@ class _Materializer:
                     expression = f"{expression}*({whole}-{off[0]})"
                     scale += off[2]
                 if real:
-                    shift = 10 ** scale
-                    expression, sql_type, scale = f"{expression}*1.0/{shift}" if shift > 1 else expression, "REAL", 0
+                    divisor = 10 ** scale
+                    expression, sql_type, scale = f"{expression}*1.0/{divisor}" if divisor > 1 else expression, "REAL", 0
             fits = self._amount_fits(rule, parts, sql_type)
             if not fits:
                 self.block(rule.id, None, "amount_too_large", column=rule.name)
@@ -671,11 +671,13 @@ class _Materializer:
         """SQLite would silently turn a too large whole number into a rounded one: bounded beforehand."""
         if sql_type != "INTEGER" or rule.mode != "product":
             return True
-        largest = 1
-        for number, (column, _type, places) in enumerate(parts):
-            found = self.db.execute(f"SELECT MAX(ABS({column})) FROM stage s").fetchone()[0] or 0
-            largest *= found + 10 ** places if number == 2 else max(found, 1)
-        return largest < 2 ** 62
+        tops = [(self.db.execute(f"SELECT MAX(ABS({column})) FROM stage s").fetchone()[0] or 0, places)
+                for column, _type, places in parts]
+        price, quantity, *off = tops
+        largest = max(price[0], 1) * max(quantity[0], 1)
+        for found, places in off:  # (whole - discount)
+            largest *= found + 10 ** places
+        return largest < _INT_LIMIT // 2
 
     def things(self, taken: set) -> tuple[list[str], list[tuple[str, str, str, int]]]:
         """One column per thing that no single column stands for: a key of several columns, or keys that mean different

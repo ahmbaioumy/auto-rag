@@ -160,6 +160,17 @@ class SqlFacts:
             return None
         return [tuple(None if value is None else str(value) for value in row) for row in found]
 
+    def twins(self, table_id, ignore) -> int | None:
+        """Lines that repeat another line of the same table in everything except the columns in `ignore` (the record
+        number): what a list loaded twice looks like."""
+        _path, _source, columns = self.locate(table_id)
+        names = [i for i in columns if i not in set(ignore)]
+        if not names:
+            return None
+        found = self._ask(table_id, lambda c: "SELECT COALESCE(SUM(n-1),0) FROM (SELECT COUNT(*) AS n FROM {table} "
+                                              f"GROUP BY {','.join(c[i] for i in names)})")
+        return None if found is None else int(found[0][0])
+
     def repeats(self, table_id, column_id, ignore):
         _path, _source, columns = self.locate(table_id)
         if not self.countable(column_id) or column_id not in columns:

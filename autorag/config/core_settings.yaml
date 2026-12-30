@@ -25,6 +25,7 @@ shown:
   build.code_length: {min: 1, max: 10, rare: true, unit: letters}
   build.list_rows: {min: 10, max: 100000, rare: true, unit: rows}
   build.link_min_share: {min: 0.5, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.step_seconds: {min: 60, max: 86400, rare: true, unit: seconds}
   build.link_rows: {min: 100, max: 5000000, rare: true, unit: rows}
   build.link_candidates: {min: 0, max: 1000, rare: true}
   build.amount_questions: {min: 0, max: 10, rare: true}
