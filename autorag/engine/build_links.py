@@ -132,7 +132,10 @@ def undeclared(topic, packages, facts, settings) -> tuple[list[Link], int]:
             # no key is declared (a file): pairs of columns the topic also names, if neither is a key alone
             shared = [c.resource.name for c in package.payload.columns if _fitting(topic.canonicals, package, c.resource.name)]
             keys = list(combinations(shared, 2))
+        same = {c.resource.name.casefold() for m in topic.members for c in m.package.payload.columns}
         for key in keys:
+            if len(key) == 1 and {n.casefold() for n in by_id.values()} & same - {key[0].casefold()}:
+                continue  # a list that shares more than the number is another copy of the events, it explains nothing
             found = [_fitting(topic.canonicals, package, k) for k in key]
             if any(len(f) != 1 for f in found):
                 continue  # a part has no column, or two that could be it: not guessed

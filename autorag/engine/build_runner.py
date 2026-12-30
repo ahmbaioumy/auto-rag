@@ -416,7 +416,8 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     facts = _ClockedFacts(facts or PackageFacts(tuple(tables.values())), clock)
     described = candidate_tables_from_packages(tuple(tables.values()))
     candidates = score_candidates(described)
-    main, doubtful = left_out(described, candidates.groups)
+    # no series of like lists: every list stands for itself, none is pulled into another one
+    main, doubtful = left_out(described, candidates.groups) if candidates.groups else ((), ())
     wanted_groups = [(c.member_ids, ()) for c in candidates.groups if not set(c.member_ids) & set(main)
                      and not set(c.member_ids) & set(doubtful)]
     if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):
