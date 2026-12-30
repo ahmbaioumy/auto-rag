@@ -56,7 +56,9 @@ def drop(database: str) -> None:
 
 def give_read(database: str) -> None:
     name, password = sqlsrv.READER, sqlsrv.PASSWORDS[sqlsrv.READER]
-    sqlsrv._admin(f"IF SUSER_ID('{name}') IS NULL CREATE LOGIN {name} WITH PASSWORD='{password}', CHECK_POLICY=OFF;")
+    # a login left by an earlier step of the same job has that process's password: set this one's
+    sqlsrv._admin(f"IF SUSER_ID('{name}') IS NULL CREATE LOGIN {name} WITH PASSWORD='{password}', CHECK_POLICY=OFF; "
+                  f"ELSE ALTER LOGIN {name} WITH PASSWORD='{password}';")
     sqlsrv._admin(f"CREATE USER {name} FOR LOGIN {name};\nALTER ROLE db_datareader ADD MEMBER {name};", database)
 
 

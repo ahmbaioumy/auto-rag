@@ -522,7 +522,10 @@ def main(mode: str, out_arg: str) -> int:
             # the saved chat opened again: the greeting has no line under it that speaks of a record
             walk.begin("User 5b saved greeting opened again", "form[action='/ask']")
             talk = user.locator("#answer input[name=conversation_id]").last.input_value()
-            user.goto(url + "/chat?conversation_id=" + talk)
+            menu(user, "w2.screen.new_chat", walk)
+            with user.expect_navigation(timeout=300000):  # the saved chat, clicked in the list as a person does
+                user.locator(f'a[href="/chat?conversation_id={talk}"]').first.click(timeout=300000)
+            walk.clicks += 1
             saved = user.locator("article").first.inner_text()
             walk.done(rs.text("UI-CHAT-HIDDEN-GONE") not in saved, "user-5b-saved-greeting", soft=True, text=saved)
             waiting = rs.text("MSG-AI-09")

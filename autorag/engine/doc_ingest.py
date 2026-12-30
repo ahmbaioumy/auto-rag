@@ -1072,7 +1072,7 @@ def _extract_picture(path: Path, svc: ConfigService, *, policy: SensitivePolicy 
     return tuple(sections), tuple(unread)
 
 
-def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, policy: SensitivePolicy,
+def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, policy: SensitivePolicy | None = None,
                  stop: Callable[[], bool] | None = None) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
     import pypdfium2
 
@@ -1091,7 +1091,8 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, policy: Sensitiv
         if len(pdf) > page_limit:
             refuse(svc, "MSG-DOC-17", name=path.name)
         # page words of a page with a private table column: the words outside its tables (file_private)
-        safe = file_private.pdf_private_pages(raw, svc=svc, policy=policy, name=path.stem)
+        safe = file_private.pdf_private_pages(raw, svc=svc, policy=policy or build_policy(svc.load(), svc),
+                                              name=path.stem)
         for idx, page in enumerate(pdf):
             textpage = None
             try:

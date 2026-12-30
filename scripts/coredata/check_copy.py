@@ -131,33 +131,45 @@ class Lab:
                                      if opened(t.name, c.name)))
         say(f"{database}: discovery and packages {time.monotonic() - started:.1f} s, {len(packages)} tables, "
             f"{len(snapshot.views)} views")
-        return {"database": database, "snapshot": snapshot, "reader": reader, "packages": packages}
+        return {"database": database, "snapshot": snapshot, "open": lambda: self.connect(database, [f"{t.schema_name}.{t.name}" for t in snapshot.tables]),
+                "packages": packages}
 
     def copy(self, target: Path, looked: list[dict], *, label: str, progress=None) -> dict:
         """All tables of all databases into one file. Returns table key -> (result, package, columns)."""
         done: dict = {}
         unsupported = frozenset(self.svc.engine_setting("copy_writer", "unsupported_types"))
         started = time.monotonic()
-        with CopyBuilder(target, batch_size=self.setting("batch_size"), largest_copy_bytes=self.setting("largest_copy_bytes"),
-                         max_sqlite_columns=self.setting("max_sqlite_columns"), on_progress=progress) as builder:
-            for source in looked:
-                database = source["database"]
-                for view in source["snapshot"].views:
-                    builder.not_copied(f"{database}.{view.schema_name}.{view.name}", "view: its tables are copied")
-                for package in source["packages"]:
-                    schema = next(t.schema_name for t in source["snapshot"].tables if t.name == package.payload.table.name)
-                    table = package.payload.table.name
-                    # this check compares values with the server: private columns stay out, as their codes are not values
-                    columns = tuple(replace(found, coded=False, reason=found.reason or "private") if found.coded else found
-                                    for found in copy_columns(package, unsupported_types=unsupported))
-                    template = copy_template(package, columns,
-                                             data_time_id=self.registry.get_id("time", (database, table)))
-                    result = copy_from_connector(builder, connector=source["reader"], schema=schema, table=table,
-                        accept_unaligned=True,
-                        table_id=template.table_id, columns=columns, timeout_sec=self.setting("table_timeout_seconds"),
-                        change_retries=self.setting("change_retries"), copy_table_template=template, name=f"{database}.{schema}.{table}")
-                    done[(database, schema, table)] = (result, package, columns)
-            size = builder.finish()
+        opened_readers: list = []
+        try:
+            with CopyBuilder(target, batch_size=self.setting("batch_size"), largest_copy_bytes=self.setting("largest_copy_bytes"),
+                             max_sqlite_columns=self.setting("max_sqlite_columns"), on_progress=progress) as builder:
+                for source in looked:
+                    database = source["database"]
+                    # a copy reads all tables of a source in one transaction until its connector is closed: one per copy, as
+                    # in the app's Build. A kept one holds the old moment and blocks ALTER DATABASE
+                    reader = source["open"]()
+                    opened_readers.append(reader)
+                    if not reader.test_connection().ok:
+                        raise RuntimeError("read-only SQL connection was refused")
+                    for view in source["snapshot"].views:
+                        builder.not_copied(f"{database}.{view.schema_name}.{view.name}", "view: its tables are copied")
+                    for package in source["packages"]:
+                        schema = next(t.schema_name for t in source["snapshot"].tables if t.name == package.payload.table.name)
+                        table = package.payload.table.name
+                        # this check compares values with the server: private columns stay out, as their codes are not values
+                        columns = tuple(replace(found, coded=False, reason=found.reason or "private") if found.coded else found
+                                        for found in copy_columns(package, unsupported_types=unsupported))
+                        template = copy_template(package, columns,
+                                                 data_time_id=self.registry.get_id("time", (database, table)))
+                        result = copy_from_connector(builder, connector=reader, schema=schema, table=table,
+                            accept_unaligned=True,
+                            table_id=template.table_id, columns=columns, timeout_sec=self.setting("table_timeout_seconds"),
+                            change_retries=self.setting("change_retries"), copy_table_template=template, name=f"{database}.{schema}.{table}")
+                        done[(database, schema, table)] = (result, package, columns)
+                size = builder.finish()
+        finally:
+            for reader in opened_readers:
+                reader.close()
         seconds = time.monotonic() - started
         rows = sum(result.counts.source for result, _p, _c in done.values())
         bases = sorted({result.consistency_basis for result, _p, _c in done.values()})
