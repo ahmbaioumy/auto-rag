@@ -119,6 +119,7 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     print(out)
     assert f"{sum(1 for r in fixture.rows() if r[2] <= 30)}" in out.text.replace(",", "")
     assert "answered" in out.read_note.casefold() and fixture.BOOK in out.read_note
+    assert out.text == f"{sum(1 for r in fixture.rows() if r[2] <= 30)}"  # a count is written as a count
     share = ask("show the answer rate")
     print(share.text)
     assert f"{answered * 100 / 900:.2f}" in share.text

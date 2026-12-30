@@ -110,6 +110,11 @@ def asked_rule(question: str, rules: list, filler: str) -> list:
     return named or [rule for rule, _ in found]
 
 
+def _whole(value: Any) -> Any:
+    """A count is written as a count: 457, not 457.00."""
+    return int(value) if value is not None and value == int(value) else value
+
+
 def answer(question: str, principal: str, engine: Any, store: Any, say: Callable[..., str]) -> Any:
     """None: no approved rule is asked; the chat goes its usual way."""
     generation = store.active_generation() if store is not None else None
@@ -130,7 +135,7 @@ def answer(question: str, principal: str, engine: Any, store: Any, say: Callable
         figures = chain.calculate(_form_of(rule["form"]), part_values(engine, principal, answers))
     except NotCalculated as refusal:
         return ae.Answer(ae.ar.REFUSAL, message_id="CONFIRM-UNSUPPORTED", message=str(refusal))
-    rows = [(labels, value * 100 if rule["percent"] else value) for labels, value in sorted(figures.items())
+    rows = [(labels, value * 100 if rule["percent"] else _whole(value)) for labels, value in sorted(figures.items())
             if value is not None]
     if not rows:
         return ae.Answer(ae.ar.REFUSAL, message_id="CONFIRM-UNSURE", message=gm.get_message("CONFIRM-UNSURE"))
@@ -354,6 +359,8 @@ class ReportRules:
                 if state in ("question", "contradiction", "closed"):
                     item["link"] = rule["id"]
                     waiting += 1
+                if state == "declined" and measure.state == "contradiction":
+                    item["state"] = "other_way"
                 if state == "approved":
                     item["state"] = "in_chat" if rule["id"] in published else "approved"
                 reports.setdefault(rule["report"], {"name": rule["report"], "items": []})["items"].append(item)

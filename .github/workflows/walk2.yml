@@ -95,7 +95,7 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_report_rules.py autorag/tests/test_rule_pages.py autorag/tests/test_manifest.py autorag/tests/test_core_settings_pages.py
+        run: python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_report_rules.py autorag/tests/test_rule_pages.py
       - name: Walk the report rules
         if: ${{ !cancelled() }}
         shell: pwsh

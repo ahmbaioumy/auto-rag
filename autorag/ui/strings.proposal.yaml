@@ -52,6 +52,7 @@ RULE-PAGES-STATE-CONTRADICTION: "Your reports calculate this in different ways. 
 RULE-PAGES-STATE-CLOSED: "Needs a column the app keeps closed."
 RULE-PAGES-STATE-APPROVED: "You said Yes. It is used after you publish."
 RULE-PAGES-STATE-IN-CHAT: "In use: ask for it in the chat by this name."
+RULE-PAGES-STATE-OTHER-WAY: "You chose the other way. This one is not used."
 RULE-PAGES-STATE-DECLINED: "You said No. It is not used."
 RULE-PAGES-STATE-UNREAD: "Not understood. It is not used."
 RULE-PAGES-A-FIGURE: "A figure"
