@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from autorag.engine.app_model import AppModelService
@@ -516,3 +517,20 @@ class BoundedModelLogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoppedModel(unittest.TestCase):
+    def test_a_stopped_model_is_not_called_and_its_port_ends_after_its_process(self):
+        """core2-join3: ending the permission first halted the app, and an advance reading then called the closed port."""
+        from autorag.engine import model_adapter as ma
+
+        order: list[str] = []
+        guard = SimpleNamespace(allowlisted_ports={5}, unregister_managed_process=lambda _p: None,
+                                revoke_loopback_port=lambda _port: order.append("revoke"))
+        server = SimpleNamespace(egress_guard=guard, port=5, _end_process=lambda: order.append("end") or True)
+        assert ma.LlamaServerProcess.stop(server) is True and order == ["end", "revoke"]
+        adapter = SimpleNamespace(egress_guard=guard)
+        slot = SimpleNamespace(company_endpoint=False, endpoint_url="http://127.0.0.1:5/v1")
+        assert not ma.LocalModelAdapter._server_stopped(adapter, slot)
+        guard.allowlisted_ports.clear()
+        assert ma.LocalModelAdapter._server_stopped(adapter, slot)
