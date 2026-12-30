@@ -395,6 +395,9 @@ class Flow:
     def press_build(self) -> None:
         page = self.admin
         self.go(page, "/admin/data")
+        if not page.locator("form[action='/admin/sources/storage-consent'] button, form[action='/admin/sources/build'] button").count():
+            self.go(page, "/admin/sources")  # "Read your data again" after a Publish
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
         consent = page.locator("form[action='/admin/sources/storage-consent'] button")
         self.press(page, consent if consent.count() else "form[action='/admin/sources/build'] button", 60_000)
 
