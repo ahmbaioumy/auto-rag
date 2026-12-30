@@ -301,6 +301,7 @@ class BuildOutcome:
     statements: list
     unassigned: tuple
     findings: Any = None
+    units: tuple = ()  # several unlike tables: (findings, question ids) of each; empty = the one of `findings`
 
 
 def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, ...]]]:
@@ -390,12 +391,12 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
-    from autorag.engine.build_findings import survey
+    from autorag.engine.build_findings import ordered, survey
     from autorag.engine.build_periods import resolve
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
-    from autorag.engine.group_candidates import candidate_tables_from_packages, left_out, score_candidates
+    from autorag.engine.group_candidates import candidate_tables_from_packages, dated, left_out, score_candidates
     from autorag.engine.package_render import tables_of
     from autorag.engine.build_prompts import texts as words
 
@@ -420,6 +421,9 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
                      and not set(c.member_ids) & set(doubtful)]
     if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):
         wanted_groups.insert(0, ((*main, *doubtful), doubtful))
+    held = {i for member_ids, _unsure in wanted_groups for i in member_ids}
+    # every other list that records something over time is a group of its own: nothing disappears silently
+    wanted_groups += [((t.id,), ()) for t in described if t.id not in held and dated(t)]
 
     claims: list[Any] = []
     statements: list[Any] = []
@@ -461,13 +465,25 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     claims = checked_units(claims, groups, facts, work.settings)
     claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)
-    findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
-                      passages(texts), [link for group in groups for link in group.text_links])
-    findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
-    findings.periods = unsure_periods
-    findings.taken = sum(len(take.taken) for take in takes.values())
-    step("BUILD-S-ASK")
-    questions = registry.handler("ASK")(groups, meanings, work.settings, findings, scan_cells)
+    over_time = {t.id for t in described if dated(t)}
+    activities = [g for g in ordered(groups) if any(m.period or m.id in over_time for m in g.members)]
+    several = len(activities) > 1
+    units: list[tuple[Any, list[Any]]] = []
+    questions_by_id: dict[str, Any] = {}
+    for unit in ([[g] for g in activities] if several else [groups]):
+        inside = {m.id for g in unit for m in g.members}
+        findings = survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
+                          passages(texts), [link for group in unit for link in group.text_links])
+        findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+        findings.periods = [u for u in unsure_periods if not several or u.table_id in inside]
+        findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
+        step("BUILD-S-ASK")
+        asked = registry.handler("ASK")(unit, meanings, work.settings, findings, scan_cells)
+        questions_by_id.update({q.id: q for q in asked})
+        units.append((findings, [q.id for q in asked]))
+    questions = tuple(questions_by_id.values())
+    findings = units[0][0]
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
     clock.end()
-    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)
+    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings,
+                        tuple((f, tuple(ids)) for f, ids in units) if several else ())

@@ -12,6 +12,7 @@ import sqlite3
 import statistics
 import tempfile
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
@@ -154,7 +155,17 @@ def replay(root: Path, svc: Any) -> BuildOutcome:
 
 
 def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], Any]:
-    """(what the Build found, its packages, the approved map the admin's answers give)."""
+    """(what the Build found, its packages, the approved map the admin's answers give; the first one of several)."""
+    outcome, packages, maps = approve_all(root, svc)
+    return outcome, packages, maps[0]
+
+
+def combined_hash(maps: Sequence[Any]) -> str:
+    return maps[0].map.hash if len(maps) == 1 else sha256_hex("|".join(m.map.hash for m in maps).encode("utf-8"))
+
+
+def approve_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], tuple[Any, ...]]:
+    """(what the Build found, its packages, one approved map for each group of like tables)."""
     root = Path(root)
     if not key_matches(root, svc):
         raise RunError("private_key_changed")
@@ -167,26 +178,32 @@ def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], A
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
     # who and when as the answers say it: the same answers give the same map, whenever and by whomever it is read again
     last = max(answers.values(), key=lambda a: a.time, default=None)
-    approved = decide(outcome, answers, packages, facts, actor=last.actor_id if last else "",
-                      at=last.time if last else dt.datetime.now(dt.timezone.utc))
-    return outcome, packages, approved
+    at = last.time if last else dt.datetime.now(dt.timezone.utc)
+    by_id = {q.id: q for q in outcome.questions}
+    units = [replace(outcome, findings=found, questions=tuple(by_id[i] for i in ids), units=())
+             for found, ids in outcome.units] or [outcome]
+    maps = tuple(decide(unit, {q.id: answers[q.id] for q in unit.questions if q.id in answers}, packages, facts,
+                        actor=last.actor_id if last else "", at=at) for unit in units)
+    return outcome, packages, maps
 
 
 def finish(root: Path, svc: Any, actor: str) -> str:
     """The answers become the execution map and the one table; the journal keeps what stays without figures."""
     root = Path(root)
     journal = BuildJournal(file_of(root, svc, "journal_file"))
-    _outcome, _packages, approved = approve(root, svc)
+    _outcome, _packages, maps = approve_all(root, svc)
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
     unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())
-    result = materialize(ready, approved, service=svc)
-    scan_answers.block(ready, approved, unread, result.readiness, svc)
-    report = reconcile(ready, approved, service=svc)
-    if not report.ok:
-        raise RunError("counts_do_not_match")
-    journal.set_ready(approved.map.hash, tuple(dict.fromkeys(b.reason for b in result.readiness.blocks)), actor)
-    return approved.map.hash
+    blocks: list[str] = []
+    for approved in maps:
+        result = materialize(ready, approved, service=svc)
+        scan_answers.block(ready, approved, unread, result.readiness, svc)
+        blocks += [b.reason for b in result.readiness.blocks]
+        if not reconcile(ready, approved, service=svc).ok:
+            raise RunError("counts_do_not_match")
+    journal.set_ready(combined_hash(maps), tuple(dict.fromkeys(blocks)), actor)
+    return combined_hash(maps)
 
 
 def compare(parts: Sequence[Sequence[Any]], factor: str, facts: CopyFacts, svc: Any) -> dict[str, Any]:

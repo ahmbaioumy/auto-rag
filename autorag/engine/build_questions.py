@@ -169,7 +169,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if g.series and (n == 0 or g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if n == 0 or g.series and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -234,7 +234,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
         found, kinds = [], []
         for canonical in group.canonicals:
             ids = [c.resource.id for c in canonical.members.values()]
-            if (len(canonical.members) > 1 and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
+            if ((len(canonical.members) > 1 or len(group.members) == 1) and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
                     and canonical.id not in findings.code_pages):
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns

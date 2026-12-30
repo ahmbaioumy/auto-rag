@@ -326,6 +326,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     members_question = next((q for q in asked("select_members", "yes")
                              if sure <= set(q.choices[0].effect.target_ids)), None)
     members_yes = members_question is not None and given.choice(members_question) == "yes"
+    if members_question is None and len(member_ids) == 1 and grain_chosen is not None and grain_chosen.id != "other":
+        members_question, members_yes = grain_question, True  # one list on its own: saying what a line is takes it in
     group_blocked, excluded = False, {}
     belongs: dict[str, Question] = {}
     for question in asked("select_members", "belongs"):  # a list that only resembles the others counts after its own yes
