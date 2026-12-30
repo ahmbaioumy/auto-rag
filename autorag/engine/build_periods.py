@@ -11,10 +11,9 @@ import unicodedata
 from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache
-from importlib.resources import files
 from typing import Any, Mapping, Sequence
 
-import yaml
+from autorag.engine.build_prompts import settings
 
 _DAY = dt.timedelta(1)
 
@@ -53,8 +52,7 @@ def is_month(period: str) -> bool:
 @cache
 def words() -> Mapping[str, Any]:
     """The words names use for periods: build.period_words of the settings file."""
-    config = files("autorag").joinpath("config", "g1_config.yaml").read_text(encoding="utf-8")
-    return yaml.safe_load(config)["build"]["period_words"]["default"]
+    return settings()["period_words"]
 
 
 def _plain(text: str) -> str:
@@ -223,7 +221,7 @@ class Unsure:
 
     table_id: str
     name: str
-    why: str  # differs | no_name | no_rows | fiscal
+    why: str  # differs | early | no_name | fiscal
     named: str | None
     rows: str | None  # first day/day after the last recorded one
 
@@ -273,7 +271,25 @@ def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date, st
     return best[1] if best else {}
 
 
-def resolve(groups: Sequence[Any], facts: Any, share: float) -> tuple[list[Any], tuple[Unsure, ...]]:
+def _running_weeks(members, held: Mapping[str, str | None]) -> set[str]:
+    """Lists numbered as a series ("week_01" holds the tenth week): every one holds exactly one calendar week and all of
+    them stand the same distance from their number, so the rows prove the week and nothing has to be asked."""
+    found: dict[str, tuple[int, int]] = {}  # table id -> (number, days between the week held and the number)
+    for member in members:
+        named = name_period(member.name)
+        if named is None or named.kind != "week" or named.year is not None:
+            continue
+        token_held = held.get(member.id)
+        if not token_held or (span(token_held)[1] - span(token_held)[0]).days != 7:
+            return set()
+        found[member.id] = (named.number, span(token_held)[0].toordinal() - 7 * named.number)
+    if len({number for number, _ in found.values()}) < 3 or len({offset for _, offset in found.values()}) != 1:
+        return set()
+    return set(found)
+
+
+def resolve(groups: Sequence[Any], facts: Any, share: float,
+            gap_days: int) -> tuple[list[Any], tuple[Unsure, ...]]:
     """The groups with each list's proven period (None while it is not), and the lists the admin has to decide."""
     if facts is None or not hasattr(facts, "date_range"):
         return list(groups), ()
@@ -287,14 +303,26 @@ def resolve(groups: Sequence[Any], facts: Any, share: float) -> tuple[list[Any],
             if found and hasattr(facts, "values"):
                 written.setdefault(member.name.casefold(), []).extend(
                     dt.date.fromisoformat(value[:10]) for value in facts.values(member.id, found[2]) or () if value)
+        held_by: dict[str, str | None] = {}
+        last_day: dict[str, dt.date] = {}
+        for member in group.members:
+            days = rows.get(member.id) and rows[member.id][:2]
+            all_days = written.get(member.name.casefold())
+            held_by[member.id] = (natural(all_days, share) if all_days
+                                  else token(days[0], days[1] + _DAY) if days else None)
+            if days:
+                last_day[member.id] = max(all_days) if all_days else days[1]
+        running = _running_weeks(group.members, held_by)
         for member in group.members:
             days = rows.get(member.id) and rows[member.id][:2]
             named = name_period(member.name)
             proven = name_token(member.name, days)
-            all_days = written.get(member.name.casefold())
-            held = natural(all_days, share) if all_days else token(days[0], days[1] + _DAY) if days else None
+            held = held_by[member.id]
+            if member.id in running:
+                members.append(replace(member, period=held, held=None))
+                continue
             if named is not None and named.year is None and named.kind == "week" and days and proven is not None \
-                    and not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]) and (held is None or held != proven):
+                    and not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]) and held != proven:
                 proven = None  # a running number of a series, not a week of the calendar
             if named is not None and named.kind == "fiscal":
                 unsure.append(Unsure(member.id, member.name, "fiscal", None, held))
@@ -306,6 +334,16 @@ def resolve(groups: Sequence[Any], facts: Any, share: float) -> tuple[list[Any],
             elif not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]):
                 unsure.append(Unsure(member.id, member.name, "differs", proven, held))
                 proven = None
+            else:
+                first, after = span(proven)
+                # months are asked one by one (build_findings); a longer period whose rows end early is asked here, once
+                if (after - first).days > 31 and (after - _DAY - last_day[member.id]).days > gap_days:
+                    reached = token(first, last_day[member.id] + _DAY)
+                    if member.id in group.doubtful:
+                        proven = reached  # already asked whether it belongs: never more days than its rows show
+                    else:
+                        unsure.append(Unsure(member.id, member.name, "early", proven, reached))
+                        proven = None
             members.append(replace(member, period=proven, held=held if proven is None else None))
         result.append(replace(group, members=tuple(members)))
     return result, tuple(unsure)

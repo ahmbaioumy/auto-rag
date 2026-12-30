@@ -188,3 +188,27 @@ def test_gaps_overlaps_and_names_of_periods():
     assert label("2025-01-01/2025-04-01", MONTHS) == "Q1 2025"
     assert label("2025-03-17/2025-03-24", MONTHS) == "week 12 of 2025"
     assert span("2025-12")[1] == _d("2026-01-01")
+
+
+@pytest.mark.parametrize("topic", sorted(TOPICS))
+def test_lists_numbered_as_a_series_take_their_week_from_the_rows_and_ask_nothing(tmp_path, topic):
+    lists = [(f"{{t}}_week_{n:02d}", dt.date.fromisocalendar(2025, n + 9, 1).isoformat(),
+              dt.date.fromisocalendar(2025, n + 10, 1).isoformat()) for n in range(1, 5)]
+    world, outcome, approved, result, target = run(tmp_path, topic, lists)
+    assert not [q.wording for q in outcome.questions if q.kind == "coverage"]
+    state, found = total(world, approved, result, target, _d(lists[0][1]), _d(lists[-1][2]))
+    assert state == "complete" and found == independent(world, _d(lists[0][1]), _d(lists[-1][2]))
+
+
+@pytest.mark.parametrize("topic", sorted(TOPICS))
+def test_quarters_whose_rows_end_early_are_asked_in_one_question(tmp_path, topic):
+    lists = [("{t}_2025Q1", "2025-01-01", "2025-03-25"), ("{t}_2025Q2", "2025-04-01", "2025-06-24"),
+             ("{t}_2025Q3", "2025-07-01", "2025-09-23")]
+    world, outcome, approved, result, target = run(tmp_path, topic, lists, coverage=("names",))
+    asked = [q for q in outcome.questions if q.kind == "coverage"]
+    assert len(asked) == 1 and "end early" in asked[0].wording, [q.wording for q in asked]
+    state, found = total(world, approved, result, target, _d("2025-01-01"), _d("2025-10-01"))
+    assert state == "complete" and found == independent(world, _d("2025-01-01"), _d("2025-10-01"))
+    (tmp_path / "rows").mkdir()
+    world, _outcome, approved, result, target = run(tmp_path / "rows", topic, lists, coverage=("rows",))
+    assert total(world, approved, result, target, _d("2025-01-01"), _d("2025-04-01"))[0] != "complete"

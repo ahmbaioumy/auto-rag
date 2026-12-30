@@ -291,7 +291,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             first_present = min((periods_of[t] for t in canonical.members if periods_of[t]), default=None)
             new = bool(periods) and first_present is not None and periods[-1] < first_present
             wording = (_t("BUILD-Q-NEW", column=canonical.name, period=_month(first_present, "")) if new else
-                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(m.name for m in absent)))
+                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(dict.fromkeys(m.name for m in absent))))
             family = family_question.get(canonical.id)
             build.add("coverage", ("absent", canonical.id), wording, build.span(ids, periods),
                       (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", ids, (_s("unavailable"),)),
@@ -310,7 +310,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   after=base)
     by_member = {m.id: m for m in topic.members}
     for partial in findings.partial:
-        month, day = _month(partial.period, ""), f"{partial.day.day} {_month(partial.period, '')}"
+        month, day = _month(partial.period, ""), f"{partial.day.day} {_MONTHS[partial.day.month - 1]} {partial.day.year}"
         key = "BUILD-Q-PARTIAL-LIST" if partial.declared else "BUILD-Q-PARTIAL"
         evidence = ()
         if partial.declared:

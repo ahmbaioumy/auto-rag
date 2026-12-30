@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol, Sequence
@@ -281,12 +282,14 @@ def checked_units(claims: list[Any], groups: Sequence[Any], facts: Any, settings
             if c.field == "unit" and c.subject_ids[0] in doubted else c for c in claims]
 
 
+_SAYS_NOTHING = re.compile(r"[^\W\d_]{0,3}[\W_]?\d+|[^\W\d_]")  # f1, col_3, x: a place, not a word
+
+
 def no_guessed_names(claims: list[Any], groups: Sequence[Any], facts: Any, said: Sequence[Any], limit: int) -> list[Any]:
     """A field whose names say nothing (f1) and for which there is no other evidence gets no meaning from the AI: no
     comment, no document that names it, no key or link, no value a person can read. It is shown as not understood."""
     from autorag.engine.build_findings import readable
     from autorag.engine.build_texts import mention
-    from autorag.engine.group_candidates import cryptic
 
     silent: set[str] = set()
     for group in groups:
@@ -295,10 +298,11 @@ def no_guessed_names(claims: list[Any], groups: Sequence[Any], facts: Any, said:
         linked |= {c for p in payloads for link in p.links for c in link.left_columns}
         for canonical in group.canonicals:
             columns = canonical.members.items()
-            if not all(cryptic(name) for name in canonical.names) or any(
+            if not all(_SAYS_NOTHING.fullmatch(name) for name in canonical.names) or any(
                     c.comment or c.resource.id in linked for _t, c in columns):
                 continue
-            if any(mention(name, passage.text) is not None for name in canonical.names for passage in said):
+            if any(mention(name, passage.text) is not None if len(name) > 1 else re.search(rf"(?<!\w){re.escape(name)}(?!\w)",
+                   passage.text) for name in canonical.names for passage in said):
                 continue
             if hasattr(facts, "codes") and any(readable(value) for table_id, c in columns
                                                for value in facts.codes(table_id, c.resource.id, limit) or ()):
@@ -370,7 +374,8 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             group = replace(group, text_links=links)
         groups.append(group)
 
-    groups, unsure_periods = resolve(groups, facts, float(work.settings["period_share"]))
+    groups, unsure_periods = resolve(groups, facts, float(work.settings["period_share"]),
+                                     int(work.settings["partial_gap_days"]))
     claims = checked_units(claims, groups, facts, work.settings)
     claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)

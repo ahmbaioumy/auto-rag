@@ -1857,6 +1857,7 @@ BUILD-Q-GAP-DAYS: "There is no list for {months}. Keep these days without figure
 BUILD-Q-PERIODS: "Which days do these lists hold? Their names and their rows do not say the same, or one of the two says nothing:\n{lists}"
 BUILD-L-PERIOD-differs: "\"{name}\": the name says {named}, the rows are dated {rows}"
 BUILD-L-PERIOD-no_name: "\"{name}\": the name says no period, the rows are dated {rows}"
+BUILD-L-PERIOD-early: "\"{name}\": the name says {named}, but the rows end early: {rows}"
 BUILD-L-PERIOD-fiscal: "\"{name}\": the rows are dated {rows}"
 BUILD-L-PERIOD-empty: "\"{name}\": no dated rows"
 BUILD-A-ROWS: "The dates in the rows are right"
