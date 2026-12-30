@@ -10,6 +10,7 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.dialects.tsql import TSQL
 
+from autorag.engine import language
 from autorag.engine import catalogue as cg
 from autorag.engine import metric_guards as mg
 from autorag.engine import shapes
@@ -409,10 +410,18 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         """The time between two dates of one row of one table, as a column of the plan."""
         ends = [_last(column.id) for column in (start, end)]
         numbers = kind in shapes.MADE  # a × b and "b where a is filled": only with the confirmed base
+        piece = kind.split("_")[0] in shapes.PIECES
         fits = start.per_row and start.base == end.name.casefold() if numbers else start.date and end.date
-        if not (fits and start.id != end.id and _table_of(start) == _table_of(end)) \
+        timed = "time" in start.type.casefold()
+        if piece and not timed:
+            if kind.split("_")[0] in ("hourof", "halfhour", "quarter"):
+                raise _Reject("bad_type")
+            kind = kind.rsplit("_", 1)[0] + "_0"  # a day without a time has no hour at which it begins
+        if not (fits and (start.id == end.id if piece else start.id != end.id) and _table_of(start) == _table_of(end)) \
                 or any(mark in name for name in ends for mark in ".~"):
             raise _Reject("gap")
+        if piece:
+            return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "TEXT", start.nullable, frozenset(), group=True)
         return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "INTEGER" if kind in ("day", "second")
                       else "REAL", True, frozenset({"sum"} if numbers else {"sum", "average", "smallest", "largest"}))
 
@@ -426,7 +435,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         used(node)
         used(arguments[0])
         kind = used.name(arguments[0].this).casefold()
-        if kind != "day" and kind not in mg.GAP_SECONDS and kind not in shapes.MADE:
+        if kind != "day" and kind not in mg.GAP_SECONDS and kind not in shapes.MADE \
+                and kind.split("_")[0] not in shapes.PIECES:
             raise _Reject("gap")
         return gap(kind, bind(arguments[1]), bind(arguments[2]))
 
@@ -579,6 +589,20 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             filters.append({"column": gap(kind, second, first).id, "value": "0", "op": op})
             return
         between = written_gap(left)
+        if between is not None and between.type == "TEXT":  # a piece of a date: "= its text"
+            if op != "=" or not isinstance(right, exp.Literal) or not right.is_string:
+                raise _Reject("bad_type")
+            used(right)
+            value = str(right.this)
+            if shapes.piece_of(between.id) == "weekday":
+                first = int(between.id.split("~")[1].split("_")[1])
+                names = language.load().weekdays
+                if value.casefold() not in names:
+                    raise _Reject("unsupported_value")
+                at = (names.index(value.casefold()) - first) % 7
+                value = f"{at + 1} {value.title()}"
+            filters.append({"column": between.id, "value": value, "op": "="})
+            return
         if between is not None:
             if not isinstance(right, exp.Literal) or right.is_string or not cg._STORED_NUMBER.fullmatch(str(right.this)):  # noqa: SLF001
                 raise _Reject("unsupported_value")
@@ -727,6 +751,13 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
                 if column.nullable and not dated_condition:
                     raise _Reject("empty_dates")  # SQL keeps a group of empty dates, the calculation does not
                 split.append("year" if isinstance(node, exp.Year) else "month")
+            elif isinstance(node, exp.Anonymous) and str(node.this) == mg.GAP:
+                column = written_gap(node)
+                if not column.group:
+                    raise _Reject("bad_type")
+                if column.nullable and not dated_condition:
+                    raise _Reject("empty_dates")
+                split.append(column.id)
             elif isinstance(node, exp.Anonymous):
                 parts, _, column = strftime_of(node)
                 if column.nullable and not dated_condition:
@@ -757,6 +788,9 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         if isinstance(node, (exp.Year, exp.Month)):
             date_part(node)
             if ("year" if isinstance(node, exp.Year) else "month") not in split:
+                raise _Reject("unsupported_shape")
+        elif isinstance(node, exp.Anonymous) and str(node.this) == mg.GAP:
+            if written_gap(node).id not in split:
                 raise _Reject("unsupported_shape")
         elif isinstance(node, exp.Anonymous):
             parts, _, _ = strftime_of(node)

@@ -26,6 +26,7 @@ from typing import Any, Callable, Collection, Iterable, Sequence
 
 from sqlglot import expressions as exp
 
+from autorag.engine import language
 from autorag.engine import formula_ast as fa
 from autorag.engine import knowledge_model as km
 from autorag.engine import knowledge_resolve as kr
@@ -359,6 +360,8 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
         if not (isinstance(node, exp.Anonymous) and str(node.this) == GAP):
             return node
         kind, start, end = node.expressions[0].this, node.expressions[1].copy(), node.expressions[2].copy()
+        if "_" in kind:
+            return _piece(kind, start, tsql=tsql)
         if kind == "times":
             return exp.Paren(this=exp.Mul(this=start, expression=end))
         if kind == "filled":
@@ -378,6 +381,67 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
     if not any(str(node.this) == GAP for node in plan.find_all(exp.Anonymous)):
         return plan
     return plan.copy().transform(convert)
+
+
+def _piece(kind: str, value: exp.Expression, *, tsql: bool) -> exp.Expression:
+    """One piece of a date as text. kind = "<piece>_<first day of the week, 0 = Monday>_<hour at which a day begins>"."""
+    piece, week_start, day_start = kind.split("_")
+    number, text = exp.Literal.number, exp.Literal.string
+
+    def call(name: str, *arguments: exp.Expression) -> exp.Expression:
+        return exp.Anonymous(this=name, expressions=list(arguments))
+
+    moved = value.copy()  # a night before the day begins belongs to the day before (the hour of the day stays as it is)
+    if int(day_start) and piece in ("dayof", "weekof", "weekday"):
+        moved = call("DATEADD", exp.var("hour"), number(f"-{day_start}"), moved) if tsql \
+            else call("datetime", moved, text(f"-{day_start} hours"))
+    if tsql:
+        day = exp.cast(moved.copy(), "DATE")
+        since = exp.Mod(this=exp.Paren(this=exp.Add(this=call("DATEDIFF", exp.var("day"), number(0), day.copy()),
+                                                    expression=number(7 - int(week_start)))), expression=number(7))
+        written = call("CONVERT", exp.var("varchar(10)"), day, number(23))
+        clock = call("CONVERT", exp.var("varchar(5)"), moved, number(108))
+        hour = exp.Substring(this=clock.copy(), start=number(1), length=number(2))
+        minute = exp.cast(exp.Substring(this=clock.copy(), start=number(4), length=number(2)), "INT")
+        def clock_at(said: str) -> exp.Expression:
+            return call("CONCAT", hour.copy(), text(said))
+
+        week_day = call("CONVERT", exp.var("varchar(10)"), call("DATEADD", exp.var("day"),
+                        exp.Mul(this=number(-1), expression=since.copy()), exp.cast(moved.copy(), "DATE")), number(23))
+    else:  # only functions the SQL guard allows: no strftime, no "||"
+        day = call("date", moved.copy())
+        noon = exp.Add(this=call("julianday", day.copy()), expression=number(0.5))  # the Julian day number: 0 = a Monday
+        since = exp.Mod(this=exp.Paren(this=exp.Add(this=exp.cast(noon, "BIGINT"), expression=number(7 - int(week_start)))),
+                        expression=number(7))
+        written = day
+        whole = call("datetime", moved.copy())
+        hour = call("substr", whole.copy(), number(12), number(2))
+        minute = exp.cast(call("substr", whole.copy(), number(15), number(2)), "BIGINT")
+
+        def clock_at(said: str) -> exp.Expression:  # "HH:MM" with its ":MM" written anew
+            return call("replace", call("substr", whole.copy(), number(12), number(5)),
+                        call("substr", whole.copy(), number(14), number(3)),
+                        call("substr", text("h" + said), number(2), number(3)))  # a bare ":00" would be read as a parameter
+
+        week_day = call("date", exp.Sub(this=call("julianday", day.copy()), expression=since.copy()))
+
+    def pick(subject: exp.Expression, choices: list[tuple[int, str]], otherwise: str) -> exp.Expression:
+        ifs = [exp.If(this=exp.LT(this=subject.copy(), expression=number(limit)), true=text(said)) for limit, said in choices]
+        return exp.Case(ifs=ifs, default=text(otherwise))
+
+    if piece == "dayof":
+        return written
+    if piece == "weekof":
+        return week_day
+    if piece == "weekday":
+        names = [language.load().weekdays[(int(week_start) + at) % 7].title() for at in range(7)]
+        made = pick(since, [(at + 1, f"{at + 1} {name}") for at, name in enumerate(names[:-1])], f"7 {names[-1]}")
+        return exp.Case(ifs=[exp.If(this=exp.Not(this=exp.Is(this=value.copy(), expression=exp.Null())), true=made)])
+    if piece == "hourof":
+        return clock_at(":00")
+    steps = [(30, ":00")] if piece == "halfhour" else [(15, ":00"), (30, ":15"), (45, ":30")]
+    ifs = [exp.If(this=exp.LT(this=minute.copy(), expression=number(limit)), true=clock_at(said)) for limit, said in steps]
+    return exp.Case(ifs=ifs, default=clock_at(":30" if piece == "halfhour" else ":45"))
 
 
 def _count_by_value_index(plan: exp.Expression) -> exp.Expression:

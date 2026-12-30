@@ -6,6 +6,7 @@ One table kept in parts, "how many different" and "first a figure for each thing
 from __future__ import annotations
 
 import json
+import datetime as _dt
 import re
 from dataclasses import replace
 from typing import Any, Callable, Mapping, Sequence
@@ -42,13 +43,45 @@ def one_form(parts: Sequence[tuple[Mapping[str, Any], Any]], table_of: Callable[
 # ---- the time between two dates of one row ------------------------------------------------------------------------------------
 
 MADE = ("times", "filled")  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
-_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
+PIECES = ("dayof", "weekof", "weekday", "hourof", "halfhour", "quarter")  # one piece of one date, to group or keep by
+_PIECE_WORDS = {"DATE_OF": "dayof", "WEEK_OF": "weekof", "WEEKDAY": "weekday", "HOUR_OF": "hourof",
+                "HALF_HOUR_OF": "halfhour", "QUARTER_HOUR_OF": "quarter"}
+_PIECE = re.compile(r"\b(" + "|".join(_PIECE_WORDS) + r")\s*\(\s*([^()]+?)\s*\)", re.IGNORECASE)
+_AGO = re.compile(r"\b(TODAY|YESTERDAY|DAYS_AGO|WEEK_START|WEEK_END)\b(?:\s*\(\s*(\d{0,4})\s*\))?", re.IGNORECASE)
+_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|(?:dayof|weekof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 _DATEDIFF = re.compile(r"\bDATEDIFF\s*\(", re.IGNORECASE)
 
 
-def marked(sql: str) -> str:
-    """DATEDIFF under a name of our own: the parser would rewrite it and lose which unit was written."""
-    return _DATEDIFF.sub(mg.GAP + "(", sql)
+def marked(sql: str, week_start: int = 0, day_start: int = 0, today: _dt.date | None = None) -> str:
+    """DATEDIFF under a name of our own: the parser would rewrite it and lose which unit was written. The pieces of a date
+    become columns of our own; with `today`, the words for days counted from today become the days themselves (computed by
+    code, never by the model)."""
+    sql = _DATEDIFF.sub(mg.GAP + "(", sql)
+
+    def piece(found: re.Match) -> str:
+        kind = _PIECE_WORDS[found[1].upper()]
+        return f"{mg.GAP}({kind}_{week_start}_{day_start}, {found[2]}, {found[2]})"
+
+    def day(found: re.Match) -> str:
+        word, number = found[1].upper(), int(found[2] or 0)
+        if word.startswith("WEEK"):
+            start = today - _dt.timedelta(days=(today.weekday() - week_start) % 7 + 7 * number)
+            value = start + _dt.timedelta(days=7 if word == "WEEK_END" else 0)
+        else:
+            value = today - _dt.timedelta(days=1 if word == "YESTERDAY" else number)
+        return f"'{value.isoformat()}'"
+
+    parts = re.split(r"('(?:[^']|'')*')", _PIECE.sub(piece, sql))  # a written text is never changed
+    if today is not None:
+        parts[::2] = [_AGO.sub(day, part) for part in parts[::2]]
+    return "".join(parts)
+
+
+def piece_of(identifier: str) -> str:
+    """"dayof", "weekday", ... of a column that is one piece of a date; "" otherwise."""
+    found = _GAP.fullmatch(str(identifier))
+    piece = found["kind"].split("_")[0] if found else ""
+    return piece if piece in PIECES else ""
 
 
 def gap_id(table: str, kind: str, start: str, end: str) -> str:
@@ -73,16 +106,21 @@ def with_gaps(catalogue: Any, plan: Any) -> Any:
 
     known = {e.id: e for e in catalogue.entries}
     made: dict[str, Any] = {}
-    for name in (plan.column, *(column for column, _ in plan.filters)):
+    for name in (plan.column, *(column for column, _ in plan.filters), *plan.groups):
         found = _GAP.fullmatch(name)
         if found is None or name in known or name in made:
             continue
         ends = [known.get(f"{found['table']}.{found[key]}") for key in ("start", "end")]
-        numbers = found["kind"] in MADE
+        numbers, piece = found["kind"] in MADE, piece_of(name)
         if any(e is None or e.kind != gm.COLUMN or e.table != found["table"] for e in ends) \
                 or (not numbers and any(e.role != gm.R_DATE for e in ends)) \
                 or (numbers and (not ends[0].per_row or ends[0].base != ends[1].column)):  # the confirmed base only
             raise cg.Refused(cg.UNKNOWN, name=name)
+        if piece:
+            said = get_message(f"PIECE-{piece.upper()}", date=ends[0].name)
+            made[name] = gm.Entry(name, gm.COLUMN, found["table"], name[len(found["table"]) + 1:], said, said, gm.R_GROUP,
+                                  (), column_type="TEXT", parts=((ends[0].column, ends[0].column_type),))
+            continue
         said = gap_name(catalogue, name) if not numbers else get_message(
             f"CALC-{found['kind'].upper()}", share=ends[0].name, base=ends[1].name)
         column = name[len(found["table"]) + 1:]
@@ -115,7 +153,7 @@ def remarks(engine: Any, prepared: Any, principal_id: str) -> list[tuple[str, tu
     if rule is not None and not pg.lets_every_row(rule):
         return [("gap_left_out", (), "GAP-NOTE-LEFT-OUT")]
     for made, kind, _start, _end in table.gaps:
-        if kind in MADE:
+        if kind in MADE or kind.split("_")[0] in PIECES:
             continue
         column = exp.column(made, table="gm_t")
 
@@ -315,3 +353,18 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
     if way._on("confirm_at_once") and not reading.marks:  # noqa: SLF001
         return way._figure(principal_id, key, question, reading, reply)  # noqa: SLF001
     return way._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"))  # noqa: SLF001
+
+
+def said_entries(entries: Sequence[Mapping[str, Any]], form: Mapping[str, Any]) -> Sequence[Mapping[str, Any]]:
+    """The entries of the sentence, with a name for every piece of a date the plan groups or keeps by."""
+    named = {str(i) for i in (*form.get("split", ()), *(f["column"] for f in form.get("filters", ()))) if piece_of(i)}
+    if not named:
+        return entries
+    known = {e["id"]: e for e in entries}
+    made = []
+    for name in named:
+        found = _GAP.fullmatch(name)
+        date = known.get(f"{found['table']}.{found['start']}", {}).get("name", found["start"])
+        made.append({"id": name, "kind": gm.COLUMN, "table": found["table"], "role": gm.R_GROUP,
+                     "name": get_message(f"PIECE-{piece_of(name).upper()}", date=date)})
+    return [*entries, *made]

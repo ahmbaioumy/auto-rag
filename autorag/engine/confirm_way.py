@@ -32,7 +32,7 @@ from autorag.engine import shapes
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
-from autorag.engine.config import SETTINGS_FILE, get_message
+from autorag.engine.config import SETTINGS_FILE, get_engine_setting, get_message
 from autorag.tools.config_loader import shared_yaml
 
 _EXAMPLE_TEXTS = Path(__file__).resolve().parents[1] / "ui" / "core_settings_texts.yaml"
@@ -546,11 +546,14 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         if split in (cg.YEAR, cg.MONTH):
             said = layer.says(get_message(f"PLAN-SAY-{split.upper()}")) \
                 or any(w.startswith(stem(get_message(f"PLAN-SAY-{split.upper()}"))) for w in layer.said)
+        elif shapes.piece_of(split):  # "per day", "by weekday": the question's own word for the piece
+            said = any(layer.says(w.strip()) for w in get_message(f"PIECE-WORDS-{shapes.piece_of(split).upper()}").split(","))
         else:
             home = layer.table_of(split)
             said = layer.names_column(split) or (home != table and layer.names_table(home))
         if not said:
-            marks.append(get_message("CONFIRM-M-GROUP", column=title(split)))
+            named = {e["id"]: e["name"] for e in shapes.said_entries((), form)}.get(split)
+            marks.append(get_message("CONFIRM-M-GROUP", column=named or title(split)))
     if form["top"] > 1 and str(form["top"]) not in layer.numbers and form["top"] != kept.get("top"):
         marks.append(get_message("CONFIRM-M-TOP", top=form["top"]))
     if not left_out:
@@ -1080,6 +1083,7 @@ class ConfirmWay:
     def _figure(self, principal_id: str, key: tuple[str, str], question: str, reading: Reading, sql: str) -> Any:
         e = self.engine
         out, rows = self.figures(reading, principal_id)
+        out = calc.days_named(reading, rows, out)
         self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
@@ -1405,7 +1409,7 @@ class ConfirmWay:
         sql, _, after = text[start.start():].split("```")[0].partition(";")
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
-        sql = shapes.marked(sql.strip())
+        sql = shapes.marked(sql.strip(), *self._calendar(), today=self.engine._today())  # noqa: SLF001
         groups = layer.kept_in_parts()
         if formula := calc.take(sql, self._columns_of(layer, sql)):
             return self._read_calc(layer, formula, groups)
@@ -1439,6 +1443,11 @@ class ConfirmWay:
         group = next((name for name, members in groups.items() if len(found) == len(members)
                       and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
         return "plan", taken.kind, found, group
+
+    def _calendar(self) -> tuple[int, int]:
+        """(first day of the week, 0 = Monday; hour at which a day begins): the admin's settings."""
+        week = str(self.engine._config.get("app.week_start")).casefold()  # noqa: SLF001
+        return language.load().weekdays.index(week), int(get_engine_setting("generated_measures", "day_start_hour"))
 
     @staticmethod
     def _columns_of(layer: Layer, sql: str) -> dict[str, Any]:
@@ -1520,7 +1529,7 @@ class ConfirmWay:
         except cg.Refused:
             return None
         marks = tuple(assumed(layer, form, confirmed))
-        sentence = f"{qp.plan_words(form, layer.entries)} ({layer.row_words(layer.table_of(form['column']))})"
+        sentence = f"{qp.plan_words(form, shapes.said_entries(layer.entries, form))} ({layer.row_words(layer.table_of(form['column']))})"
         if marks:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
         return Reading(form, tuple(joins), sentence, marks)
@@ -1586,7 +1595,7 @@ class ConfirmWay:
         marks += [get_message("CONFIRM-M-UNUSED", word=word) for word, what in sorted(same, key=str) if what not in members]
         if top > 1 and str(top) not in layer.numbers:
             marks.append(get_message("CONFIRM-M-TOP", top=top))
-        said = [qp.plan_words(form, layer.entries) for form in forms]
+        said = [qp.plan_words(form, shapes.said_entries(layer.entries, form)) for form in forms]
         if kind == compound.COMPARE:
             sentence = get_message("CONFIRM-COMPARE", first=said[0], second=said[1])
         elif kind == compound.SHARE:

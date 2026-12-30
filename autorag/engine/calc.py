@@ -6,6 +6,7 @@ here the parts are only added, taken away and divided. A zero or empty divisor g
 ratios (a division inside AVG or SUM is refused by the translator)."""
 from __future__ import annotations
 
+import datetime as _dt
 from dataclasses import dataclass
 from decimal import Decimal
 from itertools import combinations
@@ -17,7 +18,7 @@ from autorag.engine import answer_verifier as av
 from autorag.engine import compound
 from autorag.engine import generated_measures as gm
 from autorag.engine import shapes
-from autorag.engine.config import get_message
+from autorag.engine.config import get_engine_setting, get_message
 
 CALC = "calc"
 MOST_CONDITIONS = 5  # alternatives of one OR: each combination of them is one more calculation
@@ -505,9 +506,9 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
                         else get_message(key_, share=names["start"], base=names["end"]))
         elif leaf.where:
             first = {**first, "filters": []}
-            said.append(get_message("CALC-ONLY", what=qp.plan_words(first, layer.entries), where=_readable(layer, leaf.where)))
+            said.append(get_message("CALC-ONLY", what=qp.plan_words(first, shapes.said_entries(layer.entries, first)), where=_readable(layer, leaf.where)))
         else:
-            said.append(qp.plan_words(first, layer.entries))
+            said.append(qp.plan_words(first, shapes.said_entries(layer.entries, first)))
     if not forms:
         return way._refuse(principal_id, "CALC-NOTHING")  # noqa: SLF001
     for word, what in sorted(lost[0].intersection(*lost[1:]), key=str):
@@ -545,3 +546,27 @@ def _readable(layer: Any, where: str) -> str:
         name = names.get(column.name.casefold()) or column.name
         column.replace(exp.column(exp.to_identifier(str(name), quoted=False)))
     return tree.sql(dialect="sqlite")
+
+
+def days_named(reading: Any, rows: tuple, answer: Any) -> Any:
+    """Grouped by day: the days of the period without any row are named, never left out without a word."""
+    from autorag.engine import answer_engine as ae
+
+    split = list(reading.form.get("split") or ())
+    if answer.message_id or reading.top or len(split) != 1 or shapes.piece_of(split[0]) != "dayof" or not rows:
+        return answer
+    try:
+        found = {_dt.date.fromisoformat(str(labels[0])) for labels, _ in rows}
+    except ValueError:
+        return answer
+    first, last = min(found), max(found)
+    if reading.form.get("from"):  # the period asked for, its end not included
+        first, last = (_dt.date.fromisoformat(str(reading.form["from"])[:10]),
+                       _dt.date.fromisoformat(str(reading.form["to"])[:10]) - _dt.timedelta(days=1))
+    missing = [first + _dt.timedelta(days=n) for n in range((last - first).days + 1)]
+    missing = [day for day in missing if day not in found]
+    if not missing:
+        return answer
+    most = int(get_engine_setting("generated_measures", "named_days"))
+    said = ", ".join(day.isoformat() for day in missing[:most]) + (f" (+{len(missing) - most})" if len(missing) > most else "")
+    return ae._noted(answer, ae.AnswerNote("calc_missing_days", (("days", said),), "CALC-NOTE-MISSING-DAYS"))  # noqa: SLF001

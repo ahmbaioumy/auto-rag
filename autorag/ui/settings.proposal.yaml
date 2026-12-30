@@ -1007,6 +1007,18 @@ generated_measures:
     recommended: 12
     range: [3, 40]
     topic: "Measures"
+  day_start_hour:
+    name: "Hour at which a day begins (for night shifts)"
+    default: 0
+    recommended: 0
+    range: [0, 23]
+    topic: "Measures"
+  named_days:
+    name: "Days without rows that are named in an answer"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: "Measures"
   score_group_max_range:
     name: "Largest numeric range for a score grouping"
     default: 10

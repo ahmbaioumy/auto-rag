@@ -81,6 +81,8 @@ shown:
   generated_measures.confirm_groups: {protects: numbers}
   generated_measures.search_from: {min: 1, max: 100000, rare: true, unit: columns}
   generated_measures.pack_min_fit: {min: 0, max: 100, protects: numbers, rare: true, decimal: true, unit: share, scale: 0.01}
+  generated_measures.day_start_hour: {min: 0, max: 23, protects: numbers, rare: true}
+  generated_measures.named_days: {min: 1, max: 100, rare: true}
   generated_measures.score_group_max_range: {min: 1, max: 100000, rare: true}
   generated_measures.quotient_rows: {min: 10, max: 10000, protects: numbers, rare: true, unit: rows}
   generated_measures.quotient_min_rows: {min: 3, max: 1000, protects: numbers, rare: true, unit: rows}

@@ -2,6 +2,7 @@
 worked out a second time with plain SQL written by hand on the same rows; what can not be shown to be right is refused."""
 from __future__ import annotations
 
+import datetime as _dt
 import random
 from decimal import Decimal
 
@@ -156,3 +157,76 @@ def test_the_chat_says_the_calculation_and_gives_the_number(bakery):
     want = _hand(bakery, "SELECT SUM(sold) * 100.0 / SUM(baked) FROM bakes WHERE shop = 'Hill'")[0][1]
     assert abs(Decimal(str(last["rows"][0][1])) - want) < Decimal("0.000001"), (last["rows"], want)
     assert "\u00f7" in last["sentence"] and "%" in out.text, (last["sentence"], out.text)
+
+
+# ---- shape 4: by day, week, weekday, hour and part of an hour; days counted from today ------------------------------------------
+
+def _gates(db) -> None:
+    """A swimming bath: every entry with its time, closed on some days, open past midnight."""
+    rng = random.Random(21)
+    db.execute("CREATE TABLE entries (entry_id INTEGER PRIMARY KEY, gate TEXT NOT NULL, entered_at DATETIME NOT NULL, "
+               "people INTEGER NOT NULL)")
+    rows, number = [], 0
+    for back in range(1, 45):
+        day = _dt.date.today() - _dt.timedelta(days=back)
+        if back in (9, 14):  # closed: a day without rows
+            continue
+        for _ in range(rng.randrange(3, 9)):
+            number += 1
+            rows.append((number, ("east", "west")[number % 2], f"{day.isoformat()} {rng.choice((0, 1, 7, 12, 18, 23)):02d}:"
+                         f"{rng.randrange(60):02d}:00", rng.randrange(1, 6)))
+    db.executemany("INSERT INTO entries VALUES (?,?,?,?)", rows)
+
+
+@pytest.fixture(scope="module")
+def gates(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "gates", _gates)
+    yield app
+    world.close()
+
+
+_WEEKDAYS = "CASE strftime('%w', {0}) WHEN '1' THEN '1 Monday' WHEN '2' THEN '2 Tuesday' WHEN '3' THEN '3 Wednesday' " \
+            "WHEN '4' THEN '4 Thursday' WHEN '5' THEN '5 Friday' WHEN '6' THEN '6 Saturday' ELSE '7 Sunday' END"
+
+
+def test_by_day_week_weekday_hour_and_half_hour(gates):
+    _check(gates, "SELECT DATE_OF(entered_at), SUM(people) FROM entries GROUP BY DATE_OF(entered_at)",
+           "SELECT date(entered_at), SUM(people) FROM entries GROUP BY 1")
+    _check(gates, "SELECT WEEK_OF(entered_at), SUM(people) FROM entries GROUP BY WEEK_OF(entered_at)",
+           "SELECT date(entered_at, '-' || ((strftime('%w', entered_at) + 6) % 7) || ' days'), SUM(people) FROM entries GROUP BY 1")
+    _check(gates, "SELECT WEEKDAY(entered_at), COUNT(*) FROM entries GROUP BY WEEKDAY(entered_at)",
+           f"SELECT {_WEEKDAYS.format('entered_at')}, COUNT(*) FROM entries GROUP BY 1")
+    _check(gates, "SELECT HOUR_OF(entered_at), COUNT(*) FROM entries WHERE gate = 'east' GROUP BY HOUR_OF(entered_at)",
+           "SELECT strftime('%H', entered_at) || ':00', COUNT(*) FROM entries WHERE gate = 'east' GROUP BY 1")
+    _check(gates, "SELECT HALF_HOUR_OF(entered_at), SUM(people) FROM entries GROUP BY HALF_HOUR_OF(entered_at)",
+           "SELECT strftime('%H', entered_at) || CASE WHEN strftime('%M', entered_at) < '30' THEN ':00' ELSE ':30' END, "
+           "SUM(people) FROM entries GROUP BY 1")
+
+
+def test_days_counted_from_today_and_a_weekday_kept(gates):
+    today = _dt.date.today()
+    yesterday, week = today - _dt.timedelta(days=1), today - _dt.timedelta(days=today.weekday())
+    _check(gates, "SELECT SUM(people) FROM entries WHERE entered_at >= YESTERDAY AND entered_at < TODAY",
+           f"SELECT SUM(people) FROM entries WHERE date(entered_at) = '{yesterday}'")
+    _check(gates, "SELECT SUM(people) FROM entries WHERE entered_at >= WEEK_START(1) AND entered_at < WEEK_END(1)",
+           f"SELECT SUM(people) FROM entries WHERE entered_at >= '{week - _dt.timedelta(days=7)}' AND entered_at < '{week}'")
+    _check(gates, "SELECT COUNT(*) FROM entries WHERE WEEKDAY(entered_at) = 'Monday' AND entered_at >= DAYS_AGO(28) "
+                  "AND entered_at < TODAY",
+           f"SELECT COUNT(*) FROM entries WHERE strftime('%w', entered_at) = '1' AND entered_at >= "
+           f"'{today - _dt.timedelta(days=28)}' AND entered_at < '{today}'")
+
+
+def test_a_closed_date_column_closes_its_pieces(gates):
+    _closed(gates, "SELECT HOUR_OF(entered_at), COUNT(*) FROM entries GROUP BY HOUR_OF(entered_at)", "entries/entered_at")
+
+
+def test_days_without_rows_are_named(gates):
+    way = gates[1]._confirm_way  # noqa: SLF001
+    closed = (_dt.date.today() - _dt.timedelta(days=9)).isoformat()
+    out, last, _model = _ask(gates, "How many people entered per day?",
+                             "SELECT DATE_OF(entered_at), SUM(people) FROM entries GROUP BY DATE_OF(entered_at)", "days")
+    if out.choices:
+        out = way.clicked(out.choices[0].value, gates[2], "days")
+    assert out.message_id is None, out.message
+    assert closed in str(out.note_texts), (out.note_texts, out.text)
+    assert "gm_gap" not in str(out.read_note), out.read_note

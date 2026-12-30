@@ -23,6 +23,11 @@ THE STATEMENT
 - Things that appear on several rows are counted with COUNT(DISTINCT key column).
 - WHERE: conditions joined by AND (also OR, NOT where the line above allows); each compares one column with one value: = <> < <= > >=.
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
+- By day, week, weekday, hour or part of an hour: GROUP BY DATE_OF(c), WEEK_OF(c), WEEKDAY(c), HOUR_OF(c),
+  HALF_HOUR_OF(c) or QUARTER_HOUR_OF(c) and select it; keep one weekday with WEEKDAY(c) = 'Monday'.
+- Days counted from today (never write a date for them): YESTERDAY, TODAY, DAYS_AGO(7) (same day last week),
+  WEEK_START(1) and WEEK_END(1) (last week: c >= WEEK_START(1) AND c < WEEK_END(1); one day: c >= YESTERDAY AND c < TODAY;
+  the last 4 Mondays: c >= DAYS_AGO(28) AND c < TODAY AND WEEKDAY(c) = 'Monday').
 - A time between two dates of one row is DATEDIFF(day, start_column, end_column) (calendar days), or with hour, minute or
   second for elapsed time; use it inside AVG, SUM, MIN or MAX, or compare it with a number in WHERE. "Later than" or
   "before" between two dates of one row: WHERE end_column > start_column.

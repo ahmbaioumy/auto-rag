@@ -2293,6 +2293,16 @@ generated_measures:
     recommended: 12
     range: [3, 40]
     topic: measures
+  day_start_hour:
+    default: 0
+    recommended: 0
+    range: [0, 23]
+    topic: measures
+  named_days:
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: measures
   count_number_words:
     default: [number, num, nbr]
     recommended: [number, num, nbr]

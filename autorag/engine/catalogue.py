@@ -572,6 +572,10 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     def dimension(name: str) -> str:
         other = known[name]
         found = dimensions.get((other.table, other.column)) if other.kind == gm.COLUMN else None
+        if found is None and shapes.piece_of(name):
+            if not any(k.id == name for k in keys):
+                keys.append(mg.Dimension(name, other.table, other.column, other.column_type))
+            return name
         if found is None:
             raise Refused(GROUP, name=other.name)
         return found
@@ -653,7 +657,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         elif base in mg._NUMERIC_TYPES:  # noqa: SLF001
             if not _STORED_NUMBER.fullmatch(value):
                 raise Refused(VALUE, value=value, name=other.name)
-        elif is_number or found is None or op not in ("=", "!="):  # a text has no "more than"
+        elif is_number or found is None and not shapes.piece_of(name) or op not in ("=", "!="):  # a text has no "more than"
             raise Refused(BAD_FORM)
         if found is None:
             taken = {d.id for d in catalogue.model.dimensions} | {m.id for m in catalogue.model.measures}
@@ -665,7 +669,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                 needed.append((other.table, other.column))
         if is_number:
             literal[found] = (value, True)
-        elif name in typed:
+        elif name in typed or shapes.piece_of(name):
             literal[found] = (value, False)
         topic = getattr(catalogue, "topic", None)
         places = topic.scales.get((other.table, other.column), 0) if topic else 0
