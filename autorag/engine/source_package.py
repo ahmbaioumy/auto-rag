@@ -345,6 +345,7 @@ class TablePayload(Model):
     source_rows: Annotated[int, Field(ge=0)] | None
     copy_table_id: ID
     schema_hash: Hash
+    schema_name: Text | None = None
 
 
 class Span(Model):

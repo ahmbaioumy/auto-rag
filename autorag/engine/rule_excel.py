@@ -42,6 +42,7 @@ class FormulaUnit:
     stored_result_state: str = "missing"
     result_note: str = "excel_saved_result_may_be_stale"
     reasons: tuple[str, ...] = ()
+    references: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -54,6 +55,7 @@ class ExcelResult:
     unsupported: tuple[str, ...]
     removed_secret_count: int = 0
     redacted_positions: tuple[tuple[str, int, int], ...] = ()
+    cell_values: tuple[tuple[str, str, str, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -106,6 +108,30 @@ def _dependencies(formula: str) -> tuple[str, ...]:
     except Exception:
         return ()
     return tuple(sorted({token.value for token in items if token.type == "OPERAND" and token.subtype == "RANGE"}))
+
+
+def _reference_details(dependencies: tuple[str, ...], default_sheet: str, workbook) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+    """Keep every formula range with its sheet and any readable header row above it."""
+    from openpyxl.utils.cell import range_boundaries
+    result = []
+    for dependency in dependencies:
+        sheet_name, mark, address = dependency.rpartition("!")
+        sheet_name = sheet_name.strip("'").replace("''", "'") if mark else default_sheet
+        address = address if mark else dependency
+        address = address.replace("$", "")
+        try:
+            min_col, min_row, max_col, _ = range_boundaries(address)
+        except ValueError:
+            result.append((sheet_name, address, ()))
+            continue
+        headers = ()
+        if min_row > 1:
+            values = workbook[sheet_name]
+            headers = tuple(str(values.cell(min_row - 1, column).value).strip()
+                            for column in range(min_col, max_col + 1)
+                            if values.cell(min_row - 1, column).value is not None)
+        result.append((sheet_name, address, headers))
+    return tuple(result)
 
 
 def _reference_problem(value: str, book: _Book) -> str | None:
@@ -208,10 +234,28 @@ def inspect_workbook(data: bytes | str | Path, source_name: str) -> ExcelResult:
     book = _Book(frozenset(name.casefold() for name in formulas.sheetnames), frozenset(local_names), tables)
 
     grouped: list[FormulaUnit] = []
+    cell_values: list[tuple[str, str, str, str]] = []
     unsupported: list[str] = []
     for sheet_name in formulas.sheetnames:
         sheet = formulas[sheet_name]
         value_sheet = values[sheet_name]
+        for row in value_sheet.iter_rows():
+            for cell in row:
+                value = cell.value
+                if value is None:
+                    continue
+                if isinstance(value, str):
+                    value = clean(value, f"{sheet_name}!{cell.coordinate}")
+                    value_type = "text"
+                elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                    value_type = "number"
+                elif hasattr(value, "isoformat"):
+                    value = value.isoformat()
+                    value_type = "date"
+                else:
+                    value_type = "text"
+                    value = str(value)
+                cell_values.append((sheet_name, cell.coordinate, value_type, str(value)))
         found: dict[tuple[int, int], tuple[str, object, str]] = {}
         signatures: dict[tuple[int, int], str] = {}
         for row in sheet.iter_rows():
@@ -257,9 +301,11 @@ def inspect_workbook(data: bytes | str | Path, source_name: str) -> ExcelResult:
             results = tuple((sheet.cell(row, column).coordinate, found[(row, column)][1]) for row, column in members)
             missing = sum(value is None for _, value in results)
             stored = "missing" if missing == len(results) else "partly_missing" if missing else "present"
-            grouped.append(FormulaUnit(sheet_name, cell_range, formula, len(members), _dependencies(formula), state, results,
+            dependencies = _dependencies(formula)
+            grouped.append(FormulaUnit(sheet_name, cell_range, formula, len(members), dependencies, state, results,
                                        "differs_from_cells_around_it" if differs else None, stored,
-                                       "excel_saved_result_may_be_stale", reasons))
+                                       "excel_saved_result_may_be_stale", reasons,
+                                       _reference_details(dependencies, sheet_name, formulas)))
     hidden = tuple(name for name in formulas.sheetnames if formulas[name].sheet_state != "visible")
     pivots = tuple(sorted((sheet_name, str(pivot.name or pivot.cacheId or "pivot"))
                           for sheet_name in formulas.sheetnames for pivot in formulas[sheet_name]._pivots))
@@ -270,4 +316,4 @@ def inspect_workbook(data: bytes | str | Path, source_name: str) -> ExcelResult:
     values.close()
     formulas.close()
     return ExcelResult(tuple(grouped), hidden, tuple(sorted(names)), pivots, power_query, tuple(unsupported),
-                       removed, tuple(positions))
+                       removed, tuple(positions), tuple(cell_values))

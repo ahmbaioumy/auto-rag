@@ -158,6 +158,9 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
         raise RuleContractError("manifest_report_version_invalid")
     from autorag.engine.rule_vba import extract_vba, parse_vba_text, procedure_names, silent_procedures
     file_items = tuple(files.items())
+    source_hashes = {str(source_name): hashlib.sha256(
+        raw if isinstance(raw, bytes) else str(raw).encode("utf-8")).hexdigest()
+        for source_name, raw in file_items}
     prepared_sources = {}
     project_procedure_names = set()
     for source_name, raw in file_items:
@@ -257,7 +260,8 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                name="workbook_inventory", locator=f"{source_name}:workbook", evidence=inventory_text,
                                state="unresolved" if result.unsupported or result.pivots or result.power_query_parts else "resolved",
                                limitations=result.unsupported,
-                               metadata=(("removed_secret_count", str(result.removed_secret_count)),)))
+                                metadata=(("removed_secret_count", str(result.removed_secret_count)),
+                                          ("cell_values", json.dumps(result.cell_values, ensure_ascii=False)))))
         for formula in result.units:
             unit_id = f"{source_name}:{formula.sheet}:{formula.range}"
             units.append(make_unit(id=unit_id, kind="formula", module=str(source_name), name=formula.range,
@@ -266,6 +270,7 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                    limitations=tuple(item for item in (formula.note, formula.result_note) if item),
                                    metadata=(("cells", str(formula.cells)),
                                              ("dependencies", json.dumps(formula.dependencies, ensure_ascii=False)),
+                                              ("input_ranges", json.dumps(formula.references, ensure_ascii=False)),
                                              ("stored_result_state", formula.stored_result_state),
                                              ("stored_result_note", formula.result_note),
                                              ("reasons", json.dumps(formula.reasons, ensure_ascii=False)),
@@ -322,6 +327,34 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
             units.append(make_unit(id=unit_id, kind="module", module=str(source_name), name="unsupported_source",
                                    locator=f"{source_name}:1", evidence="", state="unsupported",
                                    limitations=("source_type_unsupported",)))
+    hole_cells_by_source: dict[str, set[str]] = {}
+    for unit in units:
+        for hole in unit.holes:
+            if hole.kind == "cell":
+                address = hole.name.rsplit("!", 1)[-1]
+                hole_cells_by_source.setdefault(unit.module, set()).add(address.replace("$", "").casefold())
+    filtered_units = []
+    for unit in units:
+        metadata = []
+        for key, value in unit.metadata:
+            if key == "cell_values":
+                requested = hole_cells_by_source.get(unit.module, set())
+                cells = json.loads(value)
+                value = json.dumps(tuple(item for item in cells
+                                         if item[1].replace("$", "").casefold() in requested),
+                                   ensure_ascii=False)
+            metadata.append((key, value))
+        filtered_units.append(RuleUnit(unit.id, unit.kind, unit.module, unit.name, unit.locator, unit.evidence,
+                                       unit.evidence_hash, unit.state, unit.limitations, unit.holes, unit.alternatives,
+                                       tuple(metadata)))
+    units = filtered_units
+    source_modules = {str(source_name): source_hash for source_name, source_hash in source_hashes.items()}
+    units = [RuleUnit(unit.id, unit.kind, unit.module, unit.name, unit.locator, unit.evidence,
+                      unit.evidence_hash, unit.state, unit.limitations, unit.holes, unit.alternatives,
+                      tuple((*unit.metadata, ("source_file_hash", source_modules[unit.module])))
+                      if unit.module in source_modules and not any(key == "source_file_hash" for key, _ in unit.metadata)
+                      else unit.metadata)
+             for unit in units]
     by_name: dict[str, list[str]] = {}
     for unit in units:
         if unit.kind == "procedure":
