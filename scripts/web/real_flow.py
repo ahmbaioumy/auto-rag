@@ -203,13 +203,14 @@ class Flow:
         return page.get_by_role("button", name=rs.text(key), exact=True)
 
     def go(self, page, path: str) -> str:
-        for attempt in range(3):
+        for attempt in range(8):
             try:
                 page.goto(self.url + path)
                 break
             except Exception as exc:  # noqa: BLE001 - a running Build's page loads itself again at the same moment
-                if "interrupted by another navigation" not in str(exc) or attempt == 2:
+                if "interrupted by another navigation" not in str(exc) or attempt == 7:
                     raise
+                page.wait_for_timeout(700)
                 page.wait_for_load_state("load")
         return page.locator("body").inner_text()
 
