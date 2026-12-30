@@ -226,7 +226,7 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
                    '{}</label><input id="finished-layer-search" class="layer-search" type="search" autocomplete="off">'
                    '</div>'.format(say("BUILD-M-SEARCH")))
     if waiting:  # never inside a closed list; the first one shows at once what is to do
-        out.append("<h2>{} ({})</h2>".format(say("BUILD-M-ATTENTION"), len(waiting)))
+        out.append('<h2 class="layer-attention">{} ({})</h2>'.format(say("BUILD-M-ATTENTION"), len(waiting)))
         out.extend(column(entry, place == 0) for place, entry in enumerate(waiting))
     if ready:
         out.append('<details class="layer-table" data-table="{}" open data-close><summary>{}</summary>'.format(

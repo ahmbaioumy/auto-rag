@@ -360,6 +360,16 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
         return '<div class="admin-data-page">{}</div>'.format(build)
     if ctx.knowledge is None:
         return '<div class="admin-data-page">{}{}</div>'.format(build, "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA")))
+    # once the new Build has asked, "Answer the questions" is the one red button: those below are quiet
+    quiet = "questions" in source_state
+
+    def page(html: str) -> str:
+        if not quiet:
+            return html
+        head, _, rest = html.partition(build)
+        return head + build + rest.replace("button-link source-primary", "button-link secondary").replace(
+            ' class="source-primary"', "")
+
     review = ctx.knowledge.review(principal)
     offered = ctx.knowledge.recommendation()
     recommended = sum(len(offered[name]) for name in ("columns", "links", "ways"))
@@ -388,8 +398,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
             nothing, next_step = "", form(ctx, request, "/admin/data/confirm",
                 _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM").replace(
                     '<button type="submit">', '<button class="source-primary" type="submit">')
-        return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
-            build, head, next_step, nothing, undecided, doubtful, details)
+        return page('<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
+            build, head, next_step, nothing, undecided, doubtful, details))
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
@@ -402,9 +412,9 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if not recommended and not review["open"]:
         button = '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
             _t(ctx, "UI-ADMIN-NEXT-CHECK"))
-    return '<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
+    return page('<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
         build, head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
-        bindings, button, doubtful, undecided, details)
+        bindings, button, doubtful, undecided, details))
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:

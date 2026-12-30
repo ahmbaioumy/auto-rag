@@ -1133,7 +1133,13 @@ class SourcesController:
         if built.failed_units and not built.calls:
             return failed("UI-SOURCE-BUILD-FAILED", pdf_warnings=list(built.unread_files),
                           ocr_reviews=list(getattr(built, "ocr_reviews", ())), failed_units=built.failed_units)
+        read_at = datetime.now(timezone.utc).isoformat()  # the sources were read just now
+        checks = dict(self._state.get("connection_checks") or {})
+        for entry in entries:
+            ident = str(entry.get("id") or "")
+            checks[ident] = {**checks.get(ident, {}), "last_reading_at": read_at}
         tell(state="ready", step="ready", step_text="UI-SOURCE-BUILD-QUESTIONS", reason="",
+             last_reading_at=read_at, connection_checks=checks,
              questions=len(built.outcome.questions), failed_units=built.failed_units,
              pdf_warnings=list(built.unread_files), ocr_reviews=list(getattr(built, "ocr_reviews", ())),
              elapsed_seconds=self._elapsed(self._state))
