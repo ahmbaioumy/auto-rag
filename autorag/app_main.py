@@ -450,8 +450,11 @@ class Answers:
                 raise _AnswerPairChanged()
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
             # "nothing in the data is called that" is the reply a question about the documents gets
-            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
-                out = self._pdf_answer(principal_id, question, fallback=True) or out
+            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices:
+                quoted = self._web_answer(principal_id, question)
+                if quoted is None and self._pdf_index_ready():
+                    quoted = self._pdf_answer(principal_id, question, fallback=True)
+                out = quoted or out
         if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
             out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))
         handoff = getattr(out, "handoff", None)
@@ -541,6 +544,36 @@ class Answers:
     def _pdf_index_ready(self) -> bool:
         return (self._documents_index_path is not None and self._documents_index_path.is_file()
                 and self._pdf_selection is not None and self._pdf_selection() is not None)
+
+    def _web_answer(self, principal_id: str, question: str) -> ae.Answer | None:
+        """Sentences of the web pages of the published layer, quoted with address and read time; never calculated, never
+        given to a model, and nothing is fetched here. None: no page, no passage, or no right (the right of the layer)."""
+        from autorag.engine import doc_index, layer_publish, pdf_library
+
+        service, store = self._config_service, self._store
+        if service is None or store is None or self._gate is None or not hasattr(store, "gen_dir"):
+            return None
+        try:
+            record = layer_publish.served_record(store)
+            if record is None:
+                return None
+            index_path = store.gen_dir(store.active_generation()) / layer_publish.WEB_PASSAGES
+            resources = (str(record["source_id"]),)
+            if not index_path.is_file() or not self._gate.check(principal_id, resources).allowed:
+                return None
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service,
+                                                   principal=doc_index.Principal(principal_id, frozenset(), True))
+            if not hits:
+                return None
+            lines = [service.get_message("UI-WEB-FOUND")]
+            for hit in hits:
+                read_at, _, address = str(hit.source_path).partition(" ")
+                lines.append(service.get_message("UI-WEB-PASSAGE", address=address, passage=hit.text,
+                                                 read=pdf_library.date_time_text(read_at, service.get_message)))
+            return _PdfAnswer(ar.TEXT, text="\n\n".join(lines), resources=resources)
+        except Exception as exc:  # noqa: BLE001 - the engine's own answer stays
+            _LOG.warning("web_search_failed error_type=%s", type(exc).__name__)
+            return None
 
     def _pdf_answer(self, principal_id: str, question: str, *, fallback: bool = False) -> ae.Answer | None:
         """Quoted passages with file and page; never calculated, never given to a model. The right is the same kind of grant as

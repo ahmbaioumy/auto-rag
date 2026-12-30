@@ -3,6 +3,11 @@
 # second confirmation; rare = closed under "more"; scale = the page shows value / scale; unit = a word of the page.
 # left_out: not on any page, with the reason. A test fails when a new setting stands in neither.
 shown:
+  web_read.enabled: {protects: numbers}
+  web_read.allow_internet: {protects: numbers, rare: true}
+  web_read.max_page_bytes: {min: 100000, max: 50000000, rare: true, unit: bytes}
+  web_read.timeout_seconds: {min: 5, max: 300, rare: true, unit: seconds}
+  web_read.max_pages: {min: 1, max: 200, rare: true, unit: pages}
   web_read.respect_robots: {protects: numbers}
   web_read.host_pause_seconds: {min: 0, max: 30, decimal: true, unit: seconds, protects: numbers}
   build.read_columns: {min: 1, max: 16, unit: columns}
@@ -176,6 +181,8 @@ left_out:
       - build.money_units
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
+      - web_read.state_file
+      - web_read.passages_file
       - build_route.journal_file
       - build_route.registry_file
       - copy_writer.private_code_key_slot

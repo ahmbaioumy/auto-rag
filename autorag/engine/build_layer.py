@@ -12,7 +12,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
-from autorag.engine import build_run, discovery
+from autorag.engine import build_run, discovery, web_package_adapter
+from autorag.engine.build_sources import Ids
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, ModelReply
 from autorag.engine.copy_writer import CopyBuilder, CopyWriteError, copy_from_connector
@@ -123,17 +124,19 @@ class LayerBuild:
     failed_units: int
     calls: int
     unread_files: tuple[str, ...]
+    web: Any = None  # web_package_adapter.WebPackageResult of the approved addresses
 
 
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
                 token: CancelToken, stopped: Callable[[], bool] = lambda: False, audit: Any = None,
                 files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None,
-                accept_unaligned: bool = False) -> LayerBuild:
+                accept_unaligned: bool = False, web: Any = None, addresses: Sequence[str] = ()) -> LayerBuild:
     """Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
     "source_changed_during_copy": a table kept changing; the admin chooses on the questions page."""
     data_root = Path(data_root)
     registry = SourceRegistry(data_root / str(svc.engine_setting(SECTION, "registry_file")))
     packages: list = []
+    read = None
     try:
         with CopyBuilder(build_run.file_of(data_root, svc, "copy_file"),
                          batch_size=int(svc.engine_setting("copy_writer", "batch_size")),
@@ -145,6 +148,12 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                 with source.network():
                     packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit,
                                                 copy=copy, accept_unaligned=accept_unaligned)
+            if web is not None and addresses:
+                if stopped():
+                    raise ModelFailure("cancelled")
+                read = web_pages(web, addresses, svc=svc, config=config, data_root=data_root, registry=registry)
+                web_package_adapter.copy_tables(copy, read, Ids(registry))
+                packages += read.packages
             copy.finish()
     except CopyWriteError as exc:
         if exc.reason == "source_changed_during_copy":
@@ -160,7 +169,14 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
         return range(counted if counted is not None else (len(text) + characters - 1) // characters)
 
     model = AppBuildModel(adapter, token, on_call)
-    source_ids = sorted(s.source_id for s in sources)
+    # web pages are their own part of the layer: a right on one database never shows what stands on a page
+    source_ids = sorted([s.source_id for s in sources]
+                        + (["web-" + web_package_adapter.address_key("|".join(sorted(addresses)))[:16]] if read else []))
+    passages = data_root / str(svc.engine_setting("web_read", "passages_file"))
+    if read:
+        web_package_adapter.write_passages(passages, read, config=config, svc=svc, policy=build_policy(config, svc))
+    else:
+        passages.unlink(missing_ok=True)
     # the project keeps its name over all runs (the journal and the answers hang on it); each update run has its own
     project = "layer-" + hashlib.sha256("|".join(source_ids).encode("utf-8")).hexdigest()[:16]
     inputs = {"update_id": uuid.uuid4().hex, "sources": source_ids,
@@ -170,4 +186,15 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                                        inputs=inputs)
     journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))
     journal.note_copy("copied", "build")
-    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread))
+    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), read)
+
+
+def web_pages(reader: Any, addresses: Sequence[str], *, svc: Any, config: Any, data_root: Path,
+              registry: SourceRegistry) -> Any:
+    """The approved addresses read now; what can not be read keeps its last state, which is kept on this PC."""
+    kept = Path(data_root) / str(svc.engine_setting("web_read", "state_file"))
+    context = web_package_adapter.WebPackageContext(_rights("web"), build_policy(config, svc))
+    read = web_package_adapter.ingest_web(reader, addresses, registry=Ids(registry), context=context,
+                                          previous=web_package_adapter.load_state(kept))
+    web_package_adapter.save_state(kept, read)
+    return read

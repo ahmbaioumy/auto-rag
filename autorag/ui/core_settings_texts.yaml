@@ -183,6 +183,8 @@ choices:
 units:
   columns: "columns"
   items: "items"
+  bytes: "bytes"
+  pages: "pages"
   pieces: "word pieces"
   pairs: "pairs"
   values: "values"

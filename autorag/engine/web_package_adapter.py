@@ -1,19 +1,36 @@
-"""Convert approved web reads into immutable source packages."""
+"""Approved web pages -> immutable source packages, typed rows for the copy, and the passages the chat may quote.
 
+The only module that talks to the web reader. Every table and the text of a page have their own identity and their own
+fingerprint, so a change elsewhere on the page rebuilds nothing. A page that can not be read keeps its last state with its
+date; only a real "not found" says that it is gone."""
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
-from dataclasses import dataclass
-from typing import Protocol, Sequence
+import hashlib
+import json
+import os
+import re
+import tempfile
+import urllib.parse
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any, Protocol, Sequence
 
+from autorag.engine.file_package_adapter import _personal
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     ArtifactRef, Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Locator, Part, Profile, Resource,
     Rights, Span, TablePayload, TextPayload, TypeSpec, Version, assembly_inventory_hash, package_hash,
 )
-from autorag.engine.source_rows import Broken
 from autorag.engine.sensitive import SensitivePolicy
-from autorag.engine.web_source import WebPage, WebReader
+from autorag.engine.source_rows import Broken, ReadError, lexical, type_spec
+from autorag.engine.web_source import WebPage, WebReader, WebRules, normal_url
+
+SECTION = "web_read"
+HIDDEN = "..."  # stands for a key or a person's data inside an address
+_TOTALS = "possible_total_rows_need_confirmation"
+_LONG_KEY = re.compile(r"(?=[^/]*\d)(?=[^/]*[A-Za-z])[A-Za-z0-9_\-.~+=]{24,}")
 
 
 class WebAdapterError(ValueError):
@@ -32,15 +49,110 @@ class WebPackageContext:
 
 
 @dataclass(frozen=True)
+class TableState:
+    envelope: Envelope
+    fingerprint: str
+    name: str
+    columns: tuple[tuple[str, str, str, int | None, int | None], ...]  # (id, name, kind, precision, scale): counted ones
+    rows: tuple[tuple[str | None, ...], ...]  # typed values of those columns, exact, as text
+    written_ids: tuple[str, ...]
+    written: tuple[tuple[str, ...], ...]  # the cells as written on the page; "" where marked
+    marks: tuple[tuple[int, str, str], ...]  # (row, column id, why the cell is empty)
+    row_places: tuple[int | None, ...]
+
+
+@dataclass(frozen=True)
+class PageState:
+    address: str  # sha256 of the address the admin added
+    key: str  # sha256 of this page's own address
+    url: str  # as it may be shown: no key, no person's data
+    state: str  # "read" | "not_read" | "missing": the last try
+    reason: str
+    read_at: str  # when the data kept here was read; "" never
+    fingerprint: str = ""
+    title: str = ""
+    text: Envelope | None = None
+    artifact: tuple[str, str] | None = None
+    passages: tuple[tuple[str, str], ...] = ()  # (heading path, text) as packaged
+    tables: tuple[TableState, ...] = ()
+    notes: tuple[tuple[str, str], ...] = ()  # (what, why) not taken
+
+
+@dataclass(frozen=True)
 class WebPackageResult:
-    packages: tuple[Envelope, ...]
+    pages: tuple[PageState, ...]
     coverage: Coverage
-    artifacts: tuple[tuple[str, str], ...]
     changed_urls: tuple[str, ...] = ()
     unchanged_urls: tuple[str, ...] = ()
     questions: tuple[str, ...] = ()
-    table_rows: tuple[tuple[str, tuple[str, ...], tuple[tuple[str, ...], ...]], ...] = ()
-    table_row_places: tuple[tuple[str, tuple[int | None, ...]], ...] = ()
+
+    @property
+    def packages(self) -> tuple[Envelope, ...]:
+        return tuple(e for p in self.pages for e in (*((p.text,) if p.text else ()), *(t.envelope for t in p.tables)))
+
+    @property
+    def artifacts(self) -> tuple[tuple[str, str], ...]:
+        return tuple(p.artifact for p in self.pages if p.artifact)
+
+    @property
+    def tables(self) -> tuple[TableState, ...]:
+        return tuple(t for p in self.pages for t in p.tables)
+
+
+def address_key(url: str) -> str:
+    return hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+
+def shown_address(url: str, policy: SensitivePolicy) -> str:
+    """The address as it may be stored and shown: a key or a person's data in it is replaced."""
+    split = urllib.parse.urlsplit(url)
+    host = (split.hostname or "") + (f":{split.netloc.rsplit(':', 1)[1]}" if re.search(r":\d+$", split.netloc) else "")
+
+    def secret(name: str, value: str) -> bool:
+        return bool(name and (policy.secret_name(name) or policy.name_match(name))) or policy.mask_text(value) != value \
+            or bool(_LONG_KEY.fullmatch(value))
+
+    path = "/".join(HIDDEN if piece and secret("", urllib.parse.unquote(piece)) else piece
+                    for piece in split.path.split("/"))
+    query = "&".join(f"{name}={HIDDEN if secret(name, value) else value}"
+                     for name, value in urllib.parse.parse_qsl(split.query, keep_blank_values=True))
+    return urllib.parse.urlunsplit((split.scheme, host, path, query, ""))
+
+
+def address_refusal(url: str, policy: SensitivePolicy) -> str:
+    """Why an address can not be added; "" when it can."""
+    try:
+        plain = normal_url(url.strip())
+    except ReadError as exc:
+        return exc.reason
+    split = urllib.parse.urlsplit(plain)
+    if shown_address(plain, policy).count(HIDDEN) or len(split.query) and any(
+            policy.secret_name(name) for name, _value in urllib.parse.parse_qsl(split.query, keep_blank_values=True)):
+        return "address_holds_a_key_or_personal_data"
+    return ""
+
+
+def reader_for(svc: Any, addresses: Sequence[str], egress: Any = None) -> WebReader:
+    """The one reader, from the settings. An address the admin added is approved, also inside the company network."""
+    def setting(key: str) -> Any:
+        return svc.engine_setting(SECTION, key)
+
+    hosts = tuple(urllib.parse.urlsplit(a).hostname or "" for a in addresses)
+    rules = WebRules(approved=tuple(addresses), enabled=bool(setting("enabled")), private_hosts=hosts,
+                     local_only=not setting("allow_internet"), max_bytes=int(setting("max_page_bytes")),
+                     timeout_sec=float(setting("timeout_seconds")), max_pages=int(setting("max_pages")),
+                     respect_robots=bool(setting("respect_robots")),
+                     host_pause_sec=float(setting("host_pause_seconds")))
+    return WebReader(rules, guard=getattr(egress, "socket_guard", egress))  # the guard of the sockets itself
+
+
+def check_address(reader: WebReader, url: str) -> tuple[str, int, int]:
+    """The admin's Test: ("" or the plain reason, tables, text pieces) of the first page. Nothing is kept."""
+    try:
+        page = reader.read(url).pages[0]
+    except ReadError as exc:
+        return exc.reason, 0, 0
+    return ("" if page.state == "read" else page.reason), len(page.tables), page.text_piece_count
 
 
 def _id(registry: IdentityRegistry, kind: str, *path: str) -> str:
@@ -53,254 +165,350 @@ def _id(registry: IdentityRegistry, kind: str, *path: str) -> str:
     return value
 
 
-def _coverage(units: tuple[CoverageUnit, ...], complete: bool) -> Coverage:
-    body = [{"resource_id": item.resource_id, "selected": item.selected, "state": item.state,
-             "reason": item.reason, "locator": item.locator.model_dump(mode="json")} for item in units]
+def _coverage(units: Sequence[CoverageUnit], complete: bool | None = None) -> Coverage:
+    units = tuple(units)
+    complete = all(u.state == "complete" for u in units) if complete is None else complete
+    body = [{"resource_id": u.resource_id, "selected": u.selected, "state": u.state, "reason": u.reason,
+             "locator": u.locator.model_dump(mode="json")} for u in units]
     return Coverage(inventory_complete=complete, inventory_hash=sha256_hex(canonical_json(body)), units=units,
                     copy_complete=False, schema_complete=complete, profiles_complete=False, reasons=())
 
 
-def _private_column(table, index: int, policy: SensitivePolicy) -> bool:
-    if policy.name_match(table.columns[index].name) or policy.mask_text(table.columns[index].name) != table.columns[index].name:
-        return True
-    return any(not isinstance(values[index], Broken) and policy.mask_text(str(values[index])) != str(values[index])
-               for _place, values in table.raw_rows())
+def _locator(url: str, **more: Any) -> Locator:
+    values = dict(uri=url, page=None, sheet=None, region=None, row=None, column=None, start=None, end=None,
+                  selector=None)
+    values.update(more)
+    return Locator(**values)
 
 
-def _make_text(page: WebPage, *, registry: IdentityRegistry, context: WebPackageContext,
-               coverage: Coverage) -> tuple[Envelope, tuple[str, str]] | None:
-    kept = []
-    masked_text = False
-    for index, block in enumerate(page.texts):
-        safe_text = context.policy.mask_text(block.text) if context.policy is not None else block.text
-        masked_text = masked_text or safe_text != block.text
-        if safe_text.strip():
-            kept.append((index, safe_text))
-    if not kept:
-        return None
-    pieces = tuple(piece for _index, piece in kept)
-    text = "\n\n".join(pieces)
-    source_id = _id(registry, "source", page.url)
-    document_path = (page.url, "document")
-    document_id = _id(registry, "document", *document_path)
-    title = context.policy.mask_text(page.title) if context.policy is not None else page.title
-    document = Resource(
-        id=document_id, parent_id=source_id, source_id=source_id, kind="document", name=title or page.url,
-        native_key=None, incarnation=_id(registry, "incarnation", *document_path),
-        locator=Locator(uri=page.url, page=None, sheet=None, region=None, row=None, column=None,
-                        start=None, end=None, selector=None))
-    content_id = _id(registry, "content", *document_path, page.fingerprint)
+def _unit(resource_id: str, locator: Locator, state: str = "complete", reason: str | None = None) -> CoverageUnit:
+    return CoverageUnit(resource_id=resource_id, locator=locator, selected=True, state=state, reason=reason,
+                        exclusion_decision_id=None)
+
+
+def _rights(context: WebPackageContext, *ids: str) -> Rights:
+    return context.rights.model_copy(update={"resource_ids": tuple(sorted(set(context.rights.resource_ids) | set(ids)))})
+
+
+def _envelope(*, kind: str, package_id: str, source_id: str, resource: Resource, rights: Rights, read_at: dt.datetime,
+              fingerprint: str, coverage: Coverage, part: Part, payload: Any,
+              retained: tuple[ArtifactRef, ...] = ()) -> Envelope:
+    made = Envelope(format=Version(major=1, minor=0), package_id=package_id, revision=1, payload_kind=kind,
+                    source_id=source_id, resource_id=resource.id, original_locator=resource.locator,
+                    data_time=DataTime(read_started=read_at, read_finished=read_at, source_modified=None,
+                                       snapshot_at=None, basis="unestablished", consistency_token=None,
+                                       source_timezone=None),
+                    rights=rights, content_fingerprint=fingerprint, extraction_name="web_package_adapter",
+                    extraction_version="1", dependencies=(), coverage=coverage, part=part, retained=retained,
+                    related_resource_ids=(), package_hash=fingerprint, payload=payload)
+    return made.model_copy(update={"package_hash": package_hash(made)})
+
+
+def _text(page: WebPage, key: str, url: str, title: str, passages: tuple[tuple[tuple[str, ...], str], ...],
+          fingerprint: str, registry: IdentityRegistry, context: WebPackageContext,
+          masked: bool) -> tuple[Envelope, tuple[str, str]]:
+    source_id = _id(registry, "source", key)
+    path = (key, "document")
+    document_id = _id(registry, "document", *path)
+    document = Resource(id=document_id, parent_id=source_id, source_id=source_id, kind="document", name=title or url,
+                        native_key=None, incarnation=_id(registry, "incarnation", *path), locator=_locator(url))
+    text = "\n\n".join(piece for _heading, piece in passages)
+    content_id = _id(registry, "content", *path, fingerprint)
     artifact = ArtifactRef(content_id=content_id, path=f"{content_id}.txt", sha256=sha256_hex(text),
                            bytes=len(text.encode("utf-8")), media_type="text/plain;charset=utf-8")
-    spans = []
-    cursor = 0
-    for order, (source_index, piece) in enumerate(kept):
+    limitations = ("foreign_source_text", "sensitive_text_masked") if masked else ("foreign_source_text",)
+    rights = _rights(context, source_id, document_id)
+    spans, cursor = [], 0
+    for order, (heading, piece) in enumerate(passages):
         end = cursor + len(piece)
-        locator = Locator(uri=page.url, page=None, sheet=None, region=None, row=None, column=None,
-                          start=cursor, end=end, selector=None)
-        span_rights = context.rights.model_copy(update={"resource_ids": tuple(sorted(set(context.rights.resource_ids) | {source_id, document_id}))})
-        heading = page.heading_paths[source_index] if source_index < len(page.heading_paths) else ()
-        spans.append(Span(id=_id(registry, "span", *document_path, page.fingerprint, str(order)), locator=locator,
-                          heading_path=heading, order=order, artifact_content_id=content_id, start=cursor, end=end,
-                          text=piece, method="native",
-                          limitations=("foreign_source_text", "sensitive_text_masked") if masked_text else ("foreign_source_text",),
-                          rights=span_rights))
+        spans.append(Span(id=_id(registry, "span", *path, fingerprint, str(order)),
+                          locator=_locator(url, start=cursor, end=end), heading_path=heading, order=order,
+                          artifact_content_id=content_id, start=cursor, end=end, text=piece, method="native",
+                          limitations=limitations, rights=rights))
         cursor = end + 2
-    limitations = ("foreign_source_text", "sensitive_text_masked") if masked_text else ("foreign_source_text",)
     payload = TextPayload(document=document, title=title, spans=tuple(spans), linked_table_ids=(),
                           extraction_limitations=limitations)
-    part = Part(assembly_id=_id(registry, "assembly", *document_path, page.fingerprint), index=0, count=1,
-                inventory_hash=assembly_inventory_hash("TEXT", payload), column_ids=(), span_ids=tuple(s.id for s in spans))
-    rights = context.rights.model_copy(update={"resource_ids": tuple(sorted(set(context.rights.resource_ids) | {source_id, document_id}))})
-    instant = page.read_at.astimezone(dt.timezone.utc)
-    envelope = Envelope(format=Version(major=1, minor=0), package_id=_id(registry, "package", "TEXT", page.url, page.fingerprint),
-                        revision=1, payload_kind="TEXT", source_id=source_id, resource_id=document_id,
-                        original_locator=document.locator,
-                        data_time=DataTime(read_started=instant, read_finished=instant, source_modified=None, snapshot_at=None,
-                                           basis="unestablished", consistency_token=None, source_timezone=None),
-                        rights=rights, content_fingerprint=page.fingerprint, extraction_name="web_package_adapter",
-                        extraction_version="1", dependencies=(), coverage=coverage, part=part, retained=(artifact,),
-                        related_resource_ids=(), package_hash=page.fingerprint, payload=payload)
-    return envelope.model_copy(update={"package_hash": package_hash(envelope)}), (content_id, text)
+    part = Part(assembly_id=_id(registry, "assembly", *path, fingerprint), index=0, count=1,
+                inventory_hash=assembly_inventory_hash("TEXT", payload), column_ids=(),
+                span_ids=tuple(s.id for s in spans))
+    envelope = _envelope(kind="TEXT", package_id=_id(registry, "package", "TEXT", key, fingerprint),
+                         source_id=source_id, resource=document, rights=rights, read_at=page.read_at,
+                         fingerprint=fingerprint, coverage=_coverage((_unit(document_id, document.locator),)),
+                         part=part, payload=payload, retained=(artifact,))
+    return envelope, (content_id, text)
 
 
-def _make_table(page: WebPage, table, *, registry: IdentityRegistry, context: WebPackageContext,
-                coverage: Coverage) -> tuple[Envelope, tuple[str, tuple[str, ...], tuple[tuple[str, ...], ...]],
-                                             tuple[str, tuple[int | None, ...]]]:
-    source_id = _id(registry, "source", page.url)
-    table_path = (page.url, "table", table.name)
-    table_id = _id(registry, "table", *table_path)
-    locator = Locator(uri=page.url, page=None, sheet=None, region=table.region, row=None, column=None,
-                      start=None, end=None, selector=table.name)
-    resource = Resource(id=table_id, parent_id=source_id, source_id=source_id, kind="table", name=table.name,
-                        native_key=None, incarnation=_id(registry, "incarnation", *table_path), locator=locator)
-    source_rows = tuple((place, values) for place, values in table.raw_rows())
-    kept_positions = []
-    columns = []
-    for source_index, item in enumerate(table.columns):
-        if _private_column(table, source_index, context.policy):
+def _table(page: WebPage, table: Any, written: Sequence[Sequence[Any]], name: str, identity: str, key: str, url: str,
+           fingerprint: str, registry: IdentityRegistry, context: WebPackageContext
+           ) -> tuple[TableState | None, list[tuple[str, str]]]:
+    """(the table, what of it was not taken and why). A private column and a column with a merged or damaged cell are not
+    counted; the latter keeps its cells as written, empty and marked."""
+    policy = context.policy
+    source_id = _id(registry, "source", key)
+    path = (key, "table", identity)
+    table_id = _id(registry, "table", *path)
+    locator = _locator(url, region=table.region, selector=name)
+    resource = Resource(id=table_id, parent_id=source_id, source_id=source_id, kind="table", name=name,
+                        native_key=None, incarnation=_id(registry, "incarnation", *path), locator=locator)
+    typed = tuple(table._typed())
+    notes: list[tuple[str, str]] = []
+    columns: list[Column] = []
+    counted: list[int] = []
+    shown: list[tuple[int, str]] = []  # (position in the table, column id) of the columns that may be shown
+    for index, item in enumerate(table.columns):
+        sensitive = bool(policy.name_match(item.name)) or policy.mask_text(item.name) != item.name
+        if sensitive or _personal(table, index, item.kind, item.scale, policy):
+            notes.append((f"column {index + 1}" if sensitive else item.name, "personal_column_not_taken"))
             continue
-        kept_positions.append(source_index)
-        path = (*table_path, str(item.position))
-        column_id = _id(registry, "column", *path)
-        col_resource = Resource(id=column_id, parent_id=table_id, source_id=source_id, kind="column",
-                                name=item.name, native_key=str(item.position),
-                                incarnation=_id(registry, "incarnation", *path),
-                                locator=Locator(uri=page.url, page=None, sheet=None, region=table.region, row=None,
-                                                column=item.position, start=None, end=None, selector=table.name))
-        columns.append(Column(resource=col_resource, ordinal=item.position,
-                              type=TypeSpec(kind="text", native_name="text", precision=None, scale=None,
-                                            max_length=None, timezone=None, collation=None), nullable=True,
-                              privacy="public" if context.policy is not None else "unclassified",
-                              metadata_visible=True, comment=None))
-    proposal = {"name": table.name, "header": [item.name for item in table.columns]}
-    grain = Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(), period_column_id=None,
-                  decision=Decision(id=_id(registry, "decision", *table_path), state="unknown", actor_id=None,
-                                    decided_at=None, answer_verbatim=None, proposal_hash=sha256_hex(canonical_json(proposal)),
-                                    evidence=(), dependencies=()))
-    schema_hash = sha256_hex(canonical_json({"table": resource.model_dump(mode="json"),
-                                             "columns": [column.model_dump(mode="json") for column in columns]}))
-    payload = TablePayload(table=resource, columns=tuple(columns), profiles=tuple(
-        Profile(column_id=column.resource.id, scope_hash=context.rights.revision, method="none", examined_rows=0,
-                population_rows=None, truncated=False, null_count=None, distinct_count=None, minimum=None, maximum=None,
-                examples=(), limitations=("profile_not_produced_by_reader",)) for column in columns), keys=(), links=(),
-        grain=grain, presence=(), source_rows=None, copy_table_id=_id(registry, "copy-table", *table_path),
-        schema_hash=schema_hash)
-    # Reader-owned raw strings retain punctuation and digit glyphs; merged cells stay explicit markers.
-    raw_rows: list[tuple[str, ...]] = []
-    row_places: list[int | None] = []
-    for place, values in source_rows:
-        row_places.append(place.row)
-        raw_rows.append(tuple(value.reason if isinstance(value, Broken) else str(value)
-                              for index, value in enumerate(values) if index in kept_positions))
-    raw_inventory = (table_id, tuple(column.resource.id for column in columns), tuple(raw_rows))
-    if context.row_sink is not None:
-        kept_columns = [(column.resource.id, column.type.kind) for column in columns]
-        context.row_sink(table_id, kept_columns, raw_rows)
-    part = Part(assembly_id=_id(registry, "assembly", *table_path, page.fingerprint), index=0, count=1,
+        column_path = (*path, str(item.position))
+        column_id = _id(registry, "column", *column_path)
+        shown.append((index, column_id))
+        if any(isinstance(row[index], Broken) for row in written):
+            notes.append((item.name, "column_with_merged_or_damaged_cells_not_counted"))
+            continue
+        # where two readings fit, the app does not choose: the column stays as written and has no figures
+        kind = item
+        if item.question is not None:
+            notes.append((item.name, item.question.reason))
+            kind = replace(item, kind="text", precision=None, scale=None)
+        column = Resource(id=column_id, parent_id=table_id, source_id=source_id, kind="column",
+                          name=item.name, native_key=str(item.position),
+                          incarnation=_id(registry, "incarnation", *column_path),
+                          locator=_locator(url, region=table.region, column=item.position, selector=name))
+        columns.append(Column(resource=column, ordinal=len(columns) + 1, type=type_spec(kind), nullable=True,
+                              privacy="public", metadata_visible=True, comment=None))
+        counted.append(index)
+    if not columns:
+        notes.append((name, "table_has_no_column_that_can_be_taken"))
+        return None, notes
+    proposal = {"name": name, "header": [c.resource.name for c in columns]}
+    payload = TablePayload(
+        table=resource, columns=tuple(columns),
+        profiles=tuple(Profile(column_id=c.resource.id, scope_hash=context.rights.revision, method="none",
+                               examined_rows=0, population_rows=None, truncated=False, null_count=None,
+                               distinct_count=None, minimum=None, maximum=None, examples=(),
+                               limitations=("profile_not_produced_by_reader",)) for c in columns),
+        keys=(), links=(),
+        grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(), period_column_id=None,
+                    decision=Decision(id=_id(registry, "decision", *path), state="unknown", actor_id=None,
+                                      decided_at=None, answer_verbatim=None,
+                                      proposal_hash=sha256_hex(canonical_json(proposal)), evidence=(),
+                                      dependencies=())),
+        presence=(), source_rows=None, copy_table_id=_id(registry, "copy-table", *path),
+        schema_hash=sha256_hex(canonical_json({"table": resource.model_dump(mode="json"),
+                                               "columns": [c.model_dump(mode="json") for c in columns]})))
+    part = Part(assembly_id=_id(registry, "assembly", *path, fingerprint), index=0, count=1,
                 inventory_hash=assembly_inventory_hash("TABLE", payload),
-                column_ids=tuple(column.resource.id for column in columns), span_ids=())
-    rights = context.rights.model_copy(update={"resource_ids": tuple(sorted(set(context.rights.resource_ids) |
-                                                                             {source_id, table_id, *(c.resource.id for c in columns)}))})
-    instant = page.read_at.astimezone(dt.timezone.utc)
-    package = Envelope(format=Version(major=1, minor=0),
-                       package_id=_id(registry, "package", "TABLE", page.url, table.name, page.fingerprint),
-                       revision=1, payload_kind="TABLE", source_id=source_id, resource_id=table_id,
-                       original_locator=locator,
-                       data_time=DataTime(read_started=instant, read_finished=instant, source_modified=None, snapshot_at=None,
-                                          basis="unestablished", consistency_token=None, source_timezone=None),
-                       rights=rights, content_fingerprint=page.fingerprint, extraction_name="web_package_adapter",
-                       extraction_version="1", dependencies=(), coverage=coverage, part=part, retained=(),
-                       related_resource_ids=(), package_hash=page.fingerprint, payload=payload)
-    return package.model_copy(update={"package_hash": package_hash(package)}), raw_inventory, (table_id, tuple(row_places))
+                column_ids=tuple(c.resource.id for c in columns), span_ids=())
+    envelope = _envelope(kind="TABLE", package_id=_id(registry, "package", "TABLE", key, identity, fingerprint),
+                         source_id=source_id, resource=resource,
+                         rights=_rights(context, source_id, table_id, *(c.resource.id for c in columns)),
+                         read_at=page.read_at, fingerprint=fingerprint,
+                         coverage=_coverage((_unit(table_id, locator),)), part=part, payload=payload)
+    rows = tuple(tuple(lexical(row.cells[i].value) if row.cells[i].state == "value" else None for i in counted)
+                 for row in typed)
+    cells = tuple(tuple("" if isinstance(row[i], Broken) else str(row[i]) for i, _id_ in shown) for row in written)
+    marks = tuple((number, column_id, row[i].reason) for number, row in enumerate(written, 1)
+                  for i, column_id in shown if isinstance(row[i], Broken))
+    state = TableState(envelope, fingerprint, name,
+                       tuple((c.resource.id, c.resource.name, c.type.kind, c.type.precision, c.type.scale)
+                             for c in columns),
+                       rows, tuple(column_id for _i, column_id in shown), cells, marks,
+                       tuple(row.place.row for row in typed))
+    return state, notes
+
+
+def _page_state(page: WebPage, address: str, url: str, old: PageState | None, registry: IdentityRegistry,
+                context: WebPackageContext, questions: list[str]) -> PageState:
+    policy, key = context.policy, address_key(page.url)
+    title = policy.mask_text(page.title)
+    notes: list[tuple[str, str]] = []
+    passages, masked = [], False
+    for index, block in enumerate(page.texts):
+        safe = policy.mask_text(block.text)
+        masked = masked or safe != block.text
+        if safe.strip():
+            heading = page.heading_paths[index] if index < len(page.heading_paths) else ()
+            passages.append((tuple(policy.mask_text(h) for h in heading), safe))
+    text_fingerprint = sha256_hex(canonical_json([title, [[list(h), t] for h, t in passages]]))
+    text = artifact = None
+    if passages:
+        if old and old.text and old.text.content_fingerprint == text_fingerprint:
+            text, artifact = old.text, old.artifact  # unchanged: the same package, nothing is built again
+        else:
+            text, artifact = _text(page, key, url, title, tuple(passages), text_fingerprint, registry, context, masked)
+
+    described = []
+    for number, table in enumerate(page.tables):
+        heading, caption = page.table_context[number] if number < len(page.table_context) else ((), "")
+        header = [column.name for column in table.columns]
+        identity = sha256_hex(canonical_json([list(heading), caption, header]))
+        name = policy.mask_text(caption or (heading[-1] if heading else "") or title or "table")
+        written = page.table_raw[number]
+        content = sha256_hex(canonical_json(
+            [list(heading), caption, header, [[c.kind, c.scale] for c in table.columns],
+             [[{"mark": c.reason} if isinstance(c, Broken) else str(c) for c in row] for row in written]]))
+        described.append((table, written, name, identity, content))
+    repeated = {identity for _t, _w, _n, identity, _c in described
+                if sum(1 for item in described if item[3] == identity) > 1}
+    before = {t.envelope.resource_id: t for t in old.tables} if old else {}
+    tables: list[TableState] = []
+    names: dict[str, int] = {}
+    for table, written, name, identity, content in described:
+        names[name] = names.get(name, 0) + 1
+        if names[name] > 1:
+            name = f"{name} ({names[name]})"
+        if identity in repeated:  # heading, header and caption do not tell them apart: the admin is asked
+            questions.append(f"table_identity_not_unique:{url}:{name}")
+            identity = sha256_hex(identity + content)
+        if any(q.reason == _TOTALS for q in table.questions):
+            questions.append(f"table_with_a_total_line_not_taken:{url}:{name}")
+            notes.append((name, "table_with_a_total_line_not_taken"))
+            continue
+        made, more = _table(page, table, written, name, identity, key, url, content, registry, context)
+        notes += more
+        if made is None:
+            continue
+        held = before.get(made.envelope.resource_id)
+        tables.append(held if held and held.fingerprint == content else made)
+    notes += [("table", "table_structure_not_supported")] * page.unreadable_table_count
+    for resource_id, held in before.items():
+        if resource_id not in {t.envelope.resource_id for t in tables}:
+            questions.append(f"table_gone:{url}:{held.name}")
+    fingerprint = sha256_hex(canonical_json([text.content_fingerprint if text else "",
+                                             [t.fingerprint for t in tables]]))
+    return PageState(address, key, url, "read", "", page.read_at.astimezone(dt.timezone.utc).isoformat(), fingerprint,
+                     title, text, artifact, tuple((" / ".join(h), t) for h, t in passages), tuple(tables), tuple(notes))
 
 
 def ingest_web(reader: WebReader, addresses: Sequence[str], *, registry: IdentityRegistry,
                context: WebPackageContext, previous: WebPackageResult | None = None) -> WebPackageResult:
-    """Read explicitly selected pages during Build/update and package their text and table inventory."""
+    """Read the addresses during a Build or an update and package their text and tables."""
     if not addresses:
         raise WebAdapterError("web_address_required")
-    read = reader.read(addresses[0]) if len(addresses) == 1 else _read_many(reader, addresses)
-    previous_by_url = {}
-    if previous:
-        for package in previous.packages:
-            previous_by_url.setdefault(package.original_locator.uri, []).append(package)
-    previous_artifacts = {content_id: text for content_id, text in previous.artifacts} if previous else {}
-    previous_table_rows = {table_id: item for item in previous.table_rows} if previous else {}
-    previous_row_places = {table_id: item for table_id, item in previous.table_row_places} if previous else {}
-    units: list[CoverageUnit] = []
+    earlier = {page.key: page for page in previous.pages} if previous else {}
+    pages: list[PageState] = []
     changed, unchanged, questions = [], [], []
-    pages = list(read.pages)
-    out: list[Envelope] = []
-    artifacts: list[tuple[str, str]] = []
-    table_rows = []
-    table_row_places = []
-    for page in pages:
-        source_id = _id(registry, "source", page.url)
-        resource_id = _id(registry, "document", page.url, "document")
-        locator = Locator(uri=page.url, page=None, sheet=None, region=None, row=None, column=None,
-                          start=None, end=None, selector=None)
-        old = previous_by_url.get(page.url, [])
-        if page.state == "missing" and old:
-            out.extend(old)
-            for package in old:
-                for artifact in package.retained:
-                    if artifact.content_id in previous_artifacts:
-                        artifacts.append((artifact.content_id, previous_artifacts[artifact.content_id]))
-                    if package.payload_kind == "TABLE" and package.resource_id in previous_table_rows:
-                        table_rows.append(previous_table_rows[package.resource_id])
-                    if package.payload_kind == "TABLE" and package.resource_id in previous_row_places:
-                        table_row_places.append(previous_row_places[package.resource_id])
-            units.append(CoverageUnit(resource_id=resource_id, locator=locator, selected=True, state="missing",
-                                      reason="page_missing_previous_state_retained", exclusion_decision_id=None))
-            questions.append(f"page_missing:{page.url}")
-            continue
-        if page.state != "read":
-            units.append(CoverageUnit(resource_id=resource_id, locator=locator, selected=True, state="unreadable",
-                                      reason=page.reason, exclusion_decision_id=None))
-            continue
-        if old and all(item.content_fingerprint == page.fingerprint for item in old):
-            out.extend(old)
-            for package in old:
-                for artifact in package.retained:
-                    if artifact.content_id in previous_artifacts:
-                        artifacts.append((artifact.content_id, previous_artifacts[artifact.content_id]))
-                    if package.payload_kind == "TABLE" and package.resource_id in previous_table_rows:
-                        table_rows.append(previous_table_rows[package.resource_id])
-                    if package.payload_kind == "TABLE" and package.resource_id in previous_row_places:
-                        table_row_places.append(previous_row_places[package.resource_id])
-            unchanged.append(page.url)
-            units.append(CoverageUnit(resource_id=resource_id, locator=locator, selected=True, state="complete",
-                                      reason=None, exclusion_decision_id=None))
-            continue
-        changed.append(page.url)
-        units.append(CoverageUnit(resource_id=resource_id, locator=locator, selected=True, state="complete",
-                                  reason=None, exclusion_decision_id=None))
-        for table in page.tables:
-            table_id = _id(registry, "table", page.url, "table", table.name)
-            table_locator = Locator(uri=page.url, page=None, sheet=None, region=table.region, row=None, column=None,
-                                    start=None, end=None, selector=table.name)
-            units.append(CoverageUnit(resource_id=table_id, locator=table_locator, selected=True, state="complete",
-                                      reason=None, exclusion_decision_id=None))
-            for index, column in enumerate(table.columns):
-                if _private_column(table, index, context.policy):
-                    column_id = _id(registry, "column", page.url, "table", table.name, str(column.position))
-                    column_locator = Locator(uri=page.url, page=None, sheet=None, region=table.region, row=None,
-                                             column=column.position, start=None, end=None, selector=table.name)
-                    units.append(CoverageUnit(resource_id=column_id, locator=column_locator, selected=True,
-                                              state="excluded", reason="sensitive_column_not_packaged",
-                                              exclusion_decision_id=None))
-        for number in range(page.unreadable_table_count):
-            unreadable_id = _id(registry, "table", page.url, "unreadable-table", str(number))
-            units.append(CoverageUnit(resource_id=unreadable_id, locator=locator, selected=True, state="unreadable",
-                                      reason="table_structure_not_supported", exclusion_decision_id=None))
-    coverage = _coverage(tuple(units), not questions and all(unit.state == "complete" for unit in units))
-    for page in pages:
-        if page.state != "read" or page.url not in changed:
-            continue
-        made = _make_text(page, registry=registry, context=context, coverage=coverage)
-        if made:
-            package, artifact = made
-            out.append(package)
-            artifacts.append(artifact)
-        for table in page.tables:
-            table_package, raw_inventory, row_places = _make_table(page, table, registry=registry, context=context,
-                                                                   coverage=coverage)
-            out.append(table_package)
-            table_rows.append(raw_inventory)
-            table_row_places.append(row_places)
-    finalized = tuple(item.model_copy(update={"coverage": coverage}) for item in out)
-    finalized = tuple(item.model_copy(update={"package_hash": package_hash(item)}) for item in finalized)
-    return WebPackageResult(finalized, coverage, tuple(artifacts), tuple(changed), tuple(unchanged), tuple(questions),
-                            tuple(table_rows), tuple(table_row_places))
-
-
-def _read_many(reader: WebReader, addresses: Sequence[str]):
-    from autorag.engine.web_source import WebRead
-    pages = []
-    notes = []
     for address in addresses:
-        result = reader.read(address)
-        pages.extend(result.pages)
-        notes.extend(result.notes)
-    return WebRead(tuple(pages), not notes and all(page.state == "read" for page in pages), tuple(notes))
+        read = reader.read(address)  # raises when reading is off: nothing is tried
+        owner = address_key(address)
+        seen: set[str] = set()
+        failed = False
+        for page in read.pages:
+            key = address_key(page.url)
+            seen.add(key)
+            url = shown_address(page.url, context.policy) if page.url.startswith(("http://", "https://")) else ""
+            old = earlier.get(key)
+            if page.state != "read":
+                failed = True
+                if page.state == "missing" and old:
+                    questions.append(f"page_missing:{url}")
+                state = "missing" if page.state == "missing" else "not_read"
+                pages.append(replace(old, address=owner, state=state, reason=page.reason) if old
+                             else PageState(owner, key, url, state, page.reason, ""))
+                continue
+            made = _page_state(page, owner, url, old, registry, context, questions)
+            (unchanged if old and old.fingerprint == made.fingerprint else changed).append(url)
+            pages.append(made)
+        if failed or read.notes:  # the following pages were not reached: their last state stays
+            pages += [replace(old, state="not_read", reason="not_reached") for key, old in earlier.items()
+                      if old.address == owner and key not in seen]
+    units = []
+    for page in pages:
+        locator = _locator(page.url)
+        document = _id(registry, "document", page.key, "document")
+        if page.state == "read":
+            units.append(_unit(document, locator))
+        else:
+            units.append(_unit(document, locator, "missing" if page.state == "missing" else "unreadable", page.reason))
+        for number, (what, why) in enumerate(page.notes):
+            units.append(_unit(_id(registry, "column", page.key, "not-taken", str(number)),
+                               _locator(page.url, selector=what), "excluded", why))
+    result = WebPackageResult(tuple(pages), _coverage(units), tuple(changed), tuple(unchanged), tuple(questions))
+    if context.row_sink is not None:
+        for table in result.tables:
+            context.row_sink(table.envelope.resource_id, [(c[0], c[2]) for c in table.columns], table.rows)
+    return result
+
+
+# ---- kept between Builds: only what was packaged (no personal column, masked text)
+def save_state(path: Path, result: WebPackageResult) -> None:
+    def plain(value: Any) -> Any:
+        if isinstance(value, Envelope):
+            return {"__package__": value.model_dump_json()}
+        if dataclasses.is_dataclass(value):
+            return {f.name: plain(getattr(value, f.name)) for f in dataclasses.fields(value)}
+        if isinstance(value, (tuple, list)):
+            return [plain(item) for item in value]
+        return value
+
+    _replace(Path(path), json.dumps([plain(page) for page in result.pages], ensure_ascii=False))
+
+
+def load_state(path: Path) -> WebPackageResult | None:
+    def frozen(value: Any) -> Any:
+        if isinstance(value, dict):
+            return Envelope.model_validate_json(value["__package__"])
+        return tuple(frozen(item) for item in value) if isinstance(value, list) else value
+
+    try:
+        stored = json.loads(Path(path).read_text(encoding="utf-8"))
+        pages = tuple(PageState(**{
+            **{name: frozen(value) for name, value in page.items() if name != "tables"},
+            "tables": tuple(TableState(**{name: frozen(value) for name, value in table.items()})
+                            for table in page["tables"])}) for page in stored)
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    return WebPackageResult(pages, _coverage(()))
+
+
+def copy_tables(copy: Any, result: WebPackageResult, registry: IdentityRegistry) -> None:
+    """The typed rows into the one local copy, as the rows of a database table."""
+    from autorag.engine.copy_writer import CopyColumn
+    from autorag.engine.sql_package_adapter import copy_template
+
+    for table in result.tables:
+        package = table.envelope
+        columns = tuple(CopyColumn(ident, name, kind, precision=precision, scale=scale)
+                        for ident, name, kind, precision, scale in table.columns)
+        template = copy_template(package, columns, data_time_id=_id(registry, "time", package.source_id, table.name))
+        writer = copy.table(package.resource_id, columns=columns, name=table.name,
+                            copy_table_template=template.model_copy(update={"table_id": package.resource_id}))
+        writer.add([[int(value) if value is not None and column.kind == "int" else value
+                     for value, column in zip(row, columns)] for row in table.rows])
+        writer.close(expected_count=len(table.rows))
+
+
+def _replace(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, name = tempfile.mkstemp(prefix=path.name, suffix=".tmp", dir=path.parent)
+    with os.fdopen(handle, "w", encoding="utf-8") as stream:
+        stream.write(text)
+    os.replace(name, path)
+
+
+def write_passages(path: Path, result: WebPackageResult, *, config: Any, svc: Any, policy: SensitivePolicy) -> bool:
+    """The text of the pages as an index of quotable passages (the same index as for documents). False: no text."""
+    from autorag.engine import doc_index, doc_ingest
+
+    path = Path(path)
+    path.unlink(missing_ok=True)
+    pages = [page for page in result.pages if page.passages]
+    if not pages:
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    index = doc_index.DocIndex(path, svc=svc)
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            for number, page in enumerate(pages):
+                text_file = Path(folder) / f"page{number}.txt"
+                text_file.write_text("\n\n".join(text for _heading, text in page.passages), encoding="utf-8")
+                document = doc_ingest.extract_document(text_file, config=config, svc=svc)
+                gated = doc_ingest.gate_extracted_document(document, gate=policy.mask_text, policy=policy, svc=svc)
+                cut = doc_ingest.cut_passages_and_pieces(gated, doc_id=page.key, folder="", config=config, svc=svc)
+                # the source of a passage is the address and when it was read
+                index.add_passages_and_pieces(cut, config=config, source_path=f"{page.read_at} {page.url}",
+                                              content_hash=document.raw_sha256)
+    finally:
+        index.close()
+    return True

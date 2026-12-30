@@ -27,6 +27,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 LAYER = "layer"  # the resource id of a layer fed by several sources
 # One fixed place: the store keeps one vault entry per store folder, so a new folder at every Publish would fill the vault.
 STAGING = "layer_staging"
+WEB_PASSAGES = "web_passages.sqlite"  # the quotable text of the web pages of this publication
 RECORD = "topic_layer.json"  # in every generation of a layer: whose layer it is
 
 
@@ -105,7 +106,8 @@ class LayerSettings:
 
 def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
-                  audit: Any = None, packages: Sequence[Any] = ()) -> tuple[KnowledgeSource, LayerSettings]:
+                  audit: Any = None, packages: Sequence[Any] = (),
+                  passages: Path | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
@@ -130,7 +132,8 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
             kb.republish(staging, staging.active_generation(), add_items=kept)
         cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")},
+                                streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if svc.settings_file() is not None:  # what the data page says about the table now in use
@@ -189,4 +192,6 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
-                         audit=audit, packages=packages)
+                         audit=audit, packages=packages,
+                         passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
+                         else None)

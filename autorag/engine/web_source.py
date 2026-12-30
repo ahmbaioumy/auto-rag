@@ -40,6 +40,7 @@ class WebRules:
     total_words: tuple[str, ...] = ("total", "totals", "subtotal")
     respect_robots: bool | None = None
     host_pause_sec: float | None = None
+    local_only: bool = False  # only addresses of the company network or this PC: never the internet
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,8 @@ class WebPage:
     table_count: int = 0
     text_piece_count: int = 0
     unreadable_table_count: int = 0
+    table_context: tuple[tuple[tuple[str, ...], str], ...] = ()  # (heading path, caption) of each table
+    table_raw: tuple[tuple[tuple[Any, ...], ...], ...] = ()  # the cells of each table as written (Broken: merged, damaged)
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,8 @@ class WebReader:
         allowed_private = host in {name.lower() for name in self.rules.private_hosts}
         for text in addresses:
             address = ipaddress.ip_address(text)
+            if address.is_global and self.rules.local_only:
+                raise ReadError("internet_address_not_allowed")
             if address.is_link_local or address.is_multicast or address.is_unspecified or address.is_reserved:
                 raise ReadError("address_not_allowed")
             if not address.is_global and not allowed_private:
@@ -319,13 +324,26 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         if "next" in (link.get("rel") or "").lower().split():
             following = urllib.parse.urljoin(url, link.get("href").strip())
             break
-    tables = []
-    table_elements = root.xpath("//table[not(.//table)]")
+    tables, contexts, written = [], [], []
+    outside = "ancestor::nav | ancestor::footer | ancestor::aside | ancestor::noscript"
+    table_elements = [e for e in root.xpath("//table[not(.//table)]") if not e.xpath(outside)]
+    stack: list[str] = []
+    heading_of = {}
+    for element in root.iter("h1", "h2", "h3", "h4", "h5", "h6", "table"):
+        if element.tag == "table":
+            heading_of[element] = tuple(stack)
+        elif not element.xpath(outside + " | ancestor::header | ancestor::table"):
+            stack = stack[:int(element.tag[1]) - 1]
+            stack.append(" ".join(element.text_content().split()))
     for element in table_elements:
         name = f"page{number}_table{len(tables) + 1}"
-        table = _table(element, name, url, choices.get(name) or {}, words)
-        if table is not None:
-            tables.append(table)
+        caption = element.find("caption")
+        caption = " ".join(caption.text_content().split()) if caption is not None else ""
+        made = _table(element, name, url, choices.get(name) or {}, words)
+        if made is not None:
+            tables.append(made[0])
+            written.append(made[1])
+            contexts.append((heading_of.get(element, ()), caption))
             element.drop_tree()  # its cells are kept as a table, not repeated in the text
     had_script = bool(root.xpath("//script"))
     blocks: list[TextBlock] = []
@@ -353,10 +371,15 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         return refused("page_needs_scripts_to_show_its_text" if had_script else "page_has_no_readable_text")
     return WebPage(url, now, "read", title=title, texts=tuple(blocks), tables=tuple(tables),
                    fingerprint=fingerprint, heading_paths=tuple(heading_paths), table_count=len(table_elements),
-                   text_piece_count=len(blocks), unreadable_table_count=len(table_elements) - len(tables)), following
+                   text_piece_count=len(blocks), unreadable_table_count=len(table_elements) - len(tables),
+                   table_context=tuple(contexts), table_raw=tuple(written)), following
 
 
-def _table(element: Any, name: str, url: str, choices: Mapping[str, Any], words: Sequence[str]) -> Table | None:
+_PERCENT = ("%", "\u066a")
+
+
+def _table(element: Any, name: str, url: str, choices: Mapping[str, Any],
+           words: Sequence[str]) -> tuple[Table, tuple[tuple[Any, ...], ...]] | None:
     """A table of values. Spanned data cells are named, never repeated (a repeated figure would be counted twice)."""
     grid: dict[tuple[int, int], Any] = {}
     header_flags: list[bool] = []
@@ -405,5 +428,16 @@ def _table(element: Any, name: str, url: str, choices: Mapping[str, Any], words:
             text, anchor, _first = grid[(row, column)]
             values.append(text if anchor else Broken("merged_cell"))
         data.append((Place(row=row + 1, url=url), values))
-    return finish_table(name=name, header=names, data=data, positions=list(range(1, width + 1)),
-                        place=Place(row=1, url=url), region=name, choices=choices, words=words)
+    written = tuple(tuple(values) for _place, values in data)
+    for column in range(width):
+        # a column of percentages only: the figure is read without the sign, the name says that it is a percentage
+        cells = [values[column] for _place, values in data if isinstance(values[column], str) and values[column].strip()]
+        if cells and all(cell.strip().endswith(_PERCENT) for cell in cells):
+            for _place, values in data:
+                if isinstance(values[column], str):
+                    values[column] = values[column].strip().rstrip("".join(_PERCENT)).strip()
+            if not any(sign in names[column] for sign in _PERCENT):
+                names[column] += " (%)"
+    table = finish_table(name=name, header=names, data=data, positions=list(range(1, width + 1)),
+                         place=Place(row=1, url=url), region=name, choices=choices, words=words)
+    return table, written
