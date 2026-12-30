@@ -1976,6 +1976,7 @@ doc_ingest:
   nested_table_cell_separator: " / "
   nested_table_row_separator: " ; "
   table_field_max_words: 8
+  table_heading_lines: 3
   pdf_page_label_prefix: "Page "
   pdf_extension: ".pdf"
   pdf_unreadable_marker: "[This page has no readable text. It may be an image or a scan and was not read.]"

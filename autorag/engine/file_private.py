@@ -30,6 +30,7 @@ class ColumnRule:
         ingest = lambda key: str(svc.engine_setting("doc_ingest", key))
         self._empty = ingest("table_empty_cell_token")
         self._nested_cell, self._nested_row = ingest("nested_table_cell_separator"), ingest("nested_table_row_separator")
+        self._heading_lines = int(svc.engine_setting("doc_ingest", "table_heading_lines"))
         self._field_words = int(svc.engine_setting("doc_ingest", "table_field_max_words"))
 
     def private(self, name: str, values: Iterable[Any], table: str = "") -> bool:
@@ -53,7 +54,7 @@ class ColumnRule:
             return set(), True
         heading = not _holds_data(rows[0])
         # a heading over two or three lines (or a title line above it): every early line without figures may name
-        heads = [rows[0]] + [row for row in rows[1:3] if not _holds_data(row)]
+        heads = [rows[0]] + [row for row in rows[1:self._heading_lines] if not _holds_data(row)]
         private = set()
         for index in range(width):
             values = [row[index] for row in (rows[1:] if heading else rows)]
@@ -88,7 +89,7 @@ class ColumnRule:
             for index, cell in enumerate(row):
                 said = cell.strip()
                 if index in private and said and not (heading and number == 0) and not (
-                        number < 3 and self._is_heading_word(said, table)):
+                        number < self._heading_lines and self._is_heading_word(said, table)):
                     made.append(self._empty)
                 else:
                     made.append(self._nested(cell, table))
@@ -144,7 +145,7 @@ class ColumnRule:
                     records.append((end, end + 1, lines[end].rstrip("\r").split(delimiter)))
                     end += 1
             else:
-                reader = csv.reader((line.rstrip("\r") + "\n" for line in lines[start:]), delimiter=delimiter,
+                reader = csv.reader((lines[number].rstrip("\r") + "\n" for number in range(start, len(lines))), delimiter=delimiter,
                                     skipinitialspace=True)
                 at = start
                 try:

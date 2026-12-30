@@ -257,6 +257,7 @@ left_out:
       - doc_ingest.nested_table_cell_separator
       - doc_ingest.nested_table_row_separator
       - doc_ingest.table_field_max_words
+      - doc_ingest.table_heading_lines
       - doc_ingest.pdf_page_label_prefix
       - doc_ingest.pdf_extension
       - doc_ingest.pdf_unreadable_marker
