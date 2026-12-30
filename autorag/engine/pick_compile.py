@@ -250,6 +250,8 @@ def _write(menu: ps.Menu, choice: Mapping[str, Any]) -> str:
             raise Refused("A figure for each thing is calculated for one period, without groups.")
         root = _lowest(menu, [home, *used]) if column is None or column.identity else home
         table, _, key = _key_in(root, menu, thing)
+        if column is None and table == home and key == menu.keys.get(home):
+            raise Refused(f"Each row of '{home}' is one thing of its own: count the rows ('count_rows') with a condition.")
         made = _Statement(menu, root, [home, table, *used])
         found = [sql for _, sql in conditions] + [_period(date, p) for p in periods]
         name = f"{_q(table)}.{_q(key)}"
@@ -284,8 +286,8 @@ def _write(menu: ps.Menu, choice: Mapping[str, Any]) -> str:
         if below and calculation == "count_rows":
             return _write(menu, {**choice, "calculation": "things_with", "other_table": below[0]})
     elif calculation == "count_different":
-        if column is None or column.product:
-            raise Refused("Counting different things needs a column in 'of'.")
+        if column is None or column.product or (column.numeric and not column.identity):
+            raise Refused("Counting different things needs a column in 'of' that tells things apart, not a measure.")
         root = _lowest(menu, [home, *used])
         figure = f"COUNT(DISTINCT {_said(column)})"
         if root != home and not any(k[0] == root and k[2] == home and k[3] == column.name for k in menu.links):

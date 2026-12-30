@@ -9,6 +9,7 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -256,6 +257,8 @@ def test_the_app_calculates_the_choice_as_the_database_would(business, template)
 
 @pytest.mark.parametrize("choice", [
     _choice("total", "vans.make"),
+    _choice("count_different", "vans.seats"),  # a measure tells no things apart
+    _choice("things_having", "vans", for_each_thing="vans", each_has={"compare": ">", "number": 5}),
     _choice("total", "vans.seats", conditions=[_is("trips.km", "3")]),  # a parent's figure would be added up per trip
     _choice("count_rows", "vans.seats"),
     _choice("total", "trips.km", periods=[{"from": "2021", "to": "2021"}]),  # no date column named
@@ -268,6 +271,22 @@ def test_the_app_calculates_the_choice_as_the_database_would(business, template)
 def test_a_choice_that_does_not_fit_together_is_refused_with_the_reason(choice):
     written = pick_compile.write(_menu(), choice)
     assert not written.sql and written.why
+
+
+def test_a_table_kept_in_parts_offers_the_values_of_every_part():
+    held = {"north.kind": ["rye"], "south.kind": ["oat"]}
+    entry = SimpleNamespace(column="kind", column_type="TEXT", role="group", kind="column", table="north")
+    layer = SimpleNamespace(columns=lambda table: [f"{table}.kind"], raw={"north.kind": entry}, links=[],
+                            shown={"north.kind": {"group": True, "operations": []}},
+                            stored=lambda identifier: held.get(identifier, []),
+                            catalogue=SimpleNamespace(entries=[]))
+    original = pick_schema.cg._naming_key  # noqa: SLF001
+    pick_schema.cg._naming_key = lambda *_: None  # noqa: SLF001
+    try:
+        menu = pick_schema.menu_of(layer, ["north"], {"bakes": ["north", "south"]})
+    finally:
+        pick_schema.cg._naming_key = original  # noqa: SLF001
+    assert menu.columns["bakes.kind"].values == ("oat", "rye")
 
 
 def test_the_two_answers_without_a_statement():

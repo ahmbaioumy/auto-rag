@@ -60,6 +60,7 @@ def menu_of(layer: Any, chosen: Sequence[str], parts: Mapping[str, Sequence[str]
     columns: dict[str, Column] = {}
     keys: dict[str, str] = {}
     for table, name in called.items():
+        same = next((members for part, members in parts.items() if part == name), (table,))  # the parts of one table
         for identifier in layer.columns(table):
             entry, shown = layer.raw.get(identifier), layer.shown.get(identifier)
             if entry is None or shown is None:
@@ -68,7 +69,8 @@ def menu_of(layer: Any, chosen: Sequence[str], parts: Mapping[str, Sequence[str]
             column = Column(name, entry.column, numeric=kind in cg.mg._NUMERIC_TYPES,  # noqa: SLF001
                             date=entry.role == gm.R_DATE, group=bool(shown["group"]), identity=entry.role == gm.R_ID,
                             operations=frozenset(shown["operations"]),
-                            values=tuple(sorted(set(layer.stored(identifier)))))
+                            values=tuple(sorted({v for member in same
+                                                 for v in layer.stored(member + identifier[len(table):])})))
             columns[column.id] = column
         key = cg._naming_key(layer.catalogue, layer.raw, table)  # noqa: SLF001
         if key is not None:
@@ -125,7 +127,8 @@ def schema(menu: Menu, question: str = "") -> dict[str, Any]:
     when it is not used. The order of the fields is the order the model decides in."""
     columns = list(menu.columns.values())
     numbers = [c.id for c in columns if c.numeric and not c.identity and not c.date]
-    plain = [c.id for c in columns if not c.date and not c.product]
+    # different things are told apart by a key or a name, never by a measure
+    plain = [c.id for c in columns if not c.date and not c.product and (c.identity or not c.numeric)]
     groups = [c.id for c in columns if c.group and not c.identity]
     dates = [c.id for c in columns if c.date]
     conditions = _conditions(menu, question)
