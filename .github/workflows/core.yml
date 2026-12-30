@@ -72,7 +72,7 @@ env:
     autorag/tests/test_text_source.py
     autorag/tests/test_web_source.py
     autorag/tests/test_live_contract.py
-    autorag/tests/test_live_sql.py
+    autorag/tests/test_live_sql.py autorag/tests/test_live_switch_filter.py
     autorag/tests/test_live_execute.py
     autorag/tests/test_live_scan.py
     autorag/tests/test_short_list_without_key.py

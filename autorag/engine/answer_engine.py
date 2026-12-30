@@ -2332,7 +2332,7 @@ class AnswerEngine:
         for found in call.live_filters:
             if len(found.raw_values) != 1:  # several spellings counted as one: only the layer can
                 raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
-            value = str(found.number) if found.number is not None else str(found.raw_values[0])
+            value = str(found.raw_values[0])  # `number` only says how it is compared, never the value
             filters.append((name(found.dimension), found.op, value))
         operation = prepared.operation
         try:
