@@ -248,6 +248,10 @@ class Walk:
                 buttons = page.locator("button[name=choice]")
                 values = [buttons.nth(i).get_attribute("value") for i in range(buttons.count())]
                 choice = "complete" if "complete" in values else values[0]
+                asked = self.words()
+                if "tell that two lines are about the same event" in asked:  # true only of a table's own key
+                    choice = "yes" if 'Can "line_id"' in asked else "no"
+                print(f"ASKED {asked[:220]} -> {choice} of {values}", flush=True)
                 pages.press(page.locator(f"button[name=choice][value='{choice}']").first)
                 if page.locator("input[name=confirmed]").count():
                     pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-CONFIRM"), exact=True))

@@ -429,7 +429,9 @@ def answered_before(journal: BuildJournal) -> dict[str, tuple[Question, dict]]:
 
 def table_series(packages: Sequence[Any]) -> dict[str, tuple[str, frozenset[str]]]:
     """table id -> (its series: the source and the name without its numbers, the ids of the table and its columns)."""
-    return {p.resource_id: (f"{p.source_id} {re.sub('[0-9]+', '#', p.payload.table.name.casefold())}",
+    # every file is its own source, so the next month's file belongs to the series of the earlier files
+    return {p.resource_id: (f"{'file' if p.extraction_name == 'file_package_adapter' else p.source_id} "
+                            f"{re.sub('[0-9]+', '#', p.payload.table.name.casefold())}",
                             frozenset([p.resource_id, *(c.resource.id for c in p.payload.columns)]))
             for p in packages if p.payload_kind == "TABLE"}
 

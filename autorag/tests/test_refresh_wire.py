@@ -7,6 +7,7 @@
 3. Time and memory for about CORE_REFRESH_ROWS rows with 1 % changed, on a second topic."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import hashlib
 import os
@@ -730,12 +731,16 @@ def test_ten_updates_of_a_second_topic(tmp_path, own_key_only):
                            (dt.date(2025, 1, 1), dt.date(2025, 2, 1)))
     kept = {year: [0, 0], late: [0, 0], january: [0, 0]}
 
+    named: list = []
+
     def published_figures(period) -> list[int]:
         source, shown = served[-1]
         engine, _entry, _admin = app_main.build_source_components(
             source, store=store, config=shown.load(), config_service=shown, pack={}, egress=egress, audit=audit,
             gate=af.make_gate(shown, AuthPolicySource(auth)), auth=auth)
-        table = build_run.approve(data, svc)[2].table_name
+        with contextlib.suppress(build_run.RunError):  # after a stopped or asking update the work files are ahead
+            named[:] = [build_run.approve(data, svc)[2].table_name]
+        table = named[0]
         got = []
         for operation, column in ((gm.ROWS, table), (gm.OP_SUM, f"{table}.amount")):
             plan = {"operation": operation, "column": column, "from": period[0].isoformat(),

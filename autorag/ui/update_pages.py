@@ -198,8 +198,9 @@ def _missing_rows_form(ctx: AdminContext, request: Request, tables: tuple[str, .
         days = int((override.get("keeps_days") if isinstance(override, dict) else 0)
                    or ctx.config.engine_setting("update", "missing_rows_keeps_days"))
         choices = "".join('<option value="{}"{}>{}</option>'.format(
-            mode, " selected" if selected == mode else "", _t(ctx, "UI-ADMIN-UPDATE-MISSING-" + mode.upper()))
-            for mode in (refresh_wire.MIRROR, refresh_wire.RETAIN))
+            mode, " selected" if selected == mode else "", _t(ctx, key))
+            for mode, key in ((refresh_wire.MIRROR, "UI-ADMIN-UPDATE-MISSING-MIRROR"),
+                              (refresh_wire.RETAIN, "UI-ADMIN-UPDATE-MISSING-RETAIN")))
         name, bounds = _escape(table), core_options.rules()["update.missing_rows_keeps_days"]
         options.append('<fieldset><legend>{0}</legend><label for="rule-{0}">{1}</label>'
                        '<select id="rule-{0}" name="mode:{0}">{2}</select><label for="days-{0}">{3}</label>'

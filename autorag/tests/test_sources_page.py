@@ -146,7 +146,7 @@ class SourcesViewTests(unittest.TestCase):
         html = build_section({"local_storage_consent": True, "retained_rows": 7},
                              lambda key, **values: key if not values else key + str(values), has_source=True,
                              has_generation=True)
-        self.assertIn("UI-SOURCE-BUILD-KEPT-ROWS{'count': 7}", html)
+        self.assertIn("UI-SOURCE-BUILD-KEPT-ROWS{&#x27;count&#x27;: 7}", html)
         self.assertIn('name="drop_history" value="1"', html)
         self.assertEqual(html.count('<button class='), 1)
 
