@@ -202,3 +202,81 @@ def test_the_whole_turn_says_the_parts_are_read_together(shop):
                                      _Says("SELECT COUNT(DISTINCT customer_id) FROM orders"))
     said = f"{out.read_note} {out.message} {' '.join(c.label for c in out.choices or ())}"
     assert "24 tables are read together" in said, said
+
+
+# ---- shape 2: different things two or more links away -----------------------------------------------------------------------
+
+def _traders(db) -> None:
+    rng = random.Random(21)
+    db.execute("CREATE TABLE makers (maker_id INTEGER PRIMARY KEY, maker_name TEXT NOT NULL, town TEXT NOT NULL)")
+    db.execute("CREATE TABLE goods (good_id INTEGER PRIMARY KEY, good_name TEXT NOT NULL, kind TEXT NOT NULL, "
+               "maker_id INTEGER NOT NULL REFERENCES makers)")
+    db.execute("CREATE TABLE buyers (buyer_id INTEGER PRIMARY KEY, buyer_name TEXT NOT NULL, region TEXT NOT NULL)")
+    db.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, buyer_id INTEGER NOT NULL REFERENCES buyers, "
+               "order_date DATE NOT NULL)")
+    db.execute("CREATE TABLE order_lines (line_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL REFERENCES orders, "
+               "good_id INTEGER NOT NULL REFERENCES goods, pieces INTEGER NOT NULL)")
+    db.executemany("INSERT INTO makers VALUES (?,?,?)", [(i, f"Maker {i % 7}", TOWNS[i % 3]) for i in range(1, 16)])
+    db.executemany("INSERT INTO goods VALUES (?,?,?,?)",
+                   [(i, f"Good {i}", ("tool", "food", "toy")[i % 3], rng.randrange(1, 13)) for i in range(1, 41)])
+    db.executemany("INSERT INTO buyers VALUES (?,?,?)", [(i, f"Buyer {i % 20}", TOWNS[i % 3]) for i in range(1, 51)])
+    db.executemany("INSERT INTO orders VALUES (?,?,?)",
+                   [(i, rng.randrange(1, 40), "2024-02-29" if i == 1 else f"{2023 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d}")
+                    for i in range(1, 121)])
+    db.executemany("INSERT INTO order_lines VALUES (?,?,?,?)",  # the same good several times in one order: doubled rows
+                   [(i, rng.randrange(1, 121), rng.randrange(1, 31), rng.randrange(1, 9)) for i in range(1, 401)])
+
+
+def _lending(db) -> None:
+    rng = random.Random(22)
+    db.execute("CREATE TABLE presses (press_id INTEGER PRIMARY KEY, press_name TEXT NOT NULL, country TEXT NOT NULL)")
+    db.execute("CREATE TABLE books (book_id INTEGER PRIMARY KEY, title TEXT NOT NULL, press_id INTEGER NOT NULL "
+               "REFERENCES presses)")
+    db.execute("CREATE TABLE copies (copy_id INTEGER PRIMARY KEY, book_id INTEGER NOT NULL REFERENCES books, "
+               "shelf TEXT NOT NULL)")
+    db.execute("CREATE TABLE loans (loan_id INTEGER PRIMARY KEY, copy_id INTEGER NOT NULL REFERENCES copies, "
+               "lent_at DATETIME NOT NULL, days INTEGER NOT NULL)")
+    db.executemany("INSERT INTO presses VALUES (?,?,?)", [(i, f"Press {i % 4}", ("NO", "SE", "DK")[i % 3]) for i in range(1, 13)])
+    db.executemany("INSERT INTO books VALUES (?,?,?)", [(i, f"Title {i % 25}", rng.randrange(1, 10)) for i in range(1, 41)])
+    db.executemany("INSERT INTO copies VALUES (?,?,?)", [(i, rng.randrange(1, 33), "ABC"[i % 3]) for i in range(1, 91)])
+    db.executemany("INSERT INTO loans VALUES (?,?,?,?)",
+                   [(i, rng.randrange(1, 70), f"2024-{i % 12 + 1:02d}-{i % 27 + 1:02d} 00:00:00", i % 20 + 1)
+                    for i in range(1, 301)])
+
+
+@pytest.fixture(scope="module")
+def traders(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "traders", _traders)
+    yield app
+    world.close()
+
+
+@pytest.fixture(scope="module")
+def lending(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "lending", _lending)
+    yield app
+    world.close()
+
+
+def test_different_things_two_links_away(traders, lending):
+    goods = "order_lines l JOIN goods g ON l.good_id = g.good_id JOIN makers m ON g.maker_id = m.maker_id"
+    bought = "order_lines l JOIN orders o ON l.order_id = o.order_id JOIN buyers b ON o.buyer_id = b.buyer_id"
+    _check(traders, f"SELECT COUNT(DISTINCT m.maker_id) FROM {goods}", f"SELECT COUNT(DISTINCT m.maker_id) FROM {goods}")
+    _check(traders, f"SELECT COUNT(DISTINCT m.maker_id) FROM {goods} WHERE g.kind = 'toy'",
+           f"SELECT COUNT(DISTINCT m.maker_id) FROM {goods} WHERE g.kind = 'toy'")
+    _check(traders, f"SELECT COUNT(DISTINCT b.buyer_id) FROM {bought} WHERE l.pieces > 5",
+           f"SELECT COUNT(DISTINCT b.buyer_id) FROM {bought} WHERE l.pieces > 5")
+    _check(traders, f"SELECT COUNT(DISTINCT m.town) FROM {goods} WHERE l.pieces = 1",
+           f"SELECT COUNT(DISTINCT m.town) FROM {goods} WHERE l.pieces = 1")
+    _check(traders, f"SELECT g.kind, COUNT(DISTINCT m.maker_id) FROM {goods} GROUP BY g.kind",  # a maker in two kinds
+           f"SELECT g.kind, COUNT(DISTINCT m.maker_id) FROM {goods} GROUP BY g.kind")
+    lent = ("loans l JOIN copies c ON l.copy_id = c.copy_id JOIN books b ON c.book_id = b.book_id "
+            "JOIN presses p ON b.press_id = p.press_id")
+    _check(lending, f"SELECT COUNT(DISTINCT p.press_id) FROM {lent}", f"SELECT COUNT(DISTINCT p.press_id) FROM {lent}")
+    _check(lending, f"SELECT COUNT(DISTINCT b.book_id) FROM {lent} WHERE c.shelf = 'B'",
+           f"SELECT COUNT(DISTINCT b.book_id) FROM {lent} WHERE c.shelf = 'B'")
+    _check(lending, f"SELECT COUNT(DISTINCT p.country) FROM {lent} WHERE l.days > 18",
+           f"SELECT COUNT(DISTINCT p.country) FROM {lent} WHERE l.days > 18")
+    for app, statement in ((traders, f"SELECT COUNT(DISTINCT m.maker_name) FROM {goods}"),
+                           (lending, f"SELECT COUNT(DISTINCT p.press_name) FROM {lent}")):
+        assert _ran(app, statement)[0] is None, statement  # equal names are different things

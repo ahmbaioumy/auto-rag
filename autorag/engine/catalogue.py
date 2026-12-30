@@ -152,7 +152,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if not isinstance(per, str) or (per not in ("", NONE) and operation not in (
             (gm.ROWS, gm.DIFFERENT, gm.OP_SUM) if things else _SECOND_STEPS)):
         raise Refused(BAD_FORM)
-    if (things and (per in ("", NONE) or split)) or (having and not (
+    if (things and per in ("", NONE)) or (having and not (
             things and isinstance(having, (list, tuple)) and len(having) == 2 and having[0] in tuple(COMPARISONS)
             and isinstance(having[1], str) and _STORED_NUMBER.fullmatch(having[1]))):
         raise Refused(BAD_FORM)
@@ -787,7 +787,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         plan, operation = replace(plan, per=entry.table), gm.OP_SUM
     columns = tuple(dict.fromkeys((*columns, *needed)))
     prepared = Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
+                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None or (plan.things and bool(plan.split)), edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)

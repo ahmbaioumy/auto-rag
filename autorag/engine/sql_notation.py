@@ -388,6 +388,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     else:
         found_tables = [(table_id, grain) for name, table_id, grain in card.tables if relation_of(name) == table]
         rows_of, row_grain = found_tables[0] if len(found_tables) == 1 else ("", "")
+    far = ""  # "how many different" of something two or more links away: counted as things of the root's rows
     if isinstance(figure, exp.Count):
         argument = plain(figure.this)
         if isinstance(argument, exp.Star):
@@ -401,12 +402,19 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             if not base_column(selected):
                 # the key of a joined table holds, row for row, the value of the root's column that points at it
                 pointing = [child for child, parent, _ in edges if parent.id == selected.id and base_column(child)]
-                if len(pointing) != 1:
-                    raise _Reject("unsupported_shape")
-                selected = pointing[0]
+                if len(pointing) == 1:
+                    selected = pointing[0]
+                else:  # the column that holds it: the key of the table in between that points at it, else itself
+                    between = [child for child, parent, _ in edges if parent.id == selected.id]
+                    selected = between[0] if len(between) == 1 else selected
+                    if cg._names_a_row(selected.id.rsplit(".", 1)[0], [_last(selected.id)]):  # noqa: SLF001
+                        raise _Reject("entity_grouping")  # equal names would be one thing
+                    if not row_grain:
+                        raise _Reject("bad_type")
+                    far = selected.id
             if "different" not in selected.operations:
                 raise _Reject("operation_not_approved")
-            operation, column_id = "different", selected.id
+            operation, column_id = ("rows", rows_of) if far else ("different", selected.id)
         elif isinstance(argument, exp.Column):
             selected = bind(argument)
             if selected.nullable:
@@ -707,6 +715,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     used.all_of(tree)
     payload: dict[str, Any] = {"operation": operation, "column": column_id, "filters": filters,
                                "split": list(dict.fromkeys(split)), "year": year, "month": month}
+    if far:
+        payload["per"], payload["things"] = far, True
     if date_columns:
         payload["date"] = next(iter(date_columns))
     if months:
@@ -804,7 +814,7 @@ def _per_thing(tree: exp.Select, card: Relation, max_chars: int) -> tuple[cg.Pla
         flat.set(part, None)
     flat.set("expressions", [figure.copy() if figure is not None else exp.Count(this=exp.Star())])
     plan, whole = _translate(flat.sql(dialect=_Notation), card, max_chars)
-    if plan.split or plan.operation not in ("rows", "different", "sum"):
+    if plan.split or plan.per or plan.operation not in ("rows", "different", "sum"):
         raise _Reject("unsupported_shape")
     outer = _bare(tree.expressions[0])
     form: dict[str, Any] = {"column": plan.column, "split": [], "year": plan.year, "month": plan.month, "per": key.id,
