@@ -26,6 +26,7 @@ class CandidateSettings:
     unit_min_values: int = 30
     unit_factors: tuple[float, ...] = (60.0, 100.0, 1000.0, 3600.0)
     unit_log_tolerance: float = 0.22314355131420976
+    resemble_share: float = 0.75
     def __post_init__(self):
         if any(not math.isfinite(value) or value < 0 or value > 1 for value in (self.name_weight, self.schema_weight, self.period_weight, self.threshold)):
             raise ValueError("candidate_weights_and_threshold_must_be_unit_interval")
@@ -41,6 +42,7 @@ CANDIDATE_SETTINGS = (
     SettingSpec("threshold", 0.55, 0.55, "0..1", "build_candidates", "Minimum score for a ranked candidate."),
     SettingSpec("unit_min_values", 30, 30, "positive integer", "build_candidates", "Minimum positive finite observations per member for unit-jump assessment."),
     SettingSpec("unit_factors", (60.0,100.0,1000.0,3600.0), (60.0,100.0,1000.0,3600.0), "positive finite factors", "build_candidates", "Possible unit factors used only to flag review candidates."),
+    SettingSpec("resemble_share", 0.75, 0.75, "0..1", "build_candidates", "Share of columns holding the same kind of values from which a list that was not joined is asked about."),
     SettingSpec("unit_log_tolerance", 0.22314355131420976, 0.22314355131420976, "nonnegative", "build_candidates", "Log ratio tolerance for a possible factor jump."),
 )
 
@@ -164,16 +166,82 @@ def parse_period(name: str) -> ParsedPeriod:
     if not 1 <= int(month) <= 12: return ParsedPeriod(None, token, "invalid_month")
     return ParsedPeriod(f"{year}-{month}", token, None)
 
+_SEQUENCE = re.compile(r"\d+|[^\W\d_]{1,2}\d+|\d+[^\W\d_]{1,2}")  # 2024, 01, q1, w07, 2nd: a place in a series
+
 def _name_tokens(name: str) -> frozenset[str]:
     parsed = parse_period(name)
     source = name.casefold()
     if parsed.token: source = source.replace(parsed.token.casefold(), " ")
-    return frozenset(token for token in re.findall(r"[^\W_]+", source, flags=re.UNICODE) if token)
+    return frozenset(token for token in re.findall(r"[^\W_]+", source, flags=re.UNICODE) if not _SEQUENCE.fullmatch(token))
+
+def stem(name: str) -> str:
+    """The name of a list without the part that says which month, week or number it is."""
+    return " ".join(sorted(_name_tokens(name))) or name.casefold()
 def _jaccard(left: Iterable[str], right: Iterable[str]) -> float:
     a, b = set(left), set(right)
     return len(a & b) / len(a | b) if a or b else 1.0
-def _schema(table: CandidateTable) -> frozenset[str]:
-    return frozenset(f"{name.casefold()}::{family.casefold()}" for name, family in zip(table.columns, table.type_families))
+_NUMBERS = frozenset({"int", "decimal", "float64", "bool"})
+
+def _family(kind: str) -> str:
+    return "number" if kind in _NUMBERS else "date" if kind in ("date", "datetime", "time") else kind
+
+def _schema_similarity(left: CandidateTable, right: CandidateTable) -> float:
+    """Shared column names; one source may write numbers or days as text, which is the same column."""
+    a = {name.casefold(): _family(kind) for name, kind in zip(left.columns, left.type_families)}
+    b = {name.casefold(): _family(kind) for name, kind in zip(right.columns, right.type_families)}
+    same = sum(a[n] == b[n] or "text" in (a[n], b[n]) for n in a.keys() & b.keys())
+    return same / len(a.keys() | b.keys()) if a or b else 1.0
+
+def _shape(value: str) -> str:
+    return re.sub(r"[^\W\d_]+", "a", re.sub(r"\d+", "9", value.strip()))
+
+def _signatures(table: CandidateTable) -> list[tuple[str, frozenset[str]]]:
+    """Per column: what kind of values it holds, whatever it is called."""
+    texts = dict(table.code_sets)
+    found = []
+    for name, kind in zip(table.columns, table.type_families):
+        family, shapes = _family(kind), frozenset()
+        if family == "text":
+            shapes = frozenset(_shape(v) for v in texts.get(name, ()))
+            if shapes and shapes <= {"9", "9.9", "9,9", "-9", "-9.9"}: family, shapes = "number", frozenset()
+        found.append((family, shapes))
+    return found
+
+def content_share(left: CandidateTable, right: CandidateTable) -> float:
+    """Share of the columns that find a partner with the same kind of values, in any order and under any name."""
+    a, b = _signatures(left), _signatures(right)
+    if min(len(a), len(b)) < 3 or abs(len(a) - len(b)) > 1: return 0.0
+    if not any(f == "date" for f, _ in a) or not any(f == "date" for f, _ in b): return 0.0
+    free, matched = list(b), 0
+    for family, shapes in a:
+        hit = next((i for i, (other, theirs) in enumerate(free) if other == family and (family != "text" or shapes & theirs)), None)
+        if hit is not None:
+            free.pop(hit); matched += 1
+    return matched / max(len(a), len(b))
+
+def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup", ...],
+             settings: CandidateSettings = CandidateSettings()) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(the main lists, the ids that resemble them but were not joined). Nothing here joins: each one is asked."""
+    by_id = {t.id: t for t in tables}
+    size = lambda ids: (len(ids), sum(len(by_id[i].columns) for i in ids))
+    if groups:
+        main = max(groups, key=lambda g: size(g.member_ids)).member_ids
+    else:
+        ranked = sorted((t for t in tables if any(content_share(t, o) >= settings.resemble_share for o in tables if o.id != t.id)),
+                        key=lambda t: (-len(t.columns), t.name, t.id))
+        if not ranked: return (), ()
+        main = (ranked[0].id,)
+    inside = set(main)
+    found = [t.id for t in tables if t.id not in inside
+             and max(content_share(t, by_id[i]) for i in main) >= settings.resemble_share]
+    return tuple(main), tuple(found)
+
+def cryptic(name: str) -> bool:
+    """A column name that says nothing by itself (f1, d, hrs): its reading is a guess."""
+    return any(c.isdigit() for c in name) or len(name) <= 2 or name.isascii() and not set("aeiouyAEIOUY") & set(name)
+
+def not_english(name: str) -> bool:
+    return any(c.isalpha() and not c.isascii() for c in name)
 def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSettings = CandidateSettings(), declared_pairs: tuple[tuple[str,str], ...] = ()) -> ScoreResult:
     if not math.isclose(settings.name_weight + settings.schema_weight + settings.period_weight, 1.0): raise ValueError("candidate_weights_must_sum_to_one")
     ordered = tuple(sorted(tables, key=lambda item: item.id))
@@ -184,7 +252,7 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
     for index, left in enumerate(ordered):
         for right in ordered[index + 1:]:
             name_score = _jaccard(_name_tokens(left.name), _name_tokens(right.name))
-            schema_score = _jaccard(_schema(left), _schema(right))
+            schema_score = _schema_similarity(left, right)
             lp, rp = parse_period(left.name).value, parse_period(right.name).value
             period_score = 1.0 if lp and rp else 0.0
             score = settings.name_weight * name_score + settings.schema_weight * schema_score + settings.period_weight * period_score
