@@ -458,8 +458,9 @@ class Answers:
             if pair_changed or (check_generation and generation is not None and self._store_generation() != generation):
                 raise _AnswerPairChanged()
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
-            # "nothing in the data is called that" is the reply a question about the documents gets
-            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices:
+            # "nothing in the data is called that" and the model's "the tables do not hold this" are the replies a question
+            # about the documents gets; with nothing found there, they stay
+            if (out.kind == ar.TEXT or out.message_id in (plan_way.NOTHING_CALLED, "CONFIRM-MISSING")) and out.handoff is None and not out.choices:
                 quoted = self._web_answer(principal_id, question)
                 if quoted is None and self._pdf_index_ready():
                     quoted = self._pdf_answer(principal_id, question, fallback=True)

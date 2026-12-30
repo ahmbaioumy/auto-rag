@@ -83,7 +83,8 @@ class Writer:
 
     def plan_form(self, question, principal_id, **_more):
         print("PLAN", question)
-        return {"reply": "SELECT SUM(amount) FROM sale"} if "total amount" in question else None
+        # for what no table holds, the chat's instruction asks the AI for a MISSING line
+        return {"reply": "SELECT SUM(amount) FROM sale" if "total amount" in question else "MISSING: not in the tables"}
 
 
 def settings(svc, **changes):
@@ -167,6 +168,7 @@ def test_a_number_and_a_sentence_of_a_web_page_in_the_chat(built, request):
     try:
         number = answers.ask("ann", "talk", "What is the total amount?")
         sentence = answers.ask("ann", "other talk", "How long does the amber warranty last for a cobalt pump?")
+        neither = answers.ask("ann", "third talk", "How warm is the sauna?")
     finally:
         socket.create_connection = real
     print("NUMBER", number.text, getattr(number, "message_id", ""))
@@ -174,6 +176,7 @@ def test_a_number_and_a_sentence_of_a_web_page_in_the_chat(built, request):
     total = sum(amount for rows in ROWS.values() for _i, _day, amount in rows)
     assert str(total) in number.text.replace(",", ""), number
     assert SENTENCE in sentence.text and built["address"] in sentence.text, sentence
+    assert neither.message_id == "CONFIRM-MISSING", neither  # in no table and on no page: still said as such
     assert not tried, "a question must never open a connection"
 
 
