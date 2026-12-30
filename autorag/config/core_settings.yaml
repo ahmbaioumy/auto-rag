@@ -33,8 +33,8 @@ shown:
   build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
   build.reread_empty_share: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
-  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share}
-  build.code_share_points: {min: 0.05, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.text_change_share: {min: 0, max: 45, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
+  build.code_share_points: {min: 5, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
   build.code_share_times: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: times}
   build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
   build.profile_values: {min: 2, max: 1000, rare: true, unit: values}

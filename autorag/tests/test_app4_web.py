@@ -68,7 +68,7 @@ class _Gate:
         return str(self.version)
 
     def check(self, principal_id: str, resources: tuple[str, ...]) -> SimpleNamespace:
-        return SimpleNamespace(allowed=self.allowed and principal_id == "ann")
+        return SimpleNamespace(allowed=self.allowed and principal_id == "ann", effective_role_scope=(), acl_version="1")
 
 
 class _Engine:
