@@ -42,7 +42,7 @@ def place_of(locator: str) -> tuple[str, str]:
     head = locator.split("/")[0]
     parts = locator[len(head):].strip("/").split(":") if "/" in locator else locator.split(":")[1:]
     name = next((p for p in parts if p and not re.fullmatch(r"[\d\-]+|procedure|module|query|sql|workbook", p)), "")
-    return head.split(":")[0], name.split("/")[-1]
+    return head.split(":")[0], re.sub(r"\.(bas|cls|vba)$", "", name.split("/")[-1], flags=re.IGNORECASE)
 
 
 # ----- calculating with the app's own engine ----------------------------------------------------------------------------
@@ -391,7 +391,7 @@ class ReportRules:
                 return {**data, "title": title, "sides": [{"head": self.say("not_calculated"), "number": "",
                                                            "label": "", "text": result["why"], "choice": ""}],
                         "choices": [("later", self.say("later"))]}
-            group = self.say("for_group", group=result["label"].replace("|", ", ")) if result.get("label") else ""
+            group = self.say("for_group", group=result["label"].replace("|", ", ").title()) if result.get("label") else ""
             if result.get("saved") is not None:
                 data["sides"] = [
                     {"head": self.say("saved"), "number": result["saved"], "label": group,
