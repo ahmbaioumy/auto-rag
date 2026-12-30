@@ -2,16 +2,20 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from html import unescape
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
+from autorag.engine.build_facts import SqlFacts
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.tests.test_app8_admin_users import AdminWorld, _HOST, _PASSWORD, _POST
 from autorag.tests.test_build_review_service import run_dir
+from autorag.ui import build_review_view
 from autorag.ui.server import create_app
 from scripts.coredata import step2_scripted as scripted
 
@@ -141,3 +145,39 @@ class BuildReviewRoutes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_long_month_lists_are_cut_short_and_can_be_shown_whole():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    months = "April 2025, May 2025, June 2025, July 2025, August 2025"
+    short, fold = build_review_view._shorter(f"written differently in {months}. Read it?", say)  # noqa: SLF001
+    assert "June 2025" not in short and "BUILD-REVIEW-MONTHS-SHORT" in short and "Read it?" in short
+    assert months in fold and "BUILD-REVIEW-SHOW-ALL" in fold
+    assert build_review_view._shorter("in May 2024, May 2025.", say) == ("in May 2024, May 2025.", "")  # noqa: SLF001
+
+
+def test_a_question_says_how_far_it_is_what_something_else_does_and_counts_repeated_examples():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    item = {"id": "q", "proposal_hash": "h", "kind": "conflict", "title": "Read it?", "lines": [], "stale": False,
+            "answer": "", "choices": [], "unknown_consequence": "waits", "previous": None, "other": {"type": "words"},
+            "columns": [{"month": "May 2025", "name": "wait", "private": False, "values": ["183", "183", "147"],
+                         "counts": [("183", 12), ("147", 3)]}]}
+    html = build_review_view.page({"screen": "question", "question": item, "left": 9, "of": 17}, say, "t")
+    assert "BUILD-REVIEW-PROGRESS {&#x27;number&#x27;: 9, &#x27;total&#x27;: 17}" in html
+    assert "BUILD-REVIEW-AFTER-WORDS" in html and "BUILD-REVIEW-EXAMPLE-TIMES" in html and "<li>147</li>" not in html
+
+
+def test_common_values_are_counted_over_every_row_and_never_of_a_private_column(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "copy.sqlite")) as db:
+        db.execute("CREATE TABLE t (a, b)")
+        db.executemany("INSERT INTO t VALUES (?,?)", [(183.0, "x")] * 3 + [(147.0, "y")] * 2 + [(5.5, "z")])
+        db.commit()
+
+    class Held(SqlFacts):
+        private = frozenset({"secret"})
+
+        def locate(self, table_id):
+            return tmp_path / "copy.sqlite", "t", {"n": "a", "secret": "b"}
+
+    assert Held().common_values("t", "n", 2) == [("183", 3), ("147", 2)]
+    assert Held().common_values("t", "secret", 2) == []

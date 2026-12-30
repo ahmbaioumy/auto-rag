@@ -12,6 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
+from autorag.engine import private_codes
+from autorag.engine.config import ConfigService
 from autorag.engine.execution_map import Readiness, check_period, read_readiness
 
 FILE_NAME = "topic.sqlite"
@@ -24,6 +27,25 @@ class TopicFacts:
     ready: Readiness
     ids: dict[str, str]  # column name -> column id
     scales: dict[tuple[str, str], int]  # (table, column name) -> decimals of a whole number
+    private: frozenset[str] = frozenset()  # column names held as one-way codes: only different ones are counted
+    unshared: frozenset[str] = frozenset()  # key columns not proven to mean the same in every database
+
+    def refuse_private(self, asked: Any) -> None:
+        """A private column is never shown, filtered, grouped or compared; the true reason is said."""
+        def name(entry: str) -> str:
+            return entry.rpartition(".")[2]
+
+        used = [*(entry for entry, _value in asked.filters), *asked.split, asked.date_column]
+        for entry in [*used, asked.column]:  # an equal key may be another thing in another database: not told apart
+            if entry and name(entry) in self.unshared:
+                why = str(ConfigService().engine_setting("topic_table", "texts")["identity_unshared"])
+                raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
+        if asked.operation != gm.DIFFERENT:
+            used.append(asked.column)
+        for entry in used:
+            if entry and name(entry) in self.private:
+                why = str(ConfigService().engine_setting("topic_table", "texts")["private_column"])
+                raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
 
     def require(self, prepared: Any, period: tuple[dt.date, dt.date] | None) -> None:
         """Refused unless every column the plan reads is proven over the asked days (all days of the data when none)."""
@@ -55,12 +77,17 @@ def facts(path: str | Path) -> TopicFacts:
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         group_id, table = db.execute("SELECT group_id,table_name FROM topic_tables").fetchone()
         described = db.execute("SELECT column_id,name,scale FROM topic_columns WHERE group_id=?", (group_id,)).fetchall()
-        return TopicFacts(table, read_readiness(db), {name: column_id for column_id, name, _s in described},
-                          {(table, name): int(scale) for _i, name, scale in described if scale})
+        private = db.execute("SELECT name FROM topic_columns WHERE group_id=? AND sql_type=?",
+                             (group_id, private_codes.CODE_SQL_TYPE)).fetchall()
+        unshared = db.execute("SELECT name FROM topic_unshared WHERE group_id=?", (group_id,)).fetchall() \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_unshared'").fetchone() else []
+        return TopicFacts(table, read_readiness(db, group_id), {name: column_id for column_id, name, _s in described},
+                          {(table, name): int(scale) for _i, name, scale in described if scale},
+                          frozenset(name for name, in private), frozenset(name for name, in unshared))
 
 
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
-          "topic_coverage", "topic_blocks", "topic_code_coverage")
+          "topic_coverage", "topic_blocks", "topic_code_coverage", "topic_links", "topic_unshared")
 
 
 def write_files(copy_path: str | Path, folder: str | Path, table: str) -> tuple[Path, Path]:

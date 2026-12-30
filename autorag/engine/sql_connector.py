@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
@@ -46,6 +47,23 @@ EXECUTE_PERM_SQL = (
     "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'EXECUTE') AS has_permission;"
 )
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
+
+
+class ReadStopped(RuntimeError):
+    """The admin's Stop ended a running read."""
+
+
+_RUNNING: set[Callable[[], None]] = set()  # one way to end each table read that is running now
+_RUNNING_LOCK = threading.Lock()
+
+
+def cancel_running_reads() -> int:
+    """Stop: every table read of the copy that is running now is ended, also one that waits for the server."""
+    with _RUNNING_LOCK:
+        running = tuple(_RUNNING)
+    for end in running:
+        end()
+    return len(running)
 
 
 class Unreadable(str):
@@ -575,6 +593,8 @@ class ReadOnlySqlConnector:
         self._connection_verified = False
         self._egress_guard = egress_guard
         self.statement_timeout_sec: float | None = None  # lowers the query timeout for one statement
+        self._hold_snapshot = False  # the tables of a copy are read in one transaction
+        self._held: tuple[Any, ...] | None = None  # (what to leave, connection, cursor, the source has a snapshot)
         if executor is not None:
             self._executor: _SqlExecutor = executor
         else:
@@ -1100,7 +1120,20 @@ class ReadOnlySqlConnector:
         expected = rows_read = 0
         callback_error: BaseException | None = None
 
+        stop = threading.Event()
+        ending: list[Callable[[], None]] = []
+
+        def end() -> None:
+            stop.set()
+            for close in ending:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - it is being ended
+                    pass
+
         def check() -> None:
+            if stop.is_set():
+                raise ReadStopped("read_stopped")
             self._egress_guard.ensure_healthy()
             if time.monotonic() >= deadline:
                 raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
@@ -1124,63 +1157,100 @@ class ReadOnlySqlConnector:
                     raise
                 rows_read += len(batch)
 
+        with _RUNNING_LOCK:
+            _RUNNING.add(end)
         try:
             if isinstance(self._executor, TdsReadOnlyExecutor):
-                login = float(self._config.get("sources.query_timeout_sec"))
-                with self._executor._open_connection(timeout, login_timeout=login) as connection:
-                    self._executor._verify_connection(connection)
-                    check()
-                    cursor = connection.cursor()
+                if self._held is None:
+                    login = float(self._config.get("sources.query_timeout_sec"))
+                    leave = self._executor._open_connection(timeout, login_timeout=login)
+                    connection = leave.__enter__()
                     try:
-                        types = {str(row["column_name"]): str(row["native_type_name"]).casefold()
-                                 for row in self._catalogue_rows(cursor, schema, table)}
-                        projection = [_copy_expression(quote(name), types.get(name, "")) for name in columns]
+                        self._executor._verify_connection(connection)
+                        cursor = connection.cursor()
                         # Asked first: SET ... SNAPSHOT succeeds even where it is not allowed; the first read then fails.
                         cursor.execute("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()")
                         state = cursor.fetchone()
                         snapshot = state is not None and int(state[0]) == 1
                         cursor.execute("SET TRANSACTION ISOLATION LEVEL " + ("SNAPSHOT" if snapshot else "READ COMMITTED"))
                         cursor.execute("BEGIN TRANSACTION")
-                        consume(cursor, projection)
-                        cursor.execute("COMMIT TRANSACTION")
-                        basis = "transaction_snapshot" if snapshot else "unestablished"
-                    finally:
-                        # closing the connection ends a transaction that is still open
-                        try:
-                            cursor.close()
-                        except Exception:
-                            pass
+                    except BaseException:
+                        leave.__exit__(None, None, None)
+                        raise
+                    self._held = (leave, connection, cursor, snapshot)
+                _leave, connection, cursor, snapshot = self._held
+                ending.append(connection.close)  # ends a read that waits for the server
+                check()
+                types = {str(row["column_name"]): str(row["native_type_name"]).casefold()
+                         for row in self._catalogue_rows(cursor, schema, table)}
+                consume(cursor, [_copy_expression(quote(name), types.get(name, "")) for name in columns])
+                basis = "transaction_snapshot" if snapshot else "unestablished"
             elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
-                with self._executor._engine.connect() as sql_connection:
-                    raw = sql_connection.connection.driver_connection
-                    steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
-                    raw.set_progress_handler(
-                        lambda: 1 if time.monotonic() >= deadline or not self._egress_guard.is_healthy() else 0, steps)
+                if self._held is None:
+                    leave = self._executor._engine.connect()
+                    raw = leave.__enter__().connection.driver_connection
                     cursor = raw.cursor()
-                    try:
-                        cursor.execute("BEGIN")
-                        consume(cursor, [quote(name) for name in columns])
-                    finally:
-                        cursor.close()
-                        raw.rollback()
-                        raw.set_progress_handler(None, 0)
+                    cursor.execute("BEGIN")
+                    self._held = (leave, raw, cursor, True)
+                _leave, raw, cursor, _snapshot = self._held
+                ending.append(raw.interrupt)
+                steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                raw.set_progress_handler(
+                    lambda: 1 if stop.is_set() or time.monotonic() >= deadline
+                    or not self._egress_guard.is_healthy() else 0, steps)
+                try:
+                    consume(cursor, [quote(name) for name in columns])
+                finally:
+                    raw.set_progress_handler(None, 0)
+                basis = "transaction_snapshot"  # one read transaction of the file
             else:
                 raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            if not self._hold_snapshot:
+                self._end_snapshot()
             self._egress_guard.ensure_healthy()
         except (EgressBlockedError, ConnectorSecurityError):
+            self._end_snapshot()
             raise
-        except Exception as exc:
+        except BaseException as exc:
+            self._end_snapshot()
+            if stop.is_set():
+                raise ReadStopped("read_stopped") from exc
             if callback_error is not None:
                 raise callback_error
+            if not isinstance(exc, Exception):
+                raise
             raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(end)
         self._audit(kind="sql_table_streamed", rule_id="CORE-DB-02", details={
             "correlation_id": correlation_id, "dialect": self._dialect, "table": table,
             "rows_read": rows_read, "count_match": rows_read == expected,
         })
         return {"count": rows_read, "catalog_count": expected, "basis": basis, "consistency_token": None}
 
+    def hold_snapshot(self) -> None:
+        """Every table streamed from now until `close` is read in one transaction: one moment where the source has a
+        snapshot."""
+        self._hold_snapshot = True
+
+    def _end_snapshot(self) -> None:
+        held, self._held = self._held, None
+        if held is None:
+            return
+        leave, raw, cursor, _snapshot = held
+        for end in (cursor.close, getattr(raw, "rollback", None), lambda: leave.__exit__(None, None, None)):
+            if end is None:
+                continue
+            try:
+                end()
+            except Exception:  # noqa: BLE001 - the connection is given up either way
+                pass
+
     def close(self) -> None:
         """Close the underlying executor."""
+        self._hold_snapshot = False
+        self._end_snapshot()
         self._executor.close()
 
 

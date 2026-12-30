@@ -15,7 +15,8 @@ from autorag.engine.build_contract import (
 from autorag.engine.build_findings import padded_codes
 from autorag.engine.build_periods import name_period, span as month_span
 from autorag.engine.build_questions import question_states
-from autorag.engine.execution_map import ApprovedMap, LookupColumn, LookupRule, LookupTarget
+from autorag.engine.build_prompts import texts
+from autorag.engine.execution_map import AmountRule, ApprovedMap, LookupColumn, LookupRule, LookupTarget
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     Decision, Dependency, Envelope, Evidence, Grain, Presence, Rights, Scalar, TypeSpec, Version,
@@ -213,7 +214,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_yes: list[Question] = []
     for question in asked("set_duplicate_rule"):
         chosen = given.chosen(question)
-        if chosen is None or chosen.id == "other":
+        if chosen is None or chosen.id in ("other", "copies"):  # double lines in the source: no figure until removed
             correction_open.append(question)
         else:
             correction_yes.append(question)
@@ -372,7 +373,19 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         found = given.own(question).get("meanings") if question.kind == "mapping" else None
         if isinstance(found, dict):
             typed_meanings.update({str(k): str(v).strip() for k, v in found.items() if str(v).strip()})
-    columns = [c for c in columns if not c.private and not (c.ids() <= keys and c is not identity)]
+    countable = getattr(facts, "countable", None)  # a private column is kept when the copy holds it as one-way codes
+    # no record number to ask about, because the database itself declares one for every list: a line that is one event
+    # (the admin's yes) is told apart by it inside its own list, never across lists
+    record = []
+    if identity_question is None and row_kind == "event":
+        primaries = [next((k for k in by_table[m].payload.keys if k.kind == "primary"), None) for m in member_ids]
+        wanted = {i for k in primaries if k is not None for i in k.columns}
+        found = [c for c in columns if c.ids() <= wanted and (not c.private or countable is not None
+                                                               and all(countable(i) for i in c.ids()))]
+        if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
+            record = found
+    columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record)
+               and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
     # a field that only lists hold which the admin said are something else is no field of the one table
     out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
                for q_table in q.choices[0].effect.target_ids}
@@ -448,14 +461,17 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the group
     identity_yes = identity_question is not None and given.choice(identity_question) == "yes"
-    key_ids = (identity.id,) if identity_yes else ()
-    identity_decision = decisions.yes(identity_question) if identity_yes else decisions.open("identity")
+    declared = bool(record) and grain_question is not None
+    key_ids = (identity.id,) if identity_yes else tuple(c.id for c in record) if declared else ()
+    identity_decision = (decisions.yes(identity_question) if identity_yes else
+                         decisions.yes(grain_question) if declared else decisions.open("identity"))
     date_id = date_column.id if date_column is not None else None
     grain_ok = row_kind != "unknown"
     grain_decision = decisions.yes(grain_question) if grain_ok else decisions.open("grain")
     correction_decision = (decisions.open("correction") if correction_open else
                            decisions.yes(correction_yes[-1]) if correction_yes else
-                           decisions.yes(identity_question) if identity_yes else decisions.open("correction"))
+                           decisions.yes(identity_question) if identity_yes else
+                           decisions.yes(grain_question) if declared else decisions.open("correction"))
     order = tuple(c.id for c in markers) if correction == "latest" and not correction_open else ()
     if not order:
         correction = "none"
@@ -496,8 +512,12 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         numeric_encodings=tuple(encodings), coverage_rules=tuple(coverage), relationship_rules=())
     execution = ExecutionMap(**parts, hash=sha256_hex(b""))
     execution = execution.model_copy(update={"hash": map_hash(execution)})
-    lookups = _lookups(findings, given, decisions, columns, topic, by_table, {c.name.casefold() for c in columns})
-    made = ApprovedMap(map=execution, lookups=lookups, table_name=name)
+    taken = {c.name.casefold() for c in columns}
+    lookups = _lookups(findings, given, decisions, columns, topic, by_table, taken)
+    taken |= {c.name.casefold() for rule in lookups for c in rule.columns}
+    made = ApprovedMap(map=execution, lookups=lookups, table_name=name,
+                       amounts=_amounts(given, decisions, columns, taken),
+                       private=frozenset(c.id for c in columns if c.private))
     verify(made, packages)
     return made
 
@@ -516,6 +536,8 @@ def _claims(outcome) -> dict[str, dict[str, str]]:
 
 def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
     """One type for the values of every table after their conversion."""
+    if column.private:  # held as codes
+        return "text", 0
     if column.marker:
         return "int", 0
     if column.paged:
@@ -561,13 +583,15 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
     rules = []
     by_canonical = {c.id: c for c in topic.canonicals}
     sources = sorted({by_table[m.id].source_id for m in topic.members})
+    taken = set(taken)
     for brought in findings.brought:
-        source_ids = {c.resource.id for c in by_canonical[brought.via].members.values()}
-        via = next((c for c in columns if c.ids() & source_ids), None)
+        ids = [{c.resource.id for c in by_canonical[v].members.values()} for v in brought.vias]
+        vias = [next((c for c in columns if c.ids() & found), None) for found in ids]
+        source_ids = set().union(*ids)
         question = next((q for q in given.questions if q.kind == "relationship" and any(
-            c.effect.kind == "set_relationship" and set(c.effect.target_ids) & source_ids
+            c.effect.kind == "set_relationship" and set(c.effect.target_ids) == source_ids
             and c.effect.values[0].value == brought.target for c in q.choices)), None)
-        if via is None or question is None or given.choice(question) not in ("yes", "other"):
+        if None in vias or question is None or given.choice(question) not in ("yes", "apart", "other"):
             continue
         names = list(brought.names)
         if given.choice(question) == "other":
@@ -582,16 +606,44 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
             if table is None:
                 continue  # the map check says which months have no list
             found = {c.resource.name: c for c in table.payload.columns}
-            key = next((right for m in topic.members if by_table[m.id].source_id == source_id
-                        for link in m.package.payload.links for left, right in zip(link.left_columns, link.right_columns)
-                        if left in source_ids and right in {c.resource.id for c in table.payload.columns}), None)
-            if key is None or any(c not in found for c in brought.columns):
+            if any(c not in found for c in (*brought.columns, *brought.keys)):
                 continue
             kinds.update({c: found[c].type.kind for c in brought.columns})
-            targets.append(LookupTarget(source_id, table.resource_id, key,
-                                        tuple(found[c].resource.id for c in brought.columns)))
+            keys = [found[k].resource.id for k in brought.keys]
+            targets.append(LookupTarget(source_id, table.resource_id, keys[0],
+                                        tuple(found[c].resource.id for c in brought.columns), tuple(keys[1:])))
         if targets:
-            rules.append(LookupRule(via.id, tuple(LookupColumn(n, n, kinds[c], n)
-                                                  for n, c in zip(names, brought.columns)), tuple(targets),
-                                    decisions.yes(question)))
+            if len(sources) < 2:
+                shared = "yes"
+            else:  # own words say nothing about it: never counted across the databases
+                shared = {"yes": "yes", "apart": "no"}.get(given.choice(question), "open")
+            taken |= {n.casefold() for n in names}
+            rules.append(LookupRule(vias[0].id, tuple(LookupColumn(n, n, kinds[c], n)
+                                                      for n, c in zip(names, brought.columns)), tuple(targets),
+                                    decisions.yes(question), more_via=tuple(v.id for v in vias[1:]), target=brought.target,
+                                    shared=shared))
+    return tuple(rules)
+
+
+def _amounts(given: _Answers, decisions: _Decisions, columns, taken) -> tuple[AmountRule, ...]:
+    """Only an answered question makes a column; an open or "I don't know" one leaves the price closed."""
+    rules = []
+    taken = set(taken)
+    for question in given.questions:
+        chosen = given.chosen(question) if question.kind == "amount" else None
+        if chosen is None or chosen.effect.kind != "set_amount":
+            continue
+        mode, parts = chosen.effect.values[0].value, chosen.effect.values[1].value
+        found = [next((c for c in columns if i in c.ids()), None) if i else None for i in parts]
+        price, quantity, discount = found
+        if price is None or (mode == "product" and (quantity is None or bool(parts[2]) != (discount is not None))):
+            continue
+        name = base = texts()["BUILD-M-AMOUNT-NAME"]
+        number = 1
+        while name.casefold() in taken:
+            number += 1
+            name = f"{base} {number}"
+        taken.add(name.casefold())
+        rules.append(AmountRule(f"amount:{price.id}", name, price.id, quantity.id if quantity and mode == "product" else None,
+                                discount.id if discount and mode == "product" else None, mode, decisions.yes(question)))
     return tuple(rules)

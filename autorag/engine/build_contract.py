@@ -20,7 +20,7 @@ UnitKind = Literal["INVENTORY", "CANDIDATES", "READ_TABLE", "READ_TEXT", "CONNEC
 UnitState = Literal["pending", "running", "succeeded", "blocked", "failed", "cancelled"]
 ClaimField = Literal["meaning", "unit", "alias", "grain", "row_kind", "identity", "period", "code", "formula", "coverage", "relationship"]
 CheckKind = Literal["evidence", "scope", "quote", "example", "profile", "conversion", "link", "coverage", "conflict"]
-QuestionKind = Literal["membership", "grain", "identity", "mapping", "unit", "codes", "relationship", "document_rule", "coverage", "conflict", "correction"]
+QuestionKind = Literal["membership", "grain", "identity", "mapping", "unit", "codes", "relationship", "document_rule", "coverage", "conflict", "correction", "amount"]
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
@@ -43,7 +43,7 @@ class RowKindValue(StrictModel):
 TypedClaimValue = Annotated[Union[StringValue, StringListValue, DecimalValue, BooleanValue, RowKindValue], Field(discriminator="kind")]
 
 class ChoiceEffect(StrictModel):
-    kind: Literal["approve", "reject", "defer", "other", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship", "set_grain", "set_unit", "set_codes", "set_duplicate_rule", "set_correction_rule", "set_document_rule"]
+    kind: Literal["approve", "reject", "defer", "other", "select_members", "set_mapping", "set_period", "set_identity", "set_coverage", "set_relationship", "set_grain", "set_unit", "set_codes", "set_duplicate_rule", "set_correction_rule", "set_document_rule", "set_amount"]
     target_ids: tuple[ID, ...]
     values: tuple[StringValue | StringListValue | DecimalValue | BooleanValue | RowKindValue, ...]
 

@@ -49,6 +49,7 @@ from autorag.engine import plan_way
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
+from autorag.engine import private_codes
 from autorag.engine.auth_store import AuthStore, BootstrapManager, KeyringVault
 from autorag.engine.config import ConfigService, EngineConfig, get_message
 from autorag.engine.app_update import create_update_service
@@ -1631,6 +1632,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
             step = STEPS[3]
             keys = vault if vault is not None else KeyringVault(str(svc.engine_setting(_SEC, "keyring_service")))
+            private_codes.use_vault(keys)  # the key of the one-way codes of private columns lives in the same store
             auth = AuthStore(root / str(svc.engine_setting(_APP, "auth_file")), cfg, config_service=svc, codec=_codec(keys, cfg, svc), audit_store=audit,
                              ledger_vault=keys)
             settings = dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(_under(root, cfg.get("knowledge.store_folder"))))

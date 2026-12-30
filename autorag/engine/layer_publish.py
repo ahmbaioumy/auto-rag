@@ -15,6 +15,7 @@ from typing import Any, Callable, Sequence
 
 from autorag.engine import build_run
 from autorag.engine import finished_layer
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import package_publish, topic_answers
 from autorag.engine.build_cards import make_cards
@@ -89,8 +90,7 @@ class LayerSettings:
     def load(self) -> Any:
         """Asked many times for one question, so kept until a settings file or the layer's file changes."""
         topic = str(self._topic())
-        key = (topic, *(_stamp(p) for p in (self._svc.defaults_path, self._svc.user_config_path,
-                                            self._svc.proof_override_path)))
+        key = (topic, *(_stamp(p) for p in (self._svc.defaults_path, self._svc.user_config_path)))
         held, config = self._built
         if held != key:
             merged = self._svc.load().model_dump()
@@ -126,7 +126,7 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
-        kept = _confirmed(store, ident)
+        kept = [*_confirmed(store, ident), *_no_second_product(approved, staging, ident, prepared, actor)]
         if kept:
             kb.republish(staging, staging.active_generation(), add_items=kept)
         cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
@@ -138,6 +138,21 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         finished_layer.save(svc.settings_file(), finished_layer.facts(approved, readiness, packages))
 
     return _served(ident, store, svc, audit, egress)
+
+
+def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: str, prepared: Any,
+                       actor: str) -> list[Any]:
+    """A price the admin said the worth of a line for is not offered times a quantity beside it: its amount stands in a
+    column of its own, and an amount is never multiplied again."""
+    prices = {str(c.name) for rule in approved.amounts for c in approved.map.group.columns
+              if c.id == rule.price_column_id}
+    if not prices:
+        return []
+    build = gm.current_build(staging, ident, config_service=prepared, pack={},
+                             hidden_names=kb.read_hidden_names(staging, staging.active_generation()))
+    return [kb.confirmation_item(gm.decision(p.subject, gm.HIDDEN, by=actor, table=p.table, column=p.column,
+                                             column_type=p.column_type))
+            for p in gm.list_proposals(build) if "*" in p.column and p.column.split("*")[0] in prices]
 
 
 def _confirmed(store: KnowledgeStore, ident: str) -> list[Any]:

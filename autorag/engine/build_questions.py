@@ -59,7 +59,7 @@ def _grouped(name: str, lists: int, found: Sequence[tuple[str, int, str]]) -> st
     for kind, present in sorted({(k, n) for k, n, _ in found}, key=lambda key: (-key[1], key[0])):
         fields = sorted((f for k, n, f in found if (k, n) == (kind, present)), key=str.casefold)
         where = _t("BUILD-M-CLEAR-ALL") if present == lists else _t("BUILD-M-CLEAR-SOME", found=present, total=lists)
-        lines.append(f"- {_t(f'BUILD-M-KIND-{kind}')}, {where} ({len(fields)}): " + ", ".join(f'"{f}"' for f in fields))
+        lines.append(f"- {_t(f'BUILD-M-KIND-{kind}')}, {where} ({len(fields)}): " + ", ".join(fields))
     return "\n".join(lines)
 
 
@@ -153,7 +153,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if g.series and (n == 0 or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if g.series and (n == 0 or g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -169,6 +169,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
                   after=base)
+        if group.twins:  # the same line under two record numbers: two events, or one list loaded twice
+            build.add("correction", ("twins", *tables), _t("BUILD-Q-TWINS", count=group.twins), scope,
+                      (("separate", "BUILD-A-TWINS-SEPARATE", _t("BUILD-C-TWINS-SEPARATE"), "set_duplicate_rule", tables,
+                        (_s("keep_all"),)),
+                       ("copies", "BUILD-A-TWINS-COPIES", _t("BUILD-C-TWINS-COPIES"), "set_duplicate_rule", tables,
+                        (_s("copies"),))), after=base)
         if not group.identity:
             continue
         column, repeats = chosen_identity(group)
@@ -217,8 +223,9 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns
                 listed.append(StringListValue(kind="string_list", value=(group.members[0].name, canonical.name, *ids)))
-                found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)})')
-                kinds.append((_kind(canonical), len(canonical.members), canonical.name))
+                mark = f" {_t('BUILD-M-PRIVATE-MARK')}" if canonical.private else ""
+                found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)}){mark}')
+                kinds.append((_kind(canonical), len(canonical.members), f'"{canonical.name}"{mark}'))
         if len(found) >= int(settings["clear_list_group_from"]):
             lines.append(_grouped(group.members[0].name, len(group.members), kinds))
         elif found:
@@ -254,27 +261,42 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     seen: set[tuple[str, str]] = set()
     for group in groups:
         by_id = {c.id: c for c in group.canonicals}
-        for canonical_id, target in group.links:
-            canonical = by_id[canonical_id]
-            if (canonical.name, target) in seen:
+        proposed = [b for b in findings.brought if findings.topic is group]
+        # also the links the app found itself (none are declared for them)
+        links = [*((b.vias, b.target) for b in proposed), *((vias, target) for vias, target, _keys in group.links)]
+        for vias, target in links:
+            canonicals = [by_id[v] for v in vias]
+            column = " + ".join(c.name for c in canonicals)
+            if (column, target) in seen or (findings.topic is group and (tuple(vias), target) in findings.refused_links):
                 continue
-            seen.add((canonical.name, target))
-            ids = tuple(c.resource.id for c in canonical.members.values())
-            brought = next((b for b in findings.brought if b.via == canonical_id and b.target == target), None)
+            seen.add((column, target))
+            ids = tuple(c.resource.id for canonical in canonicals for c in canonical.members.values())
+            brought = next((b for b in proposed if b.vias == tuple(vias) and b.target == target), None)
             values = (_s(target),)
             if brought is None:
-                wording = _t("BUILD-Q-LINK", column=canonical.name, target=target)
+                wording = _t("BUILD-Q-LINK", column=column, target=target)
             else:
-                wording = _t("BUILD-Q-BRING", column=canonical.name, target=target, names=", ".join(
+                wording = _t("BUILD-Q-BRING", column=column, target=target, names=", ".join(
                     _t("BUILD-M-BRING" if c != n else "BUILD-M-BRING-SAME", column=c, name=n)
                     for c, n in zip(brought.columns, brought.names)))
                 values += (StringListValue(kind="string_list", value=brought.columns),
                            StringListValue(kind="string_list", value=brought.names))
-            build.add("relationship", (canonical.name, target), wording,
-                      build.span(ids, scope_periods(canonical, periods_of)),
-                      (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), "set_relationship", ids, values),
-                       ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
-                      build.evidence(group, list(canonical.members.items())[:1]), after=base, other=(ids, values))
+                if brought.rows is not None:  # the proof: one entry per key, and how many lines find none
+                    missing = brought.rows - brought.matched
+                    wording += "\n" + _t("BUILD-M-LINK-MISSING" if missing else "BUILD-M-LINK-ALL", target=target,
+                                         matched=brought.matched, rows=brought.rows, missing=missing)
+            periods = [p for canonical in canonicals for p in scope_periods(canonical, periods_of)]
+            link = ("set_relationship", ids, values)
+            if brought is not None and len({m.package.source_id for m in group.members}) > 1:
+                # over several databases an equal key counts as one only when the admin says so, here and without a click more
+                agreed = (("yes", "BUILD-A-SHARED-YES", _t("BUILD-C-LINK") + " " + _t("BUILD-C-SHARED"), *link),
+                          ("apart", "BUILD-A-SHARED-APART", _t("BUILD-C-LINK") + " " + _t("BUILD-C-NOT-SHARED"), *link))
+            else:
+                agreed = (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), *link),)
+            build.add("relationship", (column, target), wording, build.span(ids, periods),
+                      (*agreed, ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
+                      build.evidence(group, list(canonicals[0].members.items())[:1]), after=base, other=(ids, values))
+    _sale_amounts(build, findings, periods_of, base)
     documents: dict[str, set[str]] = {}
     for group in groups:
         for name, ids in group.side_tables:
@@ -543,6 +565,45 @@ def _codes(build, group, canonical: Canonical, page: CodePage, periods_of, famil
     periods = scope_periods(canonical, periods_of)
     build.add("codes", ("page", canonical.id), wording, build.span(ids, periods), tuple(choices), evidence,
               after=(family,) if family else base, other=(ids, tuple(values)))
+
+
+def _sale_amounts(build, findings: Findings, periods_of, base) -> None:
+    """One question per price column, with three lines as they stand: what a line is worth. Nothing is chosen for him."""
+    topic = findings.topic
+    if topic is None:
+        return
+    by_id = {c.id: c for c in topic.canonicals}
+    for amount in findings.amounts:
+        used = [by_id[i] for i in (amount.price, amount.quantity, amount.discount) if i]
+        price = by_id[amount.price]
+        names = {"price": price.name, "quantity": by_id[amount.quantity].name if amount.quantity else "",
+                 "discount": by_id[amount.discount].name if amount.discount else ""}
+        lines = []
+        for value, count, off in amount.examples:
+            line = _t("BUILD-M-LINE", column=price.name, value=value)
+            if amount.quantity:
+                line += ", " + _t("BUILD-M-LINE", column=names["quantity"], value=count)
+            if amount.discount:
+                line += ", " + _t("BUILD-M-LINE", column=names["discount"], value=off or "-")
+            lines.append(line)
+        wording = _t("BUILD-Q-AMOUNT", **names) + "\n" + "\n".join(lines)
+        if amount.fits:
+            wording += "\n" + _t("BUILD-M-AMOUNT-FITS", column=amount.fits)
+        if amount.returns:
+            wording += "\n" + _t("BUILD-M-AMOUNT-RETURNS")
+        ids = tuple(c.resource.id for canonical in used for c in canonical.members.values())
+        # the columns in their places: the price, the quantity, the discount ("" where there is none)
+        parts = StringListValue(kind="string_list", value=tuple(
+            next(iter(by_id[i].members.values())).resource.id if i else "" for i in
+            (amount.price, amount.quantity, amount.discount)))
+        by_mode = {"piece": ("piece", "BUILD-A-PIECE", _t("BUILD-C-PIECE", **names), "set_amount", ids, (_s("piece"), parts)),
+                   "line": ("line", "BUILD-A-LINE", _t("BUILD-C-LINE", **names), "set_amount", ids, (_s("line"), parts))}
+        if amount.quantity:
+            key = "BUILD-C-PRODUCT-DISCOUNT" if amount.discount else "BUILD-C-PRODUCT"
+            by_mode["product"] = ("product", "BUILD-A-PRODUCT", _t(key, **names), "set_amount", ids, (_s("product"), parts))
+        choices = [by_mode.pop(amount.proposal), *by_mode.values()]  # what the data suggests stands first
+        build.add("amount", (price.id,), wording, build.span(ids, scope_periods(price, periods_of)), tuple(choices),
+                  after=base)
 
 
 def scope_periods(canonical: Canonical, periods_of: Mapping[str, str | None]) -> list[str]:

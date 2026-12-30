@@ -332,7 +332,7 @@ def main() -> int:
             model_server.stop()
     spent = real.call_figures([out]) if (out / "calls.jsonl").is_file() else {}
     report = {"topic": topic.name, "seconds": round(time.monotonic() - began), "calls": work.stats.calls, "time_by_kind": spent,
-              "failed_units": work.stats.failed_units, "not_read": held.problems,
+              "failed_units": work.stats.failed_units, "not_read": held.problems, "steps": work.stats.steps,
               "documents": sum(p.payload_kind == "TEXT" for p in held.packages),
               "statements": [f"{s.kind}: {s.text} [{s.period}] {s.validation}" for s in outcome.statements][:40],
               **score(topic, outcome, held.packages, where)}

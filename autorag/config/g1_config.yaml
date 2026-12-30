@@ -126,6 +126,8 @@ copy_writer:
   unsupported_types: [sql_variant, hierarchyid, geography, geometry]
   # how often a table that changed while it was read is read again before the admin is asked (0 to 10)
   change_retries: 2
+  # the slot of the app's key store that holds the secret key of the one-way codes of private columns
+  private_code_key_slot: private_code_key
 
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
@@ -166,6 +168,10 @@ topic_table:
     link_open: "The link that brings in {column} is not approved."
     link_list_missing: "The list that names {column} is missing for the data from {start}."
     link_not_one: "The list that names {column} has one key twice; it is not used."
+    amount_incomplete: "{count} rows from {start} have no price or quantity, so {column} is not complete."
+    amount_too_large: "The numbers for {column} are too large to be worked out exactly."
+    thing_name: "{list} key"
+    identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
@@ -180,6 +186,10 @@ topic_table:
     column_not_in_table: "{column} is not available for questions."
     period_not_recorded: "The data does not cover the whole period {start} to {end}."
     number_too_large: "The number is larger than the app can add up exactly."
+    private_column: "{column} is private: it is used only to recognise repeated entries and to count different ones. It is never shown, filtered, grouped or compared."
+    private_key_changed: "The secret key of the private columns is missing or changed: build again."
+    marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
+    marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
@@ -2695,6 +2705,41 @@ build:
     recommended: 3
     range: "1..10"
     help: "A column whose values are all at most this long is asked for their meaning."
+    topic: "build"
+  link_min_share:
+    name: "Share of lines that must find their entry before the app proposes a link it found itself"
+    default: 0.9
+    recommended: 0.9
+    range: "0.5..1"
+    help: "Share of lines that must find their entry before the app proposes a link it found itself."
+    topic: "build"
+  step_seconds:
+    name: "Longest time one step of the Build may take, in seconds"
+    default: 1800
+    recommended: 1800
+    range: "60..86400"
+    help: "Longest time one step of the Build may take, in seconds."
+    topic: "build"
+  link_rows:
+    name: "Largest table read to check a link or an amount"
+    default: 200000
+    recommended: 200000
+    range: "100..5000000"
+    help: "Largest table read to check a link or an amount."
+    topic: "build"
+  link_candidates:
+    name: "Most possible links over several columns that are checked"
+    default: 40
+    recommended: 40
+    range: "0..1000"
+    help: "Most possible links over several columns that are checked."
+    topic: "build"
+  amount_questions:
+    name: "Most price columns the app asks about the worth of a line"
+    default: 2
+    recommended: 2
+    range: "0..10"
+    help: "Most price columns the app asks about the worth of a line."
     topic: "build"
   list_rows:
     name: "Largest list the app reads to find what a value stands for"

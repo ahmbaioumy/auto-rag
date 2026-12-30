@@ -24,6 +24,7 @@ import tempfile
 import time
 from contextlib import closing
 from decimal import Context, Decimal
+from dataclasses import replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -34,7 +35,7 @@ import sqlsrv  # noqa: E402
 from autorag.engine import discovery  # noqa: E402
 from autorag.engine.audit import AuditStore  # noqa: E402
 from autorag.engine.config import ConfigService  # noqa: E402
-from autorag.engine.copy_writer import CopyBuilder, copy_from_connector, register_exact_sum  # noqa: E402
+from autorag.engine.copy_writer import NOT_ONE_MOMENT, CopyBuilder, copy_from_connector, register_exact_sum  # noqa: E402
 from autorag.engine.egress_guard import EgressGuard  # noqa: E402
 from autorag.engine.knowledge_model import sha256_hex  # noqa: E402
 from autorag.engine.source_package import Rights  # noqa: E402
@@ -146,10 +147,13 @@ class Lab:
                 for package in source["packages"]:
                     schema = next(t.schema_name for t in source["snapshot"].tables if t.name == package.payload.table.name)
                     table = package.payload.table.name
-                    columns = copy_columns(package, unsupported_types=unsupported)
+                    # this check compares values with the server: private columns stay out, as their codes are not values
+                    columns = tuple(replace(found, coded=False, reason=found.reason or "private") if found.coded else found
+                                    for found in copy_columns(package, unsupported_types=unsupported))
                     template = copy_template(package, columns,
                                              data_time_id=self.registry.get_id("time", (database, table)))
                     result = copy_from_connector(builder, connector=source["reader"], schema=schema, table=table,
+                        accept_unaligned=True,
                         table_id=template.table_id, columns=columns, timeout_sec=self.setting("table_timeout_seconds"),
                         change_retries=self.setting("change_retries"), copy_table_template=template, name=f"{database}.{schema}.{table}")
                     done[(database, schema, table)] = (result, package, columns)
@@ -332,7 +336,7 @@ def change_during_copy(lab: Lab, root: Path, looked: list[dict], *, snapshot: bo
             check(result.counts.source == before and result.consistency_basis == "transaction_snapshot",
                   f"{label}: not the state of the start")
         else:
-            check(result.consistency_basis == "unestablished", f"{label}: basis claims {result.consistency_basis}")
+            check(result.consistency_basis == NOT_ONE_MOMENT, f"{label}: basis claims {result.consistency_basis}")
     except Exception as exc:  # noqa: BLE001
         say(f"{label}: refused, {type(exc).__name__}: {getattr(exc, 'reason', '')}; no copy replaced")
         check(not snapshot and getattr(exc, "reason", "") == "count_mismatch", f"{label}: unexpected refusal")
@@ -374,7 +378,7 @@ def calls(lab: Lab, mode: str) -> None:
             label = f"{mode} snapshot {'allowed' if snapshot else 'not allowed'}"
             done = lab.copy(target, looked, label=label)
             hashes[snapshot] = {key: result.rows_hash for key, (result, _p, _c) in done.items()}
-            basis = "transaction_snapshot" if snapshot else "unestablished"
+            basis = "transaction_snapshot" if snapshot else NOT_ONE_MOMENT
             check(all(r.consistency_basis == basis for r, _p, _c in done.values()), f"{label}: basis is not {basis}")
             check({(k[0], k[2]): r.counts.source for k, (r, _p, _c) in done.items()} == generated,
                   f"{label}: tables or row counts differ from the generator")

@@ -143,10 +143,12 @@ class Canonical:
 class ConnectedGroup:
     members: tuple[Member, ...]
     canonicals: tuple[Canonical, ...]
-    links: tuple[tuple[str, str], ...]  # (canonical id, target table name), declared in the source
+    # (canonical ids of the whole key, target table name, its column names), declared in the source
+    links: tuple[tuple[tuple[str, ...], str, tuple[str, ...]], ...]
     identity: tuple[tuple[str, Repeats], ...]  # (canonical id, repeats counted by the app)
     side_tables: tuple[tuple[str, tuple[str, ...]], ...]  # (table name, ids) of lists that speak about these months
     text_links: tuple[dict, ...] = ()
+    twins: int = 0  # lines equal in all but the record number, where no other column names an event
     doubtful: tuple[str, ...] = ()  # members that only resemble the others: each is asked before it counts
 
     @property
@@ -543,13 +545,22 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     names = {p.resource_id: p.payload.table.name for p in packages.values()}
 
     owner = {column.resource.id: p.resource_id for p in packages.values() for column in p.payload.columns}
-    links = sorted({(of_column[left].id, names[owner[right]])
-                    for m in members for link in m.package.payload.links if link.kind == "foreign_key"
-                    for left, right in zip(link.left_columns, link.right_columns)
-                    if left in of_column and right in owner})
-    return ConnectedGroup(members, canonicals, tuple(links),
-                          _identity(work, walker, members, of_column, identity_claims, facts),
-                          _side_tables(packages, members, facts))
+    column_names = {column.resource.id: column.resource.name for p in packages.values() for column in p.payload.columns}
+    found = set()
+    for member in members:
+        for link in member.package.payload.links:
+            # the whole key or nothing: one column of a key alone never gives a link
+            if link.kind != "foreign_key" or any(left not in of_column for left in link.left_columns) \
+                    or any(right not in owner for right in link.right_columns) \
+                    or len({owner[right] for right in link.right_columns}) != 1:
+                continue
+            pairs = sorted((column_names[right], of_column[left].id)
+                           for left, right in zip(link.left_columns, link.right_columns))
+            found.add((tuple(via for _k, via in pairs), names[owner[link.right_columns[0]]], tuple(k for k, _v in pairs)))
+    links = sorted(found)
+    identity = _identity(work, walker, members, of_column, identity_claims, facts)
+    return ConnectedGroup(members, canonicals, tuple(links), identity, _side_tables(packages, members, facts),
+                          twins=0 if identity else _twins(members, facts))
 
 
 def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple[tuple[str, Repeats], ...]:
@@ -562,7 +573,9 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
             if column_id in of_column and column_id not in primary:
                 wanted[of_column[column_id].id] = wanted.get(of_column[column_id].id, 0) + 2
         for column in member.package.payload.columns:
-            found = facts.unique_share(member.id, column.resource.id) if column.privacy == "public" else None
+            countable = getattr(facts, "countable", None)
+            open_to_count = column.privacy == "public" or bool(countable) and countable(column.resource.id)
+            found = facts.unique_share(member.id, column.resource.id) if open_to_count else None
             if found is not None and found >= share and column.resource.id not in primary:
                 wanted[of_column[column.resource.id].id] = wanted.get(of_column[column.resource.id].id, 0) + 1
     result = []
@@ -577,6 +590,20 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
                 markers |= set(found.markers)
         result.append((canonical.id, Repeats(identical, conflicting, tuple(sorted(markers)))))
     return tuple(result)
+
+
+def _twins(members, facts) -> int:
+    """Only where the database numbers the records itself (a key of one column): a line told apart by nothing but that
+    number may be a second import. A key of several columns already says what differs."""
+    count = getattr(facts, "twins", None)
+    if count is None:
+        return 0
+    total = 0
+    for member in members:
+        key = next((k for k in member.package.payload.keys if k.kind == "primary"), None)
+        if key is not None and len(key.columns) == 1:
+            total += count(member.id, key.columns) or 0
+    return total
 
 
 def _side_tables(packages, members, facts) -> tuple[tuple[str, tuple[str, ...]], ...]:

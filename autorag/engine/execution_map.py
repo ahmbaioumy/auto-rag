@@ -40,6 +40,30 @@ class LookupTarget:
     table_id: str
     key_column_id: str
     value_column_ids: tuple[str, ...]
+    more_keys: tuple[str, ...] = ()  # in the order of the rule's `more_via`
+
+    @property
+    def keys(self) -> tuple[str, ...]:
+        return (self.key_column_id, *self.more_keys)
+
+
+@dataclass(frozen=True)
+class AmountRule:
+    """What the admin said a line is worth. The app works it out once, exactly; a price is never added up as an amount."""
+
+    id: str  # of the column it makes
+    name: str
+    price_column_id: str
+    quantity_column_id: str | None  # only for price times quantity
+    discount_column_id: str | None
+    mode: str  # piece | product | line
+    decision: Decision
+
+    @property
+    def inputs(self) -> tuple[str, ...]:
+        if self.mode != "product":
+            return (self.price_column_id,)
+        return tuple(c for c in (self.price_column_id, self.quantity_column_id, self.discount_column_id) if c)
 
 
 @dataclass(frozen=True)
@@ -51,6 +75,14 @@ class LookupRule:
     targets: tuple[LookupTarget, ...]
     decision: Decision
     unmatched: str = "block"  # block | keep_empty
+    more_via: tuple[str, ...] = ()  # a key of several columns: the whole key matches or nothing does
+    target: str = ""  # the list's name: what one key stands for (an order, a customer, a product)
+    # over several databases, is an equal key the same thing? yes | no | open (nobody said: never counted across them)
+    shared: str = "yes"
+
+    @property
+    def vias(self) -> tuple[str, ...]:
+        return (self.via_column_id, *self.more_via)
 
 
 @dataclass(frozen=True)
@@ -60,6 +92,8 @@ class ApprovedMap:
     table_name: str = ""  # the name of the one table; "" = the group's name
     accepted_code_gaps: frozenset[str] = frozenset()  # columns where the admin said differing code sets are expected
     confirmed_far: frozenset[str] = frozenset()  # columns whose far-looking conversion the admin confirmed a second time
+    private: frozenset[str] = frozenset()  # columns held as one-way codes: only counted, never a card
+    amounts: tuple[AmountRule, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -142,6 +176,7 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
     execution, group = approved.map, approved.map.group
     names = {column.id: str(column.name) for column in group.columns}
     names.update({column.id: column.name for rule in approved.lookups for column in rule.columns})
+    names.update({rule.id: rule.name for rule in approved.amounts})
     date_id = execution.period_binding.canonical_date_column_id
     out = Readiness(date_column_id=date_id, columns=names)
 
@@ -233,8 +268,10 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
         targets = {target.source_id: target for target in rule.targets}
         for place, column in enumerate(rule.columns):
             out.proven[column.id] = list(out.proven.get(rule.via_column_id, []))
+            for via in rule.more_via:
+                out.proven[column.id] = intersect(out.proven[column.id], out.proven.get(via, []))
             for item in list(out.blocks):
-                if item.column_id == rule.via_column_id:
+                if item.column_id in rule.vias:
                     out.block(column.id, (item.start, item.end) if item.start else None, item.code, item.reason)
             if not _approved(rule.decision):
                 block(column.id, None, "link_open", column=column.name)
@@ -242,9 +279,18 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
             for source_id, spans in sources.items():
                 target = targets.get(source_id)
                 held = layout.get(target.table_id, set()) if target else set()
-                if not target or target.key_column_id not in held or target.value_column_ids[place] not in held:
+                if not target or any(k not in held for k in target.keys) or target.value_column_ids[place] not in held:
                     for span in spans:
                         block(column.id, span, "link_list_missing", column=column.name, start=span[0].isoformat())
+    for rule in approved.amounts:  # proven where every part is, blocked where any part is
+        out.proven[rule.id] = list(out.proven.get(rule.price_column_id, []))
+        for part in rule.inputs:
+            out.proven[rule.id] = intersect(out.proven[rule.id], out.proven.get(part, []))
+        for item in list(out.blocks):
+            if item.column_id in rule.inputs:
+                out.block(rule.id, (item.start, item.end) if item.start else None, item.code, item.reason)
+        if not _approved(rule.decision):
+            block(rule.id, None, "column_open", column=rule.name)
     return out
 
 
@@ -286,33 +332,45 @@ def check_period(ready: Readiness, columns: Sequence[str], first: dt.date, after
 
 # ---- the readiness as it is published with the table ----------------------------------------------------------------------
 
-def write_readiness(connection: sqlite3.Connection, ready: Readiness) -> None:
+def write_readiness(connection: sqlite3.Connection, ready: Readiness, group_id: str = "") -> None:
+    """Kept group by group: writing one group leaves the others as they are."""
     for name, definition in (("topic_ready_columns", "column_id TEXT,name TEXT,is_date INTEGER"),
                              ("topic_coverage", "column_id TEXT,start TEXT,after TEXT"),
                              ("topic_blocks", "column_id TEXT,start TEXT,after TEXT,code TEXT,reason TEXT"),
                              ("topic_code_coverage", "column_id TEXT,value TEXT,start TEXT,after TEXT")):
-        connection.execute(f"DROP TABLE IF EXISTS {name}")
-        connection.execute(f"CREATE TABLE {name} ({definition})")
-    connection.executemany("INSERT INTO topic_ready_columns VALUES(?,?,?)",
-                           [(key, name, int(key == ready.date_column_id)) for key, name in ready.columns.items()])
-    connection.executemany("INSERT INTO topic_coverage VALUES(?,?,?)", [
-        (column, a.isoformat(), b.isoformat()) for column, spans in ready.proven.items() for a, b in merge(spans)])
-    connection.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?)", [
-        (b.column_id, b.start and b.start.isoformat(), b.end and b.end.isoformat(), b.code, b.reason) for b in ready.blocks])
-    connection.executemany("INSERT INTO topic_code_coverage VALUES(?,?,?,?)", [
-        (column, value, a.isoformat(), b.isoformat()) for (column, value), spans in ready.code_values.items()
+        connection.execute(f"CREATE TABLE IF NOT EXISTS {name} ({definition},group_id TEXT)")
+        connection.execute(f"DELETE FROM {name} WHERE group_id=?", (group_id,))
+    connection.executemany("INSERT INTO topic_ready_columns VALUES(?,?,?,?)",
+                           [(key, name, int(key == ready.date_column_id), group_id) for key, name in ready.columns.items()])
+    connection.executemany("INSERT INTO topic_coverage VALUES(?,?,?,?)", [
+        (column, a.isoformat(), b.isoformat(), group_id) for column, spans in ready.proven.items() for a, b in merge(spans)])
+    connection.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?,?)", [
+        (b.column_id, b.start and b.start.isoformat(), b.end and b.end.isoformat(), b.code, b.reason, group_id)
+        for b in ready.blocks])
+    connection.executemany("INSERT INTO topic_code_coverage VALUES(?,?,?,?,?)", [
+        (column, value, a.isoformat(), b.isoformat(), group_id) for (column, value), spans in ready.code_values.items()
         for a, b in merge(spans)])
 
 
-def read_readiness(connection: sqlite3.Connection) -> Readiness:
+def read_readiness(connection: sqlite3.Connection, group_id: str | None = None) -> Readiness:
+    """The readiness of one group. Without `group_id` the file must hold one group only."""
     day = dt.date.fromisoformat
-    rows = connection.execute("SELECT column_id,name,is_date FROM topic_ready_columns").fetchall()
+    if group_id is None:
+        found = [g for g, in connection.execute("SELECT DISTINCT group_id FROM topic_ready_columns")]
+        if len(found) > 1:
+            raise ValueError("readiness_of_several_groups")
+        group_id = found[0] if found else ""
+    wanted = (group_id,)
+    rows = connection.execute("SELECT column_id,name,is_date FROM topic_ready_columns WHERE group_id=?", wanted).fetchall()
     out = Readiness(date_column_id=next((key for key, _n, is_date in rows if is_date), ""),
                     columns={key: name for key, name, _d in rows})
-    for column, start, after in connection.execute("SELECT * FROM topic_coverage"):
+    for column, start, after in connection.execute(
+            "SELECT column_id,start,after FROM topic_coverage WHERE group_id=?", wanted):
         out.proven.setdefault(column, []).append((day(start), day(after)))
-    for column, start, after, code, reason in connection.execute("SELECT * FROM topic_blocks"):
+    for column, start, after, code, reason in connection.execute(
+            "SELECT column_id,start,after,code,reason FROM topic_blocks WHERE group_id=?", wanted):
         out.blocks.append(Block(column, start and day(start), after and day(after), code, reason))
-    for column, value, start, after in connection.execute("SELECT * FROM topic_code_coverage"):
+    for column, value, start, after in connection.execute(
+            "SELECT column_id,value,start,after FROM topic_code_coverage WHERE group_id=?", wanted):
         out.code_values.setdefault((column, value), []).append((day(start), day(after)))
     return out
