@@ -91,6 +91,8 @@ def parcels(folder: Path):
             topic.tables.append(topics.Table("sql", database, name, [(c, named.get(c, c)) for c in columns], [], week - 1))
             codes = data.NEW_STATUS if week >= data.NEW_STATUS_FROM else data.OLD_STATUS
             topic.codes[(name, "status")] = codes
+            # the depot lists say what D1 and D2 are, another town in each database
+            topic.codes[(f"{database}:{name}", "depot")] = dict(zip(("D1", "D2"), data.CITIES[database]))
             if week >= data.NEW_CURRENCY_FROM:
                 topic.factors[(name, "charge")] = topic.factors[(name, "insured")] = data.RATE
     later = lambda first: tuple(data.table_of(w) for w in range(first, data.WEEKS + 1))
@@ -203,7 +205,8 @@ def score(topic: topics.Topic, outcome, packages, where: dict[str, tuple[str, st
                 continue
             _t, table, name, concept = columns[column]
             for code, meaning in codes.items():
-                truth = topic.codes.get((table, concept), {}).get(code)
+                truth = (topic.codes.get((f"{where[table_id][0]}:{table}", concept))
+                         or topic.codes.get((table, concept), {})).get(code)
                 state = ("missing" if meaning is None else
                          "right" if truth and meaning.casefold().startswith(truth.casefold()) else "wrong")
                 result["codes"][state] += 1

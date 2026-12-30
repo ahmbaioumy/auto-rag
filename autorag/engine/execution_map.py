@@ -218,6 +218,13 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
                 for pair in mapping.codes:
                     out.code_values.setdefault((column.id, pair.target.lexical), []).append(span)
 
+    spans = [(m.table_id, _member_span(m)) for m in group.members if m.state != "excluded" and _member_span(m)]
+    for number, (first_id, first) in enumerate(spans):  # a month beside its quarter is never added to it
+        for second_id, second in spans[number + 1:]:
+            if first != second and first[0] < second[1] and second[0] < first[1]:
+                block(ALL, (max(first[0], second[0]), min(first[1], second[1])), "periods_overlap",
+                      table=first_id, other=second_id)
+
     sources: dict[str, list[tuple[dt.date, dt.date]]] = {}
     for member in group.members:
         if member.state == "approved" and _member_span(member):
