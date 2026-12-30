@@ -1,6 +1,6 @@
 """Strict RULES format 1.1 records for located business logic."""
 from __future__ import annotations
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
@@ -327,34 +327,20 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
             units.append(make_unit(id=unit_id, kind="module", module=str(source_name), name="unsupported_source",
                                    locator=f"{source_name}:1", evidence="", state="unsupported",
                                    limitations=("source_type_unsupported",)))
-    hole_cells_by_source: dict[str, set[str]] = {}
+    # only the cells a hole names are kept: the rest of the workbook's values stay out of the rules
+    asked = {hole.name.rsplit("!", 1)[-1].replace("$", "").casefold()
+             for unit in units for hole in unit.holes if hole.kind == "cell"}
+    file_of = {unit.id: next((name for name in source_hashes
+                              if unit.id == name or unit.id.startswith((f"{name}:", f"{name}/"))), None) for unit in units}
+    final = []
     for unit in units:
-        for hole in unit.holes:
-            if hole.kind == "cell":
-                address = hole.name.rsplit("!", 1)[-1]
-                hole_cells_by_source.setdefault(unit.module, set()).add(address.replace("$", "").casefold())
-    filtered_units = []
-    for unit in units:
-        metadata = []
-        for key, value in unit.metadata:
-            if key == "cell_values":
-                requested = hole_cells_by_source.get(unit.module, set())
-                cells = json.loads(value)
-                value = json.dumps(tuple(item for item in cells
-                                         if item[1].replace("$", "").casefold() in requested),
-                                   ensure_ascii=False)
-            metadata.append((key, value))
-        filtered_units.append(RuleUnit(unit.id, unit.kind, unit.module, unit.name, unit.locator, unit.evidence,
-                                       unit.evidence_hash, unit.state, unit.limitations, unit.holes, unit.alternatives,
-                                       tuple(metadata)))
-    units = filtered_units
-    source_modules = {str(source_name): source_hash for source_name, source_hash in source_hashes.items()}
-    units = [RuleUnit(unit.id, unit.kind, unit.module, unit.name, unit.locator, unit.evidence,
-                      unit.evidence_hash, unit.state, unit.limitations, unit.holes, unit.alternatives,
-                      tuple((*unit.metadata, ("source_file_hash", source_modules[unit.module])))
-                      if unit.module in source_modules and not any(key == "source_file_hash" for key, _ in unit.metadata)
-                      else unit.metadata)
-             for unit in units]
+        metadata = [(key, json.dumps([item for item in json.loads(value) if item[1].replace("$", "").casefold() in asked],
+                                     ensure_ascii=False) if key == "cell_values" else value)
+                    for key, value in unit.metadata]
+        if file_of[unit.id] is not None:
+            metadata.append(("source_file_hash", source_hashes[file_of[unit.id]]))
+        final.append(replace(unit, metadata=tuple(metadata)))
+    units = final
     by_name: dict[str, list[str]] = {}
     for unit in units:
         if unit.kind == "procedure":

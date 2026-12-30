@@ -207,11 +207,12 @@ def vba_project(modules: dict[str, str], **options) -> bytes:
 
 # ----- the three workbook formats -----
 
-def xlsm(project: bytes) -> bytes:
+def xlsm(project: bytes, book=None) -> bytes:
     from openpyxl import Workbook
-    book = Workbook()
-    book.active.title = "Data"
-    book.active["B1"] = "=A1*2"
+    if book is None:
+        book = Workbook()
+        book.active.title = "Data"
+        book.active["B1"] = "=A1*2"
     plain = BytesIO()
     book.save(plain)
     result = BytesIO()

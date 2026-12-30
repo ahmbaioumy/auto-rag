@@ -2128,3 +2128,5 @@ RULE-QUERY-average_of_one_and_zero_is_a_share: "An average of 1 and 0 is the sha
 RULE-QUERY-between_time_inclusive: "BETWEEN includes both ends; with times, most of the last day can be missing."
 RULE-QUERY-date_cast_semantics: "Turning a time into a date leaves the time of day out."
 RULE-QUERY-date_equality_midnight: "If this is a time column, equal to a date means midnight only, not the whole day."
+part_of_the_report_unreadable: "This part of the report could not be read."
+formula_over_report_cells: "This formula works on cells of the report itself. It is shown, not calculated again."

@@ -3,7 +3,7 @@ from io import BytesIO
 from openpyxl import Workbook
 
 from autorag.engine.rule_compare import (
-    CalculatedValue, CompareSettings, OutputBinding, SavedValue, compare_rule, read_saved_values,
+    CalculatedValue, CompareSettings, _format_info, OutputBinding, SavedValue, compare_rule, read_saved_values,
 )
 
 
@@ -78,8 +78,10 @@ def test_exact_counts_rounded_values_percent_empty_zero_no_data_and_possible_rea
     saved, calculated = _pair("charge", 12.34, 12.344, decimals=2)
     assert compare_rule((saved,), (calculated,)).status == "same_in_all"
     saved, calculated = _pair("charge", 12.34, 12.346, decimals=2)
-    result = compare_rule((saved,), (calculated,))
-    assert result.status == "differs" and "one_day_missing" in result.possible_reasons
+    as_saved = CalculatedValue(calculated.binding, 12.34, "decimal")
+    result = compare_rule((saved,), (calculated,), trials={"one_day_missing": (as_saved,),
+                                                          "end_day_not_included": (calculated,)})
+    assert result.status == "differs" and result.possible_reasons == ("one_day_missing",)
     saved, calculated = _pair("share", 0.25, 0.25, decimals=2, is_percent=True, fmt="0.00%")
     assert compare_rule((saved,), (calculated,)).status == "same_in_all"
     saved, calculated = _pair("share", 0.25, 0.25, decimals=2, is_percent=True)
@@ -136,3 +138,15 @@ def test_duplicate_bindings_and_difference_limit_refuse_ambiguous_result():
     saved_two, calculated_two = _pair("charge", 3, 4, group="west", decimals=2)
     limited = compare_rule((saved, saved_two), (calculated, calculated_two), CompareSettings(default=1))
     assert limited.reasons == ("difference_limit_reached",)
+
+
+def test_a_percent_is_compared_as_the_share_the_sheet_holds_and_a_format_without_decimals_rounds():
+    saved, _ = _pair("share", 0.853, 0, decimals=1, is_percent=True, fmt="0.0%")
+    for value, kind, status in ((85.3, "percent", "same_in_all"), (0.8534, "decimal", "same_in_all"),
+                                (88.0, "percent", "differs"), (0.854, "decimal", "differs")):
+        calculated = CalculatedValue(saved.binding, value, kind)
+        assert compare_rule((saved,), (calculated,)).status == status, value
+    read = read_saved_values(_workbook((("B1", "Calls"), ("A2", "East"), ("B2", 3), ("A3", "West"), ("B3", 246))),
+                             {("Summary", "B3"): OutputBinding("Calls", "West", "2026-01")})
+    assert dict(read.values[0].labels)["column_heading"] == "Calls"
+    assert _format_info("0")[0] == 0 and _format_info("General")[0] is None

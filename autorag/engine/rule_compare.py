@@ -110,23 +110,23 @@ def _format_info(number_format: str) -> tuple[int | None, bool, str | None]:
     if time_format:
         time_format = "hh:mm:ss" if "h" in cleaned.casefold() else "seconds"
     decimals = None
-    if "." in cleaned:
-        decimals = len(cleaned.split(".", 1)[1].split("%", 1)[0].split(";", 1)[0])
-        decimals = sum(char in "0#?" for char in cleaned.split(".", 1)[1].split("%", 1)[0])
+    if time_format is None and fmt != "General" and any(char in cleaned for char in "0#"):
+        after = cleaned.split(".", 1)[1].split("%", 1)[0] if "." in cleaned else ""
+        decimals = sum(char in "0#?" for char in after)
     return decimals, percent, time_format
 
 
 def _labels(sheet, row: int, column: int, title: str) -> tuple[tuple[str, str], ...]:
     from openpyxl.utils import get_column_letter
     found: list[tuple[str, str]] = []
-    for scan_row in range(row - 1, 0, -1):
+    for scan_row in range(row - 1, 0, -1):  # the nearest text above: numbers above are other results
         value = sheet.cell(scan_row, column).value
-        if value is not None and str(value).strip():
+        if isinstance(value, str) and value.strip():
             found.append(("column_heading", str(value).strip()))
             break
     for scan_column in range(column - 1, 0, -1):
         value = sheet.cell(row, scan_column).value
-        if value is not None and str(value).strip():
+        if isinstance(value, str) and value.strip():
             found.append(("row_heading", str(value).strip()))
             break
     if title:
@@ -197,35 +197,46 @@ def _equal(saved: SavedValue, calculated: CalculatedValue) -> tuple[bool, object
     if left_kind == "missing_saved_formula_result":
         return False, "number_unreadable"
     if saved.time_format:
+        # the sheet holds a part of a day; a calculated time is in seconds and is shown in whole seconds
         try:
-            left_time = _seconds(saved.value)
-            right_time = _seconds(calculated.value)
+            left_time = _seconds(saved.value).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+            right_time = _decimal(calculated.value).quantize(Decimal(1), rounding=ROUND_HALF_UP)
         except (InvalidOperation, ValueError, TypeError):
             return False, "number_unreadable"
         return left_time == right_time, right_time - left_time
-    if left_kind != right_kind and not (left_kind == "number" and calculated.value_type == "count"):
+    if left_kind != right_kind and not (left_kind == "number" and calculated.value_type in ("count", "percent")):
         return False, "type_mismatch"
     if left_kind in {"empty", "no_data", "text", "boolean"}:
         return saved.value == calculated.value, None
     try:
-        left = _seconds(saved.value) if saved.time_format else _decimal(saved.value)
-        right = _seconds(calculated.value) if saved.time_format else _decimal(calculated.value)
+        left, right = _decimal(saved.value), _decimal(calculated.value)
     except (InvalidOperation, ValueError, TypeError):
         return False, "number_unreadable"
-    if saved.binding.is_percent != calculated.binding.is_percent:
+    decimals = saved.shown_decimals
+    if "%" in saved.number_format:  # the sheet holds the share; a calculated percent is made a share
+        if calculated.value_type == "percent":
+            right = right / 100
+        decimals = None if decimals is None else decimals + 2
+    elif saved.binding.is_percent != calculated.binding.is_percent:
         return False, "percent_basis_mismatch"
     if calculated.value_type == "count":
         return left == right, right - left
-    if saved.shown_decimals is not None:
-        quantum = Decimal(1).scaleb(-saved.shown_decimals)
+    if decimals is not None:
+        quantum = Decimal(1).scaleb(-decimals)
         left = left.quantize(quantum, rounding=ROUND_HALF_UP)
         right = right.quantize(quantum, rounding=ROUND_HALF_UP)
+    else:  # no rounding is shown: as many digits as a sheet keeps, no tolerance beyond that
+        left, right = Decimal(f"{left:.12g}"), Decimal(f"{right:.12g}")
     return left == right, right - left
 
 
 def compare_rule(saved_values: tuple[SavedValue, ...], calculated_values: tuple[CalculatedValue, ...],
-                 settings: CompareSettings = CompareSettings()) -> RuleComparison:
-    """Compare one measure's paired outputs; unmatched identities never pair by value."""
+                 settings: CompareSettings = CompareSettings(),
+                 trials: Mapping[str, tuple[CalculatedValue, ...]] | None = None) -> RuleComparison:
+    """Compare one measure's paired outputs; unmatched identities never pair by value.
+
+    `trials`: {reason: the figures calculated as if that had happened}. A reason is named as POSSIBLE only when its
+    figures are the saved ones; nothing is named that was not tried."""
     if not settings.minimum <= settings.default <= settings.maximum:
         raise ComparisonInputError("comparison_settings_invalid")
     measures = {value.binding.measure for value in saved_values} | {value.binding.measure for value in calculated_values}
@@ -269,7 +280,7 @@ def compare_rule(saved_values: tuple[SavedValue, ...], calculated_values: tuple[
         return RuleComparison(measure, "can_not_be_compared", reasons=tuple(dict.fromkeys(reasons)))
     if len(differences) > settings.default:
         return RuleComparison(measure, "can_not_be_compared", reasons=("difference_limit_reached",))
-    possible = ("one_day_missing", "end_day_not_included", "join_counted_rows_twice",
-                "correction_after_saved_report", "ratio_of_sums_vs_average_of_ratios") if differences else ()
+    possible = tuple(reason for reason, tried in (trials or {}).items()
+                     if differences and compare_rule(saved_values, tried, settings).status == "same_in_all")
     return RuleComparison(measure, "differs" if differences else "same_in_all", tuple(differences),
                           possible_reasons=possible)

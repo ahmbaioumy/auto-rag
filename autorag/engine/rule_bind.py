@@ -4,7 +4,7 @@ This module proposes bindings only. It never evaluates source code or calculates
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import re
 from typing import Iterable
@@ -43,6 +43,8 @@ class UnitBinding:
     columns: tuple[Candidate, ...]
     holes: tuple[HoleBinding, ...]
     private: bool
+    missing: tuple[str, ...] = ()  # names of the rule that are not in the data
+    unclear: tuple[str, ...] = ()  # names of the rule with several or only similar candidates
 
 
 @dataclass(frozen=True)
@@ -83,6 +85,14 @@ _REASON_UNSUPPORTED = "source_semantics_not_supported"
 _REASON_HOLE = "parameter_answer_required"
 _REASON_CELL_UNCAPTURED = "cell_value_not_captured"
 _REASON_CONFLICT = "conflicting_calculations_require_admin"
+_REASON_UNREADABLE = "part_of_the_report_unreadable"
+_REASON_FORMULA_REPORT = "formula_over_report_cells"
+
+# a part of the report that could not be read at all: it is named, never left out
+_UNREADABLE = frozenset({"source_unreadable", "workbook_unreadable", "unreadable", "olevba_unavailable",
+                         "project_password_protected", "module_unreadable", "project_unreadable", "workbook_encrypted",
+                         "no_readable_vba", "source_type_unsupported"})
+_MARK = re.compile(r"\{\{[^{}]*\}\}")
 
 
 def _norm(value: str) -> str:
@@ -153,7 +163,9 @@ def _table_candidates(name: str, targets) -> tuple[Candidate, ...]:
             found.append(Candidate(table_id, package.payload.table.name, (evidence,)))
         elif any(_similar(leaf, candidate) for candidate in qualified):
             found.append(Candidate(table_id, package.payload.table.name, (f"similar_name:{package.payload.table.name}",)))
-    return tuple(found)
+    exact = tuple(item for item in found if item.evidence[0].startswith("exact_name:"))
+    # "schema.table" written in full means that table, not a table of the same name in another schema
+    return exact if "." in wanted and exact else tuple(found)
 
 
 def _column_candidates(name: str, targets) -> tuple[Candidate, ...]:
@@ -171,33 +183,71 @@ def _column_candidates(name: str, targets) -> tuple[Candidate, ...]:
     return tuple(exact.values()) if exact else tuple(similar.values())
 
 
-def _sql_names(unit: RuleUnit) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    if unit.kind != "query":
-        return (), ()
+def _parsed(evidence: str):
+    """The one statement of a query as SQL Server writes it, every hole as NULL; None when it cannot be read."""
     try:
-        evidence = re.sub(r"\{\{cell:[^}]+\}\}", "NULL", unit.evidence, flags=re.IGNORECASE)
-        statements = parse(evidence, error_level="RAISE")
+        statements = parse(_MARK.sub("NULL", evidence), read="tsql", error_level="RAISE")
     except Exception:
-        return (), ()
+        return None
     if len(statements) != 1 or statements[0] is None:
-        return (), ()
-    tree = statements[0]
-    tables = tuple(dict.fromkeys(table.sql(dialect=None) for table in tree.find_all(exp.Table)))
-    columns = tuple(dict.fromkeys(column.name for column in tree.find_all(exp.Column) if column.name))
-    return tables, columns
+        return None
+    return statements[0]
 
 
-def _measure_projections(unit: RuleUnit):
-    try:
-        statements = parse(unit.evidence, error_level="RAISE")
-    except Exception:
-        return ()
-    if len(statements) != 1 or statements[0] is None:
-        return ()
-    select = statements[0].find(exp.Select)
+def _sql_names(unit: RuleUnit):
+    """(tables as written with their alias, columns as written with their qualifier, whether every column is read)."""
+    tree = _parsed(unit.evidence) if unit.kind == "query" else None
+    if tree is None:
+        return (), (), False
+    steps = {cte.alias.casefold() for cte in tree.find_all(exp.CTE)}
+    tables = tuple(dict.fromkeys((f"{table.db}.{table.name}" if table.db else table.name, table.alias_or_name)
+                                 for table in tree.find_all(exp.Table) if table.name.casefold() not in steps))
+    named = {item.alias.casefold() for item in tree.find_all(exp.Alias) if item.alias}
+    columns = []
+    for column in tree.find_all(exp.Column):
+        if not column.name or column.name == "*":
+            continue
+        if not column.table and column.name.casefold() in named and column.find_ancestor(exp.Order) is not None:
+            continue  # ORDER BY the name of a figure
+        columns.append((column.table, column.name))
+    every = any(isinstance(item, exp.Star) or isinstance(item, exp.Column) and item.name == "*"
+                for select in tree.find_all(exp.Select) for item in select.expressions)
+    return tables, tuple(dict.fromkeys(columns)), every
+
+
+def _table_columns(entry, columns) -> dict[str, tuple[tuple[str, str], ...]]:
+    """canonical column id -> its names, for the columns one table has."""
+    _, package, mapping = entry
+    found: dict[str, list[tuple[str, str]]] = {}
+    for column in package.payload.columns:
+        canonical = mapping.get(column.resource.id)
+        if canonical:
+            found.setdefault(canonical, []).append((column.resource.id, column.resource.name))
+    for canonical in found:
+        found[canonical].extend(item for item in columns.get(canonical, ()) if item not in found[canonical])
+    return {canonical: tuple(names) for canonical, names in found.items()}
+
+
+def _projections(tree):
+    select = tree.find(exp.Select) if tree is not None else None
     if select is None:
         return ()
-    return tuple((projection.alias, projection) for projection in select.expressions if projection.alias)
+    return tuple((projection.alias, projection) for projection in select.expressions
+                 if projection.alias and projection.find(exp.AggFunc) is not None)
+
+
+def _calculation(tree, projection) -> str:
+    """What one figure is made of: the expression, the tables and the conditions that are not a period or a hole."""
+    tables = sorted({_norm(table.name) for table in tree.find_all(exp.Table)})
+    conditions = []
+    for where in tree.find_all(exp.Where):
+        parts = where.this.flatten() if isinstance(where.this, exp.And) else (where.this,)
+        for part in parts:
+            dated = any(isinstance(item, exp.Null) and not isinstance(part, exp.Is) or isinstance(item, exp.Literal)
+                        and item.is_string and re.match(r"NULL$|\d{4}-\d{2}-\d{2}", item.this) for item in part.walk())
+            if not dated:
+                conditions.append(part.sql(dialect="tsql").casefold())
+    return "|".join([projection.this.sql(dialect="tsql").casefold(), ",".join(tables), *sorted(conditions)])
 
 
 def _hole_kind(hole: RuleHole, evidence: str) -> str:
@@ -245,6 +295,8 @@ def _holes(unit: RuleUnit, cell_values: dict[str, tuple[str, str]] | None = None
 
 
 def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
+    if unit.kind == "module":
+        return UnitBinding(unit.id, unit.locator, "cannot_be_used", _REASON_UNREADABLE, (), (), (), False)
     if unit.kind == "formula":
         metadata = dict(unit.metadata)
         try:
@@ -303,33 +355,62 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
         if private:
             return UnitBinding(unit.id, unit.locator, "bound_closed", _REASON_PRIVATE, (), (), (), True)
         if unresolved:
-            return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_MISSING, tuple(table_results),
+            return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_FORMULA_REPORT, tuple(table_results),
                                tuple(column_results), _holes(unit), False)
         if ambiguous:
             return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_QUESTION, tuple(table_results),
                                tuple(column_results), _holes(unit), False)
         return UnitBinding(unit.id, unit.locator, "bound", _REASON_EXACT, tuple(table_results),
                            tuple(column_results), _holes(unit), False)
-    raw_tables, raw_columns = _sql_names(unit)
+    raw_tables, raw_columns, every = _sql_names(unit)
     if not raw_tables:
         return UnitBinding(unit.id, unit.locator, "cannot_be_used", _REASON_UNSUPPORTED, (), (), _holes(unit), False)
     table_results: list[Candidate] = []
     column_results: list[Candidate] = []
-    unresolved = False
-    similar = False
-    for source_name in raw_tables:
+    missing: list[str] = []
+    unclear: list[str] = []
+    entries = {entry[0]: entry for entry in targets}
+    by_alias: dict[str, list] = {}
+    every_entry: list = []
+    is_private = False
+    for source_name, alias in raw_tables:
         found = _table_candidates(source_name, targets)
         table_results.extend(found)
-        unresolved |= not found
-        similar |= len(found) > 1 or any(
-            not all(evidence.startswith("exact_name:") for evidence in item.evidence) for item in found)
-    for source_name in raw_columns:
-        found = _column_candidates(source_name, columns)
+        if not found:
+            missing.append(source_name)
+        elif len(found) > 1 or not all(e.startswith("exact_name:") for item in found for e in item.evidence):
+            unclear.append(source_name)
+        chosen = [entries[item.target_id] for item in found]
+        by_alias.setdefault(_norm(alias), []).extend(chosen)
+        by_alias.setdefault(_norm(source_name), []).extend(chosen)
+        every_entry.extend(chosen)
+    closed = {(entry[0], column.resource.id) for entry in every_entry for column in entry[1].payload.columns
+              if getattr(column, "privacy", "public") != "public"} if every_entry and hasattr(
+                  every_entry[0][1].payload, "columns") else set()
+    if every:
+        is_private = bool(closed)
+    table_missing = bool(missing)
+    for qualifier, source_name in raw_columns:
+        scope = by_alias.get(_norm(qualifier), []) if qualifier else every_entry
+        if not scope:
+            continue  # the table itself is missing and is named
+        names: dict[str, tuple] = {}
+        for entry in scope:
+            for canonical, items in _table_columns(entry, columns).items():
+                names[canonical] = tuple(dict.fromkeys(names.get(canonical, ()) + items))
+        found = _column_candidates(source_name, names)
         column_results.extend(found)
-        unresolved |= not found
-        similar |= len(found) > 1 or any(
-            not all(evidence.startswith("exact_name:") for evidence in item.evidence) for item in found)
-    is_private = any(privacy.get(item.target_id, False) for item in column_results)
+        hit = {item.target_id for item in found}
+        for entry in scope:
+            for resource_id, canonical in entry[2].items():
+                if canonical in hit and ((entry[0], resource_id) in closed or privacy.get(canonical, False)):
+                    is_private = True
+        if not found:
+            if not table_missing:
+                missing.append(source_name)
+        elif len(found) > 1 or not all(e.startswith("exact_name:") for item in found for e in item.evidence):
+            unclear.append(source_name)
+    unresolved, similar = bool(missing), bool(unclear)
     holes = _holes(unit)
     if unit.kind != "query":
         return UnitBinding(unit.id, unit.locator, "cannot_be_used", _REASON_UNSUPPORTED, tuple(table_results),
@@ -338,10 +419,10 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
         return UnitBinding(unit.id, unit.locator, "bound_closed", _REASON_PRIVATE, (), (), (), True)
     if unresolved:
         return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_MISSING, tuple(table_results),
-                           tuple(column_results), holes, False)
+                           tuple(column_results), holes, False, tuple(dict.fromkeys(missing)))
     if similar:
         return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_QUESTION, tuple(table_results),
-                           tuple(column_results), holes, False)
+                           tuple(column_results), holes, False, (), tuple(dict.fromkeys(unclear)))
     if holes:
         if unit.state != "resolved" and any(hole.kind not in {"cell", "parameter"} for hole in unit.holes):
             return UnitBinding(unit.id, unit.locator, "cannot_be_used", _REASON_UNSUPPORTED, tuple(table_results),
@@ -355,25 +436,32 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
 
 
 def _conflicts(units: tuple[RuleUnit, ...], bindings: tuple[UnitBinding, ...]) -> tuple[RuleConflict, ...]:
-    by_measure: dict[str, list[tuple[RuleUnit, UnitBinding, exp.Expression]]] = {}
+    by_measure: dict[str, list[tuple[RuleUnit, exp.Expression, str]]] = {}
     for unit, binding in zip(units, bindings):
         if unit.kind == "query" and not binding.private:
-            for name, projection in _measure_projections(unit):
-                by_measure.setdefault(name.casefold(), []).append((unit, binding, projection))
+            tree = _parsed(unit.evidence)
+            for name, projection in _projections(tree):
+                by_measure.setdefault(name.casefold(), []).append((unit, projection, _calculation(tree, projection)))
     result = []
     for name, entries in by_measure.items():
-        signatures = {projection.sql() for _, _, projection in entries}
-        if len(signatures) > 1:
-            sides_list = []
-            for unit, _, projection in entries:
+        if len({signature for _, _, signature in entries}) > 1:
+            sides = []
+            for unit, projection, signature in entries:
                 operations = tuple(dict.fromkeys(aggregate.key.upper() for aggregate in projection.find_all(exp.AggFunc)))
                 inputs = tuple(dict.fromkeys(column.name for column in projection.find_all(exp.Column)))
                 summary = ", ".join(f"{operation.casefold()} of {', '.join(inputs)}" for operation in operations)
-                sides_list.append(ConflictSide(unit.locator, operations, inputs, summary or projection.sql(),
-                                               projection.sql()))
-            sides = tuple(sides_list)
-            result.append(RuleConflict(name, sides, _REASON_CONFLICT))
+                conditions = signature.split("|")[2:]
+                if conditions:
+                    summary += " where " + " and ".join(conditions)
+                sides.append(ConflictSide(unit.locator, operations, inputs, summary or projection.sql(),
+                                          projection.sql(dialect="tsql")))
+            result.append(RuleConflict(name, tuple(sides), _REASON_CONFLICT))
     return tuple(result)
+
+
+def _source_of(unit: RuleUnit) -> str:
+    """The file a unit came from: the first part of its place."""
+    return unit.locator.split("/")[0].split(":")[0]
 
 
 def bind_rule(bundle: RuleBundle, group: GroupCard, packages: Iterable[Envelope], *,
@@ -394,30 +482,33 @@ def bind_rule(bundle: RuleBundle, group: GroupCard, packages: Iterable[Envelope]
     changed = observed_dependencies is not None and any(
         observed_dependencies.get(key) != revision for key, revision in dependency_rows)
     changed |= prior_binding is not None and prior_binding.dependencies != tuple(dependency_rows)
-    cell_values = {}
-    bare_values: dict[str, list[tuple[str, str]]] = {}
+    values_of: dict[str, dict[str, tuple[str, str]]] = {}
     for unit in bundle.units:
         for key, value in unit.metadata:
             if key == "cell_values":
+                found: dict[str, tuple[str, str]] = {}
+                bare: dict[str, list[tuple[str, str]]] = {}
                 try:
                     for sheet, address, value_type, current in json.loads(value):
-                        cell_values[_norm(f"{sheet}!{address}")] = (value_type, current)
-                        bare_values.setdefault(_norm(address), []).append((value_type, current))
+                        found[_norm(f"{sheet}!{address}")] = (value_type, current)
+                        bare.setdefault(_norm(address), []).append((value_type, current))
                 except (TypeError, ValueError):
                     pass
-    cell_values.update({address: values[0] for address, values in bare_values.items() if len(values) == 1})
-    bindings = tuple(_unit_binding(unit, targets, columns, privacy) for unit in bundle.units)
-    bindings = tuple(UnitBinding(item.unit_id, item.locator, item.state, item.reason, item.tables, item.columns,
-                                 item.holes if item.private else _holes(
-                                     next(unit for unit in bundle.units if unit.id == item.unit_id), cell_values),
-                                 item.private) for item in bindings)
-    conflicts = _conflicts(bundle.units, bindings)
+                found.update({address: values[0] for address, values in bare.items() if len(values) == 1})
+                values_of[_source_of(unit)] = found
+    rules = tuple(unit for unit in bundle.units
+                  if unit.kind in {"query", "formula"}
+                  or unit.kind == "module" and unit.state != "resolved" and _UNREADABLE & set(unit.limitations))
+    by_id = {unit.id: unit for unit in rules}
+    bindings = tuple(_unit_binding(unit, targets, columns, privacy) for unit in rules)
+    bindings = tuple(item if item.private else replace(
+        item, holes=_holes(by_id[item.unit_id], values_of.get(_source_of(by_id[item.unit_id]), {}))) for item in bindings)
+    conflicts = _conflicts(rules, bindings)
     if group.decision.state != "approved":
         state, reason = "needs_answer", _REASON_QUESTION
     elif changed:
         state, reason = "needs_answer", _REASON_CHANGED
-        bindings = tuple(UnitBinding(item.unit_id, item.locator, "needs_answer", _REASON_CHANGED, item.tables,
-                                     item.columns, item.holes, item.private) for item in bindings)
+        bindings = tuple(replace(item, state="needs_answer", reason=_REASON_CHANGED) for item in bindings)
     elif conflicts:
         state, reason = "needs_answer", _REASON_CONFLICT
     elif any(item.state == "cannot_be_used" for item in bindings):
