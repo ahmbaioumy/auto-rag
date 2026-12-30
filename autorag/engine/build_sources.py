@@ -6,7 +6,6 @@ from __future__ import annotations
 
 import re
 import sqlite3
-import tempfile
 from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -15,7 +14,9 @@ from typing import Any, Iterable, Mapping, Sequence
 from autorag.engine.build_facts import SqlFacts
 from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
 from autorag.engine.source_registry import SourceRegistry
+from autorag.engine.sensitive import build_floor_policy
 from autorag.engine.source_rows import ReadError
+from autorag.engine.web_package_adapter import WebPackageContext, ingest_web
 
 
 _SENTENCE = re.compile(r"[^\W\d_]{2,}[\"')\]]*[.!?](?=\s|$)")
@@ -39,6 +40,7 @@ class Held(SqlFacts):
     def __init__(self, store: str | Path, private: Iterable[str] = ()):
         self.store = Path(store)
         self.places: dict[str, tuple[Path, str, dict[str, str]]] = {}
+        self.row_places: dict[str, tuple[int | None, ...]] = {}
         self.private = frozenset(private)
 
     def keep(self, table_id: str, columns: Sequence[tuple[str, str]], rows: Iterable[Sequence[str | None]]) -> None:
@@ -77,7 +79,8 @@ def gather(context: FilePackageContext, registry: SourceRegistry, store: str | P
     Every table of a chosen file is taken; what a reader cannot read is named in `problems`."""
     facts = Held(store)
     ids = Ids(registry)
-    context = replace(context, row_sink=facts.keep, all_tables=True)
+    context = replace(context, row_sink=facts.keep, all_tables=True,
+                      policy=context.policy or build_floor_policy(context.svc))
     packages: list[Any] = []
     problems: list[tuple[str, str]] = []
 
@@ -97,19 +100,17 @@ def gather(context: FilePackageContext, registry: SourceRegistry, store: str | P
             problems.append((url, "web_reading_is_off"))
             continue
         try:
-            read = web.read(url)
+            result = ingest_web(web, (url,), registry=ids,
+                                context=WebPackageContext(context.rights, row_sink=facts.keep, policy=context.policy))
         except ReadError as exc:
             problems.append((url, exc.reason))
             continue
-        with tempfile.TemporaryDirectory() as folder:
-            for number, page in enumerate(read.pages, 1):
-                if page.state != "read" or not page.texts:
-                    problems.append((page.url, page.reason or "no_text"))
-                    continue
-                safe = "".join(ch if ch.isalnum() or ch in " -_" else " " for ch in page.title).strip()[:60]
-                path = Path(folder) / f"{safe or 'page'} {number}.txt"
-                path.write_text("\n\n".join(block.text for block in page.texts), encoding="utf-8")
-                take(path, page.url)
+        packages.extend(result.packages)
+        for table_id, places in result.table_row_places:
+            facts.row_places[table_id] = places
+        problems.extend((url, question) for question in result.questions)
+        problems.extend((unit.locator.uri, unit.reason or unit.state) for unit in result.coverage.units
+                        if unit.state in ("unreadable", "missing"))
     for found, other in databases:
         packages.extend(found)
         facts.add(other, [p.resource_id for p in found if p.payload_kind == "TABLE"])

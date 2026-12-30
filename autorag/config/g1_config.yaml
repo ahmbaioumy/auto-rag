@@ -2553,6 +2553,21 @@ build_route:
   file_preview_rows: 20
 
 # The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+web_read:
+  respect_robots:
+    name: "Follow website robots rules"
+    default: true
+    recommended: true
+    range: "on or off"
+    help: "Follow robots.txt rules when the Build reads an approved page."
+    topic: "web sources"
+  host_pause_seconds:
+    name: "Pause between calls to one website"
+    default: 1
+    recommended: 1
+    range: "0..30 seconds"
+    help: "Minimum pause between network calls to the same host."
+    topic: "web sources"
 build:
   read_columns:
     name: "Columns of one table in one call to the AI"

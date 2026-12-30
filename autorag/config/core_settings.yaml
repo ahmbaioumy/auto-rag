@@ -3,6 +3,8 @@
 # second confirmation; rare = closed under "more"; scale = the page shows value / scale; unit = a word of the page.
 # left_out: not on any page, with the reason. A test fails when a new setting stands in neither.
 shown:
+  web_read.respect_robots: {protects: numbers}
+  web_read.host_pause_seconds: {min: 0, max: 30, decimal: true, unit: seconds, protects: numbers}
   build.read_columns: {min: 1, max: 16, unit: columns}
   build.read_fields: {choices: [meaning, unit, alias], protects: numbers}
   build.read_max_items: {min: 1, max: 8, rare: true, unit: items}

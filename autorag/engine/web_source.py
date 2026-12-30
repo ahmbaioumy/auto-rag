@@ -38,6 +38,8 @@ class WebRules:
     max_pages: int = 20
     max_redirects: int = 5
     total_words: tuple[str, ...] = ("total", "totals", "subtotal")
+    respect_robots: bool | None = None
+    host_pause_sec: float | None = None
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,10 @@ class WebPage:
     texts: tuple[TextBlock, ...] = ()
     tables: tuple[Table, ...] = ()
     fingerprint: str = ""
+    heading_paths: tuple[tuple[str, ...], ...] = ()
+    table_count: int = 0
+    text_piece_count: int = 0
+    unreadable_table_count: int = 0
 
 
 @dataclass(frozen=True)
@@ -117,6 +123,10 @@ class WebReader:
         self.guard = guard
         self.resolve = resolve or socket.getaddrinfo
         self._robots: dict[tuple[str, str, int], urllib.robotparser.RobotFileParser] = {}
+        self._last_host_call: dict[tuple[str, str, int], float] = {}
+        from autorag.engine.config import get_engine_setting
+        self.respect_robots = rules.respect_robots if rules.respect_robots is not None else get_engine_setting("web_read", "respect_robots")
+        self.host_pause_sec = rules.host_pause_sec if rules.host_pause_sec is not None else get_engine_setting("web_read", "host_pause_seconds")
 
     def _address(self, host: str, port: int) -> str:
         try:
@@ -149,6 +159,10 @@ class WebReader:
     def _request(self, url: str, deadline: float) -> tuple[int, dict[str, str], bytes]:
         """One request to the checked address itself (a second name lookup cannot change the target)."""
         scheme, host, port, path, query = _parts(url)
+        host_key = (scheme, host, port)
+        pause = self.host_pause_sec - (time.monotonic() - self._last_host_call.get(host_key, 0.0))
+        if pause > 0:
+            time.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         address = self._address(host, port)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -186,9 +200,12 @@ class WebReader:
         except (OSError, http.client.HTTPException) as exc:
             raise ReadError("address_not_reachable") from exc
         finally:
+            self._last_host_call[host_key] = time.monotonic()
             connection.close()
 
     def _allowed_by_robots(self, url: str) -> bool:
+        if not self.respect_robots:
+            return True
         scheme, host, port, _path, _query = _parts(url)
         key = (scheme, host, port)
         if key not in self._robots:
@@ -282,7 +299,6 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         return WebPage(url, now, "read", texts=(TextBlock(text, Place(url=url)),), fingerprint=fingerprint), None
 
     import lxml.html
-    import trafilatura
 
     try:
         parser = lxml.html.HTMLParser(encoding=declared or None)
@@ -304,19 +320,40 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
             following = urllib.parse.urljoin(url, link.get("href").strip())
             break
     tables = []
-    for element in root.xpath("//table[not(.//table)]"):
+    table_elements = root.xpath("//table[not(.//table)]")
+    for element in table_elements:
         name = f"page{number}_table{len(tables) + 1}"
         table = _table(element, name, url, choices.get(name) or {}, words)
         if table is not None:
             tables.append(table)
             element.drop_tree()  # its cells are kept as a table, not repeated in the text
     had_script = bool(root.xpath("//script"))
-    text = trafilatura.extract(root, url=url, include_comments=False, include_tables=True, favor_recall=True,
-                               deduplicate=False) or ""
-    if not text.strip() and not tables:
+    blocks: list[TextBlock] = []
+    heading_paths: list[tuple[str, ...]] = []
+    heading_stack: list[str] = []
+    for element in root.xpath(
+            "//h1 | //h2 | //h3 | //h4 | //h5 | //h6 | //p | //li | //blockquote | //pre"
+            " | //div[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //article[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //section[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //main[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"):
+        if element.xpath("ancestor::nav | ancestor::footer | ancestor::header | ancestor::aside | ancestor::script | ancestor::style | ancestor::noscript"):
+            continue
+        text = " ".join(element.text_content().split())
+        if not text:
+            continue
+        if element.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            level = int(element.tag[1])
+            heading_stack = heading_stack[:level - 1]
+            heading_stack.append(text)
+        else:
+            blocks.append(TextBlock(text, Place(url=url)))
+            heading_paths.append(tuple(heading_stack))
+    if not blocks and not tables:
         return refused("page_needs_scripts_to_show_its_text" if had_script else "page_has_no_readable_text")
-    texts = (TextBlock(text, Place(url=url)),) if text.strip() else ()
-    return WebPage(url, now, "read", title=title, texts=texts, tables=tuple(tables), fingerprint=fingerprint), following
+    return WebPage(url, now, "read", title=title, texts=tuple(blocks), tables=tuple(tables),
+                   fingerprint=fingerprint, heading_paths=tuple(heading_paths), table_count=len(table_elements),
+                   text_piece_count=len(blocks), unreadable_table_count=len(table_elements) - len(tables)), following
 
 
 def _table(element: Any, name: str, url: str, choices: Mapping[str, Any], words: Sequence[str]) -> Table | None:
