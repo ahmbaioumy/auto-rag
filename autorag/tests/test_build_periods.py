@@ -283,3 +283,18 @@ def test_a_question_about_wording_does_not_hold_the_field_of_a_single_list_back(
     renamed = NS(kind="mapping", choices=[choice("yes", "set_mapping"), choice("no", "reject")])
     assert build_decide._alone(topic, NS(questions=[wording]), findings, [column]) == {"c1"}
     assert build_decide._alone(topic, NS(questions=[renamed]), findings, [column]) == set()
+
+
+def test_the_day_of_a_date_with_a_time_of_day():
+    import datetime as dt
+
+    import pytest
+
+    from autorag.engine.mapped_relation import day_of
+
+    for text in ("2024-02-29", "2024-02-29 23:59:59", "2024-02-29T00:00:01.1234567", "2024-02-29 10:00:00+04:00",
+                 "2024-02-29T10:00:00Z", "2024/02/29 07:05", "2024.2.29", "2024-02-29 10:00:00 +04:00"):
+        assert day_of(text) == dt.date(2024, 2, 29), text
+    for text in ("29/02/2024", "02-03-2024", "2024-02-30", "2024-02-29 later", "2024-02", "2024/02-29"):
+        with pytest.raises(ValueError):
+            day_of(text)
