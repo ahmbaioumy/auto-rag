@@ -118,7 +118,7 @@ def test_saved_workbook_values_labels_time_total_and_unclear_cells_are_evidenced
     timed.save(timed_stream)
     timed.close()
     time_values = read_saved_values(timed_stream.getvalue(), {("Summary", "B2"): OutputBinding("elapsed", "all", "2026-01")})
-    assert time_values.values[0].value == 0.5
+    assert time_values.values[0].value.total_seconds() == 43200
     time_pair = CalculatedValue(OutputBinding("elapsed", "all", "2026-01"), 43200, "seconds")
     assert compare_rule(time_values.values, (time_pair,)).status == "same_in_all"
     seconds_book = load_workbook(BytesIO(time_book))

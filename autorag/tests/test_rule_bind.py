@@ -131,7 +131,7 @@ class RuleBindInventedTopics(unittest.TestCase):
 
     def test_similar_library_column_candidates_require_review(self):
         columns = {"fine-total": (("fine-total", "FineAmount"),)}
-        cases = ("FineAmoun", "FineAm", "FineAmountDue", "FineAmounx")
+        cases = ("FineAmoun", "FineAm", "FineAmountDue", "Amount")
         for _ in ("a", "b", "c", "d", "e", "f", "g", "h", "i", "j"):
             for name in cases:
                 result = _column_candidates(name, columns)
@@ -252,7 +252,7 @@ class RuleBindInventedTopics(unittest.TestCase):
         exact = make_unit(id="exact", kind="query", module="Depot.bas", name="LoadCharges",
                           locator="Depot.bas:31", evidence="SELECT SUM(ChargeAmount) AS Total FROM dbo.Charges")
         missing = make_unit(id="missing", kind="query", module="Depot.bas", name="LoadCharges",
-                            locator="Depot.bas:32", evidence="SELECT SUM(ChargeAmount) AS Total FROM dbo.MissingCharges")
+                            locator="Depot.bas:32", evidence="SELECT SUM(ChargeAmount) AS Total FROM dbo.Penalties")
         exact_result = bind_rule(SimpleNamespace(bundle_id="bundle", report_revision="r1", dependencies=(),
                                                  units=(exact,)), group, (package,))
         missing_result = bind_rule(SimpleNamespace(bundle_id="bundle", report_revision="r1", dependencies=(),

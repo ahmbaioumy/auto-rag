@@ -268,7 +268,7 @@ def _hole_kind(hole: RuleHole, evidence: str) -> str:
                                             if prefix.endswith(separator)), "")):]
         context += marker + suffix[:end]
     if any(term in name for term in ("date", "period", "month", "year")) or re.search(
-            r"\b(?:date|period|month|year)\b", context):
+            r"(?:date|period|month|year)\b", context):
         return "period"
     if any(term in name for term in ("limit", "threshold", "maximum", "minimum")):
         return "number_limit"
@@ -471,7 +471,8 @@ def bind_rule(bundle: RuleBundle, group: GroupCard, packages: Iterable[Envelope]
     package_tuple = tuple(packages)
     targets, columns, privacy = _group_targets(group, package_tuple)
     dependency_rows = [(dependency.id, dependency.revision) for dependency in group.dependencies]
-    dependency_rows.extend((dependency.id, dependency.revision) for dependency in bundle.dependencies)
+    dependency_rows.extend((f"rule-edge:{edge.source_id}>{edge.target_id}:{edge.kind}:{edge.locator}", edge.state)
+                           for edge in bundle.dependencies)
     dependency_rows.append((f"group:{group.id}", group.content_hash))
     dependency_rows.extend((package.package_id, package.content_fingerprint) for package in package_tuple)
     dependency_rows.append((f"rule-bundle:{bundle.bundle_id}", bundle.report_revision))

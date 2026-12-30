@@ -722,7 +722,7 @@ _META = (("topic_tables", "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTE
          ("topic_sums", "group_id TEXT,table_id TEXT,column_id TEXT,accepted TEXT,superseded TEXT,rejected TEXT"),
          ("topic_findings", "group_id TEXT,finding TEXT"),
          ("topic_links", "group_id TEXT,column_id TEXT,via_column_id TEXT,table_id TEXT,key_column_id TEXT,"
-                         "value_column_id TEXT",
+                         "value_column_id TEXT"),
          ("topic_lookups", "group_id TEXT,via TEXT,named TEXT"))
 
 

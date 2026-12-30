@@ -125,11 +125,13 @@ def _reference_details(dependencies: tuple[str, ...], default_sheet: str, workbo
             result.append((sheet_name, address, ()))
             continue
         headers = ()
-        if min_row > 1:
+        # whole rows (2:5) name no column; a whole column (A:A) has its heading in the first row
+        header_row = 1 if min_row is None else min_row - 1
+        if header_row and min_col is not None and sheet_name in workbook.sheetnames:
             values = workbook[sheet_name]
-            headers = tuple(str(values.cell(min_row - 1, column).value).strip()
+            headers = tuple(str(values.cell(header_row, column).value).strip()
                             for column in range(min_col, max_col + 1)
-                            if values.cell(min_row - 1, column).value is not None)
+                            if values.cell(header_row, column).value is not None)
         result.append((sheet_name, address, headers))
     return tuple(result)
 
