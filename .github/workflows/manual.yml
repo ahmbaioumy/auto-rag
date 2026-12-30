@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         run: ./scripts/web/fetch_htmx.ps1
       - name: Manual and web page tests
-        run: python -m pytest -q -rs autorag/tests/test_manual_page.py autorag/tests/test_web_ui.py
+        run: python -m pytest -q -rs autorag/tests/test_manual_page.py autorag/tests/test_web_ui.py autorag/tests/test_build_review_service.py autorag/tests/test_build_review_pages.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with: {name: manual-tests, path: manual-output, if-no-files-found: warn}
