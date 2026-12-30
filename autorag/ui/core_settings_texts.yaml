@@ -1,0 +1,212 @@
+# The words of the settings pages of the new core, one line per setting of config/core_settings.yaml:
+# [name, one sentence of help, what happens when it is higher (switch: when on), when it is lower (switch: when off)]
+# For a choice the last two say what the first and the other choices do. No setting names, no code words.
+settings:
+  build.read_columns: ["Columns read in one go", "How many columns of a table the AI looks at in one step while reading your data.", "Fewer steps, but each one is harder for the AI.", "More steps, each one easier for the AI."]
+  build.read_fields: ["What the AI proposes for each column", "What the AI is asked to suggest about every column, for you to confirm.", "More suggestions to check.", "Fewer suggestions; you fill in more yourself."]
+  build.read_max_items: ["Answers accepted in one reply", "The most items the AI may give back in one reply while reading.", "Longer replies and fewer steps.", "Shorter replies and more steps."]
+  build.read_text_tokens: ["Document text read in one go", "How much text of a document the AI reads in one step, counted in word pieces.", "More context per step, slower steps.", "Faster steps, the AI may miss the context."]
+  build.connect_items: ["Columns compared in one go", "How many columns the AI compares across months in one step.", "Fewer steps, harder for the AI.", "More steps, easier for the AI."]
+  build.connect_variants: ["Possible partners offered per column", "How many similar columns of other months are offered when one column is compared.", "A renamed column is found more often, steps get longer.", "Shorter steps, a renamed column may be missed."]
+  build.text_link_pairs: ["Document statements matched in one go", "How many pairs of a written statement and a column the AI checks in one step.", "Fewer steps, harder for the AI.", "More steps, easier for the AI."]
+  build.examples: ["Example values shown to the AI", "How many sample values of a column the AI sees to understand it.", "The AI understands columns better and sees more of your values.", "The AI sees less of your data and guesses more."]
+  build.instruction_tokens: ["Room for instructions", "Space kept for the instructions in one request to the AI, counted in word pieces.", "Longer instructions fit, less room for your data.", "More room for data, long instructions may not fit."]
+  build.evidence_tokens: ["Room for your data in one request", "Space for column facts and text in one request to the AI, counted in word pieces.", "More facts per step; needs a stronger computer.", "Less facts per step, more steps."]
+  build.output_tokens: ["Room for the reply about tables", "How long the reply of the AI about tables and columns may be, counted in word pieces.", "Replies are cut off less often, steps may take longer.", "Replies may be cut off and asked again."]
+  build.text_output_tokens: ["Room for the reply about documents", "How long the reply of the AI about document text may be, counted in word pieces.", "Replies are cut off less often.", "Replies may be cut off and asked again."]
+  build.reserve_tokens: ["Room kept free", "A safety margin in every request to the AI, counted in word pieces.", "Fewer refused requests, less room for data.", "More room for data, a request may be refused as too long."]
+  build.context_tokens: ["Size of the AI's memory", "The most the AI model can take in at once. It must match the installed model.", "Set higher only for a model that can take it, otherwise requests fail.", "Safe for small models, less fits into one step."]
+  build.timeout_seconds: ["Longest wait for one AI reply", "After this time a step is given up.", "A slow computer gets more time.", "A stuck step is noticed sooner, a slow one may be cut."]
+  build.max_no_progress: ["Tries before a step is given up", "How often the AI may reply without getting further.", "Fewer skipped steps, more waiting.", "Less waiting, more steps left for you."]
+  build.max_codes: ["Largest list of codes", "A text column with at most this many different values is treated as a list of codes whose meaning is asked.", "More columns are treated as codes, more questions.", "Fewer questions, some codes stay unexplained."]
+  build.identity_unique_share: ["How unique a record number must be", "From this share of different values on, a column may identify one record.", "Stricter: fewer columns are taken as record numbers.", "Looser: repeated records may be counted wrongly."]
+  build.rename_gap: ["Months a column may be missing", "A column that is gone for at most this many months can come back under another name.", "Renamed columns are found after longer breaks, with more wrong candidates.", "Only recent renames are found."]
+  build.code_length: ["Longest code that is explained", "Values of at most this many letters are asked for their meaning.", "More values are asked about.", "Only very short codes are asked about."]
+  build.list_rows: ["Largest lookup list", "The biggest list the app reads to find what a value stands for.", "Bigger lists are used, reading takes longer.", "Large lists are not used."]
+  build.list_columns: ["Widest lookup list", "The most columns such a list may have.", "Wider tables count as lists.", "Only narrow lists are used."]
+  build.partial_gap_days: ["Missing days before a month is questioned", "When this many days are missing at the end of a month, the app asks whether the month is complete.", "Fewer questions; a half recorded month may pass as complete.", "You are asked sooner; safer totals."]
+  build.period_tables_min: ["Tables needed for a series over time", "From this many monthly tables on they are treated as one series.", "Small groups are not joined over time.", "Even a few tables are joined."]
+  build.take_over: ["Read a repeated column once", "A column that looks the same in another table is read by the AI only once, and the app takes the result over.", "Faster: repeated columns are not read again.", "Every column of every table is read by the AI, which takes much longer."]
+  build.reread_ratio: ["Read again when numbers change in size", "A repeated column is read again when its typical value is this many times higher or lower than before.", "Only big changes of size are read again.", "Smaller changes of size are read again, which takes longer."]
+  build.reread_empty_share: ["Read again when many values go missing", "A repeated column is read again when its share of empty values changes by more than this.", "Only big changes are read again.", "Smaller changes are read again, which takes longer."]
+  build.clear_list_group_from: ["Group the list of clear matches from", "From this many columns on, the list of clear matches you confirm is grouped by kind.", "Longer lists stay ungrouped.", "Lists are grouped sooner."]
+  build.text_change_share: ["Rows that may fall on the other side of a date", "A list counts as before or after a date named in a document when at most this share of its rows is on the other side.", "More lists are sorted before or after the date, some rows may be converted wrongly.", "More lists are reported as split by the date."]
+  build.code_share_points: ["Change in how often a code appears", "A code is shown to you when its share of the rows moves by at least this much.", "Only big changes are shown.", "Smaller changes are shown too."]
+  build.code_share_times: ["Growth factor of a code before it is shown", "The share of a code must also grow or shrink this many times before it is shown.", "Only strong changes are shown.", "Milder changes are shown too."]
+  build.profile_rows: ["Rows looked at to compare columns", "How many rows the app looks at to compare a column between two tables.", "A more thorough comparison that takes longer.", "A faster comparison that may miss a difference."]
+  build.profile_values: ["Different values compared", "Up to this many different values or ways of writing are compared between two tables.", "More columns are compared value by value.", "Fewer columns are compared value by value."]
+  build_route.new_build: ["Use the new way of reading data", "Switches reading your data to the new way, where you answer questions before anything is used.", "On: the next Build uses the new way.", "Off: the next Build works as before."]
+  build_route.file_max_rows: ["Most rows in one file", "A file with more rows is not read.", "Bigger files are accepted, reading takes longer.", "Large files are refused."]
+  build_route.file_max_columns: ["Most columns in one file", "A file with more columns is not read.", "Wider files are accepted.", "Wide files are refused."]
+  build_route.file_max_bytes: ["Largest file", "A bigger file is not opened at all.", "Bigger files are accepted and need more memory.", "Large files are refused."]
+  build_route.file_preview_rows: ["Rows shown when checking a file", "How many rows you see before a file is used.", "You see more of the file.", "A shorter preview."]
+  topic_table.batch_size: ["Rows written at once", "How many rows are stored in one step while months are joined.", "Faster, needs more memory.", "Slower, needs less memory."]
+  topic_table.build_cache_kib: ["Memory used while joining months", "Memory the app may use while it joins the months.", "Faster on large data, less memory for other programs.", "Slower on large data."]
+  topic_table.max_indexes: ["Columns prepared for fast answers", "The most columns of the joined table that are prepared for fast search.", "Faster answers, longer Build and more disk space.", "Shorter Build, slower answers."]
+  topic_table.distinct_by_value_days: ["Period from which different values are counted directly", "For longer periods the app counts different values instead of days.", "The day check is used for longer periods.", "The value check starts sooner."]
+  topic_table.index_columns: ["Extra columns prepared for fast answers", "Names of columns you often filter by, one per line.", "More lines: faster filtering, longer Build.", "No lines: the app chooses itself."]
+  topic_table.unit_jump_factors: ["Unit changes looked for", "Factors between two units, one per line, for example 60 for minutes and seconds.", "More factors: more possible unit changes are reported.", "Fewer factors: a change of unit may go unnoticed."]
+  topic_table.unit_jump_tolerance: ["How close to a unit factor counts", "How near the values of two months must be to one of the factors to report a change of unit.", "Reports more often, including false alarms.", "Reports only very clear changes."]
+  topic_table.unit_jump_min_values: ["Values needed to notice a unit change", "A month needs this many values before its unit is compared.", "Small months are not checked.", "Small months are checked, with more false alarms."]
+  topic_table.unit_jump_sample_step: ["Check every how many rows", "One row out of this many is used to look for unit changes.", "Faster, less thorough.", "Slower, every row counts more."]
+  topic_table.conversion_min_values: ["Values needed to compare units", "A table needs this many values that are not zero before its unit is compared.", "Small tables are not compared.", "Small tables are compared, less reliably."]
+  topic_table.conversion_min_distinct: ["Different values needed to compare units", "A table needs this many different values before its unit is compared.", "Fewer tables are compared.", "Tables with few values are compared, less reliably."]
+  topic_table.conversion_far_ratio: ["Difference that is asked about again", "When usual values of two months differ by more than this, you are asked about the conversion again.", "You are asked less; a wrong conversion may pass.", "You are asked more often."]
+  topic_table.conversion_better_margin: ["How much better another conversion must fit", "Another conversion is only suggested when it fits this much better.", "Fewer suggestions.", "More suggestions, some not needed."]
+  topic_table.conversion_spread_limit: ["Spread that makes a comparison useless", "When values vary more than this, months are not compared automatically.", "Very mixed values are still compared.", "More columns are left without a check."]
+  topic_table.conversion_usual_factors: ["Usual conversions tried", "Common factors between units, one per line.", "More factors are tried.", "Fewer factors are tried."]
+  copy_writer.batch_size: ["Rows copied at once", "How many rows are copied in one step.", "Faster, needs more memory.", "Slower, needs less memory."]
+  copy_writer.table_timeout_seconds: ["Longest time to copy one table", "After this time copying a table is stopped.", "Very large tables have time to finish.", "A stuck copy stops sooner."]
+  copy_writer.largest_copy_bytes: ["Largest copy of your data", "The app does not make a copy bigger than this.", "Bigger data fits, more disk space is used.", "Large data is refused."]
+  copy_writer.max_sqlite_columns: ["Columns per stored table", "A wider table is stored in several parts.", "Fewer parts.", "More parts."]
+  copy_writer.change_retries: ["Reads again when a table changed", "How often a table that changed while it was copied is read again before you are told.", "Busy tables succeed more often.", "You are told sooner."]
+  generated_measures.enabled: ["The app prepares simple figures itself", "Totals, counts and averages are prepared from your tables.", "On: figures are prepared for you to confirm.", "Off: only figures described in advance can be asked."]
+  generated_measures.confirm_groups: ["You confirm every way of grouping", "Every column used to group or filter waits until you confirm it.", "On: nothing is grouped before you agree.", "Off: clear cases work at once."]
+  generated_measures.search_from: ["Columns from which a search box appears", "Long column lists get a search box from this many columns.", "The box appears only on very long lists.", "The box appears sooner."]
+  generated_measures.pack_min_fit: ["How well an industry package must fit", "Share of the fields of a prepared industry package your data must contain.", "Stricter: a package is used less often.", "A package is used even when much is missing."]
+  generated_measures.score_group_max_range: ["Widest range of a score used as group", "A score with at most this range can be used to group.", "Wider scores become groups.", "Only small scales become groups."]
+  generated_measures.date_complete_fill_rate: ["How complete a date must be", "Share of rows that must have the date for it to count as present everywhere.", "Stricter: a date with gaps is not used.", "Rows without a date may be left out of totals."]
+  generated_measures.running_total_rise_share: ["How steadily a running total rises", "Share of rising steps from which a column is seen as a total that grows and starts again.", "Fewer columns are seen as running totals.", "More columns are not added up."]
+  generated_measures.max_time_parts: ["Most months or years in one answer", "An answer split by time shows at most this many parts.", "Longer answers are possible.", "Long periods are refused."]
+  generated_measures.min_persons_in_group: ["Smallest group of people shown", "A group with fewer people than this is not shown.", "People are protected better, more groups are hidden.", "Single people may be recognised."]
+  generated_measures.protected_word_similarity: ["How alike a word must be to a protected name", "A typed word this close to a hidden name is treated as that name.", "Only near exact words are caught.", "More words are refused."]
+  generated_measures.person_model_enabled: ["The AI may close personal columns", "While reading your data the AI may hide further columns that describe people.", "On: more personal columns are found.", "Off: only the built-in rules protect people."]
+  generated_measures.person_value_share: ["Share of values that shows the kind of a column", "Share of values that must look alike before a column is seen as a name, address or number of a person.", "Fewer columns are closed.", "More columns are closed."]
+  generated_measures.person_model_columns_per_call: ["Columns the AI judges at once", "How many columns the AI looks at in one step when it looks for personal data.", "Fewer steps, harder for the AI.", "More steps, easier for the AI."]
+  generated_measures.person_model_shapes: ["Example patterns shown to the AI", "How many patterns of values the AI sees for each column, without the values themselves.", "The AI judges better.", "The AI sees less."]
+  generated_measures.person_model_shape_length: ["Longest example pattern", "Longest pattern of a value shown to the AI, in letters.", "More of the form is shown.", "Less of the form is shown."]
+  generated_measures.person_model_tokens_per_column: ["Reply room per column", "Room for the AI's answer about one column, counted in word pieces.", "Longer reasons fit.", "Replies may be cut off."]
+  generated_measures.person_model_timeout_seconds: ["Longest wait for the AI per table", "After this time the built-in rules decide alone.", "A slow computer gets more time.", "A stuck step is noticed sooner."]
+  generated_measures.person_sentence_words: ["Words that make a text a sentence", "Text with this many words or more is treated as free writing and protected.", "Fewer texts are protected.", "More texts are protected."]
+  generated_measures.person_account_distinct_share: ["Different values that suggest accounts", "Share of different values from which one-word texts are seen as account names.", "Fewer columns are closed.", "More columns are closed."]
+  generated_measures.person_key_rows: ["People numbers read at most", "How many numbers of people are read to protect them.", "Large lists of people are covered better.", "Faster, very large lists are only partly read."]
+  generated_measures.person_list_max_values: ["Largest harmless value list", "A short list of repeated values with at most this many entries is not personal.", "More columns stay open.", "More columns are closed."]
+  generated_measures.person_list_repeat: ["Repeats in a harmless value list", "How often each value of such a list must be used.", "Stricter: fewer columns stay open.", "More columns stay open."]
+  generated_measures.person_distinct_share: ["Different values that count as all different", "Share of different values from which almost every row is seen as its own value.", "Fewer columns are seen as personal.", "More columns are seen as personal."]
+  generated_measures.person_min_values: ["Rows needed to judge names", "Fewest rows before the app judges names by how they look.", "Small tables are judged more carefully.", "Small tables are judged by their look."]
+  generated_measures.person_text_length: ["Length of free text", "Average length from which a column is free text and protected.", "Fewer columns count as free text.", "More columns count as free text."]
+  generated_measures.person_shared_word_share: ["Common word that names a thing", "Share of values with one word in common from which they name a kind of thing, not people.", "Harder to be seen as things, so more stays closed.", "More columns are opened as things."]
+  generated_measures.person_name_part_length: ["Longest part of a name", "Longest value that is read as a part of a person's name.", "More values are protected.", "Fewer values are protected."]
+  generated_measures.person_compare_rows: ["Rows read to find copied names", "Rows compared to find a column that repeats a person's name.", "Copies are found more reliably, slower.", "Faster, a copy may be missed."]
+  generated_measures.person_coordinate_decimals: ["Decimals that make a location", "Numbers with this many decimals in pairs are seen as a position on a map.", "Only very exact positions are protected.", "Rougher positions are protected too."]
+  generated_measures.person_start_after_birth_years: ["Years between birth and another date", "Used to tell a birthday from another date of a person.", "Dates must lie further apart.", "Dates closer together are accepted."]
+  generated_measures.person_birth_first_year: ["Oldest year of birth", "Dates before this year are not seen as birthdays.", "Fewer old dates count as birthdays.", "Older dates count as birthdays."]
+  generated_measures.person_birth_youngest_age: ["Youngest age in a birthday column", "Used to recognise a column of birthdays.", "Columns with young people may be missed.", "More columns count as birthdays."]
+  generated_measures.person_birth_span_years: ["Years a birthday column covers", "Birthdays are spread over at least this many years.", "Columns of similar ages may be missed.", "More columns count as birthdays."]
+  generated_measures.group_distinct_share: ["Most different values of a sure group", "Above this share of different values a column is not used to group without asking.", "More columns group at once.", "More columns wait for you."]
+  generated_measures.group_max_length: ["Longest text of a sure group", "Longer texts are not used to group without asking.", "Longer texts group at once.", "Longer texts wait for you."]
+  generated_measures.address_value_share: ["Values that show a street address", "Share of values that must look like a street address for the column to be closed.", "Fewer columns are closed.", "More columns are closed."]
+  answer.max_empty_value_share: ["Empty values allowed in a figure", "When more than this share of values is empty, no number is given.", "Numbers are given although more is missing.", "Stricter: more answers are refused."]
+  answer.stock_lookback_days: ["Days to look back for missing balance items", "A balance is compared with the items of this many days before.", "Items missing for longer are still noticed.", "Items are sooner treated as closed."]
+  answer.stock_missing_refuse_share: ["Missing balance items that stop the answer", "Above this share of missing items no balance is given.", "A half loaded day may look like a drop.", "Stricter: more balances are refused."]
+  answer.suggested_measure_limit: ["Figures suggested when a word is unknown", "How many figures are offered when the question names one the app does not know.", "Longer list of suggestions.", "Shorter list."]
+  answer.note_name_limit: ["Names listed in a note", "A note under an answer names at most this many, then says how many more.", "Longer notes.", "Shorter notes."]
+  answer.common_day_search_steps: ["Steps to find a day with all data", "How far back the app looks for a day on which every needed value exists.", "Finds older days.", "Says sooner that it could not check."]
+  answer.ask_back_max_choices: ["Choices offered in a question back", "How many choices you get when the app asks what you mean.", "More choices to read.", "Fewer choices, the right one may be missing."]
+  answer.ask_back_max_in_row: ["Questions back in a row", "How often the app may ask back before it gives up.", "More patience.", "Gives up sooner."]
+  answer.ask_back_similarity: ["How close a mistyped word must be", "A typed word this close to a known name is read as that name.", "Only small typing mistakes are corrected.", "More words are corrected, sometimes wrongly."]
+  answer.ask_back_obvious_typo: ["Obvious typing mistakes", "What the app does when a word is clearly mistyped.", "Answer and say which word was read.", "Always ask first."]
+  answer.ask_back_typo_min_letters_to_correct: ["Shortest word seen as mistyped", "Shorter words are never changed.", "Fewer words are corrected.", "Short words are corrected too."]
+  answer.ask_back_typo_min_letters: ["Letters needed to answer at once", "A mistyped word of this length or more is corrected without asking.", "You are asked more often.", "Short words are corrected without asking."]
+  answer.ask_back_typo_min_letters_single_word: ["Letters needed for a one word name", "The same, when the name is a single word.", "You are asked more often.", "Short names are corrected without asking."]
+  answer.missing_right_reason: ["Say when a right is missing", "Tells a person that they lack the right to the data, without naming it.", "On: the reason is clear, but it shows that such data exists.", "Off: the same reply as for data that does not exist."]
+  answer.question_plan_ai: ["Who reads a question when the AI is on", "How a question is turned into a calculation.", "The AI proposes it and you confirm with one click.", "The AI answers as before and the app reads the question itself."]
+  answer.question_plan_choices: ["Readings offered for one question", "The most ways of reading a question you can pick from.", "More ways to choose from.", "Only the most likely one."]
+  answer.question_plan_thinking: ["When the AI thinks longer", "Thinking gives better readings and takes more time.", "Only when needed: after a rejected reading.", "Always is slower and better; off is fastest."]
+  answer.question_plan_ai_seconds: ["Longest wait for reading a question", "After this time the app stops waiting for the AI.", "A slow computer gets more time.", "You wait less, a slow reading may be cut."]
+  answer.question_plan_think_seconds: ["Longest wait when the AI thinks", "Waiting time when thinking is used.", "More time to think.", "Cut off sooner."]
+  answer.question_plan_ai_tokens: ["Longest reading of a question", "Room for the AI's reading, counted in word pieces.", "Complex questions fit.", "Complex questions may be cut off."]
+  answer.question_plan_think_tokens: ["Extra room when the AI thinks", "Additional room for thinking, counted in word pieces.", "Longer thinking, slower.", "Shorter thinking."]
+  answer.question_plan_list_tokens: ["Size of the table list the AI reads", "Longest list of tables and figures given to the AI, counted in word pieces.", "More of your data is visible to the AI, slower.", "Faster, rarely used items are left out."]
+  answer.question_plan_retries: ["Repeats of a wrong reading", "How often the AI is asked again when its reading was not usable.", "More waiting, fewer refusals.", "Faster refusals."]
+  answer.dialog_way: ["The AI leads the chat and asks back", "The AI fills in one checked form and shows it before every number.", "Open points are asked and your reply continues the question.", "Each question is handled on its own."]
+  answer.dialog_friendly_replies: ["Friendly replies in chat", "Greetings and small talk get a short friendly reply.", "Greetings are answered.", "Only data questions are answered."]
+  answer.dialog_rounds: ["Questions back before giving up", "In a leading chat, how often the app asks before it stops.", "More patience.", "Stops sooner."]
+  answer.dialog_list_tokens: ["Size of the list the leading AI reads", "Longest list given to the AI that leads the chat, counted in word pieces.", "More is visible, slower.", "Only entries named by the question."]
+  answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
+  answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
+  answer.chars_per_token: ["Letters per word piece", "Used to estimate text length when the AI cannot count.", "Texts are estimated shorter, a request may be too long.", "Texts are estimated longer, less fits."]
+  answer.read_whole_sentence: ["Read the whole question at once", "The AI reads the complete sentence as one request.", "Freer wording is understood.", "Only known words and patterns are used."]
+  answer.whole_sentence_call_seconds: ["Longest time for one reading", "Time for one reading of the whole question.", "A slow computer gets more time.", "You wait less."]
+  answer.whole_sentence_deadline_seconds: ["Longest time for both readings", "Time for both readings of a question together.", "More time before giving up.", "You wait less."]
+  answer.whole_sentence_list_tokens: ["Input size for reading a whole question", "Room for instructions and examples, counted in word pieces.", "More of your data is visible, slower.", "Faster, less is visible."]
+  answer.whole_sentence_rewrite_tokens: ["Room for the rewritten question", "Room for the AI's rewritten question, counted in word pieces.", "Long questions fit.", "May be cut off."]
+  answer.whole_sentence_direct_tokens: ["Room for the direct reading", "Room for the AI's direct reading, counted in word pieces.", "Complex questions fit.", "May be cut off."]
+  answer.whole_sentence_rewrite_chars: ["Longest rewritten question", "Most letters of a rewritten question.", "Long questions fit.", "Long rewrites are rejected."]
+  answer.one_reader: ["When one of two readings is missing", "What happens when only one reading of a question is usable.", "Ask you.", "Show the card of the one reading."]
+  answer.second_reading: ["Second reading of a question", "A second independent reading catches mistakes.", "Always read twice.", "Only when the first one needs it."]
+  answer.readers_differ: ["When two readings differ", "What you see when the two readings do not agree.", "Both readings to choose from.", "A question to you."]
+  answer.read_stable_beginning: ["Read the table list in advance", "The list of tables is read once before questions arrive.", "First answers are faster.", "Every question reads the list again."]
+  answer.stable_beginning_people: ["User groups read in advance", "How many different lists are prepared, because users see different data.", "More users get fast first answers.", "Less work in the background."]
+  answer.stable_beginning_slots: ["Lists the AI keeps ready", "How many prepared lists the AI server holds.", "More memory used, faster for more users.", "Less memory used."]
+  answer.stable_beginning_stop_seconds: ["Wait to stop the advance reading", "How long a real question waits for background reading to stop.", "Cleaner stop.", "Your question starts sooner."]
+  answer.stable_beginning_check_seconds: ["How often new data is looked for", "How often the app checks for a new list to read.", "Less background work.", "New data is prepared sooner."]
+  answer.stable_beginning_warm_seconds: ["Longest advance reading of one list", "Time limit for preparing one list.", "Large lists finish.", "Large lists are stopped."]
+  answer.read_words: ["The AI explains unknown words", "The AI is asked what an unknown word of a question means.", "Unusual wording is understood more often.", "Unknown words are not guessed."]
+  answer.read_words_asks: ["Tries per unknown word", "How often the AI is asked about one word.", "More sure, slower.", "Faster."]
+  answer.read_words_most: ["Unknown words per question", "Most unknown words the AI reads in one question.", "Slower, more words explained.", "Faster, more refusals."]
+  answer.read_words_seconds: ["Longest wait for one word", "Time limit for explaining one word.", "A slow computer gets more time.", "You wait less."]
+  answer.read_words_tokens: ["Longest reply for one word", "Room for the AI's reply, counted in word pieces.", "Longer replies.", "May be cut off."]
+  answer.read_words_spelling_letters: ["Shortest mistyped word repaired", "Shorter words are not repaired.", "Fewer words are repaired.", "Short words are repaired too."]
+  answer.meanings: ["Remember what words mean", "Words a person has explained are kept for their next questions.", "You explain a word only once.", "Every time you start fresh."]
+  answer.meanings_answer_published: ["Published questions answer without a click", "Questions an administrator published are answered at once.", "No confirmation click for them.", "They ask for confirmation like other questions."]
+  answer.meanings_most_per_person: ["Saved words per person", "Most words remembered for one person.", "More is remembered.", "Old words are forgotten sooner."]
+  answer.meanings_pairs_shown: ["Suggested questions after a Build", "How many example questions are proposed after a Build.", "More to review.", "Fewer proposals."]
+  answer.meanings_wording_letters: ["Longest published question", "Most letters of a published question.", "Longer wording is possible.", "Only short questions."]
+  update.history_limit: ["Update runs remembered", "How many past updates are listed.", "Longer history.", "Shorter history."]
+  update.poll_wait_seconds: ["How often the update plan is checked", "Time between two looks at the clock for a planned update.", "A planned update may start a little later.", "Updates start more exactly."]
+  update.retry_max_tries_per_day: ["Update tries per day", "How often a failed update is tried again on one day.", "More chances to succeed.", "Stops sooner."]
+  update.question_tries_during_update: ["Restarts of a question during an update", "A question asked while data is swapped starts again this often.", "Fewer refusals during updates.", "Refused sooner."]
+  update.retry_base_wait_minutes: ["First wait before trying again", "Waiting time after a failed update.", "Longer pauses.", "Tries again sooner."]
+  doc_retrieval.pdf_search_min_word_share: ["Words a document passage must contain", "Share of the words of a question a passage of a document must hold to be shown.", "Only close matches are shown.", "Loose matches are shown too."]
+  doc_retrieval.pdf_search_pool: ["Passages looked at per search", "How many passages are compared before the best are shown.", "Better results, slower.", "Faster, a good passage may be missed."]
+choices:
+  meaning: "What it means"
+  unit: "Its unit"
+  alias: "Other names for it"
+  answer_and_say: "Answer and say what was read"
+  always_ask: "Always ask first"
+  plan: "The AI proposes, you confirm"
+  "off": "Off"
+  "on": "On"
+  automatic: "Only when needed"
+  always: "Always"
+  ask: "Ask me"
+  card: "Show the one reading"
+  when_needed: "Only when needed"
+  choices: "Show both to choose"
+units:
+  columns: "columns"
+  items: "items"
+  pieces: "word pieces"
+  pairs: "pairs"
+  values: "values"
+  seconds: "seconds"
+  replies: "replies"
+  share: "of 1 (0.5 = half)"
+  months: "months"
+  letters: "letters"
+  rows: "rows"
+  days: "days"
+  tables: "tables"
+  MB: "MB"
+  times: "times"
+  parts: "parts"
+  persons: "people"
+  forms: "patterns"
+  words: "words"
+  places: "decimal places"
+  years: "years"
+  figures: "figures"
+  names: "names"
+  steps: "steps"
+  choices: "choices"
+  questions: "questions"
+  passages: "passages"
+  examples: "examples"
+  sentences: "sentences"
+  reply: "replies"
+  runs: "runs"
+  tries: "tries"
+  minutes: "minutes"
+  lists: "lists"
