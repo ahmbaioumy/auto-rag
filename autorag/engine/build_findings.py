@@ -125,9 +125,18 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     markers = {column for _c, r in ([identity] if identity else []) for column, _v in r.markers}
     lists = _Lists(packages, inside, facts, settings)
     found.date_columns = _dates(topic, facts, markers)
+    proposed, found.links_not_examined = build_links.undeclared(topic, packages, facts, settings) \
+        if hasattr(facts, "tuples") else ([], 0)
+    keyed_links = [build_links.Link(vias, target, keys, build_links.measure(topic, vias, target, keys, packages, facts,
+                                                                      int(settings["link_rows"])))
+             for vias, target, keys in topic.links] + proposed
+    # a key that stands twice in its list is many-to-many: refused, however the source declared it
+    found.refused_links = tuple((link.vias, link.target) for link in keyed_links if link.measure and not link.measure.unique)
+    keyed_links = [link for link in keyed_links if (link.vias, link.target) not in found.refused_links]
+    keyed = {via for link in keyed_links for via in link.vias}  # a part of a key is a key, not a code to be spelled out
     for canonical in topic.canonicals:
         ids = {c.resource.id for c in canonical.members.values()}
-        if ids & markers or canonical.id in found.date_columns:
+        if ids & markers or canonical.id in found.date_columns or canonical.id in keyed:
             continue
         page = _code_page(topic, canonical, facts, lists, settings, statements, passages, found.date_columns)
         if page is not None:
@@ -145,16 +154,8 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
         found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
     if identity:
         found.overlaps = _overlaps(identity[0], topic, others, facts)
-    proposed, found.links_not_examined = build_links.undeclared(topic, packages, facts, settings) \
-        if hasattr(facts, "tuples") else ([], 0)
-    links = [build_links.Link(vias, target, keys, build_links.measure(topic, vias, target, keys, packages, facts,
-                                                                      int(settings["link_rows"])))
-             for vias, target, keys in topic.links] + proposed
-    # a key that stands twice in its list is many-to-many: refused, however the source declared it
-    found.refused_links = tuple((link.vias, link.target) for link in links if link.measure and not link.measure.unique)
-    links = [link for link in links if (link.vias, link.target) not in found.refused_links]
-    found.brought = _brought(topic, packages, links)
-    found.amounts = tuple(build_links.amounts(topic, packages, facts, links, settings))
+    found.brought = _brought(topic, packages, keyed_links)
+    found.amounts = tuple(build_links.amounts(topic, packages, facts, keyed_links, settings))
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
     return found

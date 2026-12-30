@@ -166,7 +166,8 @@ def _part_alone(target: str, keys: Sequence[str], packages, facts, limit: int) -
 def bridges(packages: Sequence[Any]) -> tuple[tuple[str, tuple[str, ...]], ...]:
     """Many-to-many tables: (name, the lists it connects). Its key is made of links to two or more different lists, so
     going over it repeats rows; an amount is never added up over it."""
-    names = {c.resource.id: p.payload.table.name for p in packages if p.payload_kind == "TABLE" for c in p.payload.columns}
+    packages = [p for p in packages if p.payload_kind == "TABLE" and getattr(p.payload, "table", None) is not None]
+    names = {c.resource.id: p.payload.table.name for p in packages for c in p.payload.columns}
     found: dict[str, tuple[str, ...]] = {}
     for package in packages:
         if package.payload_kind != "TABLE":

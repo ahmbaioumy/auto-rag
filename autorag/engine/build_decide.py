@@ -364,7 +364,17 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         if isinstance(found, dict):
             typed_meanings.update({str(k): str(v).strip() for k, v in found.items() if str(v).strip()})
     countable = getattr(facts, "countable", None)  # a private column is kept when the copy holds it as one-way codes
-    columns = [c for c in columns if not (c.ids() <= keys and c is not identity)
+    # no record number to ask about, because the database itself declares one for every list: a line that is one event
+    # (the admin's yes) is told apart by it inside its own list, never across lists
+    record = []
+    if identity_question is None and row_kind == "event":
+        primaries = [next((k for k in by_table[m].payload.keys if k.kind == "primary"), None) for m in member_ids]
+        wanted = {i for k in primaries if k is not None for i in k.columns}
+        found = [c for c in columns if c.ids() <= wanted and (not c.private or countable is not None
+                                                               and all(countable(i) for i in c.ids()))]
+        if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
+            record = found
+    columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record)
                and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
     # a field that only lists hold which the admin said are something else is no field of the one table
     out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
@@ -436,14 +446,17 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the group
     identity_yes = identity_question is not None and given.choice(identity_question) == "yes"
-    key_ids = (identity.id,) if identity_yes else ()
-    identity_decision = decisions.yes(identity_question) if identity_yes else decisions.open("identity")
+    declared = bool(record) and grain_question is not None
+    key_ids = (identity.id,) if identity_yes else tuple(c.id for c in record) if declared else ()
+    identity_decision = (decisions.yes(identity_question) if identity_yes else
+                         decisions.yes(grain_question) if declared else decisions.open("identity"))
     date_id = date_column.id if date_column is not None else None
     grain_ok = row_kind != "unknown"
     grain_decision = decisions.yes(grain_question) if grain_ok else decisions.open("grain")
     correction_decision = (decisions.open("correction") if correction_open else
                            decisions.yes(correction_yes[-1]) if correction_yes else
-                           decisions.yes(identity_question) if identity_yes else decisions.open("correction"))
+                           decisions.yes(identity_question) if identity_yes else
+                           decisions.yes(grain_question) if declared else decisions.open("correction"))
     order = tuple(c.id for c in markers) if correction == "latest" and not correction_open else ()
     if not order:
         correction = "none"
@@ -555,7 +568,7 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
         question = next((q for q in given.questions if q.kind == "relationship" and any(
             c.effect.kind == "set_relationship" and set(c.effect.target_ids) == source_ids
             and c.effect.values[0].value == brought.target for c in q.choices)), None)
-        if None in vias or question is None or given.choice(question) not in ("yes", "other"):
+        if None in vias or question is None or given.choice(question) not in ("yes", "apart", "other"):
             continue
         names = list(brought.names)
         if given.choice(question) == "other":
@@ -577,10 +590,10 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
             targets.append(LookupTarget(source_id, table.resource_id, keys[0],
                                         tuple(found[c].resource.id for c in brought.columns), tuple(keys[1:])))
         if targets:
-            same = next((q for q in given.questions if any(
-                c.effect.kind == "set_shared" and set(c.effect.target_ids) == source_ids
-                and c.effect.values[0].value == brought.target for c in q.choices)), None)
-            shared = "yes" if same is None else {"yes": "yes", "no": "no"}.get(given.choice(same), "open")
+            if len(sources) < 2:
+                shared = "yes"
+            else:  # own words say nothing about it: never counted across the databases
+                shared = {"yes": "yes", "apart": "no"}.get(given.choice(question), "open")
             taken |= {n.casefold() for n in names}
             rules.append(LookupRule(vias[0].id, tuple(LookupColumn(n, n, kinds[c], n)
                                                       for n, c in zip(names, brought.columns)), tuple(targets),

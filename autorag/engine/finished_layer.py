@@ -109,7 +109,7 @@ def facts(approved: ApprovedMap, ready: Readiness, packages: Sequence[Any] = ())
                             for c in tables[member.table_id].columns if c.privacy == "private")
     return {"title": approved.table_name or str(group.name), "period": usable(ready.date_column_id),
             "columns": columns, "blocks": _open(ready, ALL), "private": list(private),
-            "many_to_many": [[table, list(lists)] for table, lists in build_links.bridges(tuple(packages))]}
+            "many_to_many": [[table, list(lists)] for table, lists in build_links.bridges(packages)]}
 
 
 def _file(settings_file: Path | str) -> Path:
