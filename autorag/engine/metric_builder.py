@@ -540,6 +540,19 @@ def dependencies(spec: MetricSpec, model: mg.Model, *, parameters: Mapping[str, 
     return Dependencies(frozenset(names), tuple(sorted(tables | on_paths)))
 
 
+def rows_without_parent(child: str, child_column: str, parent: str, parent_column: str) -> mg.Decision:
+    """How many rows of `child` name no row of `parent` NOW (empty counts): an inner join over the link would drop them."""
+    def column(table: str, name: str) -> exp.Column:
+        return exp.column(exp.to_identifier(name), table=table)
+
+    select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(
+        exp.alias_(mg._table_node(child), "c", table=True)).join(
+        exp.alias_(mg._table_node(parent), "p", table=True),
+        on=exp.EQ(this=column("c", child_column), expression=column("p", parent_column)), join_type="left"
+    ).where(exp.Is(this=column("p", parent_column), expression=exp.null()))
+    return mg.Decision(True, plan=mg._quote_reserved(select), columns=(mg.VALUE_COLUMN,))
+
+
 def table_paths(tables: Iterable[str], source_id: str) -> tuple[str, ...]:
     """ACL paths (source/schema/table) of model tables."""
     return tuple(sorted(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."))) for table in tables if table))

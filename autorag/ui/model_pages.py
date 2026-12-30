@@ -25,7 +25,7 @@ def _mb(value: Any) -> int:
 
 _PLAN_KEYS = {"plan_thinking": "question_plan_thinking", "plan_wait_seconds": "question_plan_ai_seconds",
               "plan_think_wait_seconds": "question_plan_think_seconds",
-              "dialog_way": "dialog_way"}  # the engine setting used until the admin saves
+              "dialog_way": "dialog_way", "confirm_way": "confirm_way"}  # the engine setting used until the admin saves
 _WAITS = ("plan_wait_seconds", "plan_think_wait_seconds")
 _THINKING = ("automatic", "always")
 _SLOW = "slow_words_per_second"
@@ -212,6 +212,9 @@ def _settings_form(ctx: AdminContext, csrf: str, notice: str, snapshot: dict[str
                         low=low, high=high))
     fields.append(field("UI-ADMIN-AI-CHAT", choose("dialog_way", on_off, "on" if _new_chat_on(ctx) else "off"),
                         "dialog_way", "UI-ADMIN-AI-CHAT-HELP",
+                        lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v == "on" else "UI-ADMIN-AI-OFF")))
+    fields.append(field("UI-ADMIN-AI-CONFIRM", choose("confirm_way", on_off, str(_now(ctx, "confirm_way"))),
+                        "confirm_way", "UI-ADMIN-AI-CONFIRM-HELP",
                         lambda v: _text(ctx.config, "UI-ADMIN-AI-ON" if v == "on" else "UI-ADMIN-AI-OFF")))
     fields.append(field("UI-ADMIN-AI-CLOSES", choose("closes_columns", on_off,
                   "on" if _now(ctx, "closes_columns") else "off"), "closes_columns", "UI-ADMIN-AI-CLOSES-HELP",
@@ -426,6 +429,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             choices["learn_quiet_minutes"] = int(quiet)
         if data.get("dialog_way") in ("on", "off"):
             choices["dialog_way"] = data["dialog_way"]
+        if data.get("confirm_way") in ("on", "off"):
+            choices["confirm_way"] = data["confirm_way"]
         if data.get("closes_columns") in ("on", "off"):
             choices["closes_columns"] = data["closes_columns"] == "on"
         if users in ("on", "off"):

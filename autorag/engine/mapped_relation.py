@@ -645,12 +645,20 @@ class _Materializer:
         db.execute("DELETE FROM topic_tables WHERE group_id=?", (self.group.id,))
         db.execute("INSERT INTO topic_tables VALUES(?,?,?,?,?)",
                    (self.group.id, name, self.map.hash, rows, self.group.identity.namespace))
+        db.execute("DELETE FROM topic_lookups WHERE group_id=?", (self.group.id,))
+        db.executemany("INSERT INTO topic_lookups VALUES(?,?,?)", [(self.group.id, *pair) for pair in self.pairs()])
         db.execute("DELETE FROM topic_columns WHERE group_id=?", (self.group.id,))
         db.executemany("INSERT INTO topic_columns VALUES(?,?,?,?,?)",
                        [(self.group.id, i, n, t, p) for i, n, t, p in every])
         db.execute("DELETE FROM topic_links WHERE group_id=?", (self.group.id,))
         db.executemany("INSERT INTO topic_links VALUES(?,?,?,?,?,?)", [(self.group.id, *link) for link in self.links])
         return name, rows
+
+    def pairs(self) -> list[tuple[str, str]]:
+        """(column that points over an approved link, column the link brings in): which ids have words beside them."""
+        names = {c.id: str(c.name) for c in self.columns}
+        return [(names[rule.via_column_id], str(column.name)) for rule in self.approved.lookups
+                if rule.decision.state == "approved" and rule.via_column_id in names for column in rule.columns]
 
     def indexes(self, name: str, every: list) -> None:
         """The period, then each often used column together with the period (the settings say how many).
@@ -714,7 +722,8 @@ _META = (("topic_tables", "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTE
          ("topic_sums", "group_id TEXT,table_id TEXT,column_id TEXT,accepted TEXT,superseded TEXT,rejected TEXT"),
          ("topic_findings", "group_id TEXT,finding TEXT"),
          ("topic_links", "group_id TEXT,column_id TEXT,via_column_id TEXT,table_id TEXT,key_column_id TEXT,"
-                         "value_column_id TEXT"))
+                         "value_column_id TEXT",
+         ("topic_lookups", "group_id TEXT,via TEXT,named TEXT"))
 
 
 def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigService | None = None) -> RelationResult:
