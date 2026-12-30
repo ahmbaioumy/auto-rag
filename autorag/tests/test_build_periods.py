@@ -212,3 +212,47 @@ def test_quarters_whose_rows_end_early_are_asked_in_one_question(tmp_path, topic
     (tmp_path / "rows").mkdir()
     world, _outcome, approved, result, target = run(tmp_path / "rows", topic, lists, coverage=("rows",))
     assert total(world, approved, result, target, _d("2025-01-01"), _d("2025-04-01"))[0] != "complete"
+
+
+def test_a_list_not_confirmed_covers_no_month_and_a_year_widens_nothing():
+    assert gaps(["2025-01", "2025-03"], ["2025-02"]) == ["2025-02"]
+    assert gaps(["2025-01", "2025-02"], ["2025-04"]) == ["2025-03", "2025-04"]
+    assert gaps(["2025-01", "2025-02"]) == []
+
+
+def _member(table_id, name, period=None, source="s1"):
+    from types import SimpleNamespace as NS
+
+    package = NS(source_id=source, original_locator=NS(uri="file.xlsx"))
+    return NS(id=table_id, name=name, period=period, package=package)
+
+
+def test_an_unsure_list_without_the_date_field_stops_nothing_and_fills_no_number():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine.build_findings import _partial
+    from autorag.engine.build_texts import missing_lists
+
+    dated = NS(id="date", members={"a": NS(resource=NS(id="a.d"))})
+    members = [_member("a", "rides_week_01", "2025-03-03/2025-03-10"), _member("b", "rides_week_03", "2025-03-17/2025-03-24"),
+               _member("x", "rides_week_02", "2025-03-10/2025-03-17")]
+    topic = NS(canonicals=[dated], members=members, doubtful={"x"})
+    facts = NS(date_range=lambda _t, _c: (_d("2025-03-03"), _d("2025-03-09")))
+    assert _partial(topic, "date", facts, NS(found=[]), {"partial_gap_days": 3}, set()) == ()
+    assert missing_lists(topic) == (("file.xlsx", "rides_week_02"),)
+
+
+def test_a_reading_without_evidence_is_asked_and_a_named_or_documented_one_is_not():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine.build_findings import _unproven
+
+    def field(ident, name, kind="int"):
+        return NS(id=ident, name=name, names=(name,), private=False,
+                  members={"t": NS(comment=None, type=NS(kind=kind), resource=NS(id=ident))})
+
+    topic = NS(canonicals=[field("h", "hrs"), field("p", "prj"), field("z", "zq7"), field("d", "f1")])
+    claims = {"h": {"meaning": "hours worked", "unit": "hours"}, "p": {"meaning": "project code"},
+              "z": {"meaning": "school identifier", "unit": "crowns"}, "d": {"meaning": "pupil number"}}
+    said = [NS(text="The column f1 is the pupil number.")]
+    assert _unproven(topic, claims, said) == {"z": ("zq7", "school identifier", "crowns")}

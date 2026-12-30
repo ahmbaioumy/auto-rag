@@ -80,6 +80,7 @@ class Findings:
     dated: list = field(default_factory=list)  # changes a document dates (`build_texts.DatedChange`)
     disagreements: list = field(default_factory=list)  # a document says something else than the lists
     missing_lists: tuple[tuple[str, str], ...] = ()  # (source, numbered lists that are not there)
+    unproven: dict = field(default_factory=dict)  # column id -> (name, meaning, unit) read without evidence
     vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
 
 
@@ -134,8 +135,12 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
             if page.list_name:
                 found.used_lists.add(page.list_name)
     # a list not yet decided counts with its rows' days and with its name's: no gap is claimed where it may stand
-    covered = [p for m in topic.members for p in ((m.period,) if m.period else (m.held, m.held and name_token(m.name))) if p]
-    found.missing_months = tuple(gaps(covered))
+    said = lambda m: [p for p in ((m.period,) if m.period else (m.held, m.held and name_token(m.name))) if p]
+    covered = [p for m in topic.members if m.id not in topic.doubtful for p in said(m)]
+    days = lambda p: (month_span(p)[1] - month_span(p)[0]).days
+    longest = max(map(days, covered), default=0)  # a year beside months is another kind of list, it widens nothing
+    outer = [p for m in topic.members if m.id in topic.doubtful for p in said(m) if days(p) <= longest]
+    found.missing_months = tuple(gaps(covered, outer))
     if len(found.date_columns) == 1:
         found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
     if identity:
@@ -143,7 +148,49 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     found.brought = _brought(topic, packages)
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
+    found.unproven = _unproven(topic, claims, passages)
     return found
+
+
+_DATE_WORDS = frozenset({"date", "day", "time", "week", "month", "year", "when", "timestamp"})
+
+
+def _words_of(text: str) -> list[str]:
+    return [w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[^\W\d_A-Z]+|[A-Z][a-z]+", text)]
+
+
+def _names_it(name: str, reading: str) -> bool:
+    """A word of the name stands in the reading, in full, by its stem or shortened (hrs in hours, prj in project)."""
+    said = _words_of(reading)
+    for part in _words_of(name):
+        for word in said:
+            letters = iter(word)
+            if len(part) > 1 and word[:1] == part[:1] and (word[:4] == part[:4] or all(c in letters for c in part)):
+                return True
+    return False
+
+
+def _unproven(topic, claims: Mapping[str, Mapping[str, str]], passages: Sequence[Any]) -> dict[str, tuple[str, str, str]]:
+    """Meanings and units that neither a document or comment nor the name together with the values shows."""
+    result = {}
+    for canonical in topic.canonicals:
+        if canonical.private or any(c.comment for c in canonical.members.values()) or any(
+                build_texts.mention(name, passage.text) is not None for name in canonical.names for passage in passages):
+            continue
+        dates = all(c.type.kind in ("date", "datetime") for c in canonical.members.values())
+        for column in canonical.members.values():
+            found = claims.get(column.resource.id, {})
+            meaning, unit = found.get("meaning", ""), found.get("unit", "")
+            if meaning and (not any(_names_it(n, meaning) for n in canonical.names)
+                            or dates and not _DATE_WORDS & set(_words_of(meaning))):
+                pass
+            else:
+                meaning = ""
+            if unit and any(_names_it(n, unit) for n in canonical.names):
+                unit = ""
+            if meaning or unit:
+                result[column.resource.id] = (canonical.name, meaning, unit)
+    return result
 
 
 def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
@@ -161,7 +208,7 @@ def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
             span = facts.date_range(member.id, canonical.members[member.id].resource.id)
             if span is None:
                 break
-            if member.period and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
+            if member.period and member.held is None and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
                 break
         else:
             result.append(canonical.id)
@@ -412,7 +459,8 @@ def _partial(topic, date_id, facts, lists, settings, used: set[str]) -> tuple[Pa
         if not member.period:
             continue
         first, after = month_span(member.period)
-        span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+        column = canonical.members.get(member.id)  # a list not confirmed as belonging may lack the date field
+        span = None if column is None else facts.date_range(member.id, column.resource.id)
         if span is None:
             continue
         declared = None

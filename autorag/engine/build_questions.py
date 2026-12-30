@@ -223,11 +223,20 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             lines.append(_grouped(group.members[0].name, len(group.members), kinds))
         elif found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
+    readings = _readings(findings.unproven)
     if clear:
         taken = _t("BUILD-M-TAKEN", count=findings.taken) if findings.taken else ""
-        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken, build.span(clear, []),
-                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)),
+        without = ((("without", "BUILD-A-WITHOUT", _t("BUILD-C-WITHOUT"), "set_mapping", clear, tuple(listed)),)
+                   if readings else ())
+        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken + readings, build.span(clear, []),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)), *without,
                    ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", clear, ())), after=base)
+
+    if readings and not clear:
+        ids = tuple(findings.unproven)
+        build.add("mapping", ("readings", *ids), readings.strip(), build.span(ids, []),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "other", ids, ()),
+                   ("without", "BUILD-A-WITHOUT", _t("BUILD-C-WITHOUT"), "reject", ids, ())), after=base)
 
     # renamed, then units, codes and types of each column
     family_question: dict[str, Question] = {}
@@ -423,6 +432,16 @@ def _left_out(build, group, periods_of, base) -> None:
                   (("belongs", "BUILD-A-BELONGS", _t("BUILD-C-BELONGS"), "select_members", ids, ()),
                    ("out", "BUILD-A-SOMETHING-ELSE", _t("BUILD-C-SOMETHING-ELSE"), "select_members", ids, (_s("excluded"),))),
                   build.evidence(group, [(m.id, m.package.payload.columns[0]) for m in found[:3]]), after=base)
+
+
+def _readings(unproven: Mapping[str, tuple[str, str, str]]) -> str:
+    """What the AI reads without evidence, one line per field name, shown inside one question."""
+    lines = dict.fromkeys(_t("BUILD-L-READING", name=name, reading=", ".join(x for x in (meaning, unit) if x))
+                          for name, meaning, unit in unproven.values())
+    if not lines:
+        return ""
+    more = [_t("BUILD-M-MORE-LISTS", count=len(lines) - _SHOWN)] if len(lines) > _SHOWN else []
+    return "\n" + _t("BUILD-M-READS", lines="\n".join([*list(lines)[:_SHOWN], *more]))
 
 
 def _unread(build, claims, topic, periods_of, base) -> None:

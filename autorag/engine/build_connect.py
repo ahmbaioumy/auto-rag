@@ -84,7 +84,7 @@ def _family(kind: str) -> str:
 class Member:
     package: Envelope
     period: str | None
-    held: str | None = None  # the days its rows hold, when they do not prove the period (build_periods)
+    held: str | None = None  # the days its rows hold, when its name does not prove the period (build_periods)
 
     @property
     def id(self) -> str:

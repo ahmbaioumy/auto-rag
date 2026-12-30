@@ -300,7 +300,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             listed = set(no.effect.target_ids)
             for column in columns:
                 if column.ids() & listed:
-                    if state == "answered" and chosen.id == "yes" and (kept is None or column.ids() & listed <= set(kept)):
+                    if state == "answered" and chosen.id in ("yes", "without") and (kept is None or column.ids() & listed <= set(kept)):
                         column.yes.append(question)
                     else:
                         column.refused = True
@@ -380,6 +380,11 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
+    confirmed = any(any(c.id == "without" for c in q.choices) and given.choice(q) == "yes" for q in given.questions)
+    if not confirmed:  # a reading without evidence goes in only after a yes
+        for column_id, (_name, meaning, unit) in findings.unproven.items():
+            meanings.update({column_id: None} if meaning else {})
+            units.update({column_id: None} if unit else {})
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())

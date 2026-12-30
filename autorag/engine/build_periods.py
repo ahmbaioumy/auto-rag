@@ -271,6 +271,13 @@ def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date, st
     return best[1] if best else {}
 
 
+def _day_of(value: str | None) -> dt.date | None:
+    try:
+        return dt.date.fromisoformat(value[:10]) if value else None
+    except ValueError:
+        return None  # a value that is no date says nothing about the period
+
+
 def _running_weeks(members, held: Mapping[str, str | None]) -> set[str]:
     """Lists numbered as a series ("week_01" holds the tenth week): every one holds exactly one calendar week and all of
     them stand the same distance from their number, so the rows prove the week and nothing has to be asked."""
@@ -302,7 +309,7 @@ def resolve(groups: Sequence[Any], facts: Any, share: float,
             found = rows.get(member.id)
             if found and hasattr(facts, "values"):
                 written.setdefault(member.name.casefold(), []).extend(
-                    dt.date.fromisoformat(value[:10]) for value in facts.values(member.id, found[2]) or () if value)
+                    day for value in facts.values(member.id, found[2]) or () if (day := _day_of(value)))
         held_by: dict[str, str | None] = {}
         last_day: dict[str, dt.date] = {}
         for member in group.members:
@@ -319,7 +326,7 @@ def resolve(groups: Sequence[Any], facts: Any, share: float,
             proven = name_token(member.name, days)
             held = held_by[member.id]
             if member.id in running:
-                members.append(replace(member, period=held, held=None))
+                members.append(replace(member, period=held, held=held))  # late rows may be dated before it
                 continue
             if named is not None and named.year is None and named.kind == "week" and days and proven is not None \
                     and not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]) and held != proven:
@@ -389,17 +396,19 @@ def overlaps(periods: Mapping[str, str]) -> tuple[list[str], list[str]]:
     return sorted(longer - shorter) or sorted(longer), sorted(shorter - longer) or sorted(shorter)
 
 
-def gaps(periods: Sequence[str]) -> list[str]:
+def gaps(periods: Sequence[str], outer: Sequence[str] = ()) -> list[str]:
     """The days between the first and the last list that no list covers: months when all lists are months."""
     spans = sorted(span(p) for p in set(periods))
     if not spans:
         return []
-    holes, covered = [], spans[0][1]
-    for first, after in spans[1:]:
+    bounds = [span(p) for p in outer]  # lists not confirmed yet widen the range asked about, they cover nothing
+    end = max([after for _first, after in (*spans, *bounds)])
+    holes, covered = [], min([first for first, _after in (*spans, *bounds)])
+    for first, after in [*spans, (end, end)]:
         if first > covered:
             holes.append((covered, first))
         covered = max(covered, after)
-    if not all(map(is_month, periods)):
+    if not all(map(is_month, (*periods, *outer))):
         return [token(*hole) for hole in holes]
     found = []
     for first, after in holes:
