@@ -1411,7 +1411,10 @@ class ConfirmWay:
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
         sql = shapes.marked(sql.strip(), *self._calendar(), today=self.engine._today())  # noqa: SLF001
         groups = layer.kept_in_parts()
-        if formula := calc.take(sql, self._columns_of(layer, sql)):
+        formula = calc.take(sql, self._columns_of(layer, sql))
+        if formula and self._plain_share(layer, sql, groups):  # a share the plain way already says as part of whole
+            formula = None
+        if formula:
             return self._read_calc(layer, formula, groups)
         if why := _per_row(layer, sql):
             return "refused", get_message(why), ""
@@ -1467,6 +1470,10 @@ class ConfirmWay:
                     twice.add(name)
                 found[name] = column
         return {name: column for name, column in found.items() if name not in twice}
+
+    def _plain_share(self, layer: Layer, sql: str, groups: Mapping[str, Sequence[str]]) -> bool:
+        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()})
+        return taken.kind == compound.SHARE and all(self._translate(layer, one).accepted for one in taken.statements)
 
     def _read_calc(self, layer: Layer, formula: Any, groups: Mapping[str, Sequence[str]]) -> tuple:
         """("plan", CALC, [per part of the formula: [(sign, [(form, joins), ...])]], formula) | ("refused", why, "")."""
