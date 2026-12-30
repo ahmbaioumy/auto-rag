@@ -276,7 +276,11 @@ def _said(node: exp.Expression) -> set[str]:
 def _lookup(select: exp.Select) -> Taken | None:
     """SELECT column FROM ... WHERE ...: one value of one thing. Two statements: how many rows the condition means (it must
     be one) and the value (of one row, its largest is itself)."""
-    if _said(select) - {"expressions", "from_", "joins", "where"} or len(select.expressions) != 1 \
+    limit = select.args.get("limit")  # "LIMIT 1" changes nothing: exactly one record must fit, or no value is given
+    if limit is not None and not (limit.expression is not None and limit.expression.sql() == "1"
+                                  and not limit.args.get("offset")):
+        return None
+    if _said(select) - {"expressions", "from_", "joins", "where", "limit"} or len(select.expressions) != 1 \
             or select.args.get("where") is None:
         return None
     column = select.expressions[0]
@@ -284,6 +288,8 @@ def _lookup(select: exp.Select) -> Taken | None:
     if not isinstance(column, exp.Column) or isinstance(column.this, exp.Star):
         return None
     counted, value = select.copy(), select.copy()
+    counted.set("limit", None)
+    value.set("limit", None)
     counted.set("expressions", [exp.Count(this=exp.Star())])
     value.set("expressions", [exp.Max(this=column.copy())])
     return Taken(LOOKUP, (_written(counted), _written(value)))

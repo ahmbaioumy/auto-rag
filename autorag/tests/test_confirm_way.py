@@ -230,3 +230,71 @@ def test_a_number_written_as_a_word_is_carried(shop):
                               "GROUP BY w.town ORDER BY COUNT(*) DESC LIMIT 3", "n")
     text = out.read_note or " ".join(_offered(out))
     assert get_message("CONFIRM-M-TOP", top=3) not in text
+
+
+@pytest.fixture(scope="module")
+def lending(tmp_path_factory):
+    import world as cat_world
+
+    path = tmp_path_factory.mktemp("lending") / "lending.sqlite"
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("CREATE TABLE tools (tool_id INTEGER PRIMARY KEY, tool_name TEXT NOT NULL, bought DATE NOT NULL)")
+        db.execute("CREATE TABLE loans (loan_id INTEGER PRIMARY KEY, tool_id INTEGER NOT NULL REFERENCES tools, "
+                   "lent DATE NOT NULL)")
+        db.executemany("INSERT INTO tools VALUES (?,?,?)",
+                       [(i, f"tool {i:02d}", f"{2020 + i % 3}-{i % 12 + 1:02d}-01") for i in range(1, 41)])
+        db.executemany("INSERT INTO loans VALUES (?,?,?)",
+                       [(i, i % 40 + 1, f"{2021 + i % 2}-{i % 12 + 1:02d}-02") for i in range(1, 121)])
+        db.commit()
+    world, auth = cat_world.start(path)
+    cat_world.confirm(world, everything=True)
+    yield path, world.engine(auth), cat_world.USER
+    world.close()
+
+
+def test_which_date_is_meant_waits_for_a_click_when_dated_records_point_at_the_thing(lending):
+    out, last, _model = _ask(lending, "How many tools went out in 2021?",
+                             "SELECT COUNT(*) FROM tools WHERE YEAR(bought) = 2021", "f")
+    assumed = get_message("CONFIRM-ASSUMED", what="")
+    assert out.choices and assumed in out.choices[0].label, (out.message, last)
+    assert get_message("CONFIRM-M-DATE", name="bought").split("bought")[0].strip() in out.choices[0].label, out.choices
+
+
+def test_named_lines_are_offered_when_the_things_they_belong_to_would_be_counted(shop):
+    out, _last, _model = _ask(shop, "How many fittings are on waiting jobs?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting' AND job_id IN (SELECT job_id FROM fittings)",
+                              "lines")
+    labels = [c.label for c in out.choices or () if c.label != get_message("CONFIRM-NONE")]
+    assert len(labels) >= 2, (out.message, labels)  # never the number of jobs shown at once for "how many fittings"
+    assert _click(shop, "lines", labels[0]) == [_plain(shop[0], "SELECT COUNT(*) FROM fittings f JOIN jobs j "
+                                                      "ON j.job_id = f.job_id WHERE j.state = 'Waiting'")]
+
+
+class _Twice(_Scripted):
+    """The second reading of a question gets another statement."""
+
+    def __init__(self, first: str, second: str) -> None:
+        super().__init__()
+        self.replies = [first, second]
+
+    def plan_form(self, question, principal_id, *, system_prompt, **_more):
+        self.systems.append(system_prompt)
+        return {"reply": self.replies[min(len(self.systems), 2) - 1]}
+
+
+def test_two_different_readings_are_both_asked_about_and_neither_stands_first(shop):
+    _path, engine, user = shop
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'")
+    out = engine._confirm_way.answer("How many are there of the jobs that matter?", user, "two", model)  # noqa: SLF001
+    assert len(model.systems) == 2 and model.systems[0] != model.systems[1], "the cards in another order"
+    labels = [c.label for c in out.choices]
+    assert labels[0] == get_message("CONFIRM-NONE"), labels
+    assert any("Finished" in s for s in labels) and any("Waiting" in s for s in labels), labels
+    assert get_message("CONFIRM-D-FILTER") in out.message, out.message
+
+
+def test_a_reading_carried_whole_is_read_once(shop):
+    _path, engine, user = shop
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "SELECT COUNT(*) FROM workshops")
+    out = engine._confirm_way.answer("How many jobs were there in 2019?", user, "once", model)  # noqa: SLF001
+    assert not out.choices and len(model.systems) == 1

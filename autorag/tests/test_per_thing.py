@@ -242,6 +242,8 @@ def test_none_and_at_least_one_are_counted_once_each(club):
                  (WITH_ONE[0].format(inner=inner), len(visited) if visited else None),
                  (WITH_ONE[1], len(with_net) if with_net else None)]
         member = rng.choice(data["members"])
+        cases.append((f"SELECT member_id FROM members WHERE member_name = '{member[1]}' LIMIT 1", member[0]))
+        cases.append(("SELECT member_id FROM members WHERE member_id > 0 LIMIT 1", None))  # "the first one" is not asked
         cases.append((f"SELECT member_id FROM members WHERE member_name = '{member[1]}'", member[0]))
         cases.append(("SELECT member_id FROM members WHERE member_id > 1", None))  # none or several: never one of them
         if len(data["members"]) == 2:

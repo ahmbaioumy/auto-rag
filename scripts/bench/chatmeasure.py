@@ -20,6 +20,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+import psutil
 import sqlglot
 from sqlglot import exp
 
@@ -89,33 +90,38 @@ class Asked:
         engine, way, user = self.engine, self.engine._confirm_way, self.user  # noqa: SLF001
         place = (user, conversation)
         way.last.pop(place, None)
+        way._pending.pop(place, None)  # noqa: SLF001
         began = time.monotonic()
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
                       why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
-                      way="confirm" if last else "other")
+                      way="confirm" if last else "other",
+                      second_reply=last.get("second_reply", ""), second_seconds=last.get("second_seconds", 0))
         if out.choices:
             none = get_message("CONFIRM-NONE")
             pending = way._pending.get(place)  # noqa: SLF001
             shown = dict(pending.shown) if pending else {}
             labels = [c.label for c in out.choices if c.label != none]
             record.update(offered=labels, marked=[list(r.marks) for r in shown.values()],
-                          offered_plans=[r.form for r in shown.values()])
-            right = None
-            for at, label in enumerate(labels):
-                reading = shown.get(label)
-                if reading is None:
-                    break
+                          offered_plans=[r.form for r in shown.values()], no_first=out.choices[0].label == none)
+
+            def judged_button(reading: Any) -> str:
                 engine._tls.catalogue = None  # noqa: SLF001
                 got, rows = way.figures(reading, user)
-                good = not got.message_id and kind == "answer" and fits(rows, key)
-                if at == 0:
-                    record["first_button"] = "right" if good else ("refused" if got.message_id else "wrong")
-                if good:
-                    right = label
-                    break
+                if got.message_id:
+                    return "refused"
+                return "right" if kind == "answer" and fits(rows, key) else "wrong"
+
+            found = {label: judged_button(shown[label]) for label in labels if label in shown}
+            right = next((label for label, got in found.items() if got == "right"), None)
+            # "no reading stands first": the person who takes the first button gets no figure
+            record["first_button"] = "refused" if record["no_first"] or not labels else found.get(labels[0], "refused")
+            for name, (readings, first_ok) in last.get("variants", {}).items():
+                got = [judged_button(r) for r in readings]
+                record.setdefault("variants", {})[name] = {"first": got[0] if got and first_ok else "refused",
+                                                           "offered": "right" in got, "no_first": not first_ok}
             if right is not None:
                 engine.answer(right, user, conversation_id=conversation, ai=self.ai)
                 record["outcome"] = "right_click"
@@ -140,6 +146,23 @@ class Asked:
         got = self.ai.real(VERDICT_ASK + sentence, self.user, system_prompt=self.ai.systems[-1], schema=VERDICT, think=False,
                            seconds=60, max_tokens=12, schema_name="one_or_ask")
         return str((got or {}).get("verdict", ""))
+
+
+def first_of(record: dict[str, Any]) -> str:
+    """What the person who always takes the first button gets: right | wrong | refused."""
+    if "offered" in record:
+        return record.get("first_button", "refused")
+    return {"right_at_once": "right", "wrong": "wrong", "other_way_number": "wrong"}.get(record["outcome"], "refused")
+
+
+def peak_gb(server: Any) -> float:
+    """The most memory the model server ever held."""
+    try:
+        info = psutil.Process(server.proc.pid).memory_info()
+        return round(getattr(info, "peak_wset", info.rss) / 1e9, 2)
+    except Exception:  # noqa: BLE001 - a figure beside the answers, never a reason to lose them
+        traceback.print_exc()
+        return 0.0
 
 
 def made_up(folder: Path) -> None:
@@ -211,7 +234,7 @@ def run(args: argparse.Namespace) -> int:
             names = A.SETS[args.set]
             rows = [r for name in names for r in data if r["database"] == name]
         databases = {names[0]: A.Database(names[0], (args.sqlite_dir / f"{names[0]}.sqlite").resolve())}
-        server, _adapter, ai = R._serve(databases[names[0]].bench, "8b", args.model_cache.resolve())  # noqa: SLF001
+        server, _adapter, ai = R._serve(databases[names[0]].bench, args.model, args.model_cache.resolve())  # noqa: SLF001
         asked: dict[str, Asked] = {}
         if args.set == "topic":
             shared = Asked(engine, "ann", ai)
@@ -247,8 +270,6 @@ def run(args: argparse.Namespace) -> int:
                 if args.set != "topic" and kind == "answer":
                     key = with_ties(databases[name].path, str(row.get("sql") or row.get("expected")), key)
                 record = A.limited(one.ask, row["sentence"], root(row), kind, key)
-                if args.set != "topic" or kind != "answer" or len(records) % 2 == 0:
-                    record["verdict"] = A.limited(one.verdict, row["sentence"])
                 record.update(kind=kind, key=[list(k) for k in key[:12]])
             except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
                 traceback.print_exc()
@@ -264,14 +285,27 @@ def run(args: argparse.Namespace) -> int:
             if found:
                 counts = collections.Counter(r["outcome"] for r in found)
                 print(f"TOTAL {kind} {len(found)}: {dict(counts)}")
-                firsts = collections.Counter(r.get("first_button", "") for r in found if "offered" in r)
-                print(f"SCORE {kind} {len(found)}: right at once {counts['right_at_once']}, right button offered "
-                      f"{counts['right_click']}; a user who always takes the first button: right "
-                      f"{counts['right_at_once'] + firsts['right']}, wrong {counts['wrong'] + firsts['wrong']}")
-        print(f"TOTAL seconds median {statistics.median([r['seconds'] for r in records if 'seconds' in r] or [0])}")
+                firsts = collections.Counter(first_of(r) for r in found)
+                print(f"SCORE {kind} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
+                      f"{firsts['refused']}; beside it: right at once {counts['right_at_once']}, right button offered "
+                      f"{counts['right_click']}; no reading first {sum(1 for r in found if r.get('no_first'))}")
+                for variant in ("one",):
+                    got = [r.get("variants", {}).get(variant) for r in found]
+                    firsts = collections.Counter(v["first"] if v else first_of(r) for v, r in zip(got, found))
+                    offered = sum(1 for v, r in zip(got, found)
+                                  if (v["offered"] if v else r["outcome"] == "right_click"))
+                    print(f"VARIANT {variant} {kind} {len(found)}: first button right {firsts['right']}, wrong "
+                          f"{firsts['wrong']}, refused {firsts['refused']}; right button offered {offered}")
+        seconds = [r["seconds"] for r in records if "seconds" in r] or [0]
+        late = sum(1 for r in records if r.get("message_id") == "CONFIRM-AI-LATE")
+        print(f"TOTAL model {args.model}: seconds median {statistics.median(seconds)} slowest {max(seconds)}, "
+              f"model too late {late}")
     finally:
         save()
         if server is not None:
+            print(f"TOTAL model {args.model}: server memory peak {peak_gb(server)} GB", flush=True)
+            (args.out / f"memory-{args.set}.json").write_text(
+                json.dumps({"model": args.model, "peak_gb": peak_gb(server)}) + "\n", encoding="utf-8")
             try:
                 server.stop()
             except Exception:  # noqa: BLE001
@@ -289,6 +323,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--minutes", type=float, default=0)
+    parser.add_argument("--model", default="8b", help="a key of `models` in scripts/bench/settings.yaml")
     return run(parser.parse_args(argv))
 
 
