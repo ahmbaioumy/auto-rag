@@ -1,6 +1,7 @@
 """The chat with confirmation on an invented repair business, with a scripted model: the app's own Build and engine."""
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 import sys
 from contextlib import closing
@@ -138,8 +139,19 @@ def test_the_group_with_the_most_is_ranked_with_ties(shop):
                                        "GROUP BY town ORDER BY c DESC LIMIT 1")]
 
 
-def test_the_setting_is_off_until_the_admin_turns_it_on(shop):
-    assert shop[1]._confirm_way.on() is False  # noqa: SLF001
+def test_asking_to_confirm_is_on_unless_the_admin_switches_it_off(shop):
+    assert shop[1]._confirm_way.on() is True  # noqa: SLF001
+
+
+def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_once(shop, monkeypatch):
+    _path, engine, _user = shop
+    full = engine.catalogue_now()
+    lines = next(e.table for e in full.entries if e.table.endswith("fittings"))
+    without = dataclasses.replace(full, entries=tuple(e for e in full.entries if e.table != lines), absent_tables=(lines,))
+    monkeypatch.setattr(engine, "catalogue_now", lambda: without)
+    out, _last, _model = _ask(shop, "How many fitting lines are on waiting jobs?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'", "left-out")
+    assert out.choices and get_message("CONFIRM-ASSUMED", what="") in out.choices[0].label, (out.message, out.choices)
 
 
 def test_a_word_and_its_plural_are_one(shop):

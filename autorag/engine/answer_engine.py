@@ -236,6 +236,7 @@ class Catalogue:
     entries: tuple[gm.Entry, ...] = ()  # run-catalog: tables, permitted columns and proposed products (engine.catalogue)
     # (table, column) of the source's columns a value of a question is never looked up in (protected, waiting)
     closed_columns: tuple[tuple[str, str], ...] = ()
+    absent_tables: tuple[str, ...] = ()  # tables of the source that no entry of the layer stands for
     layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
     topic: Any = None  # a published topic table (`topic_answers.TopicFacts`): what is proven, and the decimals of columns
 

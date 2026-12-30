@@ -565,6 +565,12 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
         if table not in used and not (spread and table in whole_parents) and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values) \
                 and not part_of_used(layer.table_compacts[table]):
             found.append((layer.title(table), "table", table))
+    # a list of the source that is not in the layer and is named: what stands in the layer cannot be what was asked about
+    for table in getattr(layer.catalogue, "absent_tables", ()):
+        parts = name_stems(table.rsplit(".", 1)[-1])
+        if parts and layer.names_table(table.rsplit(".", 1)[-1]) and not set(parts) & (taken | spoken_values) \
+                and not part_of_used("".join(parts)):
+            found.append((table.rsplit(".", 1)[-1], "table", table))
     reachable = set(used)
     for table in used:
         reachable |= {k.parent for k in layer.parents(table)}
