@@ -410,9 +410,6 @@ left_out:
       - generated_measures.person_model_reason_length
       - generated_measures.date_year_digits
       - update.stop_join_seconds
-  - reason: "Changed on the AI page, together with the model."
-    settings:
-      - answer.confirm_way
   - reason: "Only this one value gets a calculation form, so there is nothing to choose."
     settings:
       - build.sql_dialect

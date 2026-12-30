@@ -155,9 +155,11 @@ def main(out_arg: str) -> int:
             pages.press(page.locator("button[name=choice][value=yes]"))
             open_question(pages, url, "answered fast")
             pages.picture("question-which-way")
-            pages.press(page.get_by_role("button", name="Use: As the macro ForClient does it", exact=True))
+            pages.press(page.get_by_role("button", name="Use the way of ForClient", exact=True))
             page.goto(url + PATH)
             pages.picture("overview-before-publish")
+            if page.locator("main a[href*='question=']").count():
+                pages.finding("overview", "a question is still open after every question was answered")
             pages.press(page.locator(f"form[action='{PATH}/publish'] button"))
             pages.picture("published")
 

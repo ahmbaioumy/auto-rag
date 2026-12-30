@@ -62,7 +62,8 @@ def _question(data: Mapping[str, Any], say: Callable[..., str], csrf: str) -> st
         _e(side["head"]), '<p><strong style="font-size:2em">{}</strong> {}</p>'.format(_e(side["number"]), _e(side["label"]))
         if side["number"] else "", _e(side["text"])) for side in data["sides"])
     choices = data["choices"]
-    buttons = "".join(_button(_e(label), at == 0 and value != "later", "choice", value)
+    buttons = "".join(  # one red button; where no answer is better than another it is "Later", the last one
+        _button(_e(label), at == (len(choices) - 1 if data.get("no_default") else 0), "choice", value)
                       for at, (value, label) in enumerate(choices))
     return '<h1>{}</h1><p>{}</p>{}<form method="post" action="{}/answer">{}{}</form>{}'.format(
         _e(data["title"]), _e(data.get("text", "")), sides, PATH, _hidden(csrf, question_id=data["id"]), buttons,
