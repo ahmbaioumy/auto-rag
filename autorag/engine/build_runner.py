@@ -285,7 +285,7 @@ TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than
 
 
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
-                read_scope: frozenset[str] | None = None) -> BuildOutcome:
+                read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = ()) -> BuildOutcome:
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
@@ -348,6 +348,6 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
                       passages(texts), [link for group in groups for link in group.text_links])
     findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
     findings.taken = sum(len(take.taken) for take in takes.values())
-    questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
+    questions = registry.handler("ASK")(groups, meanings, work.settings, findings, scan_cells)
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
     return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)

@@ -21,11 +21,21 @@ READERS = {
     ".txt": "text", ".md": "text", ".markdown": "text",
     ".xlsx": "workbook", ".xlsm": "workbook",
     ".pdf": "pdf", ".docx": "document",
+    ".png": "image", ".jpg": "image", ".jpeg": "image", ".tif": "image", ".tiff": "image",
+    ".bmp": "image", ".gif": "image", ".webp": "image",
 }
 SECTION = "sources_admin"
 LIMIT_KEYS = ("excel_max_file_bytes", "excel_max_rows", "excel_max_columns", "excel_preview_rows", "excel_total_words",
               "file_max_unpacked_bytes", "pdf_page_limit", "pdf_margin_percent", "web_enabled", "web_max_bytes",
-              "web_timeout_sec", "web_max_pages", "web_max_redirects")
+              "web_timeout_sec", "web_max_pages", "web_max_redirects", "ocr_page_timeout_sec", "ocr_resolution_dpi",
+              "ocr_numeric_confidence", "ocr_line_tolerance_px", "ocr_engine_mode", "ocr_page_segmentation",
+              "ocr_first_reading_percent",
+              "ocr_poll_interval_sec", "ocr_max_image_pixels", "ocr_review_crop_max_pixels",
+              "ocr_table_minimum_rows", "ocr_table_column_tolerance_px", "ocr_max_picture_pages",
+              "ocr_review_max_numbers", "ocr_split_gap_ratio",
+              "ocr_cell_gap_ratio", "ocr_text_confidence",
+              "ocr_straighten_degrees", "ocr_ink_reach_ratio")
+_SETTINGS_FILE = Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml"
 
 
 def reader_for(name: str) -> str:

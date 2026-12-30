@@ -3462,7 +3462,7 @@ class TestFix2mExtractionDoesNotDropOrMisplaceContent(unittest.TestCase):
         scan_only = builders.make_pdf_streams(self.tmp / "scan.pdf", streams=["0 0 100 100 re f"])
         with self.assertRaises(doc_ingest.DocRefusal) as ctx:
             doc_ingest.extract_document(scan_only, config=self.cfg, svc=self.svc)
-        self.assertEqual(ctx.exception.message_id, "MSG-DOC-02")
+        self.assertEqual(ctx.exception.message_id, "UI-SOURCE-OCR-PAGE-UNREADABLE")  # it may be a scan
 
         # The marker is shown in the parent text but its words never match a keyword search.
         cut = doc_ingest.cut_passages_and_pieces(
