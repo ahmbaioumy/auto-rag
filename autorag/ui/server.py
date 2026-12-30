@@ -1909,9 +1909,6 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
                       "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
         links.append({"href": "/admin/chat-feedback", "label": _text(config, "w2.screen.chat_feedback"),
                       "title": _text(config, "w2.screen.chat_feedback"), "current": current == "/admin/chat-feedback"})
-        if _new_build(config):
-            links.append({"href": "/admin/build-review", "label": _text(config, "BUILD-REVIEW-MENU"),
-                          "title": _text(config, "BUILD-REVIEW-MENU"), "current": current.startswith("/admin/build-review")})
         links.insert(0, {"href": "/admin", "label": _text(config, "w2.screen.home"),
                          "title": _text(config, "w2.screen.home"), "icon": "home", "current": current == "/admin"})
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},

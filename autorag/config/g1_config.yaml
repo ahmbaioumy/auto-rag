@@ -91,6 +91,12 @@ paths:
     recommended: "autorag/config/prompts/layer_choose.md"
     range: "a text file; the model gets one entry and its candidate names with it"
     topic: "answers"
+  chat_notation_prompt:
+    name: "Instructions for the chat model that writes the calculation"
+    default: "autorag/config/prompts/chat_notation.md"
+    recommended: "autorag/config/prompts/chat_notation.md"
+    range: "a text file; the model gets it with the tables the person may see"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
@@ -1220,6 +1226,21 @@ answer:
   # Topic: answers. Plain name: "The AI leads the chat and asks back". The model fills one checked form, a card comes before
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
+  # Topic: answers. Plain name: "Ask me to confirm what is calculated". The model reads the question with the cards of the
+  # layer, the app says its reading; what the question does not carry waits for a click. Default off, recommended off (until
+  # the measured numbers are better than without it), range on | off.
+  confirm_way: "off"
+  # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
+  # the model). Larger reads more tables and takes longer.
+  confirm_card_tokens: 2500
+  # Topic: answers. Plain name: "Seconds for one reading". Default 90, recommended 90, range 10-300.
+  confirm_model_seconds: 90
+  # Topic: answers. Plain name: "Longest reply of the model for one reading". Default 400, recommended 400, range 100-2000.
+  confirm_out_tokens: 400
+  # Topic: answers. Plain name: "New tries after a statement that cannot be calculated". Default 1, recommended 1, range 0-2.
+  confirm_repairs: 1
+  # Topic: answers. Plain name: "Most readings offered as buttons". Default 3, recommended 3, range 1-5.
+  confirm_choices: 3
   # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
   dialog_friendly_replies: "on"
   # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the

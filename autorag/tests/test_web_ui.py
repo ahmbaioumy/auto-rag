@@ -862,6 +862,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/password-change"), ("POST", "/password-change"), ("GET", "/logout"), ("POST", "/logout"),
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"), ("GET", "/wording"),
             ("GET", "/words"), ("POST", "/words/forget"),
+            ("POST", "/chat/rename"), ("POST", "/chat/delete"), ("POST", "/feedback"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
@@ -876,7 +877,7 @@ class WebUiTests(unittest.TestCase):
         admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish",
-                      "/admin/build-review", "/admin/build-review/private")
+                      "/admin/build-review", "/admin/build-review/private", "/admin/chat-feedback")
         admin_gets += tuple(core + tail for tail in ("", "/group/{group}", "/instructions", "/file", "/export"))
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
@@ -890,6 +891,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/chat", None), ("GET", "/status", None), ("GET", "/wording", None),
             ("GET", "/password-change", None), ("GET", "/words", None), ("POST", "/words/forget", {"id": "1"}),
             ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
+            ("POST", "/chat/rename", {}), ("POST", "/chat/delete", {}), ("POST", "/feedback", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("GET", "/logout", None), ("POST", "/logout", {}),
             ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),
@@ -1192,6 +1194,16 @@ class WebUiTests(unittest.TestCase):
             admin = reopened.get("/admin/chat-feedback")
             self.assertIn("administrator viewing is off", admin.text)
             self.assertNotIn("Persist this question", admin.text)
+            answers.private_text = str.upper  # stands for the app's privacy filter
+            with mock.patch.dict(_SETTINGS, {"chat_history": {"max_turns": 500, "retention_days": 365,
+                                                              "feedback_admin_visible": True}}):
+                self.assertNotIn("USEFUL", reopened.get("/admin/chat-feedback").text)  # sent while viewing was off
+                self.login(reopened)
+                reopened.post("/feedback", data={"conversation_id": ident, "ordinal": "1", "vote": "down", "note": "Seen now",
+                                                 "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
+                shown = reopened.get("/admin/chat-feedback").text
+                self.assertIn("SEEN NOW", shown)
+                self.assertIn("PERSIST THIS QUESTION", shown)
             deleted = reopened.post("/chat/delete", data={"conversation_id": ident,
                                                             "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
             self.assertEqual(deleted.status_code, 303)
@@ -1206,7 +1218,7 @@ class WebUiTests(unittest.TestCase):
             self.assertNotIn(absent, page)
         text_at, first_at = page.index("Which one do you mean?"), page.index('value="First one"')
         self.assertLess(text_at, first_at)  # the choices are buttons directly under the question
-        self.assertNotIn("<p", page[page.index('<div class="choices">'):page.index("</article>")])
+        self.assertNotRegex(page[page.index('<div class="choices">'):page.index("</article>")], r"<p[ >]")  # not the icon's <path>
 
     def test_a_refusal_is_not_an_answer_and_has_no_empty_fields(self) -> None:
         self.login()

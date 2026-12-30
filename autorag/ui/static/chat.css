@@ -73,5 +73,6 @@ details ul { padding-left: 1.25rem; }
   #history-list a { max-width: 100%; background: var(--surface); }
   .turn-question p { max-width: 90%; }
 }
+#history-list:has(.chat-menu[open]) { max-height: none; }
 #history-list:empty { display: none; }
 .answer-number .number-label::first-letter { text-transform: uppercase; }

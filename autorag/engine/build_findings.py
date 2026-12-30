@@ -13,6 +13,7 @@ from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meani
 from autorag.engine.source_package import Envelope
 
 _MONTH = re.compile(r"\d{4}-(0[1-9]|1[0-2])")
+LIST_USED = 0.5  # of the entries of a list, the share a code column has to use before the list explains it
 
 
 @dataclass(frozen=True)
@@ -143,13 +144,14 @@ def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
     """A column that is there in every month with days inside that month; lists whose names say no month (weekly
     ones) only have to hold days in it."""
     result = []
-    dated = [m for m in topic.members if m.period]
+    sure = [m for m in topic.members if m.id not in topic.doubtful]
+    dated = [m for m in sure if m.period]
     for canonical in topic.canonicals:
-        if canonical.private or len(canonical.members) < len(topic.members):
+        if canonical.private or any(m.id not in canonical.members for m in sure):
             continue
         if any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
             continue
-        for member in dated or topic.members:
+        for member in dated or sure:
             span = facts.date_range(member.id, canonical.members[member.id].resource.id)
             if span is None:
                 break
@@ -208,6 +210,14 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
     return best
 
 
+def readable(value: str) -> bool:
+    """A text a person can read as a description: no number, identifier, amount or date."""
+    value = value.strip()
+    if sum(c.isalpha() for c in value) < 2:
+        return False
+    return len(value.split()) > 1 or not any(c.isdigit() for c in value)
+
+
 def _match(seen, periods, rows, month, key, text, only):
     meanings: dict[str, dict[str, str]] = {}
     used: dict[tuple[str, str], tuple] = {}
@@ -221,6 +231,13 @@ def _match(seen, periods, rows, month, key, text, only):
                 given.setdefault(row[key], set()).add(row[text])
                 where.setdefault((row[key], row[text]), (owner, row))
         if set(given) != codes or any(len(found) != 1 for found in given.values()):
+            return None
+        if not all(readable(t) for found in given.values() for t in found):
+            return None
+        # the list belongs to the column only when the column also uses a good part of the list
+        offered = {row[key] for _o, row in rows if row[key] is not None and (month is None or row[month] == periods[table_id])
+                   and (only is None or row[only[0]] == only[1])}
+        if len(codes) < float(LIST_USED) * len(offered):
             return None
         meanings[table_id] = {code: next(iter(found)) for code, found in given.items()}
         if len(set(meanings[table_id].values())) != len(codes):
@@ -312,12 +329,29 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
                     value, resource, line = at[0]
                     support[(code, value)] = Support(resource, line)
                     codes[code] = value
+    if any(m is None for codes in meanings.values() for m in codes.values()) and not support:
+        support = _example_rows(topic, canonical, facts)
     by_code: dict[str, set] = {}
     for codes in meanings.values():
         for code, meaning in codes.items():
             by_code.setdefault(code, set()).add(meaning)
     changed = changed or any(len(found) > 1 for found in by_code.values())
     return CodePage(canonical.id, meanings, counts, support, changed, name, shifted)
+
+
+def _example_rows(topic, canonical: Canonical, facts) -> dict[tuple[str, str], Support]:
+    """Three lines of the data, so that an open code can be recognised."""
+    table_id, column = next(iter(canonical.members.items()))
+    package = next(m.package for m in topic.members if m.id == table_id)
+    others = [c for c in package.payload.columns if c.privacy == "public" and c.resource.id != column.resource.id]
+    shown = [column, *others][:6]
+    rows = facts.rows(table_id, [c.resource.id for c in shown], 1000) or ()
+    picked: dict[str, tuple] = {}
+    for row in rows:
+        if row[0] is not None and row[0] not in picked:
+            picked[row[0]] = row
+    return {(code, ""): Support(table_id, " | ".join(f"{c.resource.name}: {v}" for c, v in zip(shown, row)))
+            for code, row in list(picked.items())[:3]}
 
 
 def _natural(name: str) -> tuple:

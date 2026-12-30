@@ -254,6 +254,36 @@ def register_chain(registry: HandlerRegistry) -> None:
     registry.register("DECIDE", build_decide.decide)
 
 
+def checked_units(claims: list[Any], groups: Sequence[Any], facts: Any, settings: Any) -> list[Any]:
+    """A unit that the values themselves speak against is not taken: after a change seen in the values the earlier unit no
+    longer holds, and a typical value too large for the unit of time is asked about."""
+    said = {c.subject_ids[0]: str(c.value.value).strip().casefold() for c in claims
+            if c.field == "unit" and c.value is not None}
+    sizes = {str(k).casefold(): float(v) for k, v in settings["unit_sizes"].items()}
+    doubted: set[str] = set()
+    for group in groups:
+        for canonical in group.canonicals:
+            order = list(canonical.members)
+            for change in canonical.changes:
+                if change.kind != "unit" or change.factor in (None, 1.0):
+                    continue
+                before = said.get(canonical.members[change.before_table].resource.id)
+                for table_id in order[order.index(change.after_table):]:
+                    column_id = canonical.members[table_id].resource.id
+                    if before and said.get(column_id) == before:
+                        doubted.add(column_id)
+            for table_id, column in canonical.members.items():
+                size = sizes.get(said.get(column.resource.id, ""))
+                values = facts.numbers(table_id, column.resource.id) if size and size >= 3600 else ()
+                if values and sorted(values)[len(values) // 2] * size > TIME_CEILING_SECONDS:
+                    doubted.add(column.resource.id)
+    return [c.model_copy(update={"value": None, "unknown_reason": "the values speak against it", "validation": "pending"})
+            if c.field == "unit" and c.subject_ids[0] in doubted else c for c in claims]
+
+
+TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than 200 hours
+
+
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
                 read_scope: frozenset[str] | None = None) -> BuildOutcome:
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
@@ -263,7 +293,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
-    from autorag.engine.group_candidates import candidate_tables_from_packages, score_candidates
+    from autorag.engine.group_candidates import candidate_tables_from_packages, left_out, score_candidates
     from autorag.engine.package_render import tables_of
 
     registry = HandlerRegistry()
@@ -274,7 +304,13 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     work.journal.create_run(work.run_id, inventory)
     work.journal.recover_running()
     facts = facts or PackageFacts(tuple(tables.values()))
-    candidates = score_candidates(candidate_tables_from_packages(tuple(tables.values())))
+    described = candidate_tables_from_packages(tuple(tables.values()))
+    candidates = score_candidates(described)
+    main, doubtful = left_out(described, candidates.groups)
+    wanted_groups = [(c.member_ids, ()) for c in candidates.groups if not set(c.member_ids) & set(main)
+                     and not set(c.member_ids) & set(doubtful)]
+    if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):
+        wanted_groups.insert(0, ((*main, *doubtful), doubtful))
 
     claims: list[Any] = []
     statements: list[Any] = []
@@ -298,14 +334,16 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     meanings, identity = supported_claims(claims)
 
     groups = []
-    for candidate in candidates.groups:
-        group = registry.handler("CONNECT_COLUMNS")(work, tables, candidate.member_ids, facts, meanings, identity,
-                                                    differs)
+    for member_ids, unsure in wanted_groups:
+        group = registry.handler("CONNECT_COLUMNS")(work, tables, member_ids, facts, meanings, identity, differs)
+        group = replace(group, doubtful=unsure)
         if statements:
             links = registry.handler("CONNECT_TEXT")(work, statements, group, meanings)
             group = replace(group, text_links=links)
         groups.append(group)
 
+    claims = checked_units(claims, groups, facts, work.settings)
+    meanings, identity = supported_claims(claims)
     findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
                       passages(texts), [link for group in groups for link in group.text_links])
     findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)

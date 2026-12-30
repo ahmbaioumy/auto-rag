@@ -155,6 +155,8 @@ def main(out: Path) -> int:
         open_chat(six._REFUND_Q)  # noqa: SLF001
         look("phone-old-chat")
         page.locator("#history-list .chat-menu > summary").first.click()
+        check(page.evaluate("() => { const l = document.querySelector('#history-list'); return l.scrollHeight <= l.clientHeight + 1; }"),
+              "the open menu is not cut off on the phone")
         look("phone-menu")
         browser.close()
     running.stop()
