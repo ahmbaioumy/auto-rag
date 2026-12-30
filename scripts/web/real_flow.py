@@ -3,9 +3,10 @@
 The app is started and closed by the START file an administrator uses (scripts/web/start_auto_rag.cmd, a copy of it; only
 its Python path and program folder are filled in). The administrator then sets the first password, goes through the six
 steps with the new Build and its question pages, publishes, a normal user signs in and asks. Every expected number is
-handwritten SQL run here, apart from the app. No test doubles, no scripted model: the real small model, on 127.0.0.1.
+handwritten SQL run here, apart from the app. No test doubles, no scripted model: a real pinned model on 127.0.0.1
+(with the smallest one the new Build reads too little to ask anything; the job "small" keeps that in sight).
 
-    python scripts/web/real_flow.py chat|life OUTPUT-FOLDER      (exit 0 = every check of that part is right)
+    python scripts/web/real_flow.py chat|life OUTPUT-FOLDER [small|4b|8b]   (exit 0 = every check of that part is right)
 
 chat: the whole way, the questions of the invented topic, a right taken away, the AI model's own page and faults.
 life: first Build killed, second Build (question during it, stopped, app closed, app killed), "Update now", the daily
@@ -35,6 +36,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web")]
 
 import real_start as rs  # noqa: E402
+from walk2 import stage_walk_model  # noqa: E402
 
 DATA, BASES = Path(str(ROOT) + "-data"), Path(str(ROOT) + "-databases")  # where the START file looks
 REVIEW = "/admin/build-review"
@@ -78,8 +80,8 @@ def numbers(text: str) -> list[str]:
 
 
 class Flow:
-    def __init__(self, out: Path) -> None:
-        self.out, self.run = out, rs.Run(out)
+    def __init__(self, out: Path, size: str) -> None:
+        self.out, self.run, self.size, self.published = out, rs.Run(out), size, False
         self.work = Path(tempfile.mkdtemp(prefix="realflow_", dir=os.environ.get("RUNNER_TEMP") or None))
         self.database = BASES / "depot.sqlite"
         self.passwords = {k: "Aa1-" + secrets.token_urlsafe(18) for k in ("admin", "first", "chosen")}
@@ -145,7 +147,8 @@ class Flow:
         self.token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         self.models = root / str(svc.engine_setting("app_model", "model_folder"))
         self.url = f"http://127.0.0.1:{int(svc.load().get('network.engine_port'))}"
-        self.model = rs.stage_model(self.work, self.models)
+        os.environ["WALK2_MODEL"] = self.size  # a pinned, hash-checked model of scripts/bench/settings.yaml
+        self.model = stage_walk_model(self.work, self.models)
 
     def start_file(self, *words: str, limit: float = 300.0) -> int:
         said = self.work / "start-file.txt"
@@ -200,7 +203,14 @@ class Flow:
         return page.get_by_role("button", name=rs.text(key), exact=True)
 
     def go(self, page, path: str) -> str:
-        page.goto(self.url + path)
+        for attempt in range(3):
+            try:
+                page.goto(self.url + path)
+                break
+            except Exception as exc:  # noqa: BLE001 - a running Build's page loads itself again at the same moment
+                if "interrupted by another navigation" not in str(exc) or attempt == 2:
+                    raise
+                page.wait_for_load_state("load")
         return page.locator("body").inner_text()
 
     def sign_in(self, page, name: str, password: str) -> None:
@@ -209,6 +219,16 @@ class Flow:
     def both_sign_in(self) -> None:
         self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
         self.sign_in(self.user, rs.PLAIN_USER, self.passwords["chosen"])
+        self.model_ready()
+
+    def model_ready(self) -> None:
+        """After a start the person waits until step 1 says the model is there, as the page tells him."""
+        began = time.monotonic()
+        while rs.text("UI-ADMIN-MODEL-STATE-READY") not in self.model_status():
+            if time.monotonic() - began > 120:
+                raise RuntimeError("the model did not become ready after a start: " + self.model_status())
+            time.sleep(1)
+        self.run.timing["model_ready_after_start"] = round(time.monotonic() - began, 1)
 
     def shot(self, page, name: str) -> None:
         rs.pictures(self.run, page, name)
@@ -349,7 +369,7 @@ class Flow:
         consent = page.locator("form[action='/admin/sources/storage-consent'] button")
         self.press(page, consent if consent.count() else "form[action='/admin/sources/build'] button", 60_000)
 
-    def wait_build(self, name: str, limit: float = 600.0) -> str:
+    def wait_build(self, name: str, limit: float = 900.0) -> str:
         began = time.monotonic()
         state = ""
         while time.monotonic() - began < limit:
@@ -358,7 +378,9 @@ class Flow:
                 break
             time.sleep(1)
         self.run.timing[name] = round(time.monotonic() - began, 1)
-        print(f"BUILD {name}: {state} after {self.run.timing[name]} s: {json.dumps(rs.build_state())[:600]}", flush=True)
+        found = rs.build_state()
+        print(f"BUILD {name}: {state} after {self.run.timing[name]} s: reason={found.get('reason')} calls={found.get('calls')} "
+              f"questions={found.get('questions')} parts not read={found.get('failed_units')}", flush=True)
         self.go(self.admin, "/admin/data")
         self.shot(self.admin, name)
         return state
@@ -368,6 +390,10 @@ class Flow:
         page = self.admin
         self.go(page, "/admin/data")
         self.press(page, f"main a[href='{REVIEW}']", 60_000)
+        if not page.locator("input[name=question_id]").count() and not self.button(page, "BUILD-REVIEW-FINISH").count():
+            self.shot(page, "30-no-questions")
+            raise RuntimeError("the Build ended ready but its page offers no question and no next step: "
+                               + " ".join(page.locator("main").inner_text().split())[:300])
         seen: list[str] = []
         clicks = 0
         while page.locator("input[name=question_id]").count() and len(seen) < 80:
@@ -397,8 +423,8 @@ class Flow:
         self.press(page, self.button(page, "BUILD-REVIEW-PUBLISH"), SLOW)
         clicks += 1
         self.shot(page, "32-published")
-        self.ok("step 3: the figures are published", rs.text("BUILD-REVIEW-PUBLISHED") in page.locator("main").inner_text(),
-                page.locator("main").inner_text()[:400])
+        self.published = self.ok("step 3: the figures are published", rs.text("BUILD-REVIEW-PUBLISHED")
+                                 in page.locator("main").inner_text(), page.locator("main").inner_text()[:400])
         print(f"CLICKS on question pages: {clicks}, questions {len(seen)}", flush=True)
         body = self.go(page, REVIEW + "/private")
         self.shot(page, "33-private-columns")
@@ -520,6 +546,7 @@ class Flow:
                 self.ok("first build: the process was killed while it ran", caught, str(rs.build_state().get("step")))
                 self.start()
                 self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+                self.model_ready()
                 figure, said, _ = self.ask(self.admin, ASKED[0][1])
                 self.shot(self.admin, "81-question-after-killed-first-build")
                 self.ok("after a killed first build no number is shown", not numbers(figure), said)
@@ -531,6 +558,9 @@ class Flow:
             self.ok("step 3: the first build ends ready", state == "ready", f"{state} in {self.run.timing['22-build-first']} s")
         with self.part("step 3 questions and publish of the figures"):
             self.questions_and_publish()
+        if not self.published:  # nothing after this can be true: say so once, do not wait for it
+            self.ok("NOT REACHED: rights, user, Publish, questions and everything after (no figures published)", False)
+            return
         with self.part("confirm data"):
             self.confirm_figures()
         with self.part("users and rights"):
@@ -854,8 +884,8 @@ class Flow:
         finally:
             flag.unlink(missing_ok=True)
             app.stop()
-        self.start()
-        self.both_sign_in()
+            self.start()
+            self.both_sign_in()
 
     def data_line(self) -> str:
         found = re.search(r"Answers currently use the last good data[^\n]*", self.update_page())
@@ -904,7 +934,9 @@ class Flow:
                 self.browser = pw.chromium.launch()
                 self.admin, self.user = self.new_page(), self.new_page()
                 self.setup(kill_first_build=job == "life")
-                if job == "chat":
+                if not self.published:
+                    pass
+                elif job == "chat":
                     self.chat()
                     self.model_faults()
                 else:
@@ -936,9 +968,9 @@ class Flow:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3 or sys.argv[1] not in ("chat", "life"):
-        raise SystemExit("usage: real_flow.py chat|life output-folder")
+    if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("chat", "life"):
+        raise SystemExit("usage: real_flow.py chat|life output-folder [model of scripts/bench/settings.yaml, default 4b]")
     rs.configure_utf8_output()
     out_dir = Path(sys.argv[2]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    raise SystemExit(Flow(out_dir).go_all(sys.argv[1]))
+    raise SystemExit(Flow(out_dir, (sys.argv + ["4b"])[3]).go_all(sys.argv[1]))
