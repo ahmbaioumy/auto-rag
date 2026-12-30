@@ -120,7 +120,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
     maps = [approved] if isinstance(approved, ApprovedMap) else list(approved)
-    tables, readiness = [], []
+    tables, readiness, twice = [], [], []
     with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
         for one in maps:
             table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
@@ -129,6 +129,9 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                 raise RuntimeError("layer_of_another_map")
             tables.append(table)
             readiness.append(read_readiness(db, one.map.group.id))
+            held = db.execute("SELECT cases FROM topic_state WHERE group_id=?", (one.map.group.id,)).fetchone() \
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_state'").fetchone() else None
+            twice.append(0 if held is None else int(held[0]))
     folder = Path(data_root) / STAGING
     shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
     folder.mkdir(parents=True)
@@ -151,7 +154,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if svc.settings_file() is not None:  # what the data page says about the table now in use
-        first, *more = [finished_layer.facts(one, ready_of, packages) for one, ready_of in zip(maps, readiness)]
+        first, *more = [{**finished_layer.facts(one, ready_of, packages), "state_cases": cases}
+                        for one, ready_of, cases in zip(maps, readiness, twice)]
         finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
