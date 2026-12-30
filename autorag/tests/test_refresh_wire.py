@@ -17,6 +17,7 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -381,10 +382,21 @@ class Chain:
         assert got == [tuple(w) for w in wanted], what
 
     def answer_the_questions(self) -> None:
+        """Only what is still open: the answers carried from before stay as they are."""
         outcome = build_run.replay(self.data, self.svc)
-        made = type("Made", (), {"outcome": outcome, "packages": build_run.load_packages(self.data, self.svc)})
+        states = self.service._load()[2]  # noqa: SLF001
+        rest = []
         for question in outcome.questions:
+            if states[question.id] not in ("open", "waiting"):
+                continue
             print("asked:", question.kind, question.wording.split("\n")[0][:200], flush=True)
+            if question.kind == "codes" and not {"right", "leave"} & {c.id for c in question.choices}:
+                # no document says it for these months: the admin does not know either, the values stay unnamed
+                self.service.answer("admin", question.id, question.proposal_hash, "dont_know", {}, False)
+            else:
+                rest.append(question)
+        made = type("Made", (), {"outcome": type("Open", (), {"questions": rest}),
+                                 "packages": build_run.load_packages(self.data, self.svc)})
         bp.answer_on_the_pages(self.service, made)
 
     def state(self) -> dict:
@@ -539,7 +551,7 @@ def test_09_a_new_month_waits_and_then_is_answered(chain):
     world.run(database, _copy_rows(world, database, "calls_2025_11", "calls_2026_01", "M", "delivery_id LIKE 'D%'",
                                    call_id="'M'" + world.cat + "call_id", call_date=world.date_later("call_date")))
     made = chain.update()
-    assert made.result == "waiting" and made.values["count"] > 0, made
+    assert made.result == "waiting" and 0 < made.values["count"] <= 8, made  # only what the new month raises
     assert chain.state()["status"] == "waiting" and chain.shown() == before
     chain.answer_the_questions()
     _published(chain, "new month")
@@ -575,6 +587,18 @@ def answer_first_way(service: BuildReviewService) -> None:
         result, _ = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
         if result == "confirm":
             service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
+
+
+def test_only_the_next_month_of_a_series_is_taken_over_without_asking():
+    def table(ident: str, name: str, *columns: str):
+        payload = SimpleNamespace(table=SimpleNamespace(name=name), columns=[
+            SimpleNamespace(resource=SimpleNamespace(id=c)) for c in columns])
+        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload)
+
+    old = [table("t1", "sale_2024_01", "a"), table("t2", "sale_2024_02", "b")]
+    new = [table("t2", "sale_2024_02", "b", "extra"), table("t3", "sale_2024_03", "c"), table("t4", "refunds", "d")]
+    added, gone = rw.month_changes(old, new)
+    assert added == {"t3", "c"} and gone == {"t1", "a"}
 
 
 # ---- 3b. a second topic: ten updates of a shop's month tables in one SQLite file -------------------------------------------
@@ -629,7 +653,12 @@ def test_ten_updates_of_a_second_topic(tmp_path):
         for operation, column in ((gm.ROWS, table), (gm.OP_SUM, f"{table}.amount")):
             plan = {"operation": operation, "column": column, "from": period[0].isoformat(),
                     "to": (period[1] - dt.timedelta(1)).isoformat()}
-            rows = tw.ask(engine, plan)
+            try:
+                rows = tw.ask(engine, plan)
+            except LookupError:  # say what the layer of this topic lists
+                held = engine._catalogue_for(store.active_generation())  # noqa: SLF001
+                print("asked for", column, "listed:", [(e.id, e.kind, e.role) for e in held.entries], flush=True)
+                raise
             got.append(int(rows[0][1] or 0) if rows else 0)
         return got
 

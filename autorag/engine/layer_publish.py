@@ -94,7 +94,11 @@ class LayerSettings:
         if held != key:
             merged = self._svc.load().model_dump()
             connection = {"id": self._ident, "dialect": "sqlite", "server": "local", "database": topic}
-            merged["sources"] = {**merged.get("sources", {}), "selected_tables": [], "sql_connections": [connection]}
+            # the layer is a local file: what a proof unlocked for its SQL source (locked in the app) is not carried
+            locked = {key.split(".", 1)[1]: value for key, value in getattr(self._svc, "_locked_keys", {}).items()
+                      if key.startswith("sources.")}
+            merged["sources"] = {**merged.get("sources", {}), **locked, "selected_tables": [],
+                                 "sql_connections": [connection]}
             config = self._svc._validate_and_build(merged)  # noqa: SLF001 - the service's own check of a settings tree
             self._built = (key, config)
         return config
