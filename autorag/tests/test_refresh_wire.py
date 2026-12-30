@@ -29,6 +29,7 @@ from autorag.engine import build_run
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import topic_answers
 from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
 from autorag.engine.audit import AuditStore
@@ -582,7 +583,8 @@ def test_10_a_new_column(chain):
 
 
 def answer_first_way(service: BuildReviewService) -> None:
-    """Every open question on the pages: a list is confirmed, two rows are never one thing, else the first answer."""
+    """Every open question on the pages: a list is confirmed, else the first answer (a month is complete, the sale number is one sale, a
+    sale written twice counts once)."""
     clicks = 0
     while (page := service.page())["screen"] == "question":
         item, clicks = page["question"], clicks + 1
@@ -590,7 +592,7 @@ def answer_first_way(service: BuildReviewService) -> None:
         if item.get("entries"):
             service.confirm_list("admin", item["id"], item["proposal_hash"], [e["key"] for e in item["entries"]])
             continue
-        choice = "no" if item["kind"] == "identity" else item["choices"][0]["id"]
+        choice = "complete" if item["kind"] == "coverage" else item["choices"][0]["id"]  # the shop is closed after the 27th
         result, _ = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
         if result == "confirm":
             service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
@@ -610,6 +612,10 @@ def test_only_the_next_month_of_a_series_is_taken_over_without_asking():
 
 # ---- 3b. a second topic: ten updates of a shop's month tables in one SQLite file -------------------------------------------
 
+# The line number is the table's key; the sale number is what one sale is told apart by, and the app asks about it
+SHOP = "(line_id INTEGER PRIMARY KEY, sale_id INTEGER, sale_date TEXT, amount INTEGER)"
+
+
 @pytest.mark.skipif(SQL_SERVER, reason="the SQLite topic")
 def test_ten_updates_of_a_second_topic(tmp_path):
     case = unittest.TestCase()
@@ -622,9 +628,12 @@ def test_ten_updates_of_a_second_topic(tmp_path):
 
     with closing(sqlite3.connect(path)) as db, db:
         for month in range(1, 13):
-            db.execute(f"CREATE TABLE sale_2024_{month:02d} (sale_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)")
-            db.executemany(f"INSERT INTO sale_2024_{month:02d} VALUES (?,?,?)",
+            db.execute(f"CREATE TABLE sale_2024_{month:02d} {SHOP}")
+            db.executemany(f"INSERT INTO sale_2024_{month:02d} (sale_id,sale_date,amount) VALUES (?,?,?)",
                            ((month * 100_000 + i, f"2024-{month:02d}-{i % 27 + 1:02d}", i % 90) for i in range(200)))
+        # some sales are written twice by the till: one sale, counted once
+        db.execute("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id,sale_date,amount FROM sale_2024_12 "
+                   "WHERE sale_id%40=7")
     svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
     egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
                                      last_block_path=tmp_path / "block.json")
@@ -680,9 +689,10 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     def independent_figures(period) -> list[int]:
         with closing(sqlite3.connect(path)) as db:
             names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sale%'")]
-            parts = " UNION ALL ".join(f"SELECT sale_date,amount FROM {name}" for name in names)
-            return list(db.execute(f"SELECT COUNT(*),COALESCE(SUM(amount),0) FROM ({parts}) WHERE sale_date>=? "
-                                   "AND sale_date<?", (period[0].isoformat(), period[1].isoformat())).fetchone())
+            parts = " UNION ALL ".join(f"SELECT sale_id,sale_date,amount FROM {name}" for name in names)
+            return list(db.execute(f"SELECT COUNT(*),COALESCE(SUM(amount),0) FROM (SELECT DISTINCT sale_id,sale_date,amount "
+                                   f"FROM ({parts})) WHERE sale_date>=? AND sale_date<?",
+                                   (period[0].isoformat(), period[1].isoformat())).fetchone())
 
     def shown_now() -> list[list[int]]:
         return [published_figures(period) for period in (year, late)]
@@ -715,7 +725,8 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     generation = store.active_generation()
     made = update()  # 1
     assert (made.result, made.built, made.calls) == ("unchanged", False, 0) and store.active_generation() == generation
-    run("INSERT INTO sale_2024_12 SELECT sale_id+1000,sale_date,amount FROM sale_2024_12 WHERE sale_id%10=0")  # 2
+    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+1000,sale_date,amount FROM sale_2024_12 "
+        "WHERE sale_id%10=0")  # 2
     settled()
     check("new rows")
     run("UPDATE sale_2024_11 SET amount=amount+7 WHERE sale_id%50=1")  # 3
@@ -729,7 +740,8 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     before = shown_now()
     made = update(lost=True)  # 5
     assert (made.result, made.key) == ("failed", "UI-UPDATE-SOURCE-FAILED") and shown_now() == before, made
-    run("INSERT INTO sale_2024_12 SELECT sale_id+2000,sale_date,amount FROM sale_2024_12 WHERE sale_id%25=0")  # 6
+    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+2000,sale_date,amount FROM sale_2024_12 "
+        "WHERE sale_id%25=0")  # 6
     asked_to_stop: list = []
     made = update(cancelled=lambda: asked_to_stop.append(1) or len(asked_to_stop) > 4)
     assert made.result == "stopped" and shown_now() == before, made
@@ -755,8 +767,9 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     assert rw.answer_missing(data, rw.DELETED)
     settled()
     check("a month deleted")
-    run("CREATE TABLE sale_2025_01 (sale_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)",  # 10: month, column
-        "INSERT INTO sale_2025_01 SELECT sale_id+5000000,'2025-01'||substr(sale_date,8),amount FROM sale_2024_12",
+    run(f"CREATE TABLE sale_2025_01 {SHOP}",  # 10: a new month with a new column
+        "INSERT INTO sale_2025_01 (sale_id,sale_date,amount) SELECT DISTINCT sale_id+5000000,"
+        "'2025-01'||substr(sale_date,8),amount FROM sale_2024_12",
         "ALTER TABLE sale_2025_01 ADD COLUMN shop_note TEXT")
     settled()
     check("new month with a new column", year, late, january)
@@ -782,8 +795,8 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
     each = ROWS // 12
     with closing(sqlite3.connect(path)) as db, db:
         for month in range(1, 13):
-            db.execute(f"CREATE TABLE sale_2024_{month:02d} (sale_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)")
-            db.executemany(f"INSERT INTO sale_2024_{month:02d} VALUES (?,?,?)",
+            db.execute(f"CREATE TABLE sale_2024_{month:02d} {SHOP}")
+            db.executemany(f"INSERT INTO sale_2024_{month:02d} (sale_id,sale_date,amount) VALUES (?,?,?)",
                            ((month * 10_000_000 + i, f"2024-{month:02d}-{i % 27 + 1:02d}", i % 90) for i in range(each)))
     svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
     egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
@@ -808,6 +821,16 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
         return rw.update_layer(data, svc=svc, sources=sources, adapter=Scripted(), publish=publish,
                                cancelled=lambda: False)
 
+    def published_as_the_source() -> None:
+        """The layer holds every row and the same total as the source."""
+        table = build_run.approve(data, svc)[2].table_name
+        with closing(sqlite3.connect(store.gen_dir(store.active_generation()) / topic_answers.FILE_NAME)) as db:
+            got = db.execute(f'SELECT COUNT(*),SUM(amount) FROM "{table}"').fetchone()
+        with closing(sqlite3.connect(path)) as db:
+            parts = " UNION ALL ".join(f"SELECT amount FROM sale_2024_{m:02d}" for m in range(1, 13))
+            assert got == db.execute(f"SELECT COUNT(*),SUM(amount) FROM ({parts})").fetchone()
+
+    published_as_the_source()
     began = time.monotonic()
     assert update().result == "unchanged"
     print(f"update with nothing changed {time.monotonic() - began:.0f} s, peak {_peak_mb():.0f} MB")
@@ -818,4 +841,5 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
     print(f"update with 1 % changed: {made.result} {made.key} {time.monotonic() - began:.0f} s, calls {made.calls}, "
           f"peak {_peak_mb():.0f} MB, python {sys.version.split()[0]}")
     assert made.result == "published", made
+    published_as_the_source()
     case.doCleanups()
