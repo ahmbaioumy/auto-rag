@@ -1004,9 +1004,9 @@ class SourcesController:
         if result.get("state") == "running" and result.get("started_at"):
             result["elapsed_seconds"] = self._elapsed(result)
         if self.data_root is not None:
-            from autorag.engine.refresh_wire import only_in_layer
+            from autorag.engine.refresh_wire import kept_count
 
-            result["retained_rows"] = len(only_in_layer(self.data_root, self.svc))
+            result["retained_rows"] = kept_count(self.data_root)
         return result
 
     @staticmethod
@@ -1187,18 +1187,13 @@ class SourcesController:
                 sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                         data_root=self.data_root, protected_roots=self.protected_roots)
                            for entry in entries]
-                def after_copy(path: Path, _packages: Sequence[Any]) -> None:
-                    from autorag.engine.refresh_wire import BASE_INFO, keep_published_rows, read_state
-
-                    try:
-                        info = json.loads((self.data_root / BASE_INFO).read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        info = {}
-                    try:
-                        keep_published_rows(self.data_root / refresh_wire.BASE, path, info, self.svc,
-                                            read_state(self.data_root), drop_kept=bool(self._state.get("drop_history")))
+                def after_copy(path: Path, packages: Sequence[Any]) -> None:
+                    try:  # the rule of the daily update for rows that are gone at the source
+                        refresh_wire.keep_published_rows(self.data_root, path, packages, self.svc,
+                                                         drop_kept=bool(self._state.get("drop_history")))
                     except refresh_wire.UpdateStopped as stopped:
                         refresh_wire.record_build_question(self.data_root, stopped, datetime.now(timezone.utc).isoformat())
+                        tell(reason_values=dict(stopped.values))
                         raise SourceOperationError(stopped.key) from stopped
 
                 web = None

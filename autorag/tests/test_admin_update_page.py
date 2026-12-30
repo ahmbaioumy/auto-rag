@@ -87,7 +87,7 @@ class UpdatePageTests(unittest.TestCase):
     def test_run_history_says_waiting_when_layer_has_an_open_question(self) -> None:
         self.sign_in("ada")
         self.service.layer = SimpleNamespace(status=lambda: {"status": "question", "question": {"key": "UI-UPDATE-QUESTION-ROWS", "values": {}}})
-        self.service.result = "ok"
+        self.service.result, self.service.failure_kind = "ok", "waiting_for_answer"
         page = self.client.get("/admin/update", headers=_HOST)
         self.assertIn("Waiting for your answer", page.text)
         self.assertIn("#update-question", page.text)
@@ -97,13 +97,15 @@ class UpdatePageTests(unittest.TestCase):
 
     def test_page_edits_the_vanished_row_rule_for_each_selected_table(self) -> None:
         self.world.app.svc.save({"sources": {"selected_tables": ["main.orders"]}})
+        self.service.layer = SimpleNamespace(status=lambda: {"status": "published"})
         self.sign_in("ada")
         page = self.client.get("/admin/update", headers=_HOST)
         self.assertIn("main.orders", page.text)
         self.assertIn("Mirror source (recommended)", page.text)
-        self.assertIn("Keep history retains rows", page.text)
+        self.assertIn("Keep history: the source keeps", page.text)
         saved = self.client.post("/admin/update/missing-rows", data={
-            "csrf_token": self.client.cookies["csrf"], "mode:main.orders": "retain_history"}, headers=_POST)
+            "csrf_token": self.client.cookies["csrf"], "mode:main.orders": "retain_history",
+            "days:main.orders": "60"}, headers=_POST)
         self.assertEqual(saved.status_code, 303)
         self.assertEqual(self.world.app.svc.engine_setting("update", "missing_rows_by_table")["main.orders"]["mode"],
                          "retain_history")
@@ -122,7 +124,7 @@ class _UpdateService:
         run = SimpleNamespace(started_at="2026-12-24T02:00:00+04:00", ended_at="2026-12-24T02:00:02+04:00",
                               trigger="daily", source_id="sales", result=getattr(self, "result", "failed"), message_id="MSG-REF-04",
                               tables_read=("sales",), tables_changed=("sales",),
-                              failure_kind="database_unreachable", retryable=True, changed_items=())  # the RefreshRun fields
+                              failure_kind=getattr(self, "failure_kind", "database_unreachable"), retryable=True, changed_items=())  # the RefreshRun fields
         return {"layer": self.layer.status() if hasattr(self, "layer") else None,
                 "daily_time": "02:00", "schedule": Schedule("daily", "02:00", 4, "08:00", "18:00"), "next_run": "next run",
                 "published_at": "2026-12-23T02:00:02+04:00", "runs": (run,), "failed": run,

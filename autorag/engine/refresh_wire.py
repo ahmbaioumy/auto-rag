@@ -137,17 +137,37 @@ def only_in_layer(data_root: Path, svc: Any) -> list[dict[str, Any]]:
     return found
 
 
-def keep_published_rows(base: Path, copy: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any], *,
-                        today: dt.date | None = None, read_at: str | None = None, drop_kept: bool = False) -> int:
-    """Apply the daily vanished-row rule to a manual Build's new copy and return its retained-row count."""
-    base = Path(base)
+def kept_count(data_root: Path) -> int:
+    """How many rows the published copy holds that the source no longer has."""
+    path = Path(data_root) / BASE
+    if not path.is_file():
+        return 0
+    with closing(sqlite3.connect(path)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='copy_retained'").fetchone():
+            return 0
+        return int(db.execute("SELECT COUNT(*) FROM copy_retained").fetchone()[0])
+
+
+def keep_published_rows(data_root: Path, copy: Path, packages: Sequence[Any], svc: Any, *, drop_kept: bool = False,
+                        today: dt.date | None = None) -> int:
+    """A manual Build follows the update's rule for vanished rows, with its marking; returns how many rows the new copy
+    keeps. A table that is no longer part of the Build takes its kept rows with it only when the admin confirmed dropping."""
+    root, copy = Path(data_root), Path(copy)
+    base = root / BASE
     if not base.is_file():
         return 0
-    _changed, _gone = compare_copies(base, Path(copy), info, svc, state, today or dt.date.today(), read_at or _now(),
-                                     drop_kept=drop_kept)
+    try:
+        info = json.loads((root / BASE_INFO).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        info = {}
+    read_at = _now()
+    _changed, gone = compare_copies(base, copy, _with_declared_keys(info, packages), svc, read_state(root),
+                                    today or dt.date.today(), read_at, drop_kept=drop_kept, manual=True)
+    with closing(sqlite3.connect(base)) as db:
+        full = dict(db.execute("SELECT table_id,rows FROM copy_tables"))
+    _save(root, removing=gone, read_at=read_at, full={**full, **(read_state(root).get("full") or {})})
     with closing(sqlite3.connect(copy)) as db:
-        exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='copy_retained'").fetchone()
-        return int(db.execute("SELECT COUNT(*) FROM copy_retained").fetchone()[0]) if exists else 0
+        return int(db.execute("SELECT COUNT(*) FROM copy_retained").fetchone()[0])
 
 
 def record_build_question(data_root: Path, stopped: UpdateStopped, read_at: str) -> None:
@@ -215,9 +235,12 @@ def _how(svc: Any, source_name: str) -> tuple[str, int, tuple[str, ...]]:
 
 
 def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any],
-                   today: dt.date, read_at: str, *, drop_kept: bool = False) -> tuple[list[str], dict[str, int]]:
+                   today: dt.date, read_at: str, *, drop_kept: bool = False,
+                   manual: bool = False) -> tuple[list[str], dict[str, int]]:
     """(the tables that changed, {table id: rows that are really gone}). Rows that are kept (history, or the admin's
-    "only cleaned up") are written into `new`. UpdateStopped: a table is missing, or the admin has to say something."""
+    "only cleaned up") are written into `new`. UpdateStopped: a table is missing, or the admin has to say something.
+    `manual` (the Build button): the admin chose the tables, so one that is left out matters only if it holds kept rows.
+    `drop_kept`: the kept rows count as not there."""
     answer = str(state.get("answer") or "")
     once = float(svc.engine_setting("update", "removed_percent_once"))
     total = float(svc.engine_setting("update", "removed_percent_total"))
@@ -232,6 +255,13 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
         old_tables = dict(db.execute("SELECT table_id,source_name FROM old.copy_tables"))
         new_tables = dict(db.execute("SELECT table_id,source_name FROM main.copy_tables"))
         missing = [old_tables[t] for t in old_tables if t not in new_tables]
+        if manual:
+            held = ({r[0] for r in db.execute("SELECT table_id FROM old.copy_retained")} if was_kept and not drop_kept
+                    else set())
+            missing = [old_tables[t] for t in old_tables if t not in new_tables and t in held]
+            if missing:
+                raise UpdateStopped("failed", "UI-SOURCE-BUILD-KEPT-TABLE", tables=", ".join(sorted(missing)))
+            old_tables = {t: n for t, n in old_tables.items() if t in new_tables}
         if missing:  # never a deletion
             raise UpdateStopped("failed", "UI-UPDATE-TABLE-MISSING", tables=", ".join(sorted(missing)))
         changed += [new_tables[t] for t in new_tables if t not in old_tables]
@@ -247,6 +277,9 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
             date = info.get("date", {}).get(table_id)
             _fill(db, "o", "old", held_old, columns, identity, date)
             _fill(db, "n", "main", held_new, columns, identity, date)
+            if drop_kept and was_kept:
+                db.execute("DELETE FROM temp.o WHERE id IN (SELECT row_ordinal FROM old.copy_retained WHERE table_id=?)",
+                           (table_id,))
             before = _one(db, "SELECT COUNT(*) FROM o")
             if set(held_old) == set(held_new) and _same_rows(db):
                 continue
@@ -261,7 +294,7 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                 fewer = 0
             keep = "0"
             values: list[Any] = []
-            if was_kept and not drop_kept:  # once kept, kept unless the admin confirms dropping history
+            if was_kept and not drop_kept:  # once kept, kept
                 keep += " OR id IN (SELECT row_ordinal FROM old.copy_retained WHERE table_id=?)"
                 values.append(table_id)
             if mode == RETAIN and identity and days > 0:
@@ -364,8 +397,10 @@ def looks_like_window(copy: Path, info: Mapping[str, Any], most_days: int, today
 
 # ---- the admin's answers to questions that mean the same -------------------------------------------------------------------
 
-def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
-    """What a question decides, without figures or evidence belonging only to a new or removed month."""
+def _meaning(question: Question, aside: Set[str] = frozenset(), data: Set[str] = frozenset()) -> str:
+    """What a question decides, without the figures that grow with every day (row counts, the last day read). `aside`:
+    ids of tables and columns that only one of the two runs has (a new month, a month that is gone). `data`: the ids of
+    all tables and columns; their evidence lines change with every row, so only what documents say is compared."""
     choices = []
     for choice in question.choices:
         values = [value.model_dump(mode="json")["value"] for value in choice.effect.values]
@@ -382,8 +417,7 @@ def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
         else:
             values = [[x for x in v if x not in aside] if isinstance(v, list) else v for v in values]
         choices.append([choice.id, choice.effect.kind, sorted(set(choice.effect.target_ids) - aside), values])
-    evidence = sorted(json.dumps([item.content_id, item.content_hash, item.quote], ensure_ascii=False)
-                      for item in question.evidence if item.content_id not in aside)
+    evidence = sorted({str(item.quote) for item in question.evidence if item.content_id not in data | aside})
     return json.dumps([question.kind, choices, evidence], sort_keys=True)
 
 
@@ -428,12 +462,13 @@ def _prerequisites_first(asked: Sequence[Question]) -> list[Question]:
 
 
 def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[Question, dict]],
-                  added: Set[str] = frozenset(), gone: Set[str] = frozenset()) -> list[Question]:
+                  added: Set[str] = frozenset(), gone: Set[str] = frozenset(),
+                  data: Set[str] = frozenset()) -> list[Question]:
     """Gives the earlier answers to the questions that decide the same; returns what is still open."""
     asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
     held = journal.answer_records()
-    then = {key: _meaning(question, gone) for key, (question, _record) in before.items()}
-    now = {question.id: _meaning(question, added) for question in asked}
+    then = {key: _meaning(question, gone, data) for key, (question, _record) in before.items()}
+    now = {question.id: _meaning(question, added, data) for question in asked}
     once_then, once_now = Counter(then.values()), Counter(now.values())
     by_meaning = {meaning: key for key, meaning in then.items() if once_then[meaning] == 1}
     for question in asked:
@@ -582,8 +617,9 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         raise
     if built.failed_units:
         raise UpdateStopped("failed", "UI-UPDATE-AI-FAILED")
-    open_questions = carry_answers(journal, before,
-                                   *month_changes(packages_before, build_run.load_packages(root, svc)))
+    packages_now = build_run.load_packages(root, svc)
+    data = frozenset(i for p in (*packages_before, *packages_now) for _name, ids in table_series((p,)).values() for i in ids)
+    open_questions = carry_answers(journal, before, *month_changes(packages_before, packages_now), data=data)
     common = {"tables_read": found["read"], "tables_changed": tuple(found["changed"]), "built": True,
               "calls": built.calls}
     if open_questions:

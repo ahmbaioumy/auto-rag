@@ -157,8 +157,9 @@ def main(out_arg: str) -> int:
             words = run_now(pages, url, "rows-gone")
             expect(pages, "rows-gone", words, "UI-UPDATE-ANSWER-DELETED")
             expect(pages, "rows-gone", words, "UI-UPDATE-ANSWER-KEPT")
-            kept = page.locator("form:has(input[name=choice][value=kept]) button")
+            kept = page.locator("form[action='/admin/update/missing'] button")
             if kept.count():
+                page.select_option("select[name=choice]", "kept")
                 pages.press(kept)
                 running = rs.text("UI-ADMIN-UPDATE-RUNNING").split("{")[0]
                 for _ in range(200):

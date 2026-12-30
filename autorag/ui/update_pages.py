@@ -65,11 +65,14 @@ def _source(ctx: AdminContext, value: str) -> str:
     return _t(ctx, "UI-ADMIN-UPDATE-SOURCE-GENERIC")
 
 
-def _result(ctx: AdminContext, run: Any, waiting_for_answer: bool = False) -> str:
-    """Completed, or did not complete with the reason in words (no message number, no table or column name)."""
+def _result(ctx: AdminContext, run: Any, open_at: str = "") -> str:
+    """Completed, waiting for an answer, or did not complete with the reason in words (no message number, no table or
+    column name). `open_at`: where the question this run stopped with is still open."""
     if run.result == "ok":
-        if waiting_for_answer:
-            return '<a href="#update-question">{}</a>'.format(_t(ctx, "UI-ADMIN-UPDATE-WAITING-ANSWER"))
+        if run.failure_kind == "waiting_for_answer":
+            if open_at:
+                return '<a href="{}">{}</a>'.format(open_at, _t(ctx, "UI-ADMIN-UPDATE-WAITING-ANSWER"))
+            return _t(ctx, "UI-ADMIN-UPDATE-ASKED")
         return _t(ctx, "UI-ADMIN-UPDATE-OK")
     reason = classify_update_failure(run.failure_kind, run.message_id)
     reason = {"UI-ADMIN-UPDATE-REASON-STRUCTURE": "UI-ADMIN-UPDATE-ROW-STRUCTURE",
@@ -126,11 +129,12 @@ def _details(ctx: AdminContext, run: Any, admin: str = "") -> str:
              + _line(ctx, "UI-ADMIN-UPDATE-SOURCE", _source(ctx, run.source_id))
              + _line(ctx, "UI-ADMIN-UPDATE-TABLES-READ", _names(ctx, run.tables_read, "UI-ADMIN-UPDATE-NOT-READ"))
              + _row_counts(ctx, run, admin)
-             + _line(ctx, "UI-ADMIN-UPDATE-TABLES-CHANGED", _names(ctx, run.tables_changed, changed)))
+             + ("" if run.failure_kind == "waiting_for_answer" and not run.tables_changed else
+                _line(ctx, "UI-ADMIN-UPDATE-TABLES-CHANGED", _names(ctx, run.tables_changed, changed))))
     return "<details><summary>{}</summary>{}</details>".format(_t(ctx, "UI-ADMIN-UPDATE-DETAILS"), lines)
 
 
-def _rows(ctx: AdminContext, runs: tuple[Any, ...], admin: str = "", waiting_for_answer: bool = False) -> str:
+def _rows(ctx: AdminContext, runs: tuple[Any, ...], admin: str = "", open_at: str = "") -> str:
     if not runs:
         return "<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE-NO-RUNS"))
     rows = []
@@ -139,7 +143,7 @@ def _rows(ctx: AdminContext, runs: tuple[Any, ...], admin: str = "", waiting_for
     for number, run in enumerate(runs):
         trigger_key = trigger_keys.get(run.trigger, "UI-ADMIN-UPDATE-TRIGGER-OTHER")
         rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
-            _result(ctx, run, waiting_for_answer and number == 0), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run, admin)))
+            _result(ctx, run, open_at if number == 0 else ""), _date_time(ctx, run.started_at), _t(ctx, trigger_key), _details(ctx, run, admin)))
     headers = ("UI-ADMIN-UPDATE-RESULT", "UI-ADMIN-UPDATE-START", "UI-ADMIN-UPDATE-TRIGGER", "UI-ADMIN-UPDATE-DETAILS")
     head = "".join("<th>{}</th>".format(_t(ctx, key)) for key in headers)
     return '<div class="table-scroll" tabindex="0"><table class="run-table"><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
@@ -192,11 +196,17 @@ def _missing_rows_form(ctx: AdminContext, request: Request, tables: tuple[str, .
             continue
         override = next((value for name, value in configured.items() if str(name).casefold() == table.casefold()), {})
         selected = str(override.get("mode") or default) if isinstance(override, dict) else default
+        days = int((override.get("keeps_days") if isinstance(override, dict) else 0)
+                   or ctx.config.engine_setting("update", "missing_rows_keeps_days"))
         choices = "".join('<option value="{}"{}>{}</option>'.format(
             mode, " selected" if selected == mode else "", _t(ctx, "UI-ADMIN-UPDATE-MISSING-" + mode.upper()))
             for mode in (refresh_wire.MIRROR, refresh_wire.RETAIN))
-        options.append('<label for="missing-row-{}">{}</label><select id="missing-row-{}" name="mode:{}">{}</select>'.format(
-            _escape(table), _escape(table), _escape(table), _escape(table), choices))
+        name, bounds = _escape(table), core_options.rules()["update.missing_rows_keeps_days"]
+        options.append('<fieldset><legend>{0}</legend><label for="rule-{0}">{1}</label>'
+                       '<select id="rule-{0}" name="mode:{0}">{2}</select><label for="days-{0}">{3}</label>'
+                       '<input id="days-{0}" name="days:{0}" type="number" min="{4}" max="{5}" value="{6}"></fieldset>'.format(
+                           name, _t(ctx, "UI-ADMIN-UPDATE-MISSING-RULE"), choices,
+                           _t(ctx, "UI-ADMIN-UPDATE-MISSING-DAYS"), bounds.low, bounds.high, days))
     if not options:
         return ""
     return ('<section><h2>{}</h2><p>{}</p><p>{}</p><form method="post" action="/admin/update/missing-rows">'
@@ -231,6 +241,12 @@ def _pdf_notice(ctx: AdminContext) -> str:
     return '<p class="error-card">{}</p>'.format(_escape(notice)) if notice else ""
 
 
+def _open_at(layer: dict) -> str:
+    if layer.get("question"):
+        return "#update-question"
+    return "/admin/build" if layer.get("status") == "waiting" else ""
+
+
 def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> str:
     """What the daily update of the published layer did last, its one sentence, and the question about rows that are gone."""
     def at(key: str) -> str:
@@ -250,9 +266,10 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
     if layer.get("question"):
         choices = '<option value="" selected>{}</option>'.format(_t(ctx, "UI-UPDATE-ANSWER-PROMPT")) + "".join('<option value="{}">{}</option>'.format(
             choice, _t(ctx, "UI-UPDATE-ANSWER-" + choice.upper())) for choice in ("deleted", "kept"))
-        out += ('<div id="update-question"><p>{}</p><form method="post" action="/admin/update/missing">'
-                '<input type="hidden" name="csrf_token" value="{}"><label>{}</label>'
-                '<select name="choice" required>{}</select><button type="submit">{}</button></form></div>').format(
+        out += ('<div id="update-question"><h2>{}</h2><form method="post" action="/admin/update/missing">'
+                '<input type="hidden" name="csrf_token" value="{}"><label for="missing-choice">{}</label>'
+                '<select id="missing-choice" name="choice" required>{}</select>'
+                '<button type="submit">{}</button></form></div>').format(
             _t(ctx, "UI-ADMIN-UPDATE-WAITING-ANSWER"), csrf, _t(ctx, "UI-UPDATE-ANSWER-PROMPT"), choices,
             _t(ctx, "UI-UPDATE-ANSWER-SAVE"))
     return out
@@ -265,7 +282,10 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     time_form = _schedule_form(ctx, request, snapshot["schedule"])
     action = '<form method="post" action="/admin/update/run"><input type="hidden" name="csrf_token" value="{}">' \
-             '<button>{}</button></form>'.format(_escape(request.cookies.get("csrf", "")), _t(ctx, "UI-ADMIN-UPDATE-RUN"))
+             '<button{}>{}</button></form>'.format(
+                 _escape(request.cookies.get("csrf", "")),
+                 ' class="secondary"' if (snapshot.get("layer") or {}).get("question") else "",
+                 _t(ctx, "UI-ADMIN-UPDATE-RUN"))
     active = snapshot["active_data"]
     active_text = _t(ctx, "UI-ADMIN-UPDATE-ACTIVE-UNKNOWN")
     if active.get("generation") is not None:
@@ -301,7 +321,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
         at=_date_time(ctx, published_at) if published_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME")))
     panel = '<section id="update-panel" {}>{}{}<h2>{}</h2>{}{}</section>'.format(
         attrs, running, changes_notice(ctx, request, snapshot.get("changes") or ()) + failure, _t(ctx, "UI-ADMIN-UPDATE-RUNS"),
-        _rows(ctx, snapshot["runs"], admin, bool((snapshot.get("layer") or {}).get("question"))), active_text + published_text)
+        _rows(ctx, snapshot["runs"], admin, _open_at(snapshot.get("layer") or {})), active_text + published_text)
     layer = snapshot.get("layer")
     if layer is not None:  # one data date and one publish time: the layer's own
         said = _layer_part(ctx, request, layer, _escape(request.cookies.get("csrf", "")))
@@ -318,7 +338,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     panel = _pdf_notice(ctx) + panel
     tables = tuple(str(name) for name in (ctx.config.load().get("sources.selected_tables") or ()))
     source_id = ctx.update.layer_id() if callable(getattr(ctx.update, "layer_id", None)) else ""
-    missing_rows = _missing_rows_form(ctx, request, tables, admin, source_id)
+    missing_rows = _missing_rows_form(ctx, request, tables, admin, source_id) if layer is not None else ""
     return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
             '<h2>{}</h2>{}{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
         _t(ctx, "UI-ADMIN-UPDATE" if layer is None else "UI-UPDATE-PLAN"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
@@ -400,8 +420,16 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             if table not in tables or mode not in (refresh_wire.MIRROR, refresh_wire.RETAIN):
                 valid = False
                 break
-            previous = updated.get(table)
-            updated[table] = {**(previous if isinstance(previous, dict) else {}), "mode": mode}
+            previous, days = updated.get(table), data.get("days:" + table, "")
+            chosen = {**(previous if isinstance(previous, dict) else {}), "mode": mode}
+            if days.isdecimal():
+                chosen["keeps_days"] = int(days)
+            # "keep history" without the number of days the source keeps would keep nothing
+            if mode == refresh_wire.RETAIN and not (chosen.get("keeps_days")
+                                                    or ctx.config.engine_setting("update", "missing_rows_keeps_days")):
+                valid = False
+                break
+            updated[table] = chosen
         settings_path = getattr(ctx.config, "settings_file", lambda: None)()
         valid = valid and core_options.value_allowed("update", "missing_rows_by_table", updated)
         if valid and settings_path is not None:

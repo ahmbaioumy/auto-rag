@@ -120,6 +120,8 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     running = state.get("state") == "running"
     reason = str(state.get("reason") or "")
     failure = '<p role="alert">{}</p>'.format(t(reason, **(state.get("reason_values") or {}))) if reason and reason != state.get("step_text") else ""
+    if reason.startswith("UI-UPDATE-QUESTION"):  # the Build asked what the daily update asks
+        failure += '<p><a href="/admin/update">{}</a></p>'.format(t("UI-UPDATE-WAITING-LINK"))
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))
