@@ -113,12 +113,30 @@ def _dependencies(formula: str) -> tuple[str, ...]:
 def _reference_details(dependencies: tuple[str, ...], default_sheet: str, workbook) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
     """Keep every formula range with its sheet and any readable header row above it."""
     from openpyxl.utils.cell import range_boundaries
+    from openpyxl.utils.cell import get_column_letter
+
     result = []
     for dependency in dependencies:
         sheet_name, mark, address = dependency.rpartition("!")
         sheet_name = sheet_name.strip("'").replace("''", "'") if mark else default_sheet
         address = address if mark else dependency
         address = address.replace("$", "")
+        structured = re.fullmatch(r"([\w.]+)\[([^\[\]]+)\]", address)
+        if structured:
+            table_name, column_name = structured.groups()
+            found_table = next(((one_sheet, table) for one_sheet in workbook.worksheets for table in one_sheet.tables.values()
+                                if table.displayName.casefold() == table_name.casefold()), None)
+            if found_table is not None:
+                one_sheet, table = found_table
+                names = [column.name for column in table.tableColumns]
+                matched = next((index for index, name in enumerate(names) if name.casefold() == column_name.casefold()), None)
+                if matched is not None:
+                    min_col, min_row, _max_col, max_row = range_boundaries(table.ref)
+                    data_start = min_row + int(getattr(table, "headerRowCount", 1) or 1)
+                    data_end = max_row - int(getattr(table, "totalsRowCount", 0) or 0)
+                    column = get_column_letter(min_col + matched)
+                    result.append((one_sheet.title, f"{column}{data_start}:{column}{data_end}", (column_name,)))
+                    continue
         try:
             min_col, min_row, max_col, _ = range_boundaries(address)
         except ValueError:
@@ -244,6 +262,9 @@ def inspect_workbook(data: bytes | str | Path, source_name: str) -> ExcelResult:
         for row in value_sheet.iter_rows():
             for cell in row:
                 value = cell.value
+                formula_value = sheet[cell.coordinate].value
+                if value is None and formula_value == '=""':
+                    value = ""
                 if value is None:
                     continue
                 if isinstance(value, str):

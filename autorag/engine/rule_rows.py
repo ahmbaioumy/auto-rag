@@ -447,6 +447,8 @@ def condition_sql(test: Mapping[str, Any]) -> str:
         column = f"{of.upper()}({column})"
     elif of == "date":
         column = f"CAST({column} AS DATE)"
+    elif of == "case_insensitive":
+        column = f"UPPER({column})"
     elif of == "ifnull":
         column = f"ISNULL({column}, {test['instead']})"
     elif of == "datediff":
@@ -458,6 +460,12 @@ def condition_sql(test: Mapping[str, Any]) -> str:
         return f"{column} {op.upper()} ({', '.join(values)})"
     if op in ("between", "not between"):
         return f"{column} {op.upper()} {values[0]} AND {values[1]}"
+    if of == "case_insensitive" and op == "<>":
+        return f"({column} <> UPPER({values[0]}) OR {test['ref'].sql()} IS NULL)"
+    if of == "case_insensitive" and op == "=" and values[0] == "''":
+        return f"({test['ref'].sql()} = '' OR {test['ref'].sql()} IS NULL)"
+    if of == "case_insensitive":
+        return f"{column} {op.upper()} UPPER({values[0]})"
     return f"{column} {op.upper()} {values[0]}"
 
 

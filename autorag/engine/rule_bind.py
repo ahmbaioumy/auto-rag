@@ -303,6 +303,18 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
             ranges = tuple(tuple(item) for item in json.loads(metadata.get("input_ranges", "[]")))
         except (TypeError, ValueError):
             ranges = ()
+        if ranges:
+            from openpyxl.utils.cell import range_boundaries
+
+            def rows_in(item):
+                try:
+                    _min_column, min_row, _max_column, max_row = range_boundaries(str(item[1]).replace("$", ""))
+                    return (max_row or min_row or 0) - (min_row or max_row or 0)
+                except (TypeError, ValueError):
+                    return 0
+
+            if any(rows_in(item) for item in ranges):
+                ranges = tuple(item for item in ranges if rows_in(item))
         if not ranges:
             return UnitBinding(unit.id, unit.locator, "needs_answer", _REASON_QUESTION, (), (), _holes(unit), False)
         table_results: list[Candidate] = []
@@ -333,7 +345,8 @@ def _unit_binding(unit: RuleUnit, targets, columns, privacy) -> UnitBinding:
                         break
                     resolved_headers.append(next(iter(found)))
                 table_columns = {canonical_id for _, canonical_id in available}
-                if len(resolved_headers) == len(headers) and len(set(resolved_headers)) == len(headers) and set(resolved_headers) == table_columns:
+                if len(resolved_headers) == len(headers) and len(set(resolved_headers)) == len(headers) \
+                        and set(resolved_headers) <= table_columns:
                     sheet_match = _norm(package.payload.table.name) == _norm(sheet_name)
                     evidence = ("exact_sheet_and_header_set",) if sheet_match else ("same_column_set:" + ",".join(headers),)
                     matches.append((Candidate(table_id, package.payload.table.name, evidence),

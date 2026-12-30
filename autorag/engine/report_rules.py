@@ -19,6 +19,7 @@ from typing import Any, Callable, Mapping
 from autorag.engine import build_run, confirm_way, rule_chain as chain
 from autorag.engine import generated_measures as gm
 from autorag.engine.rule_bind import bind_rule
+from autorag.engine.rule_formula import bind_formula_measure, formula_rule
 from autorag.engine.rule_contract import rules_payload
 
 FILE = "report_rules.json"  # in the generation of a published layer: the approved rules
@@ -78,12 +79,12 @@ def part_values(engine: Any, principal: str, answers: list) -> Callable[[str], d
 
 def _form_of(data: Mapping[str, Any]) -> Any:
     return SimpleNamespace(groups=data["groups"], combine=SimpleNamespace(**data["combine"]),
-                           parts=[SimpleNamespace(**part) for part in data["parts"]])
+                           parts=[SimpleNamespace(**part) for part in data["parts"]], notes=data.get("notes", []))
 
 
 def _stored(form: Any) -> dict[str, Any]:
     keys = ("text", "operation", "when_none", "null_to_zero", "whole", "times")
-    return {"groups": list(range(len(form.groups))), "combine": asdict(form.combine),
+    return {"groups": list(range(len(form.groups))), "combine": asdict(form.combine), "notes": list(form.notes),
             "parts": [{key: getattr(part, key) for key in keys} for part in form.parts]}
 
 
@@ -228,12 +229,79 @@ class ReportRules:
         bundle = rules_payload(files)
         catalog = chain.catalog_of(packages)
         best: dict[tuple[str, str], Any] = {}
+        formula_places: dict[str, tuple[str, str]] = {}
+        formula_groups: dict[str, tuple[tuple[str, str, str], ...]] = {}
         others: list = []
         for one in maps:  # a rule belongs to the group that holds its table
             binding = bind_rule(bundle, one.map.group, packages)
             questions = chain.hole_questions(binding)
             cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
             measures, others = chain.measures(bundle, binding, cells, catalog)
+            bound_by_id = {item.unit_id: item for item in binding.units}
+            formula_units = {unit.id: unit for unit in bundle.units if unit.kind == "formula"}
+            formula_cells = {}
+            for candidate in formula_units.values():
+                sheet = candidate.locator.split("!", 1)[0].rsplit(":", 1)[-1] if "!" in candidate.locator else ""
+                formula_cells[(candidate.module, sheet.casefold(), candidate.name.casefold())] = candidate
+
+            def inherited_formula_binding(candidate, seen=None):
+                seen = set() if seen is None else seen
+                if candidate.id in seen:
+                    return set(), set(), False
+                seen.add(candidate.id)
+                tables, headings, closed = set(), set(), False
+                candidate_bound = bound_by_id.get(candidate.id)
+                if candidate_bound is not None and candidate_bound.state == "bound":
+                    tables.update(item.display_name for item in candidate_bound.tables)
+                    metadata = dict(candidate.metadata)
+                    for _sheet, _range, names in json.loads(metadata.get("input_ranges", "[]")):
+                        headings.update(str(name).casefold() for name in names)
+                    if headings:
+                        return tables, headings, False
+                if candidate_bound is not None and candidate_bound.state == "bound_closed":
+                    closed = True
+                metadata = dict(candidate.metadata)
+                dependencies = json.loads(metadata.get("dependencies", "[]"))
+                source_sheet = candidate.locator.split("!", 1)[0].rsplit(":", 1)[-1] if "!" in candidate.locator else ""
+                for dependency in dependencies:
+                    dep_sheet, marker, dep_place = str(dependency).rpartition("!")
+                    if not marker:
+                        dep_sheet, dep_place = source_sheet, str(dependency)
+                    child = formula_cells.get((candidate.module, dep_sheet.strip("'").casefold(), dep_place.replace("$", "").casefold()))
+                    if child is not None:
+                        child_tables, child_headings, child_closed = inherited_formula_binding(child, seen)
+                        tables.update(child_tables)
+                        headings.update(child_headings)
+                        closed = closed or child_closed
+                return tables, headings, closed
+
+            for unit in bundle.units:
+                if unit.kind != "formula" or unit.module not in files:
+                    continue
+                outcome = formula_rule(files[unit.module], unit)
+                if outcome.measure is None:
+                    continue
+                bound = bound_by_id.get(unit.id)
+                if outcome.measure.form is not None:
+                    if bound is not None and bound.state == "bound" and len(bound.tables) == 1:
+                        table_name = bound.tables[0].display_name
+                    else:
+                        tables, headings, private = inherited_formula_binding(unit)
+                        required = {ref.column.casefold() for part in outcome.measure.form.parts for ref in part.columns}
+                        if private:
+                            outcome.measure.state, outcome.measure.reason, outcome.measure.form = "closed", "private_dependency_closed", None
+                            table_name = ""
+                        elif len(tables) == 1 and required <= headings:
+                            table_name = next(iter(tables))
+                        else:
+                            outcome.measure.state = "needs_answer"
+                            outcome.measure.reason = bound.reason if bound is not None else "formula_binding_missing"
+                            table_name = ""
+                    if table_name:
+                        bind_formula_measure(outcome.measure, table_name)
+                        formula_places[unit.id] = outcome.output_place
+                        formula_groups[unit.id] = outcome.grouped_outputs
+                measures.append(outcome.measure)
             for measure in measures:
                 key = (measure.unit_id, measure.name)
                 if key not in best or _rank(measure) > _rank(best[key]):
@@ -260,7 +328,27 @@ class ReportRules:
                 _LOG.info("report_rules_no_figures reason=%s", type(error).__name__)
                 continue
             for number, rule in enumerate(here):
-                rule["saved"] = None if isinstance(places[number], str) else (content, places[number])
+                formula_place = formula_places.get(rule["measure"].unit_id)
+                if formula_place is not None:
+                    from autorag.engine.rule_chain import Saved
+                    from autorag.engine.rule_compare import OutputBinding
+
+                    grouped = formula_groups.get(rule["measure"].unit_id, ())
+                    outputs = grouped or ((formula_place[0], formula_place[1], ""),)
+                    if grouped:
+                        output_cells = {}
+                        for sheet_name, cell, label in grouped:
+                            output_cells.setdefault(chain.group_label((label,)), []).append(cell)
+                        rule["measure"].formula_output_cells = {
+                            label: tuple(cells) for label, cells in output_cells.items()}
+                    saved = Saved(formula_place[0], {(sheet, cell): OutputBinding(
+                        rule["measure"].name,
+                        chain.group_label((label,)) if rule["measure"].group_names else "",
+                        rule["measure"].period,
+                        (("output_place", cell),) if grouped else ()) for sheet, cell, label in outputs})
+                    rule["saved"] = (content, saved)
+                else:
+                    rule["saved"] = None if isinstance(places[number], str) else (content, places[number])
         read = {"rules": rules, "others": [p for p in others if p.reason == "part_of_the_report_unreadable"],
                 "files": tuple(files)}
         self._seen = (mark, read)
@@ -309,11 +397,24 @@ class ReportRules:
                                    value=self.say("or").join(str(v) for v in f.get("values", ()))) for f in part.filters]
             return text + (" " + self.say("where") + " " + self.say("and").join(conditions) if conditions else "")
 
-        said = one(form.parts[0])
-        if form.combine.divide == "part":
-            said = self.say("divided", part=said, whole=one(form.parts[1]))
+        if form.combine.expression is not None:
+            def expression(tree):
+                if "part" in tree:
+                    return one(form.parts[tree["part"]])
+                op = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[tree["op"]]
+                return self.say("arith_" + op, left=expression(tree["left"]), right=expression(tree["right"]))
+
+            said = expression(form.combine.expression)
+        else:
+            said = one(form.parts[0])
+            if form.combine.divide == "part":
+                said = self.say("divided", part=said, whole=one(form.parts[1]))
         if form.groups:
             said += " " + self.say("per_group")
+        if "no_value_at_zero" in form.notes:
+            said += self.say("no_value_at_zero")
+        if "round_display_only" in form.notes:
+            said += self.say("round_display")
         return said
 
     # ---- the pages ----------------------------------------------------------------------------------------------------

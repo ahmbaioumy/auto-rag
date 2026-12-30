@@ -193,6 +193,27 @@ def calculate(form, part_values: Callable[[str], Mapping[tuple[str, ...], Any]])
 
 
 def _combined(rule, values: list):
+    if rule.expression is not None:
+        def arithmetic(tree):
+            if "part" in tree:
+                return values[tree["part"]]
+            left, right = arithmetic(tree["left"]), arithmetic(tree["right"])
+            if left is None or right is None:
+                return None
+            if tree["op"] == "+":
+                return left + right
+            if tree["op"] == "-":
+                return left - right
+            if tree["op"] == "*":
+                return left * right
+            return None if right == 0 else left / right
+
+        value = arithmetic(rule.expression)
+        if value is None and rule.when_null:
+            value = Decimal(0)
+        if value is not None and rule.round is not None:
+            value = value.quantize(Decimal(1).scaleb(-rule.round), rounding=ROUND_HALF_UP)
+        return value
     value = values[0]
     if value is not None and rule.before:
         value *= Decimal(rule.before)
@@ -260,10 +281,20 @@ def compare(workbook: bytes, measure: Measure, place: Saved,
         return RuleComparison(measure.name, "can_not_be_compared", reasons=("unclear_label",)), 0
     kind = "count" if measure.form.combine.divide == "" and all(
         part.operation in ("rows", "count_values", "different") for part in measure.form.parts) else "decimal"
-    figures = tuple(CalculatedValue(OutputBinding(measure.name, group_label(key), measure.period,
-                                                  is_percent=_is_percent(saved.values)), value, kind)
-                    for key, value in calculated.items())
-    return compare_rule(saved.values, figures), len(saved.values)
+    formula_output_cells = getattr(measure, "formula_output_cells", {})
+    figures = []
+    for key, value in calculated.items():
+        label = group_label(key)
+        places = formula_output_cells.get(label, ())
+        if places:
+            figures.extend(CalculatedValue(OutputBinding(measure.name, label, measure.period,
+                                                         (("output_place", cell),),
+                                                         is_percent=_is_percent(saved.values)), value, kind)
+                           for cell in places)
+        else:
+            figures.append(CalculatedValue(OutputBinding(measure.name, label, measure.period,
+                                                         is_percent=_is_percent(saved.values)), value, kind))
+    return compare_rule(saved.values, tuple(figures)), len(saved.values)
 
 
 def _is_percent(values) -> bool:
