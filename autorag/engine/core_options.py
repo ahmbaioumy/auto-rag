@@ -96,6 +96,20 @@ def _number(value: Any) -> bool:
 
 
 def value_allowed(section: str, key: str, value: Any) -> bool:
+    if section == "update" and key == "missing_rows_by_table":
+        allowed_modes = rules()["update.missing_rows"].choices
+        days = rules()["update.missing_rows_keeps_days"]
+        return (isinstance(value, dict) and all(
+            isinstance(table, str) and bool(table.strip()) and isinstance(choice, dict)
+            and set(choice) <= {"mode", "keeps_days", "identity"}
+            and ("mode" not in choice or choice["mode"] in allowed_modes)
+            and ("keeps_days" not in choice or (isinstance(choice["keeps_days"], int)
+                                                  and not isinstance(choice["keeps_days"], bool)
+                                                  and days.low <= choice["keeps_days"] <= days.high))
+            and ("identity" not in choice or (isinstance(choice["identity"], list)
+                                               and all(isinstance(name, str) and bool(name.strip())
+                                                       for name in choice["identity"])))
+            for table, choice in value.items()))
     rule = rules().get(f"{section}.{key}")
     if rule is None:
         return False

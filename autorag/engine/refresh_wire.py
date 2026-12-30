@@ -136,6 +136,25 @@ def only_in_layer(data_root: Path, svc: Any) -> list[dict[str, Any]]:
     return found
 
 
+def keep_published_rows(base: Path, copy: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any], *,
+                        today: dt.date | None = None, read_at: str | None = None, drop_kept: bool = False) -> int:
+    """Apply the daily vanished-row rule to a manual Build's new copy and return its retained-row count."""
+    base = Path(base)
+    if not base.is_file():
+        return 0
+    _changed, _gone = compare_copies(base, Path(copy), info, svc, state, today or dt.date.today(), read_at or _now(),
+                                     drop_kept=drop_kept)
+    with closing(sqlite3.connect(copy)) as db:
+        exists = db.execute("SELECT 1 FROM sqlite_master WHERE name='copy_retained'").fetchone()
+        return int(db.execute("SELECT COUNT(*) FROM copy_retained").fetchone()[0]) if exists else 0
+
+
+def record_build_question(data_root: Path, stopped: UpdateStopped, read_at: str) -> None:
+    if stopped.result == "question":
+        values = {"key": stopped.key, "values": dict(stopped.values)}
+        _save(Path(data_root), status="question", question=values, error=values, read_at=read_at)
+
+
 def _now() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat()
 
@@ -195,7 +214,7 @@ def _how(svc: Any, source_name: str) -> tuple[str, int, tuple[str, ...]]:
 
 
 def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any],
-                   today: dt.date, read_at: str) -> tuple[list[str], dict[str, int]]:
+                   today: dt.date, read_at: str, *, drop_kept: bool = False) -> tuple[list[str], dict[str, int]]:
     """(the tables that changed, {table id: rows that are really gone}). Rows that are kept (history, or the admin's
     "only cleaned up") are written into `new`. UpdateStopped: a table is missing, or the admin has to say something."""
     answer = str(state.get("answer") or "")
@@ -241,7 +260,7 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                 fewer = 0
             keep = "0"
             values: list[Any] = []
-            if was_kept:  # once kept, kept
+            if was_kept and not drop_kept:  # once kept, kept unless the admin confirms dropping history
                 keep += " OR id IN (SELECT row_ordinal FROM old.copy_retained WHERE table_id=?)"
                 values.append(table_id)
             if mode == RETAIN and identity and days > 0:
@@ -345,8 +364,7 @@ def looks_like_window(copy: Path, info: Mapping[str, Any], most_days: int, today
 # ---- the admin's answers to questions that mean the same -------------------------------------------------------------------
 
 def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
-    """What a question decides, without the figures that grow with every day (row counts, the last day read). `aside`:
-    ids of tables and columns that only one of the two runs has (a new month, a month that is gone)."""
+    """What a question decides, without figures or evidence belonging only to a new or removed month."""
     choices = []
     for choice in question.choices:
         values = [value.model_dump(mode="json")["value"] for value in choice.effect.values]
@@ -363,7 +381,9 @@ def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
         else:
             values = [[x for x in v if x not in aside] if isinstance(v, list) else v for v in values]
         choices.append([choice.id, choice.effect.kind, sorted(set(choice.effect.target_ids) - aside), values])
-    return json.dumps([question.kind, choices], sort_keys=True)
+    evidence = sorted(json.dumps([item.content_id, item.content_hash, item.quote], ensure_ascii=False)
+                      for item in question.evidence if item.content_id not in aside)
+    return json.dumps([question.kind, choices, evidence], sort_keys=True)
 
 
 def answered_before(journal: BuildJournal) -> dict[str, tuple[Question, dict]]:

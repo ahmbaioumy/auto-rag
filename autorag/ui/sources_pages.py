@@ -936,6 +936,10 @@ class SourcesController:
             result["pdf_changed"] = changed
         if result.get("state") == "running" and result.get("started_at"):
             result["elapsed_seconds"] = self._elapsed(result)
+        if self.data_root is not None:
+            from autorag.engine.refresh_wire import only_in_layer
+
+            result["retained_rows"] = len(only_in_layer(self.data_root, self.svc))
         return result
 
     @staticmethod
@@ -999,7 +1003,7 @@ class SourcesController:
                 self._state = previous
                 raise SourceOperationError("UI-SOURCE-STORAGE-CONSENT-SAVE-FAILED", exc) from exc
 
-    def start_build(self, admin_id: str = "", accept_unaligned: bool = False) -> None:
+    def start_build(self, admin_id: str = "", accept_unaligned: bool = False, drop_history: bool = False) -> None:
         with self._lock:
             entries = self._connections()
             active_id = str(entries[0].get("id") or "") if entries else ""
@@ -1030,7 +1034,7 @@ class SourcesController:
                                "started_at": datetime.now(timezone.utc).isoformat(),
                                "previous_generation": self.store.active_generation() if self.store is not None else None,
                                "settings_generation": self.store.active_generation() if self.store is not None else None,
-                               "started_by": admin_id}
+                               "started_by": admin_id, "drop_history": bool(drop_history)}
                 self._write_state()
             threading.Thread(target=self._run_build, daemon=True).start()
         except Exception:
@@ -1073,6 +1077,7 @@ class SourcesController:
     def _run_layer_build(self) -> None:
         """The new Build: it only reads and asks. The layer in use and a pending source change stay as they are."""
         from autorag.engine import build_layer as layer
+        from autorag.engine import refresh_wire
         from autorag.engine.build_model_lease import LEASE
         from autorag.engine.build_runner import ModelFailure
         from autorag.engine.copy_writer import CopyWriteError
@@ -1113,10 +1118,24 @@ class SourcesController:
                 sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                         data_root=self.data_root, protected_roots=self.protected_roots)
                            for entry in entries]
+                def after_copy(path: Path, _packages: Sequence[Any]) -> None:
+                    from autorag.engine.refresh_wire import BASE_INFO, keep_published_rows, read_state
+
+                    try:
+                        info = json.loads((self.data_root / BASE_INFO).read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        info = {}
+                    try:
+                        keep_published_rows(self.data_root / refresh_wire.BASE, path, info, self.svc,
+                                            read_state(self.data_root), drop_kept=bool(self._state.get("drop_history")))
+                    except refresh_wire.UpdateStopped as stopped:
+                        refresh_wire.record_build_question(self.data_root, stopped, datetime.now(timezone.utc).isoformat())
+                        raise SourceOperationError(stopped.key) from stopped
+
                 built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
                                           token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
                                           files=files, on_call=lambda calls: tell(calls=calls),
-                                          accept_unaligned=self._accept_unaligned)
+                                          accept_unaligned=self._accept_unaligned, after_copy=after_copy)
         except CopyWriteError as failure:
             return failed("UI-SOURCE-BUILD-CHANGED" if failure.reason == "source_changed_during_copy"
                           else "UI-SOURCE-BUILD-COPY-FAILED")
@@ -1594,9 +1613,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
         checked = await guard(ctx, request, post=True)
         if isinstance(checked, Response):
             return checked
-        admin, token, _data = checked
+        admin, token, data = checked
         try:
-            controller.start_build(admin)
+            controller.start_build(admin, drop_history=data.get("drop_history") == "1")
         except SourceOperationError as exc:
             return failure(request, token, admin, "source_build_failed", exc)
         except RuntimeError:

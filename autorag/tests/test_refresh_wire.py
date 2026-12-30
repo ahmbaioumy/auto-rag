@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -32,6 +33,8 @@ from autorag.engine import knowledge_layer as kl
 from autorag.engine import topic_answers
 from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
+from autorag.engine.build_contract import Choice, ChoiceEffect, DecimalValue, Question, QuestionScope
+from autorag.engine.source_package import Evidence, Locator
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.config import ConfigService
@@ -172,6 +175,43 @@ def test_cleaned_up_at_the_source_is_kept_and_stays_kept(tmp_path):
     assert chain.update({"s": rows[20:] + [row(100)]}) == ["main.s"]
     assert rows_in(chain.base) == rows + [row(100)]
     assert chain.update({"s": rows[20:] + [row(100)]}) == []
+
+
+def test_manual_build_carries_rows_already_kept_by_the_update(tmp_path):
+    rows = [row(n) for n in range(100)]
+    chain = Vanished(tmp_path, settings_with(tmp_path), {"s": rows}, info_of("s"))
+    chain.update({"s": rows[20:]}, answer=rw.KEPT)
+    fresh = made_copy(tmp_path / "manual.sqlite", {"s": rows[20:] + [row(100)]})
+    assert rw.keep_published_rows(chain.base, fresh, chain.info, chain.svc, chain.state) == 20
+    assert rows_in(fresh) == rows + [row(100)]
+    assert len(rw_only(fresh)) == 20
+
+
+def test_manual_build_drops_kept_rows_only_when_drop_is_confirmed(tmp_path):
+    rows = [row(n) for n in range(100)]
+    chain = Vanished(tmp_path, settings_with(tmp_path), {"s": rows}, info_of("s"))
+    chain.update({"s": rows[20:]}, answer=rw.KEPT)
+    fresh = made_copy(tmp_path / "manual-drop.sqlite", {"s": rows[20:]})
+    assert rw.keep_published_rows(chain.base, fresh, chain.info, chain.svc, chain.state, drop_kept=True) == 0
+    assert rows_in(fresh) == rows[20:]
+    assert rw_only(fresh) == []
+
+
+def test_document_question_carries_across_a_new_month_only_when_document_and_values_match():
+    def question(subjects, document_text="Same approved wording"):
+        evidence = Evidence(content_id="document-passage", content_hash=hashlib.sha256(document_text.encode()).hexdigest(),
+                            locator=Locator(uri="guide.pdf", page=1), quote=document_text)
+        return Question(id="q:unit:document", kind="unit", proposal_hash="a" * 64, subject_ids=tuple(subjects),
+                        scope=QuestionScope(subject_ids=tuple(subjects), period_start=None, period_end=None),
+                        choices=(Choice(id="same", label="Same", consequence="Same", effect=ChoiceEffect(
+                            kind="set_unit", target_ids=tuple(subjects), values=(DecimalValue(kind="decimal", value="1"),))),),
+                        evidence=(evidence,), dependencies=(), wording="What does the document mean?", state="open")
+
+    old = question(("column-old",))
+    new_month = question(("column-old", "column-new"))
+    changed_document = question(("column-old", "column-new"), document_text="Changed approved wording")
+    assert rw._meaning(old) == rw._meaning(new_month, {"column-new"})
+    assert rw._meaning(old) != rw._meaning(changed_document, {"column-new"})
 
 
 def test_a_delivery_that_vanished_and_a_table_that_is_missing(tmp_path):

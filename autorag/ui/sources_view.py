@@ -132,8 +132,11 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     elif has_source:
         asked = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
         button_class = "secondary" if has_generation or asked else "source-primary"
-        action = '<form method="post" action="/admin/sources/build">{}<button class="{}">{}</button></form>'.format(
-            csrf, button_class, t("UI-SOURCE-BUILD-START"))
+        retained = int(state.get("retained_rows") or 0)
+        drop = ('<p>{}</p><label><input type="checkbox" name="drop_history" value="1">{}</label>'.format(
+            t("UI-SOURCE-BUILD-KEPT-ROWS", count=retained), t("UI-SOURCE-BUILD-DROP-KEPT")) if retained else "")
+        action = '<form method="post" action="/admin/sources/build">{}{}<button class="{}">{}</button></form>'.format(
+            csrf, drop, button_class, t("UI-SOURCE-BUILD-START"))
     else:
         action = '<p>{} <a href="/admin/sources">{}</a></p>'.format(
             t("UI-SOURCE-BUILD-NEEDS-CONNECTION"), t("UI-SOURCE-STEP-CONNECT"))
