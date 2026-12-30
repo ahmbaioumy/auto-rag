@@ -797,8 +797,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = tuple(replace(m, additivity="additive") for m in measures)
         plan, operation = replace(plan, per=entry.table), gm.OP_SUM
     columns = tuple(dict.fromkeys((*columns, *needed)))
+    world = mg._World(catalogue.model)  # noqa: SLF001
+    shared = over is None and any(world.route(fact, t)[0] in ("down", "none") and world.bridge(fact, t) is not None
+                                  for t in split_tables)  # one row may stand in several groups: never added to a total
     prepared = Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None or (plan.things and bool(plan.split)), edge=operation if edge else "",
+                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None or shared or (plan.things and bool(plan.split)), edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)

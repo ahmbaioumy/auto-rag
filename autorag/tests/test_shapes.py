@@ -503,3 +503,53 @@ def test_a_link_over_two_columns(tmp_path_factory):
             assert _ran(app, statement)[0] is None, "a figure over a link with a row without parent"
         finally:
             world.close()
+
+
+# ---- shape 6: many to many -----------------------------------------------------------------------------------------------------
+
+def _labels_of(db) -> None:
+    rng = random.Random(61)
+    db.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, order_date DATE NOT NULL, amount INTEGER NOT NULL)")
+    db.execute("CREATE TABLE tags (tag_id INTEGER PRIMARY KEY, tag_name TEXT NOT NULL)")
+    db.execute("CREATE TABLE order_tags (order_id INTEGER NOT NULL REFERENCES orders, tag_id INTEGER NOT NULL REFERENCES tags)")
+    db.executemany("INSERT INTO orders VALUES (?,?,?)",
+                   [(i, f"{2023 + i % 2}-{i % 12 + 1:02d}-{i % 27 + 1:02d}", rng.randrange(10, 500)) for i in range(1, 121)])
+    db.executemany("INSERT INTO tags VALUES (?,?)", list(enumerate(("gift", "rush", "bulk", "new"), 1)))
+    pairs = [(o, t) for o in range(1, 101) for t in rng.sample(range(1, 5), rng.randrange(0, 4))]
+    db.executemany("INSERT INTO order_tags VALUES (?,?)", pairs + pairs[::3])  # the same pair written twice
+
+
+def _courses(db) -> None:
+    rng = random.Random(62)
+    db.execute("CREATE TABLE students (student_id INTEGER PRIMARY KEY, student_name TEXT NOT NULL, grant_amount INTEGER NOT NULL)")
+    db.execute("CREATE TABLE courses (course_id INTEGER PRIMARY KEY, subject TEXT NOT NULL)")
+    db.execute("CREATE TABLE enrolments (enrolment_id INTEGER PRIMARY KEY, student_id INTEGER NOT NULL REFERENCES students, "
+               "course_id INTEGER NOT NULL REFERENCES courses)")
+    db.executemany("INSERT INTO students VALUES (?,?,?)",
+                   [(i, f"Learner {i % 30}", rng.randrange(100, 900)) for i in range(1, 61)])
+    db.executemany("INSERT INTO courses VALUES (?,?)", [(i, ("art", "maths", "music")[i % 3]) for i in range(1, 13)])
+    db.executemany("INSERT INTO enrolments VALUES (?,?,?)",
+                   [(i, rng.randrange(1, 55), rng.randrange(1, 13)) for i in range(1, 221)])
+
+
+def test_linking_rows_never_multiply_money(tmp_path_factory):
+    for name, make, bridge, fact, key, money, goal, goal_key, value in (
+            ("labels", _labels_of, "order_tags", "orders", "order_id", "amount", "tags", "tag_id", "tag_name"),
+            ("courses", _courses, "enrolments", "students", "student_id", "grant_amount", "courses", "course_id", "subject")):
+        world, app = _database(tmp_path_factory, name, make)
+        try:
+            join = (f"{bridge} b JOIN {fact} f ON b.{key} = f.{key} JOIN {goal} g ON b.{goal_key} = g.{goal_key}")
+            word = _hand(app, f"SELECT {value}, COUNT(*) FROM {goal} GROUP BY {value}")[0][0][0]
+            has = (f"EXISTS (SELECT 1 FROM {bridge} b JOIN {goal} g ON b.{goal_key} = g.{goal_key} "
+                   f"WHERE b.{key} = f.{key} AND g.{value} = '{word}')")
+            for figure in ("SUM", "AVG", "MAX"):
+                _check(app, f"SELECT {figure}(f.{money}) FROM {join} WHERE g.{value} = '{word}'",
+                       f"SELECT {figure}(f.{money}) FROM {fact} f WHERE {has}")
+            _check(app, f"SELECT g.{value}, SUM(f.{money}) FROM {join} GROUP BY g.{value}",
+                   f"SELECT v, SUM(m) FROM (SELECT DISTINCT g.{value} AS v, f.{key}, f.{money} AS m FROM {join}) GROUP BY v")
+            _check(app, f"SELECT g.{value}, COUNT(DISTINCT f.{key}) FROM {join} GROUP BY g.{value}",
+                   f"SELECT g.{value}, COUNT(DISTINCT f.{key}) FROM {join} GROUP BY g.{value}")
+            assert _ran(app, f"SELECT SUM(f.{money}) FROM {join}")[0] is None  # which rows were meant is not said
+            assert _ran(app, f"SELECT SUM(f.{money}) FROM {join} WHERE b.{goal_key} = 1 AND g.{value} = '{word}'")[0] is None
+        finally:
+            world.close()

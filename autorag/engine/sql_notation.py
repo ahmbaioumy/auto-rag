@@ -455,6 +455,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     else:
         found_tables = [(table_id, grain) for name, table_id, grain in card.tables if relation_of(name) == table]
         rows_of, row_grain = found_tables[0] if len(found_tables) == 1 else ("", "")
+    once = ""  # the table of a figure that is taken over a linking table
     far = ""  # "how many different" of something two or more links away: counted as things of the root's rows
     if isinstance(figure, exp.Count):
         argument = plain(figure.this)
@@ -504,7 +505,12 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         else:
             selected = written_gap(argument) or bind(argument)
         if not base_column(selected):
-            raise _Reject("unsupported_shape")  # a figure of a table above the root would be added once per root row
+            # a figure of a table above the root would be added once per root row; only over a linking table, where the
+            # calculation takes every such row once, can it be made
+            if not (all(base_column(child) for child, _, _ in edges)
+                    and any(_table_of(parent) == _table_of(selected) for _, parent, _ in edges)):
+                raise _Reject("unsupported_shape")
+            once = _table_of(selected)
         if not _numeric(selected):
             raise _Reject("bad_type")
         if operation not in selected.operations:
@@ -789,6 +795,16 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     else:
         low = False  # ordering a whole result changes no number
 
+    if once:  # one value of the other side chooses or groups; more, or a condition on the linking rows, can mean other rows
+        def side(identifier: str) -> str:
+            return _last(identifier.rsplit(".", 1)[0]).casefold()
+
+        chosen = [side(item["column"]) for item in filters if side(item["column"]) != once]
+        grouped_by = [side(name) for name in split if name not in ("year", "month") and side(name) != once]
+        others = set(chosen) | set(grouped_by)
+        if table in others or len(others) != 1 or len(chosen) > 1 or chosen and grouped_by \
+                or any(side(name) != once for name in date_columns):
+            raise _Reject("unsupported_shape")
     if len(date_columns) > 1:
         raise _Reject("several_dates")
     used.all_of(tree)

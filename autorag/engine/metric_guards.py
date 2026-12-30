@@ -737,6 +737,19 @@ class _World:
         walk(start, [], frozenset({start}), False)
         return found, budget[0] > 0 or len(found) > 1
 
+    def bridge(self, table: str, goal: str) -> tuple[Link, Link] | None:
+        """Many-to-many: the ONE linking table whose rows name a row of `table` and a row of `goal`, as (its link to
+        `table`, its link to `goal`). None: none, or several could be meant. A row of `table` is only asked whether it HAS
+        such a row, or is paired with each different value once: the linking rows never multiply it."""
+        links = [k for k in self.model.links if k.accepted and not k.private and not k.orphans]
+        found = []
+        for name in dict.fromkeys(k.child_table for k in links if k.child_table not in (table, goal)):
+            ours = [k for k in links if k.child_table == name and k.parent_table == table]
+            theirs = [k for k in links if k.child_table == name and k.parent_table == goal]
+            if len(ours) == 1 and len(theirs) == 1:
+                found.append((ours[0], theirs[0]))
+        return found[0] if len(found) == 1 and table != goal else None
+
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
         """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
         ways, or a search cut short: the admin must choose; M1 rule 8, never "the shortest"), down (multiplies rows), unconfirmed or
@@ -891,6 +904,8 @@ class _Scope:
     def __init__(self, world: _World, table: str, metric: str, *, aliased: dict[str, str] | None = None) -> None:
         self.world, self.table, self.metric = world, table, metric
         self.joins: dict[str, Link] = {}
+        self.members: dict[str, tuple[Link, Link, dict[str, None]]] = {}  # grouped over a linking table: its columns
+        self.has: dict[str, tuple[Link, Link]] = {}  # filtered over a linking table
         self.aliased = aliased  # semi-additive outer query: dimension id -> projected alias
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
@@ -904,6 +919,12 @@ class _Scope:
         if table == self.table:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
+        if how in ("down", "none") and self.aliased is None and (pair := self.world.bridge(self.table, table)) is not None:
+            if purpose == "group":
+                self.members.setdefault(table, (*pair, {}))[2][column] = None
+            else:
+                self.has[table] = pair
+            return exp.column(column, table=self.world.alias_of(table))
         if how == "up":
             if purpose != "group" and any(link.orphans for link in path):
                 raise self._without_partner(name, table, path)
@@ -965,7 +986,22 @@ class _Scope:
                                          expression=exp.column(child_column, table=world.alias_of(link.child_table))))
             select = select.join(world.source(parent), on=on, join_type="left")
         world.joined.update(dict.fromkeys(self.joins.values()))
+        for goal, (ours, theirs, columns) in self.members.items():  # each pair (row, value) once
+            alias = world.alias_of(goal)
+            pairs = self.linked(ours, theirs, [exp.alias_(exp.column(ours.child_column, table=world.alias_of(ours.child_table)),
+                                                          "gm_of"),
+                                               *(exp.column(c, table=alias) for c in columns)]).distinct()
+            on = exp.EQ(this=exp.column("gm_of", table=alias),
+                        expression=exp.column(ours.parent_column, table=world.alias_of(self.table)))
+            select = select.join(pairs.subquery(alias), on=on)
         return select
+
+    def linked(self, ours: Link, theirs: Link, picked: list[exp.Expression]) -> exp.Select:
+        """The linking table with the table it points at."""
+        world = self.world
+        on = exp.EQ(this=exp.column(theirs.parent_column, table=world.alias_of(theirs.parent_table)),
+                    expression=exp.column(theirs.child_column, table=world.alias_of(theirs.child_table)))
+        return exp.select(*picked).from_(world.source(ours.child_table)).join(world.source(theirs.parent_table), on=on)
 
 
 def _floating(expression: exp.Expression) -> exp.Expression:
@@ -1426,7 +1462,17 @@ class _Built:
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
         if include_filters:
             for item in self.request.filters:
-                conditions.append(member_filter_predicate(scope.ref(item.dimension), item))
+                condition = member_filter_predicate(scope.ref(item.dimension), item)
+                goal = self.world.column_home(item.dimension)[0]
+                if goal in scope.has:  # "has a linked row with this value": the row counts once
+                    ours, theirs = scope.has[goal]
+                    if any(name in (ours.child_table, goal) for name, _ in self.request.row_filters):
+                        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=self.request.metric,
+                                      why=get_message(MSG_WHY_NOT_METRIC))
+                    own = exp.EQ(this=exp.column(ours.child_column, table=self.world.alias_of(ours.child_table)),
+                                 expression=exp.column(ours.parent_column, table=self.world.alias_of(table.name)))
+                    condition = exp.Exists(this=scope.linked(ours, theirs, [exp.Literal.number(1)]).where(own, condition))
+                conditions.append(condition)
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         for name, predicate in self.request.row_filters:
