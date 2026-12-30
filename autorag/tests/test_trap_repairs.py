@@ -15,8 +15,8 @@ def _lists(columns, rows):
 
 def test_a_list_of_records_is_no_code_list():
     # one day with one line of each code, one amount likewise: chance, not an explanation of the codes
-    rows = [("2026-03-01", "North", 410, "AED"), ("2026-03-01", "South", 520, "USD"),
-            ("2026-03-02", "North", 640, "AED"), ("2026-03-02", "North", 655, "AED")]
+    rows = [("2026-03-01", "North", "410", "AED"), ("2026-03-01", "South", "520", "USD"),
+            ("2026-03-02", "South", "640", "AED"), ("2026-03-02", "North", "655", "AED")]
     found = bf._from_lists({"other": {"AED", "USD"}}, {"other": None},
                            _lists(["day", "place", "amount", "currency"], rows), per_source=False)
     assert found is None

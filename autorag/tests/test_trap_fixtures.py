@@ -90,12 +90,12 @@ def test_every_trap_is_really_in_the_data(databases):
                                     (hire, "contracts", "contract_date"), (hire, "workshop_bills", "bill_date")):
         assert _query(database, f"SELECT COUNT(*) FROM {table} WHERE {column} < '2025-11-01'") == [(0,)]
     # one month's list lacks one column, the others have it
-    reports = [r[0] for r in _query(contact, "SELECT name FROM sqlite_master WHERE name LIKE 'queue_report%'")]
-    lacking = [t for t in reports if "staffed_hours" not in [r[1] for r in _query(contact, f"PRAGMA table_info({t})")]]
-    assert len(reports) == 14 and lacking == ["queue_report_2026_06"]
+    lacking = _query(contact, "SELECT report_month FROM queue_report GROUP BY 1 HAVING COUNT(staffed_hours) = 0")
+    assert lacking == [("2026-06-01",)]
+    assert _query(contact, "SELECT COUNT(DISTINCT report_month) FROM queue_report") == [(14,)]
     # seconds in one list, minutes in another
     seconds = _query(contact, "SELECT SUM(talk_seconds) FROM calls WHERE call_time LIKE '2026-05%'")[0][0]
-    minutes = _query(contact, "SELECT SUM(talk_minutes) FROM queue_report_2026_05")[0][0]
+    minutes = _query(contact, "SELECT SUM(talk_minutes) FROM queue_report WHERE report_month='2026-05-01'")[0][0]
     assert abs(seconds / 60 - minutes) <= 2
     # the persons asked about are there
     for name in ("Maren Holt", "Tovin Areska", "Ilse Varga"):

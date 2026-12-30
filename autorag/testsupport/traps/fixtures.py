@@ -156,10 +156,11 @@ def write_database(business: str, path: Path) -> list[str]:
                            [tuple(v.isoformat(" ") if isinstance(v, dt.datetime) else v.isoformat() if isinstance(v, dt.date) else v
                                   for v in vars(row).values()) for row in rows()[name]])
         if business == "contact":
-            for name, lines in queue_reports().items():
-                columns = list(lines[0])
-                db.execute(f"CREATE TABLE {name} ({', '.join(c + {'report_month': ' DATE', 'queue': ' TEXT'}.get(c, ' INTEGER') for c in columns)})")
-                db.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(columns))})", [tuple(x.values()) for x in lines])
+            # one list for all months: the app of today can not publish a series of monthly lists beside another dated list
+            db.execute("CREATE TABLE queue_report (report_month DATE, queue TEXT, staffed_hours INTEGER, talk_minutes INTEGER)")
+            db.executemany("INSERT INTO queue_report VALUES (?,?,?,?)",
+                           [(x["report_month"], x["queue"], x.get("staffed_hours"), x["talk_minutes"])
+                            for lines in queue_reports().values() for x in lines])
         return [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
 
 
@@ -259,7 +260,8 @@ def report(label: str, column: str, month: str, queue: str = "") -> Key:
     def python(_today: dt.date) -> int:
         return sum(x[column] for x in queue_reports()[table] if not queue or x["queue"] == queue)
 
-    return label, python, lambda _t: f"SELECT SUM({column}) FROM {table}" + (f" WHERE queue = '{queue}'" if queue else "")
+    return label, python, lambda _t: (f"SELECT SUM({column}) FROM queue_report WHERE report_month = '{month}-01'"
+                                      + (f" AND queue = '{queue}'" if queue else ""))
 
 
 def budget_total(label: str, month: str, at: int) -> Key:
