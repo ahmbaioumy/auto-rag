@@ -42,3 +42,17 @@ def confirmed_claims(entries: Sequence[MetadataEntry], packages: Sequence[Envelo
                                        locator=column.resource.locator, quote=value),), dependencies=(), unknown_reason=None,
                     validation="supported", check_ids=()))
     return tuple(claims)
+
+
+PREFIX = "metadata:"
+
+
+def told(claims: Sequence[Claim]) -> dict[str, dict[str, str]]:
+    """column id -> {field: text} of what the admin's own list says (and the checks did not speak against)."""
+    found: dict[str, dict[str, str]] = {}
+    for claim in claims:
+        if claim.id.startswith(PREFIX) and claim.validation == "supported" and claim.value is not None:
+            fields = found.setdefault(claim.subject_ids[0], {})
+            text = str(claim.value.value)
+            fields[claim.field] = f"{fields[claim.field]}\n{text}" if claim.field in fields else text
+    return found

@@ -134,6 +134,7 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
     outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
                           scan_cells=scan_cells, metadata_entries=metadata_entries)
+    _answer_listed(journal, outcome, metadata_entries)
     file_of(root, svc, "packages_file").write_text(
         "".join(p.model_dump_json() + "\n" for p in packages), encoding="utf-8")
     file_of(root, svc, "run_file").write_text(
@@ -142,6 +143,58 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
                    ensure_ascii=False), encoding="utf-8")
     journal.set_figures(_conversion_figures(outcome, facts, svc))
     return outcome, stats
+
+
+LIST_ACTOR = "description-list"
+
+
+def _answer_listed(journal: BuildJournal, outcome: BuildOutcome, entries: Sequence[Any], actor: str = LIST_ACTOR) -> None:
+    """A page of codes whose every meaning the admin's own list states is answered by that: it is not asked again."""
+    from autorag.engine.metadata_compare import code_map
+
+    listed = {e.item_id: code_map(e.code_meanings.value or "") for e in entries
+              if e.code_meanings.approved and e.code_meanings.value and not e.private}
+    answered = journal.answers()
+    for question in outcome.questions:
+        if question.kind != "codes" or question.id in answered:
+            continue
+        choices = {c.id: c for c in question.choices}
+        right = choices.get("right")
+        if right is None or "leave" not in choices:  # a code is unknown, or the meaning changed over time: asked
+            continue
+        own: dict[str, str] = {}
+        for column_id in question.subject_ids:
+            own.update(listed.get(column_id, {}))
+        if own and all(own.get(v.value[1], "").casefold() == v.value[2].casefold() for v in right.effect.values):
+            journal.submit_answer(question.id, question.proposal_hash, actor, right.label, "right")
+
+
+def apply_descriptions(root: Path, svc: Any, entries: Sequence[Any], model: Any, tokenizer: Callable[[str], Any], *,
+                       actor: str) -> int:
+    """The admin's list laid over the finished Build: the questions are made again from the journal (what was read is not
+    read again) and only what the list settles is gone. Answers to questions that stay are kept. Returns their number."""
+    root = Path(root)
+    run = json.loads(file_of(root, svc, "run_file").read_text(encoding="utf-8"))
+    packages = load_packages(root, svc)
+    counted = dict(run["tokens"])
+
+    def tokens(text: str) -> range:
+        key = sha256_hex(text)
+        if key not in counted:
+            counted[key] = len(tokenizer(text))
+        return range(counted[key])
+
+    entries = tuple(e for e in entries if not e.private)
+    journal = BuildJournal(file_of(root, svc, "journal_file"))
+    facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
+    outcome = build_chain(_work(run["run_id"], journal, model, tokens, lambda: False, Stats(), run), packages, facts,
+                          scan_cells=load_scans(root, svc), metadata_entries=entries)
+    file_of(root, svc, "run_file").write_text(json.dumps(
+        {**run, "tokens": counted, "metadata_entries": [e.model_dump(mode="json") for e in entries]},
+        ensure_ascii=False), encoding="utf-8")
+    journal.set_figures(_conversion_figures(outcome, facts, svc))
+    _answer_listed(journal, outcome, entries, actor)
+    return len(outcome.questions)
 
 
 class _Silent:

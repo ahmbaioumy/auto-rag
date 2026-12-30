@@ -1,70 +1,35 @@
-from autorag.ui import metadata_list_view
+"""The pages of the description list: nothing preselected, escaped, one red button, the upload read without a package."""
+from autorag.engine.loop_string_values import load
+from autorag.ui.metadata_list_pages import _parts
+from autorag.ui.metadata_list_view import review_page, upload_page
 
 
-_TEXT = {
-    "METADATA-LIST-TITLE": "Descriptions as a list",
-    "METADATA-LIST-UPLOAD": "Upload descriptions", "METADATA-LIST-CSV": "CSV file",
-    "METADATA-LIST-EXCEL": "Excel file",
-    "METADATA-LIST-INSTRUCTION": "item, description and example; write one plain sentence for each item",
-    "METADATA-LIST-OVERRIDE": "Imported text replaces the shown text only after you choose it.",
-    "METADATA-LIST-REPLACE": "An undecided upload is already waiting. Replace it with this file?",
-    "METADATA-LIST-CONFIRM-REPLACE": "Replace the waiting file",
-    "METADATA-LIST-ITEM": "Item", "METADATA-LIST-EXAMPLE": "Example", "METADATA-LIST-CHOOSE": "Choose",
-    "METADATA-LIST-TAKE": "Tick: Take new", "METADATA-LIST-KEEP": "X: Keep old",
-    "METADATA-LIST-BULK": "Tick and X for all ({scope})", "METADATA-LIST-TAKE-ALL": "Tick all",
-    "METADATA-LIST-KEEP-ALL": "X all", "METADATA-LIST-AFFECTED": "{count} affected",
-    "METADATA-LIST-SAVE": "Save my choice", "METADATA-LIST-CHANGED": "changed: {count}",
-    "METADATA-LIST-UNCHANGED": "unchanged: {count}", "METADATA-LIST-TO-CHECK": "to check: {count}",
-    "METADATA-LIST-NOT-FOUND": "not found: {count}", "METADATA-LIST-EMPTY": "empty: {count}",
-    "METADATA-LIST-FIELD-DESCRIPTION": "Description", "METADATA-LIST-FIELD-EXAMPLE": "Example",
-    "METADATA-LIST-FIELD-UNIT": "Unit", "METADATA-LIST-FIELD-CODE_MEANINGS": "Code meanings",
-    "METADATA-LIST-FIELD-OTHER_NAMES": "Other names", "METADATA-LIST-PAGES": "Description list pages",
-    "METADATA-LIST-OLD": "Old: {text}", "METADATA-LIST-NEW": "New: {text}",
-    "METADATA-LIST-OLD-HEADING": "Old", "METADATA-LIST-NEW-HEADING": "New",
-    "METADATA-LIST-PLAIN": "Descriptions are only used after you save your choice.",
-    "METADATA-LIST-REPLACES-OWN": "This replaces your own text.",
-    "METADATA-LIST-SAVED": "Saved choices: {count} rows taken.",
-    "METADATA-LIST-SCOPE-PAGE": "this page", "METADATA-LIST-SCOPE-ALL": "all pages",
-}
+def t(key, **values):
+    return load()[key].format(**values)
 
 
-def say(key, **values):
-    return _TEXT[key].format(**values)
+ROW = {"row_number": 1, "comparison_hash": "a" * 64, "group": "changed", "item": "<b>", "place": "calls",
+       "takable": True, "own": True, "example": "001",
+       "changes": [{"field": "unit", "old": None, "new": "<script>", "replaces_own_text": False}]}
 
 
-def test_list_upload_page_has_downloads_upload_and_plain_sentence_instruction():
-    html = metadata_list_view.upload_page("/admin/metadata-list", "token", say)
-    assert 'type="file"' in html
-    assert 'aria-label' not in html
-    assert "csv" in html.lower() and "xlsx" in html.lower()
-    saved = metadata_list_view.upload_page("/admin/metadata-list", "token", say, saved=2)
-    assert 'role="status"' in saved and "2 rows taken" in saved
+def test_review_page_is_escaped_unticked_and_has_one_red_button():
+    html = review_page({"rows": [ROW], "counts": {"changed": 1}, "eligible_count": 1, "sources": (None,)}, "tok", t)
+    assert "<script>" not in html and "<b>" not in html and " checked" not in html
+    assert html.count('value="take"') == 2 and html.count('value="keep"') == 2 and html.count('value="clear"') == 1
+    assert html.count("<button") - html.count('class="secondary"') == 1
+    assert t("METADATA-LIST-EFFECT-UNIT") in html
 
 
-def test_comparison_page_shows_old_new_counts_unselected_accessible_controls_and_summary():
-    data = {"rows": [{"item_id": "col-1", "comparison_hash": "a" * 64, "item": "Call_date",
-                      "old": "old meaning", "new": "new meaning", "example": "2024-01-05",
-                      "group": "changed", "reason": None, "eligible": True,
-                      "changes": [{"field": "description", "old": "old meaning", "new": "new meaning"}]}],
-            "counts": {"changed": 1, "unchanged": 0, "to_check": 0, "not_found": 0, "empty": 0},
-            "page": 1, "pages": 1, "selected_count": 0, "eligible_count": 1}
-    html = metadata_list_view.review_page(data, "token", say)
-    assert "old meaning" in html and "new meaning" in html
-    assert "Description" in html
-    assert 'checked' not in html
-    assert "changed: 1" in html and "Save my choice" in html
-    assert 'value="kept_old"' in html and "X: Keep old" in html
-    assert 'value="cleared"' not in html
+def test_upload_page_names_a_download_for_each_source():
+    html = upload_page({"sources": (None, "web-a")}, "tok", t)
+    assert "export.xlsx?source=web-a" in html and 'enctype="multipart/form-data"' in html
 
 
-def test_check_rows_render_with_reason_and_bulk_scope():
-    data = {"rows": [{"item_id": "bad", "comparison_hash": "b" * 64, "item": "Code",
-                      "old": "A=Open", "new": "A=Closed", "example": "A", "group": "contradicting",
-                      "reason": "Code meaning conflict", "eligible": False,
-                      "changes": [{"field": "description", "old": "A=Open", "new": "A=Closed"}]}],
-            "counts": {"changed": 0, "unchanged": 0, "to_check": 1, "not_found": 0, "empty": 0},
-            "page": 1, "pages": 1, "selected_count": 0, "bulk_scope": "current_page"}
-    html = metadata_list_view.review_page(data, "token", say)
-    assert "Code meaning conflict" in html
-    assert "this page" in html
-    assert "Tick: Take new" in html and "X: Keep old" in html
+def test_the_upload_form_is_read_with_the_standard_library():
+    body = (b'--x\r\nContent-Disposition: form-data; name="csrf_token"\r\n\r\ntok\r\n--x\r\n'
+            b'Content-Disposition: form-data; name="file"; filename="a.csv"\r\nContent-Type: text/csv\r\n\r\n'
+            b'item;description\r\nx;\xd9\x88\r\n--x--\r\n')
+    fields, file = _parts("multipart/form-data; boundary=x", body)
+    assert fields == {"csrf_token": "tok"}
+    assert file == ("a.csv", b"item;description\r\nx;\xd9\x88")

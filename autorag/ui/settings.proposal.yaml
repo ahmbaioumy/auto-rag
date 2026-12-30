@@ -1868,7 +1868,7 @@ metadata_exchange:
     topic: "Metadata exchange"
   metadata_bulk_review_scope:
     name: "Bulk review covers"
-    default: current_page
-    recommended: current_page
+    default: all_pages
+    recommended: all_pages
     range: [current_page, all_pages]
     topic: "Metadata exchange"

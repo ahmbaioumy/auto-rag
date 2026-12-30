@@ -40,14 +40,16 @@ def build_inventory(packages: Sequence[Any], *, proposals: Mapping[str, Mapping[
             item_id = column.resource.id
             proposal = proposals.get(item_id, {})
             admin = admin_answers.get(item_id, {})
-            source_text = source_descriptions.get(item_id, column.comment)
+            # a private column's comment holds the reason it was closed, not a description
+            private = column.privacy != "public"
+            source_text = source_descriptions.get(item_id, None if private else column.comment)
             description = _effective(item_id, "description", proposal, admin)
             if not description.approved and source_text:
                 description = _field(str(source_text), False)
             kind = "TABLE"
-            place = " / ".join(part for part in (package.original_locator.uri, package.original_locator.sheet,
-                                                     payload.table.name, column.resource.name) if part)
-            example = None if column.privacy == "private" else next((profile.examples[0].lexical for profile in payload.profiles
+            sheet = package.original_locator.sheet
+            place = " / ".join(dict.fromkeys(part for part in (sheet, payload.table.name) if part))
+            example = None if private else next((profile.examples[0].lexical for profile in payload.profiles
                                                                        if profile.column_id == item_id and profile.examples), None)
             result.append(MetadataEntry(item_id=item_id, source=package.source_id, place=place,
                 content_revision=structural_content_revision(kind=kind, item=column.resource.name, place=place,
@@ -58,7 +60,7 @@ def build_inventory(packages: Sequence[Any], *, proposals: Mapping[str, Mapping[
                 code_meanings=_effective(item_id, "code_meanings", proposal, admin),
                 other_names=_effective(item_id, "other_names", proposal, admin),
                 state="confirmed" if description.approved else "proposal", origin="admin" if description.approved else
-                ("source" if source_text and description.value == source_text else "ai"), private=column.privacy == "private"))
+                ("source" if source_text and description.value == source_text else "ai"), private=private))
     for kind, supplied in (("TEXT", text_concepts), ("RULES", rule_calculations)):
         for form in supplied:
             if form.kind != kind:

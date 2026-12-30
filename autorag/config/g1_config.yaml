@@ -3274,5 +3274,5 @@ metadata_exchange:
   largest_description_text_characters: 20000
   regional_csv_delimiter: ";"
   items_per_metadata_list_page: 100
-  metadata_bulk_review_scope: current_page
+  metadata_bulk_review_scope: all_pages
   review_database_filename: "metadata-review.sqlite"

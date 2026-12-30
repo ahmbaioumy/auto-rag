@@ -2,7 +2,7 @@
 from autorag.engine.metadata_bindings import confirmed_claims
 from autorag.engine.metadata_contract import MetadataEntry, MetadataField, structural_content_revision
 from autorag.engine.build_runner import supported_claims
-from tests.test_source_package_contract import _package
+from autorag.tests.test_source_package_contract import _package
 
 
 def field(value=None, approved=False):

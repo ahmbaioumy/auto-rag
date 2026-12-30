@@ -681,6 +681,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             review_path, busy_timeout_seconds=config_service.engine_setting("web", "db_busy_timeout_sec"))
 
         def metadata_entries():
+            """The items as the sources and the AI's proposals give them now, without the admin's own words."""
             packages = build_run.load_packages(sources.data_root, config_service)
             proposals = {}
             run_path = build_run.file_of(sources.data_root, config_service, "run_file")
@@ -692,11 +693,33 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                     claim = Claim.model_validate_json(payload)
                     field_name = field_names.get(claim.field)
                     if claim.validation == "supported" and claim.value is not None and field_name:
-                        proposals.setdefault(claim.subject_ids[0], {})[field_name] = str(claim.value.value)
-            current = build_inventory(packages, proposals=proposals)
-            return app.state.metadata_review.confirmed_entries(current)
+                        value = claim.value.value
+                        proposals.setdefault(claim.subject_ids[0], {})[field_name] = (
+                            value if isinstance(value, str) else "\n".join(str(v) for v in value))
+            return build_inventory(packages, proposals=proposals)
+
+        def apply_metadata(entries, actor):
+            """The questions of the finished Build again, with the admin's words. None: there is no Build to ask."""
+            if sources.state().get("state") == "running" or \
+                    not build_run.file_of(sources.data_root, config_service, "run_file").is_file():
+                return None
+            from autorag.engine.build_layer import AppBuildModel
+            from autorag.engine.model_adapter import CancelToken
+
+            reader = getattr(model_service, "answering_adapter", None)
+            adapter = reader() if callable(reader) else None
+            model = AppBuildModel(adapter, CancelToken()) if adapter is not None else build_run._Silent()
+            characters = int(config_service.engine_setting("w2.ai", "chars_per_token_estimate"))
+
+            def tokenizer(text):
+                counted = adapter.count_tokens(text) if adapter is not None else None
+                return range(counted if counted is not None else (len(text) + characters - 1) // characters)
+
+            build_run.apply_descriptions(sources.data_root, config_service, entries, model, tokenizer, actor=actor)
+            return int(build_review.overview().get("left", 0))
 
         app.state.metadata_inventory = metadata_entries
+        app.state.metadata_apply = apply_metadata
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records

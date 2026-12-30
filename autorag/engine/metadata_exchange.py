@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import io
+import json
+import re
 from decimal import Decimal, InvalidOperation
 from functools import cache
 import zipfile
@@ -41,7 +43,6 @@ _EXCHANGE_STRING_KEYS = {
     "sheet_selection": "METADATA-EXCHANGE-SHEET-SELECTION",
     "stale_comparison": "METADATA-EXCHANGE-STALE-COMPARISON",
     "private_example_omitted": "METADATA-EXCHANGE-PRIVATE-EXAMPLE-OMITTED",
-    "private_value_removed": "METADATA-EXCHANGE-PRIVATE-VALUE-REMOVED",
     "invalid_workbook": "METADATA-EXCHANGE-INVALID-WORKBOOK",
     "unsupported_file": "METADATA-EXCHANGE-UNSUPPORTED-FILE",
     "unsupported_cell_type": "METADATA-EXCHANGE-UNSUPPORTED-CELL-TYPE",
@@ -49,11 +50,9 @@ _EXCHANGE_STRING_KEYS = {
     "duplicate_heading": "METADATA-EXCHANGE-DUPLICATE-HEADING",
     "missing_columns": "METADATA-EXCHANGE-MISSING-COLUMNS",
     "extra_cells": "METADATA-EXCHANGE-EXTRA-CELLS",
-    "decision_mismatch": "METADATA-EXCHANGE-DECISION-MISMATCH",
 }
 _REASON_STRING_KEYS = {
     "empty_row": "METADATA-REASON-EMPTY-ROW",
-    "private": "METADATA-REASON-PRIVATE",
     "no_match": "METADATA-REASON-NO-MATCH",
     "non_unique_name": "METADATA-REASON-NON-UNIQUE-NAME",
     "repeated_identity": "METADATA-REASON-REPEATED-IDENTITY",
@@ -63,6 +62,7 @@ _REASON_STRING_KEYS = {
     "item_name_changed": "METADATA-REASON-ITEM-NAME-CHANGED",
     "content_revision_changed": "METADATA-REASON-CONTENT-REVISION-CHANGED",
     "type_conflict": "METADATA-REASON-TYPE-CONFLICT",
+    "unit_type_conflict": "METADATA-REASON-UNIT-TYPE-CONFLICT",
     "example_type_conflict": "METADATA-REASON-EXAMPLE-TYPE-CONFLICT",
     "code_meaning_conflict": "METADATA-REASON-CODE-MEANING-CONFLICT",
 }
@@ -111,7 +111,11 @@ class ImportedRow:
     changed_by_excel: tuple[str, ...] = ()
 
 
-HEADERS = ("item", "description", "example", "item_id", "source", "table", "content_revision", "kind", "value_type", "example_kind", "unit", "code_meanings", "other_names", "private", "example_note")
+HEADERS = ("item", "description", "example", "table", "status", "unit", "code_meanings", "other_names", "example_note",
+           "source", "item_id", "content_revision", "kind", "value_type", "exported")
+HIDDEN = ("item_id", "content_revision", "kind", "value_type", "exported")
+WIDTHS = {"item": 24, "description": 60, "example": 24, "table": 24, "status": 18, "unit": 12, "code_meanings": 30,
+          "other_names": 24, "example_note": 30, "source": 18}
 _ESCAPE = "\u2063"
 _DANGEROUS = ("=", "+", "-", "@", "\t", "\r")
 
@@ -130,15 +134,17 @@ def _restore(value: str) -> str:
 def example_fits_type(example: str, value_type: str | None) -> bool:
     """Check conversions that the source's declared value type makes deterministic."""
     kind = (value_type or "").casefold().strip()
+    if re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", example):
+        example = example.replace(",", "")
     try:
         if kind in {"int", "integer", "bigint", "smallint", "tinyint"}:
             number = Decimal(example)
             return number.is_finite() and number == number.to_integral_value()
-        if kind in {"decimal", "numeric", "float", "real", "money", "number"} or kind.startswith(("decimal(", "numeric(")):
+        if kind in {"decimal", "numeric", "float", "float64", "real", "money", "number"} or kind.startswith(("decimal(", "numeric(")):
             return Decimal(example).is_finite()
         if kind in {"date", "datetime", "datetime2", "timestamp", "time"}:
             from datetime import time
-            parser = time.fromisoformat if kind == "time" else date.fromisoformat if kind == "date" else datetime.fromisoformat
+            parser = time.fromisoformat if kind == "time" else datetime.fromisoformat
             parser(example)
             return True
         if kind in {"bit", "bool", "boolean"}:
@@ -148,22 +154,30 @@ def example_fits_type(example: str, value_type: str | None) -> bool:
     return True
 
 
+def _status(entry: MetadataEntry) -> str:
+    if not entry.description.value:
+        return ""
+    if entry.description.approved:
+        return _strings()["METADATA-STATUS-YOURS"]
+    return _strings()["METADATA-STATUS-SOURCE" if entry.origin == "source" else "METADATA-STATUS-AI"]
+
+
 def _entry_row(entry: MetadataEntry) -> dict[str, str]:
+    from autorag.engine.metadata_compare import exported_mark
+
     get = lambda field: field.value or ""
-    example = "" if entry.private else get(entry.example)
-    example_note = _message("private_example_omitted") if entry.private else ""
-    safe_values = {"item": get(entry.item), "description": get(entry.description), "example": example,
-            "item_id": entry.item_id, "source": entry.source, "table": entry.place,
-            "content_revision": entry.content_revision, "kind": entry.kind, "value_type": entry.value_type or "",
-            "example_kind": entry.example_kind or "", "unit": get(entry.unit), "code_meanings": get(entry.code_meanings),
-            "other_names": get(entry.other_names), "private": "true" if entry.private else "false", "example_note": example_note}
-    if entry.private and entry.example.value:
-        secret = entry.example.value
-        secret_leaked_into_description = secret in safe_values["description"]
-        safe_values = {key: value.replace(secret, "") for key, value in safe_values.items()}
-        if secret_leaked_into_description:
-            safe_values["example_note"] = _message("private_value_removed")
-    return safe_values
+    row = {"item": get(entry.item), "description": get(entry.description),
+           "example": "" if entry.private else get(entry.example), "table": entry.place, "status": _status(entry),
+           "unit": get(entry.unit), "code_meanings": get(entry.code_meanings), "other_names": get(entry.other_names),
+           "example_note": _message("private_example_omitted") if entry.private else "", "source": entry.source,
+           "item_id": entry.item_id, "content_revision": entry.content_revision, "kind": entry.kind,
+           "value_type": entry.value_type or ""}
+    if entry.private and entry.example.value:  # its value stands nowhere in the file, not inside a text either
+        row = {key: value.replace(entry.example.value, "") for key, value in row.items()}
+    row["exported"] = json.dumps({name: exported_mark(row[name]) for name in
+                                  ("description", "example", "unit", "code_meanings", "other_names") if row[name]},
+                                 sort_keys=True)
+    return row
 
 
 def write_csv(entries: Iterable[MetadataEntry], *, delimiter: str) -> bytes:
@@ -185,8 +199,14 @@ def write_xlsx(entries: Iterable[MetadataEntry]) -> bytes:
         sheet.append([_safe(value) for value in _entry_row(entry).values()])
         for cell in sheet[sheet.max_row]:
             cell.data_type = "s"
-    item_id_column = get_column_letter(HEADERS.index("item_id") + 1)
-    sheet.column_dimensions[item_id_column].hidden = True
+    for number, name in enumerate(HEADERS, 1):
+        column = sheet.column_dimensions[get_column_letter(number)]
+        column.hidden = name in HIDDEN
+        column.width = WIDTHS.get(name, 16)
+    sheet.freeze_panes = "B2"
+    for line in sheet.iter_rows():
+        for cell in line:
+            cell.number_format = "@"  # what is typed stays text: 001 and dates as written
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
@@ -276,7 +296,10 @@ def read_file(data: bytes, suffix: str, limits: ExchangeLimits, *, encoding: str
                         values.append("yes" if value else "no")
                         coerced.append(cell.column - 1)
                     elif isinstance(value, (datetime, date)):
-                        values.append(value.isoformat(sep=" ") if isinstance(value, datetime) else value.isoformat())
+                        day_only = isinstance(value, datetime) and value.time() == datetime.min.time() \
+                            and "h" not in cell.number_format.casefold()
+                        values.append(value.date().isoformat() if day_only else value.isoformat(sep=" ")
+                                      if isinstance(value, datetime) else value.isoformat())
                         coerced.append(cell.column - 1)
                     elif isinstance(value, (int, float)):
                         values.append(_excel_number_text(value, cell.number_format))
@@ -301,6 +324,8 @@ def read_file(data: bytes, suffix: str, limits: ExchangeLimits, *, encoding: str
         coercions = [row[1] for row in rows]
         rows = [row[0] for row in rows]
     normalized = [str(value).strip().casefold() for value in rows[0]]
+    while normalized and not normalized[-1]:
+        normalized.pop()
     if len(normalized) != len(set(normalized)):
         raise MetadataExchangeError(_message("duplicate_heading"))
     if "name" in normalized and "item" not in normalized:
@@ -313,10 +338,10 @@ def read_file(data: bytes, suffix: str, limits: ExchangeLimits, *, encoding: str
         raise MetadataExchangeError(_message("missing_columns"))
     result = []
     for row_index, row in enumerate(rows[1:], start=1):
-        if len(row) > len(normalized):
+        if any(str(value).strip() for value in row[len(normalized):]):
             raise MetadataExchangeError(_message("extra_cells"))
-        padded = row + [""] * (len(normalized) - len(row))
-        values = {name: _restore(str(value)) for name, value in zip(normalized, padded)}
+        padded = row[:len(normalized)] + [""] * (len(normalized) - len(row))
+        values = {name: _restore(str(value)) for name, value in zip(normalized, padded) if name}
         if any(len(value) > limits.text_chars for value in values.values()):
             raise MetadataExchangeError(_message("text_limit"))
         excel_changed = tuple(normalized[column] for column in coercions[row_index] if column < len(normalized)) if suffix == ".xlsx" else ()

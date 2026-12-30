@@ -8,9 +8,9 @@ import zipfile
 import pytest
 from openpyxl import Workbook, load_workbook
 
-from autorag.engine.metadata_contract import MetadataDecision, MetadataEntry, MetadataField, MetadataRowDecision, structural_content_revision
+from autorag.engine.metadata_contract import MetadataEntry, MetadataField, structural_content_revision
 from autorag.engine.metadata_exchange import ExchangeLimits, MetadataExchangeError, csv_delimiter_from_settings, reason_text, read_file, write_csv, write_xlsx
-from autorag.engine.metadata_compare import compare_rows, validate_decision
+from autorag.engine.metadata_compare import compare_rows
 
 
 LIMITS = ExchangeLimits(packed_bytes=2_000_000, unpacked_bytes=8_000_000, rows=2_000, text_chars=20_000)
@@ -61,7 +61,7 @@ def test_formula_cells_and_macro_container_are_refused_even_when_named_xlsx():
     macro = io.BytesIO()
     with zipfile.ZipFile(macro, "w") as archive:
         archive.writestr("xl/vbaProject.bin", b"macro")
-    with pytest.raises(MetadataExchangeError, match="macro"):
+    with pytest.raises(MetadataExchangeError, match="macros"):
         read_file(macro.getvalue(), ".xlsx", LIMITS)
 
 
@@ -69,11 +69,11 @@ def test_size_limits_encoding_delimiter_and_text_limit_fail_closed():
     data = write_csv((entry(),), delimiter=";")
     loaded = read_file(data, ".csv", LIMITS, delimiter=";", encoding="utf-8")
     assert loaded[0].values["item"] == "Call_date"
-    with pytest.raises(MetadataExchangeError, match="packed size"):
+    with pytest.raises(MetadataExchangeError, match="larger than"):
         read_file(data, ".csv", ExchangeLimits(1, 100, 10, 100))
-    with pytest.raises(MetadataExchangeError, match="text limit"):
+    with pytest.raises(MetadataExchangeError, match="more text"):
         read_file(data, ".csv", ExchangeLimits(100_000, 100_000, 10, 2), delimiter=";", encoding="utf-8")
-    with pytest.raises(MetadataExchangeError, match="encoding unclear"):
+    with pytest.raises(MetadataExchangeError, match="CSV UTF-8"):
         read_file(b"\xff", ".csv", LIMITS)
     with pytest.raises(MetadataExchangeError, match="heading row"):
         read_file(b"", ".csv", LIMITS)
@@ -81,7 +81,7 @@ def test_size_limits_encoding_delimiter_and_text_limit_fail_closed():
     expanded = io.BytesIO()
     with zipfile.ZipFile(expanded, "w", compression=zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("xl/large.bin", "x" * 20_000)
-    with pytest.raises(MetadataExchangeError, match="unpacked size"):
+    with pytest.raises(MetadataExchangeError, match="holds more"):
         read_file(expanded.getvalue(), ".xlsx", ExchangeLimits(100_000, 1_000, 10, 100))
 
 
@@ -93,7 +93,7 @@ def test_private_rows_are_reported_left_out_without_private_values():
     assert "sensitive-value" not in repr(imported[0].values)
     result = compare_rows(imported, (entry(private=True),))
     assert result.rows[0].group == "unchanged"
-    assert result.rows[0].left_out_fields == ("example",)
+    assert result.rows[0].left_out_fields == ()
 
 
 def test_accounting_identity_ambiguity_duplicates_stale_own_text_and_forged_confirmation():
@@ -103,8 +103,8 @@ def test_accounting_identity_ambiguity_duplicates_stale_own_text_and_forged_conf
                entry(item="margin_total", item_id="id-d", source="rules", place="monthly report", kind="RULES"))
     data = ("item,description,example,item_id,source,place,content_revision,kind,state\n"
             "Call_date,voice start date,,id-a,sql-a,dbo.calls.Call_date,rev-a,TABLE,confirmed\n"
-            "Call_date,ambiguous,, ,,, ,TABLE,confirmed\n"
-            "new item,unknown,, ,,, ,TABLE,confirmed\n"
+            "Call_date,ambiguous,,,,,,TABLE,confirmed\n"
+            "new item,unknown,,,,,,TABLE,confirmed\n"
             "old_name,renamed,,id-c,pdf,page:4,rev-old,TEXT,confirmed\n"
             "margin_total,report calculation,,id-d,rules,monthly report,rev-a,RULES,confirmed\n"
             "Call_date,second duplicate,,id-a,sql-a,dbo.calls.Call_date,rev-a,TABLE,confirmed\n").encode()
@@ -133,18 +133,6 @@ def test_same_name_three_tables_ambiguous_and_1500_rows_all_accounted():
     assert sum(len(group) for group in comparison.groups.values()) == 1_500
 
 
-def test_unit_spelling_is_only_a_hint_and_stale_admin_decision_is_rejected():
-    source = entry()
-    source = source.model_copy(update={"unit": field("UTC")})
-    rows = read_file(b"item,description,example,item_id,unit\nCall_date,, ,id-a,local time\n",
-                     ".csv", LIMITS, delimiter=",", encoding="utf-8")
-    comparison = compare_rows(rows, (source,))
-    assert comparison.rows[0].group == "changed"
-    assert comparison.rows[0].reason is None
-    decision = MetadataRowDecision(item_id="id-a", comparison_hash="0" * 64,
-                                   fields=(MetadataDecision(field_name="description", state="taken", value="new"),))
-    with pytest.raises(ValueError, match="out of date"):
-        validate_decision(decision, comparison.rows[0])
 
 
 def test_excel_numbers_dates_and_booleans_are_read_as_visible_text_and_flagged():
@@ -179,7 +167,7 @@ def test_private_file_flag_is_ignored_and_private_export_keeps_identity_and_safe
     data = write_csv((source,), delimiter=";")
     assert b"id-a" in data and b"sql-a" in data and b"start date" in data
     assert b"private-secret" not in data
-    assert b"Example omitted because this item is private." in data
+    assert "Personal data: no example is taken or shown.".encode() in data
     imported = read_file(data, ".csv", LIMITS, delimiter=";", encoding="utf-8-sig")[0]
     assert imported.values["item"] == "Call_date"
     assert imported.values["item_id"] == "id-a"
@@ -193,14 +181,14 @@ def test_private_file_flag_is_ignored_and_private_export_keeps_identity_and_safe
 def test_private_value_is_checked_across_description_and_reported_when_removed():
     data = write_csv((entry(private=True, description="contains secret marker", example="secret marker"),), delimiter=";")
     assert b"secret marker" not in data
-    assert b"matching private text removed" in data
+    assert "Personal data".encode() in data
 
 
 def test_csv_export_uses_utf8_bom_and_empty_trailing_excel_rows_are_ignored():
     data = write_csv((entry(description="مرحبا Grüße"),), delimiter=";")
     assert data.startswith(b"\xef\xbb\xbf")
     workbook = load_workbook(io.BytesIO(write_xlsx((entry(),))))
-    assert workbook.active.column_dimensions["D"].hidden
+    assert workbook.active.column_dimensions["K"].hidden
     workbook.close()
     book = Workbook()
     book.active.append(["item", "description", "example"])
@@ -209,8 +197,7 @@ def test_csv_export_uses_utf8_bom_and_empty_trailing_excel_rows_are_ignored():
     stream = io.BytesIO()
     book.save(stream)
     rows = read_file(stream.getvalue(), ".xlsx", LIMITS)
-    assert len(rows) == 2
-    assert compare_rows(rows, (entry(),)).rows[1].group == "empty"
+    assert len(rows) == 1
 
 
 def test_multiple_filled_sheets_require_explicit_selection():
@@ -227,31 +214,8 @@ def test_multiple_filled_sheets_require_explicit_selection():
         read_file(stream.getvalue(), ".xlsx", LIMITS)
 
 
-def test_excel_coercion_and_present_entry_mutation_disable_bulk_tick_and_stale_hash():
-    book = Workbook()
-    book.active.append(["item", "description", "example", "item_id"])
-    book.active.append(["Call_date", 5, "", "id-a"])
-    stream = io.BytesIO()
-    book.save(stream)
-    imported = read_file(stream.getvalue(), ".xlsx", LIMITS)
-    compared = compare_rows(imported, (entry(),)).rows[0]
-    assert compared.group == "changed_by_excel"
-    assert not compared.tick_all_eligible
-    changed_present = entry(description="changed while comparison was open")
-    refreshed = compare_rows(imported, (changed_present,)).rows[0]
-    decision = MetadataRowDecision(item_id="id-a", comparison_hash=compared.comparison_hash,
-                                   fields=(MetadataDecision(field_name="description", state="taken", value="new"),))
-    with pytest.raises(ValueError, match="out of date"):
-        validate_decision(decision, refreshed)
 
 
-def test_explicit_clearing_is_distinct_from_empty_import_cell():
-    decision = MetadataDecision(field_name="description", state="cleared", value=None)
-    assert decision.state == "cleared"
-    with pytest.raises(ValueError, match="Choose text"):
-        MetadataDecision(field_name="description", state="taken", value="")
-    with pytest.raises(ValueError):
-        MetadataDecision(field_name="item", state="taken", value="renamed")
 
 
 def test_settings_are_read_in_megabytes_and_unknown_ids_are_outdated():
@@ -277,7 +241,7 @@ def test_settings_are_read_in_megabytes_and_unknown_ids_are_outdated():
 
 
 def test_code_meaning_conflict_is_proven_only_for_matching_item_scope():
-    source = entry().model_copy(update={"code_meanings": field("A=active")})
+    source = entry().model_copy(update={"code_meanings": field("A=active", True)})
     rows = read_file(b"item,description,example,item_id,source,place,code_meanings\n"
                      b"Call_date,, ,id-a,sql-a,dbo.calls.Call_date,A=closed\n",
                      ".csv", LIMITS, delimiter=",", encoding="utf-8")
@@ -313,19 +277,6 @@ def test_known_id_cannot_move_scope_or_rename_source_item():
     assert comparison.reason == "item_name_changed"
 
 
-def test_confirmed_field_replacement_is_reported_per_field():
-    source = entry(description_approved=True)
-    rows = read_file(b"item,description,example,item_id\nCall_date,new explanation,,id-a\n",
-                     ".csv", LIMITS, delimiter=",", encoding="utf-8")
-    compared = compare_rows(rows, (source,)).rows[0]
-    assert compared.changes[0].field == "description"
-    assert compared.changes[0].replaces_own_text
-    valid = MetadataRowDecision(item_id="id-a", comparison_hash=compared.comparison_hash,
-                                fields=(MetadataDecision(field_name="description", state="taken", value="new explanation"),))
-    validate_decision(valid, compared)
-    forged = valid.model_copy(update={"fields": (MetadataDecision(field_name="description", state="taken", value="other text"),)})
-    with pytest.raises(ValueError, match="does not match"):
-        validate_decision(forged, compared)
 
 
 def test_example_type_conflict_is_a_proven_contradiction():
@@ -336,7 +287,7 @@ def test_example_type_conflict_is_a_proven_contradiction():
     assert compared.group == "contradicting"
     assert compared.reason == "example_type_conflict"
     assert not compared.tick_all_eligible
-    assert reason_text("example_type_conflict") == "The example cannot be converted to the source item type."
+    assert reason_text("example_type_conflict") == "The example does not fit what this column holds."
 
 
 def test_structural_revision_ignores_examples_and_changes_with_item_structure():
