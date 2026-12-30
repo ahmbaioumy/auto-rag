@@ -21,6 +21,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine.rule_bind import bind_rule
 from autorag.engine.rule_formula import bind_formula_measure, formula_rule
 from autorag.engine.rule_contract import rules_payload
+from autorag.engine.rule_redact import redact_text
 
 FILE = "report_rules.json"  # in the generation of a published layer: the approved rules
 FOLDER = "report_rules"  # beside the app's data: the files the admin added and the answers
@@ -116,6 +117,16 @@ def _whole(value: Any) -> Any:
     return int(value) if value is not None and value == int(value) else value
 
 
+def _lines(evidence: str, closed: Any) -> str:
+    """The lines of a calculation as a person may see them: secrets and private addresses removed, and no written value on
+    a line that names a column the app keeps closed."""
+    lines = redact_text(evidence).text.splitlines()
+    for at, line in enumerate(lines):
+        if any(re.search(rf"\b{re.escape(column)}\b", line, re.IGNORECASE) for column in closed):
+            lines[at] = re.sub(r"'(?:[^']|'')*'|\"(?:[^\"]|\"\")*\"", "'…'", line)
+    return "\n".join(lines).strip()
+
+
 def answer(question: str, principal: str, engine: Any, store: Any, say: Callable[..., str]) -> Any:
     """None: no approved rule is asked; the chat goes its usual way."""
     generation = store.active_generation() if store is not None else None
@@ -161,6 +172,7 @@ class ReportRules:
         self.folder = self.root / FOLDER
         self._lock = threading.RLock()
         self._seen: tuple[Any, Any] = (None, None)
+        self._differing: dict[tuple, bool] = {}
 
     # ---- files and answers -------------------------------------------------------------------------------------------
 
@@ -316,7 +328,7 @@ class ReportRules:
             needs = tuple(said for column, said in shut.items()
                           if re.search(rf"\b{re.escape(column)}\b", unit.evidence, re.IGNORECASE))
             rules.append({"id": mark_id, "measure": measure, "report": report, "macro": macro, "needs": needs,
-                          "saved": None})
+                          "saved": None, "lines": _lines(unit.evidence, shut)})
         for report, content in files.items():
             if PurePosixPath(report).suffix.casefold() not in {".xlsm", ".xlsx"}:
                 continue
@@ -349,7 +361,8 @@ class ReportRules:
                     rule["saved"] = (content, saved)
                 else:
                     rule["saved"] = None if isinstance(places[number], str) else (content, places[number])
-        read = {"rules": rules, "others": [p for p in others if p.reason == "part_of_the_report_unreadable"],
+        read = {"rules": rules, "others": [(p.locator, _lines(units[p.unit_id].evidence, shut)) for p in others
+                                           if p.reason == "part_of_the_report_unreadable"],
                 "files": tuple(files)}
         self._seen = (mark, read)
         return read
@@ -388,6 +401,17 @@ class ReportRules:
         return {"status": status, "figures": count, "percent": percent, "place": f"{place.sheet} {cell}",
                 "saved": _shown(saved, percent), "calculated": _shown(got, percent), "label": label,
                 "count_different": len(different)}
+
+    def _differs(self, rule: Mapping[str, Any], principal: str) -> bool:
+        """The app's number is not the one saved in the report. Calculated once for each published data."""
+        if rule["saved"] is None:
+            return False
+        store = getattr(self, "store", None)
+        key = (self._seen[0], rule["id"], principal, id(self.engine()),
+               store.active_generation() if store is not None else None)
+        if key not in self._differing:
+            self._differing[key] = self._compare(rule, principal)["status"] == "differs"
+        return self._differing[key]
 
     def _describe(self, form: Any) -> str:
         def one(part: Any) -> str:
@@ -446,9 +470,12 @@ class ReportRules:
             for rule in read["rules"]:
                 measure, state = rule["measure"], self._state(rule, answers)
                 item = {"name": words_of(measure.name) if measure.name else self.say("a_figure"), "macro": rule["macro"],
-                        "state": state, "why": "", "link": ""}
+                        "state": state, "why": "", "link": "", "warn": "", "lines": ""}
                 if state == "unread":
-                    item["why"] = self._why(measure)
+                    item["why"], item["lines"] = self._why(measure), rule["lines"]
+                # said until the admin has published; which of two ways is meant is asked on its own page
+                if state in ("question", "approved") and rule["id"] not in published and self._differs(rule, principal):
+                    item["warn"] = self.say("differs_from")
                 if state == "closed":
                     if rule["needs"] in asked:
                         continue
@@ -465,11 +492,11 @@ class ReportRules:
                 if state == "approved":
                     item["state"] = "in_chat" if rule["id"] in published else "approved"
                 reports.setdefault(rule["report"], {"name": rule["report"], "items": []})["items"].append(item)
-            for part in read["others"]:
-                report, macro = place_of(part.locator)
+            for locator, lines in read["others"]:
+                report, macro = place_of(locator)
                 reports.setdefault(report, {"name": report, "items": []})["items"].append(
                     {"name": self.say("a_part"), "macro": macro, "state": "unread", "why": self.say("unreadable_why"),
-                     "link": ""})
+                     "link": "", "warn": "", "lines": lines})
             changed = {r["id"] for r in read["rules"] if self._state(r, answers) == "approved"} != published
             return {"screen": "overview", "reports": list(reports.values()), "waiting": waiting, "changed": changed}
 
@@ -525,6 +552,8 @@ class ReportRules:
             else:
                 data["sides"] = [{"head": self.say("calculated"), "number": result["calculated"], "label": "",
                                   "text": self.say("no_saved"), "choice": ""}]
+            if result["status"] == "differs":  # may be our own misunderstanding: nothing is urged, "Later" is the red one
+                data["warn"], data["no_default"] = self.say("differs_from"), True
             data["title"] = self.say("same_title" if result["status"] == "same" else "differs_title"
                                      if result["status"] == "differs" else "new_title", name=title)
             return {**data, "choices": [("yes", self.say("yes")), ("no", self.say("no")), ("later", self.say("later"))]}
@@ -581,6 +610,8 @@ class ReportRules:
     def payload(self, principal: str) -> bytes:
         """What Publish puts into the generation: the approved rules that are still read the same way."""
         with self._lock:
+            if not self.files():
+                return b"[]"
             read = self._read(principal)
             answers = self.answers()
             approved = []

@@ -26,15 +26,7 @@ WIDTHS = (1100, 390)
 
 
 def serve() -> int:
-    from autorag.engine.config import ConfigService
-
-    read = ConfigService.engine_setting
-
-    def engine_setting(self, section, key):
-        return True if (section, key) == ("report_rules", "enabled") else read(self, section, key)
-
-    ConfigService.engine_setting = engine_setting
-    return wb.serve()
+    return wb.serve()  # the rules are on as the app ships
 
 
 class Pages(wb.Pages):
@@ -146,13 +138,23 @@ def main(out_arg: str) -> int:
             page.set_input_files("#report", str(book))
             pages.press(page.locator("#rule-add button[type=submit]"))
             pages.picture("overview")
+            show = page.locator("main summary")
+            if show.count():
+                show.first.click()
+                pages.picture("overview-lines")
+            else:
+                pages.finding("overview", "no 'Show the lines' on a calculation that was not understood")
 
             open_question(pages, url, "calls offered")
             pages.picture("question-same")
             pages.press(page.locator("button[name=choice][value=yes]"))
             open_question(pages, url, "answer rate")
             pages.picture("question-two-numbers")
+            if "secondary" not in (page.locator("button[name=choice][value=yes]").get_attribute("class") or ""):
+                pages.finding("question", "Yes is the red button although the numbers differ")
             pages.press(page.locator("button[name=choice][value=yes]"))
+            if "Differs from your report." not in page.locator("main").inner_text():
+                pages.finding("overview", "after the Yes it is not said that the figure differs from the report")
             open_question(pages, url, "answered fast")
             pages.picture("question-which-way")
             pages.press(page.get_by_role("button", name="Use the way of ForClient", exact=True))

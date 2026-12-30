@@ -33,6 +33,20 @@ class RulePages(unittest.TestCase):
                      overview([item("one"), item("two")])):
             self.assertEqual(red(rule_pages_view.page(data, say, "c")), 1, data["screen"])
 
+    def test_where_numbers_differ_later_is_the_red_button_and_buttons_stand_in_rows(self):
+        question = {"screen": "question", "id": "q", "title": "t", "text": "x", "warn": "differs", "no_default": True,
+                    "sides": [], "choices": [("yes", "Yes"), ("no", "No"), ("later", "Later")]}
+        html = rule_pages_view.page(question, say, "c")
+        self.assertEqual(red(html), 1)
+        self.assertIn('<button type="submit" name="choice" value="later">', html)
+        self.assertIn('<div class="button-row"><button', html)
+
+    def test_the_lines_of_a_not_understood_calculation_are_shown_escaped(self):
+        html = rule_pages_view.page(overview([{**item("one", "unread", ""), "lines": "x = '<b>'"}]), say, "c")
+        self.assertIn("show lines", html)
+        self.assertIn("&lt;b&gt;", html)
+        self.assertNotIn("<b>", html)
+
     def test_text_from_a_file_is_escaped(self):
         hostile = '<img src=x onerror="alert(1)">'
         html = rule_pages_view.page(overview([item(hostile, "unread", "", hostile)]), say, "c")

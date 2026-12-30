@@ -3,6 +3,7 @@ the admin's answers through the journal, Publish, one total per list through the
 and knows nothing but the column names it is shown."""
 from __future__ import annotations
 
+import datetime as dt
 import json
 import sqlite3
 import unittest
@@ -78,11 +79,13 @@ class Adapter:
         return {"parsed": self.model.complete(schema, user_prompt)}
 
 
-def choose(question, names: set[str]) -> str:
+def choose(question, names: set[str], tables: set[str]) -> str:
     """The truth about the invented data."""
     ids = [c.id for c in question.choices]
     if question.kind == "membership" and "out" in ids:
         return "out"
+    if question.kind == "grain" and tables & {"stock_level", "tank_level"}:
+        return "snapshot"  # one line per thing and day
     if question.kind == "grain":
         return "event" if "event" in ids else next(c.id for c in question.choices if c.label.endswith("_date"))
     if question.kind == "identity":
@@ -95,13 +98,14 @@ def choose(question, names: set[str]) -> str:
 
 def answer(service, made) -> list[str]:
     columns = {c.resource.id: c.resource.name for p in made.packages for c in p.payload.columns}
+    held = {p.resource_id: p.payload.table.name for p in made.packages if p.payload_kind == "TABLE"}
     asked = []
     for question in made.outcome.questions:
         _journal, _questions, states, _answers = service._load()  # noqa: SLF001
         if states[question.id] in ("waiting", "not_needed"):
             continue
         names = {columns[i] for i in question.choices[0].effect.target_ids if i in columns}
-        choice = choose(question, names)
+        choice = choose(question, names, {held[i] for i in question.choices[0].effect.target_ids if i in held})
         entries = service._entries(question)  # noqa: SLF001
         if entries:
             result = service.confirm_list("admin", question.id, question.proposal_hash, [e["key"] for e in entries])
@@ -126,17 +130,10 @@ def open_as_the_admin(store, ident, shown) -> None:
                 gm.confirm_one(store, model(), proposal.subject, choice, by="admin")
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    case = unittest.TestCase()
-    folder = tmp_path_factory.mktemp("several")
+def build(folder, database, case) -> dict:
+    """The app's own Build of `database`, the admin's answers, Publish and the engine of the chat."""
     data = folder / "data"
     data.mkdir()
-    database = folder / "depot.sqlite"
-    make_database(database)
-    with closing(sqlite3.connect(database)) as db, db:  # smaller: the same lists, a fraction of the lines
-        db.execute("DELETE FROM shipment WHERE shipment_id % 8 != 0")
-        db.execute("DELETE FROM stock_level WHERE item_id > 5")
     svc = ConfigService.for_settings_file(folder / "settings.yaml")
     config = svc.load()
     egress = EgressGuard.from_config(config, config_service=svc, audit_db_path=folder / "egress.sqlite",
@@ -165,9 +162,53 @@ def built(tmp_path_factory):
         source, store=store, config=settings.load(), config_service=settings, pack={}, egress=egress,
         audit=AuditStore(folder / "audit.sqlite"), gate=gate, auth=auth)
     _outcome, _packages, maps = build_run.approve_all(data, svc)
-    yield {"engine": engine, "source": source.source_id, "asked": asked, "overview": shown, "database": database,
+    return {"engine": engine, "source": source.source_id, "asked": asked, "overview": shown, "database": database,
            "tables": [m.table_name or m.map.group.name for m in maps], "maps": maps}
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    case = unittest.TestCase()
+    folder = tmp_path_factory.mktemp("several")
+    database = folder / "depot.sqlite"
+    make_database(database)
+    with closing(sqlite3.connect(database)) as db, db:  # smaller: the same lists, a fraction of the lines
+        db.execute("DELETE FROM shipment WHERE shipment_id % 8 != 0")
+        db.execute("DELETE FROM stock_level WHERE item_id > 5")
+        db.execute("DELETE FROM stock_level WHERE item_id = 5 AND level_date = (SELECT MAX(level_date) FROM stock_level)")
+    yield build(folder, database, case)
     case.doCleanups()
+
+
+def make_tanks(path, twice: bool) -> None:
+    """Another topic: litres in tanks, one line per tank and day; tank T3 has none on the last day. `twice`: one line is there
+    a second time with another amount."""
+    days = [dt.date(2026, 1, 1) + dt.timedelta(n) for n in range(90)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE tank (tank_code TEXT PRIMARY KEY, site_label TEXT)")
+        db.execute("CREATE TABLE tank_level (read_date DATE, tank_code TEXT, litres_stock INTEGER)")
+        db.executemany("INSERT INTO tank VALUES (?,?)", [(f"T{i}", ("Hill", "Shore")[i % 2]) for i in range(1, 5)])
+        db.executemany("INSERT INTO tank_level VALUES (?,?,?)",
+                       [(d.isoformat(), f"T{i}", 100 * i + n) for n, d in enumerate(days) for i in range(1, 5)
+                        if not (i == 3 and d == days[-1])])
+        if twice:
+            db.execute("INSERT INTO tank_level VALUES (?,?,?)", (days[10].isoformat(), "T2", 7))
+
+
+@pytest.fixture(scope="module", params=[False, True], ids=["once", "twice"])
+def tanks(tmp_path_factory, request):
+    case = unittest.TestCase()
+    folder = tmp_path_factory.mktemp("tanks")
+    database = folder / "tanks.sqlite"
+    make_tanks(database, request.param)
+    yield {**build(folder, database, case), "twice": request.param}
+    case.doCleanups()
+
+
+def asked_of(built, column: str, operation: str):
+    table = next(t for t, one in zip(built["tables"], built["maps"]) if any(c.name == column for c in one.map.group.columns))
+    plan = {"operation": operation, "column": f"{table}.{column}", "filters": [], "split": [], "top": 0, "year": 0, "month": 0}
+    return built["engine"].calculate(plan, "ann")
 
 
 def rows_of(database, statement: str):
@@ -209,7 +250,9 @@ def test_one_total_and_one_count_per_list_are_right(built):
         except LookupError as exc:
             got = str(exc)
         print(table, column, got, want)
-        if got != want and source != "stock_level":  # a stock is not added over its days
+        if source == "stock_level":  # a stock is never added over its days: see the newest-stock test
+            continue
+        if got != want:
             wrong.append((table, column, got, want))
     assert not wrong
 
@@ -235,11 +278,28 @@ def test_every_list_that_points_to_the_depots_can_be_split_by_zone(built):
     assert not wrong
 
 
-@pytest.mark.xfail(strict=True, reason="open: the published topic tables carry no row identity, so a stock has no newest day")
-def test_the_newest_stock_is_answered_once_the_admin_said_so(built):
-    table = next(t for t, one in zip(built["tables"], built["maps"])
-                 if any(c.name == "stock_units" for c in one.map.group.columns))
+@pytest.mark.parametrize("operation", ["sum", "last"])
+def test_the_newest_stock_is_the_last_day_only_and_names_what_is_missing(built, operation):
+    day = own(built["database"], "SELECT MAX(level_date) FROM stock_level")
     want = own(built["database"], "SELECT SUM(stock_units) FROM stock_level WHERE level_date = "
                                   "(SELECT MAX(level_date) FROM stock_level)")
-    rows = topic_world.ask(built["engine"], {"operation": "last", "column": f"{table}.stock_units"})
-    assert rows[0][1] == want
+    result = asked_of(built, "stock_units", operation)
+    notes = {note.kind: dict(note.values) for note in result.answer.answer_notes}
+    assert result.answer.message_id is None, result.answer.message
+    assert result.rows[0][1] == want
+    assert notes["state_day"] == {"day": day}
+    assert "Please check" not in " ".join(result.answer.note_texts), result.answer.note_texts
+    assert notes["stock_entities_missing"] == {"missing": 1, "entities": 5, "day": day}
+
+
+def test_a_state_of_another_topic_is_read_on_its_last_day_or_not_at_all(tanks):
+    result = asked_of(tanks, "litres_stock", "sum")
+    if tanks["twice"]:
+        assert result.answer.message_id is not None and "stands twice" in result.answer.message and not result.rows
+        return
+    want = own(tanks["database"], "SELECT SUM(litres_stock) FROM tank_level WHERE read_date = "
+                                  "(SELECT MAX(read_date) FROM tank_level)")
+    notes = {note.kind: dict(note.values) for note in result.answer.answer_notes}
+    assert result.answer.message_id is None, result.answer.message
+    assert result.rows[0][1] == want
+    assert notes["stock_entities_missing"]["missing"] == 1 and notes["stock_entities_missing"]["entities"] == 4
