@@ -139,3 +139,12 @@ def test_a_rule_that_needs_a_closed_column_asks_why_and_opens_with_one_click(app
     assert "Calls.AgentName" in asked["title"] and "describes a person" in asked["text"]
     assert [value for value, _label in asked["choices"]] == ["open", "later"]
     assert rules.decide(who, asked["id"], "open") == "saved"
+
+
+def test_saved_sql_is_read_and_a_column_that_looks_like_people_is_said(app):
+    rules, who = app.rules, app.who
+    rules.add({"agents.sql": b"SELECT AgentName, COUNT(*) AS CallsByAgent FROM Calls GROUP BY AgentName"})
+    items = {i["name"]: i for r in rules.overview()["reports"] for i in r["items"] if r["name"] == "agents.sql"}
+    print(items)
+    assert items["calls by agent"]["state"] in ("question", "closed")
+    print(rules.question(items["calls by agent"]["link"], who))
