@@ -64,7 +64,10 @@ class Writer:
         return True
 
     def ready_adapter(self):
-        return None
+        return self
+
+    def try_answer(self, *args, **kwargs):  # the AI loop does not lead here: the statement way answers
+        return None, ""
 
     def count_tokens(self, text):
         return len(text) // 4 + 1
@@ -79,6 +82,7 @@ class Writer:
         return False
 
     def plan_form(self, question, principal_id, **_more):
+        print("PLAN", question)
         return {"reply": "SELECT SUM(amount) FROM sale"} if "total amount" in question else None
 
 
@@ -146,6 +150,7 @@ def test_a_number_and_a_sentence_of_a_web_page_in_the_chat(built, request):
     request.addfinalizer(patched.undo)
     build, packages, (source, shown) = build_and_publish(built)
     assert [p.state for p in build.web.pages] == ["read"], build.web.pages
+    assert publishing.confirm_figures(built["store"], source.source_id, shown)  # the admin's yes to the figures
     case = unittest.TestCase()  # holds the folder of the accounts
     auth = publishing.tr._auth(case)  # noqa: SLF001
     auth.grant_resource("analyst", [source.source_id])

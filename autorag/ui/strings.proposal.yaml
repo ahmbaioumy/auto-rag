@@ -780,6 +780,12 @@ UI-WEB-REASON-table_structure_not_supported: "The table has a shape that is not 
 UI-WEB-REASON-table_has_no_column_that_can_be_taken: "No column of the table can be used."
 UI-WEB-REASON-tables_with_the_same_heading_and_titles: "Another table of the page has the same heading and column titles, so the two cannot be told apart. A title above each table on the page solves it."
 UI-WEB-REASON-server_error: "The server reports an error."
+UI-WEB-REASON-robots_rules_unreadable: "The website's rules for programs could not be read, so the page was left alone."
+UI-WEB-REASON-compressed_answer_not_read: "The server sent the page compressed, which is not read."
+UI-WEB-REASON-content_type_not_read: "The address is not a web page of text."
+UI-WEB-REASON-encoding_uncertain: "The letters of the page cannot be read with certainty."
+UI-WEB-REASON-page_cut_off: "The page arrived incomplete."
+UI-WEB-REASON-page_unreadable: "The page could not be taken apart."
 UI-WEB-REASON-other: "The page could not be used."
 UI-PDF-FOUND-IN-DOCUMENTS: "Found in your documents."
 UI-PDF-PASSAGE: 'File "{file}", {page} (read on {read}): "{passage}"'

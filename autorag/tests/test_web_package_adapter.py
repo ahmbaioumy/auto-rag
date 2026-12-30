@@ -104,9 +104,9 @@ def test_pages_make_text_and_table_packages_with_topics_and_exact_values(server)
     assert [(number, why) for number, _column, why in first.marks] == [(2, "merged_cell")]
     assert "merged_cell" not in [c for table in result.tables for rows in (table.rows, table.written)
                                  for row in rows for c in row]
-    assert [column[2] for column in first.columns] == ["int"] and first.rows == (("1234",), ("45",))
+    assert [column[2] for column in first.columns] == ["text"] and first.rows == (("1,234",), ("\u0664\u0665\u066a",))  # two kinds: as written
     assert second.written == (("1,25", "\u0664\u066a"),)
-    assert [column[2] for column in second.columns] == ["decimal", "int"] and second.rows == (("1.25", "4"),)
+    assert [column[2] for column in second.columns] == ["decimal", "decimal"] and second.rows == (("1.25", "4"),)
     assert [column[1] for column in second.columns] == ["Cost", "Rate (%)"]
     assert len(copied_rows) == 2
     assert all(table.row_places for table in result.tables)
@@ -170,7 +170,7 @@ def test_build_source_gather_uses_web_packages_and_keeps_raw_table_rows(server, 
                       urls=(server + "/topic",), web=_reader(server))
     table = next(package for package in gathered.packages if package.payload_kind == "TABLE")
     column = table.payload.columns[0]
-    assert column.resource.name == "Rate (percent)" and column.type.kind == "int"
+    assert column.resource.name == "Rate (percent)" and column.type.kind == "decimal"
     assert [str(v) for v in gathered.facts.values(table.resource_id, column.resource.id)] == ["45"]
     assert gathered.facts.row_places[table.resource_id]
 
