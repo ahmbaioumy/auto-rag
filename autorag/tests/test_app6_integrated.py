@@ -601,9 +601,16 @@ class StoredAnswers(unittest.TestCase):
         self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
         self.assertIn(self.gone, page)
 
+    def test_rights_narrowed_elsewhere_keep_the_answer(self) -> None:
+        self.app.auth.revoke_resource("analyst", [SRC])
+        self.app.auth.grant_resource("analyst", [f"{SRC}/sale"])  # all the answer used is still readable
+        page = _reopen(self.client, self.conversation)
+        self.assertIn(self.app.total("sale", "amount"), _numbers(page), page)
+        self.assertNotIn(self.gone, page)
+
     def test_changed_rights_hide_the_answer(self) -> None:
         self.app.auth.revoke_resource("analyst", [SRC])
-        self.app.auth.grant_resource("analyst", [f"{SRC}/sale"])  # the column is still readable, the rights changed
+        self.app.auth.grant_resource("analyst", [f"{SRC}/refund"])  # the right to what the answer used is taken away
         page = _reopen(self.client, self.conversation)
         self.assertNotIn(self.app.total("sale", "amount"), _numbers(page), page)
         self.assertIn(self.gone, page)
