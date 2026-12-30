@@ -32,7 +32,7 @@ jobs:
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
-        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_trap_fixtures.py
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_trap_fixtures.py autorag/tests/test_trap_repairs.py autorag/tests/test_build_codes.py autorag/tests/test_plan_way.py autorag/tests/test_confirm_way.py
   traps:
     if: ${{ startsWith(github.ref_name, 'ci/words-traps') }}
     runs-on: windows-latest

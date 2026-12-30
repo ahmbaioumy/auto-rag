@@ -36,7 +36,7 @@ from autorag.engine import ranking_bindings as rb
 from autorag.engine import read_words
 from autorag.engine import value_store as vs
 from autorag.engine import wording
-from autorag.engine.config import get_engine_setting, get_message
+from autorag.engine.config import ConfigService, get_engine_setting, get_message
 
 _LOG = logging.getLogger(__name__)
 _OWN_MODE = {"fast": "off", "automatic": "automatic", "deep": "always"}  # a user's level on this path
@@ -234,6 +234,13 @@ def asks_closed_names(question: str, entries: Sequence[Mapping[str, Any]], every
     return False
 
 
+def _last_week(today: Any) -> str:
+    """The week before this one, a week beginning on the configured day (`app.week_start`, as everywhere in the app)."""
+    start = language.load().weekdays.index(str(ConfigService().load().get("app.week_start")).casefold())
+    first = today - _dt.timedelta(days=(today.weekday() - start) % 7 + 7)
+    return f"from {first} to {first + _dt.timedelta(days=6)}"
+
+
 def dated(question: str, today: Any, *, first: bool) -> str:
     """"last year", "this month": the real dates, in the words a question with a date uses. One reader for a first question
     and a follow-up; "the month before" is a first question's only (a follow-up counts it from its last reading)."""
@@ -241,7 +248,8 @@ def dated(question: str, today: Any, *, first: bool) -> str:
     before = today.replace(day=1) - _dt.timedelta(days=1)
     said = {"this_year": f"in {today.year}", "last_year": f"in {today.year - 1}",
             "this_month": f"in {lang.months[today.month - 1].capitalize()} {today.year}",
-            "last_month": f"in {lang.months[before.month - 1].capitalize()} {before.year}"}
+            "last_month": f"in {lang.months[before.month - 1].capitalize()} {before.year}",
+            "yesterday": f"on {today - _dt.timedelta(days=1)}", "last_week": _last_week(today)}
     if first:
         said.update(previous_year=said["last_year"], previous_month=said["last_month"])
     for key, phrases in get_engine_setting("answer", "relative_periods").items():

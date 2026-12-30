@@ -124,7 +124,7 @@ def queue_reports() -> dict[str, list[dict[str, Any]]]:
     for year, month in MONTHS:
         lines = []
         for queue in QUEUES:
-            line = {"queue": queue, "staffed_hours": rng.randint(300, 700), "talk_minutes": round(talk[(year, month, queue)] / 60)}
+            line = {"report_month": f"{year}-{month:02d}-01", "queue": queue, "staffed_hours": rng.randint(300, 700), "talk_minutes": round(talk[(year, month, queue)] / 60)}
             if (year, month) == MISSING_REPORT:
                 del line["staffed_hours"]
             lines.append(line)
@@ -158,7 +158,7 @@ def write_database(business: str, path: Path) -> list[str]:
         if business == "contact":
             for name, lines in queue_reports().items():
                 columns = list(lines[0])
-                db.execute(f"CREATE TABLE {name} ({', '.join(c + (' TEXT' if c == 'queue' else ' INTEGER') for c in columns)})")
+                db.execute(f"CREATE TABLE {name} ({', '.join(c + {'report_month': ' DATE', 'queue': ' TEXT'}.get(c, ' INTEGER') for c in columns)})")
                 db.executemany(f"INSERT INTO {name} VALUES ({','.join('?' * len(columns))})", [tuple(x.values()) for x in lines])
         return [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name")]
 

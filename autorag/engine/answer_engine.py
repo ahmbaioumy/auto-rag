@@ -1455,7 +1455,7 @@ class AnswerEngine:
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
             self._whole_links(catalogue, whole, principal_id)
             if catalogue.topic is not None:
-                catalogue.topic.require(prepared, asked.period())
+                catalogue.topic.require(prepared, self._ending_today(asked.period()))
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
             if asked.operation == gm.SHARE or asked.time_split:  # several calculations, one result
                 access = self._ask_back._access(principal_id)  # noqa: SLF001
@@ -3232,6 +3232,12 @@ class AnswerEngine:
         """THE one boundary of every answer (n10 point A): rows dated after today never count, for "latest" and for every named,
         default or open period; the first day after today, as the end of a half-open period."""
         return self._today() + _dt.timedelta(days=1)
+
+    def _ending_today(self, period: tuple[_dt.date, _dt.date] | None) -> tuple[_dt.date, _dt.date] | None:
+        """A running year or month is proven up to today: its days still to come are no gap in the data (n10 point A)."""
+        if period is None or not period[0] < self._today_limit() < period[1]:
+            return period
+        return period[0], self._today_limit()
 
     def _up_to_today(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                      period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call
