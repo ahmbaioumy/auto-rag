@@ -124,7 +124,9 @@ def answer_all(service: BuildReviewService, outcome, unanswered: set[int]) -> di
             result = service.confirm_list("admin", question.id, question.proposal_hash, [e["key"] for e in entries])
         else:
             ids = [c.id for c in question.choices]
-            choice = "event" if "event" in ids else "no" if question.kind == "identity" else ids[0]
+            # "identity": every line of these lists has its own day, so the day does tell two lines apart. Without
+            # such a column the Build gives no number at all.
+            choice = "event" if "event" in ids else ids[0]
             result, _ = service.answer("admin", question.id, question.proposal_hash, choice, {}, False)
             if result == "confirm":
                 result, _ = service.answer("admin", question.id, question.proposal_hash, choice, {}, True)
@@ -185,7 +187,7 @@ def built(tmp_path_factory):
 def calls(built, month: int) -> object:
     approved = built["approved"]
     column = next(c.name for c in approved.map.group.columns if c.name.casefold() == "calls")
-    last = dt.date(2025, month + 1, 1) - dt.timedelta(1)
+    last = dt.date(2025, month, ROWS)  # the admin said the month is recorded only up to this day
     rows = tw.ask(built["engine"], {"operation": gm.OP_SUM, "column": f"{approved.table_name}.{column}",
                                     "from": f"2025-{month:02d}-01", "to": last.isoformat()})
     return rows[0][1]
