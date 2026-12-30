@@ -35,6 +35,7 @@ from autorag.engine import answer_factory as af  # noqa: E402
 from autorag.engine import build_layer, layer_publish  # noqa: E402
 from autorag.engine import generated_measures as gm  # noqa: E402
 from autorag.engine.audit import AuditStore  # noqa: E402
+from autorag.engine.build_contract import Answer  # noqa: E402
 from autorag.engine.build_decide import decide, verify  # noqa: E402
 from autorag.engine.build_facts import CopyFacts  # noqa: E402
 from autorag.engine.build_journal import BuildJournal  # noqa: E402
@@ -160,6 +161,7 @@ class World:
         source, shown = layer_publish.publish_layer(approved, ready, statements=statements, source_ids=source_ids,
                                                     svc=self.svc, data_root=self.data, store=store, egress=self.egress,
                                                     actor="admin")
+        tb.confirm_figures(store, source.source_id, shown)  # publishing gives no yes to a figure
         self.auth = tr._auth(self.case)  # noqa: SLF001
         self.layer = source.source_id
         self.auth.grant_resource("analyst", [self.layer])
@@ -171,6 +173,12 @@ class World:
 
     def live(self, engine, approved, packages, places) -> LiveCalculator:
         return LiveCalculator(engine, approved, packages, places, svc=self.svc, moving_data_accepted=True)
+
+
+def answered(journal: BuildJournal) -> dict:
+    """The admin's answers as the journal holds them."""
+    return {key: Answer(decision_ids=(), **{**record, "verbatim": record["verbatim"] or record["choice_id"]})
+            for key, record in journal.answer_records().items()}
 
 
 def load_calls(folder: Path, size: int) -> list[str]:
@@ -203,7 +211,7 @@ def calls(folder: Path, size: int) -> None:
     for question in outcome.questions:
         choice = admin.answer(question)
         journal.submit_answer(question.id, question.proposal_hash, "admin", choice, choice)
-    approved = decide(outcome, tb.answered(world.data / "build_journal.sqlite"), packages, facts, actor="admin",
+    approved = decide(outcome, answered(journal), packages, facts, actor="admin",
                       at=dt.datetime.now(dt.timezone.utc))
     verify(approved, packages)
     engine = world.publish(approved, copy, outcome.statements, tuple(sorted(databases)))

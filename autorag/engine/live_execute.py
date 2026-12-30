@@ -273,6 +273,7 @@ class LiveCalculator:
         access = self._rights(principal)
         ask, asked, resources = self._prepare(plan, principal)
         found, statement, members, snapshot = self._read(ask, stop, started)
+        deadline = started + float(self.setting("time_limit_seconds"))
         accepted = self.moving_data_accepted
         if not snapshot and not (self.setting("moving_data_accepted") if accepted is None else accepted):
             raise refusal("CONSISTENCY_UNAVAILABLE")

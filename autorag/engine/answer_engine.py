@@ -2427,7 +2427,7 @@ class AnswerEngine:
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
         # a published Build answers from its copy: the time that copy was published, never the time of asking
-        live_at = getattr(getattr(self._tls, "call", None), "live_at", None)
+        live_at = getattr(getattr(getattr(self, "_tls", None), "call", None), "live_at", None)
         read_at = (live_at is None and self._catalogue.topic is not None and self._catalogue.read_at
                    or (live_at or self._wall()).replace(microsecond=0).isoformat())
         lines = []

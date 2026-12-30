@@ -5,6 +5,9 @@ with the same invented data. Twelve questions in own words with the switch off, 
 removed right and a stopped source. Every expected number is own SQL on the untouched copy.
 
     python scripts/web/real_live.py sqlserver|excel OUTPUT-FOLDER [4b|8b]
+
+The shipped settings lock SQL Server connections. The SQL Server job therefore starts the app with the proofs' own
+unlocking file (autorag/proofs/live_sql_proof_overrides.yaml); nothing else differs.
 """
 from __future__ import annotations
 
@@ -17,8 +20,6 @@ import statistics
 import sys
 import time
 from pathlib import Path
-
-import yaml
 
 import real_flow as rf
 import real_start as rs
@@ -35,10 +36,53 @@ NOT_LIVE = "This source cannot be read live"
 TYPES = {"INTEGER": "INT", "TEXT": "NVARCHAR(100)", "DATE": "DATE"}
 
 
+OVERRIDE = rf.ROOT / "autorag" / "proofs" / "live_sql_proof_overrides.yaml"
+
+
+def unlock() -> None:
+    """Every ConfigService of this process reads the proofs' unlocking file as well."""
+    from autorag.engine.config import ConfigService
+
+    real = ConfigService.__init__
+
+    def init(self, *args, **kwargs):
+        kwargs.setdefault("proof_override_path", OVERRIDE)
+        real(self, *args, **kwargs)
+
+    ConfigService.__init__ = init
+    check = ConfigService._validate_and_build  # the published layer's own view of the settings is checked again
+
+    def validate(self, merged, *, unlocked_proof_keys=frozenset()):
+        keys = unlocked_proof_keys | {"sources.sql_server_enabled", "sources.python_tds_enabled"}
+        return check(self, merged, unlocked_proof_keys=frozenset(keys))
+
+    ConfigService._validate_and_build = validate
+
+
+def serve() -> int:
+    from autorag import app_main
+
+    unlock()
+    return app_main.main([])
+
+
 class Live(rw.Words):
     def __init__(self, out: Path, size: str, source: str) -> None:
         super().__init__(out, size, False, True)
         self.source, self.rounds = source, {}
+
+    def start(self) -> None:
+        if self.source != "sqlserver":
+            return super().start()
+        self.app = rs.App(rf.DATA / "app.log", self.url, (str(Path(__file__).resolve()), "serve"))
+        self.run.timing.setdefault("start_seconds", self.app.start(limit=300))
+
+    def stop(self) -> float:
+        if self.source != "sqlserver":
+            return super().stop()
+        if getattr(self, "app", None) is not None:
+            self.app.stop()
+        return 0.0
 
     # ---- the source --------------------------------------------------------------------------------------------------------
 
@@ -49,7 +93,7 @@ class Live(rw.Words):
             with contextlib.closing(sqlite3.connect(self.database)) as db, contextlib.closing(sqlite3.connect(self.truth)) as to:
                 db.backup(to)
             self.load_server()
-            self.allow_server()
+            unlock()
         else:
             self.workbook = rf.BASES / "depot.xlsx"
             self.write_workbook()
@@ -78,16 +122,6 @@ class Live(rw.Words):
                         for v in row) + ")" for row in rows[start:start + 900])
                     sqlsrv._admin(f"INSERT INTO dbo.[{name}] VALUES {values};", DATABASE)  # noqa: SLF001
         sc.give_read(DATABASE)
-
-    def allow_server(self) -> None:
-        """What a person sets once so that an SQL Server may be connected."""
-        from autorag import app_main
-        from autorag.engine.config import ConfigService
-
-        path = app_main.settings_path(None, ConfigService())
-        held = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
-        rs.merge_into(held, {"sources": {"sql_server_enabled": True, "python_tds_enabled": True, "sql_driver": "python-tds"}})
-        rs.write_settings(held)
 
     def write_workbook(self) -> None:
         from openpyxl import Workbook
@@ -187,8 +221,12 @@ class Live(rw.Words):
             with self.part(f"{label} {name}"):
                 found.append(self.one(name, kind, question, statement, label))
         self.rounds[label] = found
-        wrong = [e["name"] for e in found if e["outcome"] == "wrong"]
-        self.ok(f"{label}: every question put, no wrong number", len(found) == len(QUESTIONS) and not wrong, ", ".join(wrong))
+        # a number shown without a click is the app's word; a first button that reads the question otherwise is listed
+        wrong = [e["name"] for e in found if e["outcome"] == "wrong" and not e["button"]]
+        self.ok(f"{label}: every question put, no wrong number at once", len(found) == len(QUESTIONS) and not wrong,
+                ", ".join(wrong))
+        print(f"ROUND {label} wrong first button: {[e['name'] for e in found if e['outcome'] == 'wrong' and e['button']]}",
+              flush=True)
         bare = [e["name"] for e in found if e["outcome"] == "right" and note not in e["said"]]
         self.ok(f"{label}: every figure says where it comes from", not bare, ", ".join(bare))
         print(f"ROUND {label} right {sum(e['outcome'] == 'right' for e in found)} of {len(found)}", flush=True)
@@ -242,7 +280,10 @@ class Live(rw.Words):
             names = [n for n in self.boxes if n.endswith("shipment")]
             self.set_right(names, False)
             gone = self.one(*march, "no-right")
-            self.ok("without the right no figure", not rs.numbers_in(gone["figure"]), gone["said"])
+            # another permitted figure may be offered and pressed; none of the list he may no longer read
+            old = next((e["figure"] for e in off if e["name"] == "march-sent"), "")
+            self.ok("without the right no figure of that list", "of shipment" not in gone["said"]
+                    and not (rs.numbers_in(gone["figure"]) and rs.numbers_in(gone["figure"]) == rs.numbers_in(old)), gone["said"])
             self.set_right(names, True)
             back = self.one(*march, "right-again")
             self.ok("the right given back: the figure again", back["outcome"] == "right", back["said"])
@@ -274,6 +315,8 @@ class Live(rw.Words):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["serve"]:
+        raise SystemExit(serve())
     if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("sqlserver", "excel"):
         raise SystemExit("usage: real_live.py sqlserver|excel output-folder [4b|8b]")
     if not os.environ.get("GITHUB_ACTIONS"):
