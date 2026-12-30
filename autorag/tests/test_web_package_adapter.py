@@ -13,7 +13,9 @@ from autorag.engine.file_package_adapter import FilePackageContext
 from autorag.engine.sensitive import build_floor_policy
 from autorag.engine.source_registry import SourceRegistry
 from autorag.engine.source_package import Rights
-from autorag.engine.web_package_adapter import WebPackageContext, ingest_web
+from autorag.engine.web_package_adapter import (
+    WebPackageContext, address_refusal, ingest_web, load_state, save_state, shown_address,
+)
 from autorag.engine.web_source import WebReader, WebRules
 
 
@@ -97,11 +99,17 @@ def test_pages_make_text_and_table_packages_with_topics_and_exact_values(server)
                if package.payload_kind == "TEXT")
     assert any("Calls (units)" in [column.resource.name for column in package.payload.columns]
                for package in result.packages if package.payload_kind == "TABLE")
-    all_cells = [cell for _table_id, _column_ids, rows in result.table_rows for row in rows for cell in row]
-    assert "1,234" in all_cells and "٤٥٪" in all_cells
-    assert "merged_cell" in all_cells
+    first, second = result.tables
+    assert first.written == (("North", "1,234"), ("", "\u0664\u0665\u066a"))  # as written; the merged cell is empty
+    assert [(number, why) for number, _column, why in first.marks] == [(2, "merged_cell")]
+    assert "merged_cell" not in [c for table in result.tables for rows in (table.rows, table.written)
+                                 for row in rows for c in row]
+    assert [column[2] for column in first.columns] == ["int"] and first.rows == (("1234",), ("45",))
+    assert second.written == (("1,25", "\u0664\u066a"),)
+    assert [column[2] for column in second.columns] == ["decimal", "int"] and second.rows == (("1.25", "4"),)
+    assert [column[1] for column in second.columns] == ["Cost", "Rate (%)"]
     assert len(copied_rows) == 2
-    assert len(result.table_row_places) == 2 and all(places for _table_id, places in result.table_row_places)
+    assert all(table.row_places for table in result.tables)
 
 
 def test_changed_page_only_rebuilds_changed_fingerprint_and_missing_keeps_last_state(server):
@@ -162,6 +170,78 @@ def test_build_source_gather_uses_web_packages_and_keeps_raw_table_rows(server, 
                       urls=(server + "/topic",), web=_reader(server))
     table = next(package for package in gathered.packages if package.payload_kind == "TABLE")
     column = table.payload.columns[0]
-    assert column.resource.name == "Rate (percent)"
-    assert gathered.facts.values(table.resource_id, column.resource.id) == ["٤٥٪"]
+    assert column.resource.name == "Rate (percent)" and column.type.kind == "int"
+    assert [str(v) for v in gathered.facts.values(table.resource_id, column.resource.id)] == ["45"]
     assert gathered.facts.row_places[table.resource_id]
+
+
+def _table_html(rows, caption="", heading="Sales"):
+    cells = "".join("<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>" for row in rows)
+    return (f"<h2>{heading}</h2><table>" + (f"<caption>{caption}</caption>" if caption else "")
+            + f"<tr><th>code</th><th>amount</th></tr>{cells}</table>")
+
+
+def _put(path, *parts, footer="1 May"):
+    PAGES[path] = (200, {}, f"<html><body>{''.join(parts)}<footer>Changed on {footer}</footer></body></html>")
+
+
+def test_a_table_added_above_and_a_new_footer_date_change_no_other_table(server):
+    north, south = _table_html([("a", "1")], "north"), _table_html([("b", "2")], "south")
+    _put("/t", "<p>about</p>", north, south)
+    registry = Registry()
+    first = ingest_web(_reader(server), (server + "/t",), registry=registry, context=_context())
+    _put("/t", "<p>about</p>", north, south, footer="2 May")
+    again = ingest_web(_reader(server), (server + "/t",), registry=registry, context=_context(), previous=first)
+    assert again.unchanged_urls == (server + "/t",) and again.packages == first.packages
+    _put("/t", "<p>about</p>", _table_html([("c", "3")], "east"), north, _table_html([("b", "5")], "south"))
+    later = ingest_web(_reader(server), (server + "/t",), registry=registry, context=_context(), previous=first)
+    before, after = {t.name: t for t in first.tables}, {t.name: t for t in later.tables}
+    assert after["north"].envelope == before["north"].envelope and later.pages[0].text == first.pages[0].text
+    assert after["south"].envelope.resource_id == before["south"].envelope.resource_id
+    assert after["south"].fingerprint != before["south"].fingerprint
+
+
+def test_tables_that_can_not_be_told_apart_are_asked_about(server):
+    _put("/two", _table_html([("a", "1")]), _table_html([("b", "2")]))
+    result = ingest_web(_reader(server), (server + "/two",), registry=Registry(), context=_context())
+    assert len({t.envelope.resource_id for t in result.tables}) == 2
+    assert sum(q.startswith("table_identity_not_unique:") for q in result.questions) == 2
+    assert [why for _what, why in result.pages[0].notes] == ["tables_with_the_same_heading_and_titles"] * 2
+
+
+def test_a_key_or_a_persons_data_in_an_address_is_never_kept_in_clear(server, tmp_path):
+    secret, mail = "Zk39fQ7pLm2XvB8sRt4yWn6c", "ann.lee@example.com"
+    policy = _context().policy
+    for tail in (f"?token={secret}", f"?user={mail}", f"/{secret}/page"):
+        assert address_refusal(server + "/k" + tail, policy) == "address_holds_a_key_or_personal_data"
+        assert secret not in shown_address(server + "/k" + tail, policy)
+        assert mail not in shown_address(server + "/k" + tail, policy)
+    PAGES["/start"] = (302, {"Location": f"/k?token={secret}"}, "")  # the server itself adds the key
+    PAGES["/k"] = (200, {}, "<html><body><p>approved</p></body></html>")
+    result = ingest_web(_reader(server), (server + "/start",), registry=Registry(), context=_context())
+    save_state(tmp_path / "kept.json", result)
+    assert secret not in (tmp_path / "kept.json").read_text(encoding="utf-8")
+    assert secret not in repr(result)
+
+
+def test_only_not_found_says_missing_and_a_failed_reading_keeps_the_last_state(server, tmp_path):
+    _put("/s", "<p>about</p>", _table_html([("a", "1")], "north"))
+    registry = Registry()
+    ingest = lambda previous=None: ingest_web(_reader(server), (server + "/s",), registry=registry,
+                                              context=_context(), previous=previous)
+    first = ingest()
+    save_state(tmp_path / "kept.json", first)
+    first = load_state(tmp_path / "kept.json")
+    for answer, reason in (((500, {}, ""), "server_status_500"),
+                           ((200, {}, "<html><body><input type='password'></body></html>"), "sign_in_page_not_read"),
+                           ((200, {}, "<html><body></body></html>"), "page_has_no_readable_text")):
+        PAGES["/s"] = answer
+        kept = ingest(first)
+        page = kept.pages[0]
+        assert (page.state, page.reason, page.read_at) == ("not_read", reason, first.pages[0].read_at)
+        assert kept.packages == first.packages and kept.tables[0].rows == (("1",),)
+        assert not any(q.startswith("page_missing:") for q in kept.questions)
+    PAGES["/s"] = (404, {}, "")
+    gone = ingest(first)
+    assert gone.pages[0].state == "missing" and gone.packages == first.packages
+    assert any(q.startswith("page_missing:") for q in gone.questions)

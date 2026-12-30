@@ -17,11 +17,11 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
-from autorag.engine.file_package_adapter import _personal
+from autorag.engine.file_package_adapter import _examples, _personal
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     ArtifactRef, Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Locator, Part, Profile, Resource,
-    Rights, Span, TablePayload, TextPayload, TypeSpec, Version, assembly_inventory_hash, package_hash,
+    Rights, Scalar, Span, TablePayload, TextPayload, TypeSpec, Version, assembly_inventory_hash, package_hash,
 )
 from autorag.engine.sensitive import SensitivePolicy
 from autorag.engine.source_rows import Broken, ReadError, lexical, type_spec
@@ -30,6 +30,7 @@ from autorag.engine.web_source import WebPage, WebReader, WebRules, normal_url
 SECTION = "web_read"
 HIDDEN = "..."  # stands for a key or a person's data inside an address
 _TOTALS = "possible_total_rows_need_confirmation"
+SAME_HEADINGS = "tables_with_the_same_heading_and_titles"  # taken, and the admin is asked to look
 _LONG_KEY = re.compile(r"(?=[^/]*\d)(?=[^/]*[A-Za-z])[A-Za-z0-9_\-.~+=]{24,}")
 
 
@@ -46,6 +47,7 @@ class WebPackageContext:
     rights: Rights
     policy: SensitivePolicy
     row_sink: object | None = None
+    preview_rows: int = 0  # values of each column shown to the AI, masked, as for a file
 
 
 @dataclass(frozen=True)
@@ -282,12 +284,20 @@ def _table(page: WebPage, table: Any, written: Sequence[Sequence[Any]], name: st
         notes.append((name, "table_has_no_column_that_can_be_taken"))
         return None, notes
     proposal = {"name": name, "header": [c.resource.name for c in columns]}
+    rows = tuple(tuple(lexical(row.cells[i].value) if row.cells[i].state == "value" else None for i in counted)
+                 for row in typed)
+    profiles = tuple(
+        Profile(column_id=c.resource.id, scope_hash=context.rights.revision,
+                method="sample" if context.preview_rows else "none",
+                examined_rows=len(rows) if context.preview_rows else 0, population_rows=None, truncated=False,
+                null_count=None, distinct_count=None, minimum=None, maximum=None,
+                examples=tuple(Scalar(type=c.type, lexical=value)
+                               for value in _examples(rows, place, context.preview_rows)
+                               if policy.mask_text(value) == value) if context.preview_rows else (),
+                limitations=("profile_not_produced_by_reader",))
+        for place, c in enumerate(columns))
     payload = TablePayload(
-        table=resource, columns=tuple(columns),
-        profiles=tuple(Profile(column_id=c.resource.id, scope_hash=context.rights.revision, method="none",
-                               examined_rows=0, population_rows=None, truncated=False, null_count=None,
-                               distinct_count=None, minimum=None, maximum=None, examples=(),
-                               limitations=("profile_not_produced_by_reader",)) for c in columns),
+        table=resource, columns=tuple(columns), profiles=profiles,
         keys=(), links=(),
         grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(), period_column_id=None,
                     decision=Decision(id=_id(registry, "decision", *path), state="unknown", actor_id=None,
@@ -305,8 +315,6 @@ def _table(page: WebPage, table: Any, written: Sequence[Sequence[Any]], name: st
                          rights=_rights(context, source_id, table_id, *(c.resource.id for c in columns)),
                          read_at=page.read_at, fingerprint=fingerprint,
                          coverage=_coverage((_unit(table_id, locator),)), part=part, payload=payload)
-    rows = tuple(tuple(lexical(row.cells[i].value) if row.cells[i].state == "value" else None for i in counted)
-                 for row in typed)
     cells = tuple(tuple("" if isinstance(row[i], Broken) else str(row[i]) for i, _id_ in shown) for row in written)
     marks = tuple((number, column_id, row[i].reason) for number, row in enumerate(written, 1)
                   for i, column_id in shown if isinstance(row[i], Broken))
@@ -360,6 +368,7 @@ def _page_state(page: WebPage, address: str, url: str, old: PageState | None, re
             name = f"{name} ({names[name]})"
         if identity in repeated:  # heading, header and caption do not tell them apart: the admin is asked
             questions.append(f"table_identity_not_unique:{url}:{name}")
+            notes.append((name, SAME_HEADINGS))
             identity = sha256_hex(identity + content)
         if any(q.reason == _TOTALS for q in table.questions):
             questions.append(f"table_with_a_total_line_not_taken:{url}:{name}")
@@ -422,6 +431,8 @@ def ingest_web(reader: WebReader, addresses: Sequence[str], *, registry: Identit
         else:
             units.append(_unit(document, locator, "missing" if page.state == "missing" else "unreadable", page.reason))
         for number, (what, why) in enumerate(page.notes):
+            if why == SAME_HEADINGS:  # the table is taken
+                continue
             units.append(_unit(_id(registry, "column", page.key, "not-taken", str(number)),
                                _locator(page.url, selector=what), "excluded", why))
     result = WebPackageResult(tuple(pages), _coverage(units), tuple(changed), tuple(unchanged), tuple(questions))

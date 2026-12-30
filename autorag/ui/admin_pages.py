@@ -345,6 +345,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if source_state.get("last_reading_at"):
         source_state["last_reading"] = _local_time(ctx.config, source_state["last_reading_at"])
     has_source = bool(ctx.sources and ctx.sources._connections())
+    if not has_source and ctx.sources and ctx.config.engine_setting("build_route", "new_build"):
+        has_source = ctx.sources.web_enabled() and bool(ctx.sources.web_addresses())  # web pages alone can be built
     store = getattr(ctx.sources, "store", None)
     has_generation = bool(store is not None and store.active_generation() is not None)
     active_id = ctx.sources.active_id() if ctx.sources is not None else ""

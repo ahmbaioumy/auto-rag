@@ -101,13 +101,14 @@ def gather(context: FilePackageContext, registry: SourceRegistry, store: str | P
             continue
         try:
             result = ingest_web(web, (url,), registry=ids,
-                                context=WebPackageContext(context.rights, row_sink=facts.keep, policy=context.policy))
+                                context=WebPackageContext(context.rights, row_sink=facts.keep, policy=context.policy,
+                                                          preview_rows=context.preview_rows))
         except ReadError as exc:
             problems.append((url, exc.reason))
             continue
         packages.extend(result.packages)
-        for table_id, places in result.table_row_places:
-            facts.row_places[table_id] = places
+        for table in result.tables:
+            facts.row_places[table.envelope.resource_id] = table.row_places
         problems.extend((url, question) for question in result.questions)
         problems.extend((unit.locator.uri, unit.reason or unit.state) for unit in result.coverage.units
                         if unit.state in ("unreadable", "missing"))

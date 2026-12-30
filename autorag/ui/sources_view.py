@@ -180,7 +180,8 @@ def web_section(web: Mapping[str, Any], messages: Callable[..., str], csrf: str,
             lines.append(t("UI-WEB-FAILED-KEPT", why=why, read=read) if read else t("UI-WEB-FAILED", why=why))
         else:
             lines.append(t("UI-WEB-NEVER-READ"))
-        lines += [t("UI-WEB-READ-PART", what=what, why=web_reason(messages, reason)) for what, reason in row.get("notes", ())]
+        lines += [t("UI-WEB-READ-ASK" if reason == "tables_with_the_same_heading_and_titles" else "UI-WEB-READ-PART",
+                    what=what, why=web_reason(messages, reason)) for what, reason in row.get("notes", ())]
         test = row.get("test")
         if test is not None:
             lines.append(t("UI-WEB-TEST-FAILED", why=web_reason(messages, test["reason"])) if test["reason"]
