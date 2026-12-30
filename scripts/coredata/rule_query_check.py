@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import random
+import re
 import sys
 from collections import Counter
 from decimal import ROUND_HALF_UP, Decimal
@@ -98,6 +99,8 @@ def make_database(topic: str, seed: int) -> str:
 
 def run(cur, query: str) -> list[tuple]:
     """The rows of the last result the script returns."""
+    for name in re.findall(r"(?i)INTO\s+(#\w+)", query):  # temp tables live as long as the connection
+        cur.execute(f"IF OBJECT_ID('tempdb..{name}') IS NOT NULL DROP TABLE {name}")
     cur.execute(query)
     found: list[tuple] = []
     while True:

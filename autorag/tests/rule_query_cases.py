@@ -179,6 +179,24 @@ CASES: list[tuple[str, str, str]] = [
     ("list", "-", "SELECT $fid, $st, $dur FROM $F WHERE $flag = 1"),
     ("other", "other_statement", "UPDATE $F SET $flag = 0; SELECT COUNT(*) AS n FROM $F"),
     ("other", "figure_function", "SELECT STDEV($dur) AS spread FROM $F"),
+    # the other ways reports write the same things
+    ("plain", "ok", "SELECT n = COUNT(*), total = SUM($cost) FROM dbo.$F"),
+    ("plain", "ok", "SELECT COUNT(*) n FROM [dbo].[$F] AS [f] WHERE [f].[$st] = N'$s1'"),
+    ("join", "ok", "SELECT $P.$pname, COUNT(*) AS n FROM $F JOIN $P ON $P.id = $F.$pid GROUP BY $P.$pname"),
+    ("date", "ok", "SELECT COUNT(*) AS n FROM $F WHERE $at >= '20260101' AND $at < '20260201'"),
+    ("plain", "ok", "SELECT COUNT(*) AS n FROM $F WHERE $wait NOT BETWEEN 5 AND 20"),
+    ("plain", "ok", "SELECT COUNT(*) AS n FROM $F WHERE $who NOT LIKE 'A%' AND $st != 'other'"),
+    ("plain", "ok", "SELECT COUNT(*) AS n FROM $F WHERE ISNULL($st, '') = ''"),
+    ("plain", "condition_function", "SELECT COUNT(*) AS n FROM $F WHERE ISNULL($st, 'not_known_at_all_long_text') = 'other'"),
+    ("plain", "condition_function", "SELECT COUNT(*) AS n FROM $F WHERE ISNULL($wait, 20.5) <= 20"),
+    ("plain", "condition_not", "SELECT COUNT(*) AS n FROM $F WHERE NOT ($st = '$s1')"),
+    ("plain", "comparison_with_null", "SELECT COUNT(*) AS n FROM $F WHERE $st = NULL"),
+    ("date", "condition_function", "SELECT COUNT(*) AS n FROM $F WHERE TRY_CAST($at AS date) = '2026-01-31'"),
+    ("date", "condition_function", "SELECT COUNT(*) AS n FROM $F WHERE CONVERT(varchar(7), $at, 120) = '2026-01'"),
+    ("date", "condition_function", "SELECT COUNT(*) AS n FROM $F WHERE DATEPART(weekday, $at) = 2"),
+    ("plain", "conversion_in_figure", "SELECT SUM(CAST($flag AS int)) AS n FROM $F"),
+    ("other", "other_statement", "SET ROWCOUNT 5; SELECT COUNT(*) AS n FROM $F"),
+    ("other", "other_statement", "SET ANSI_NULLS OFF; SELECT COUNT(*) AS n FROM $F WHERE $st = NULL"),
 ]
 
 # (kind, expected, contact-centre query) that only one topic has

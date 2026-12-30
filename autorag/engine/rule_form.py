@@ -398,17 +398,21 @@ def _value_side(node: exp.Expression) -> dict[str, Any] | None:
             only(inner, "this", "default_date", "safe")
             inner = inner.this
         return {"ref": reference(inner), "of": part}
-    if isinstance(node, exp.Cast) and _day_type(node.args.get("to")):
+    if type(node) is exp.Cast and _day_type(node.args.get("to")):
         only(node, "this", "to")
         return {"ref": reference(node.this), "of": "date"}
-    if isinstance(node, exp.Convert) and _day_type(node.this):
+    if type(node) is exp.Convert and _day_type(node.this):
         only(node, "this", "expression")
         return {"ref": reference(node.expression), "of": "date"}
     if isinstance(node, exp.Coalesce):
         only(node, "this", "expressions", "is_null")
         if len(node.expressions) != 1:
             raise Refuse("condition_function", node)
-        return {"ref": reference(node.this), "of": "ifnull", "instead": _literal(node.expressions[0])}
+        instead = _literal(node.expressions[0])
+        # ISNULL cuts the other value to the column's type, COALESCE does not: only values both read alike
+        if instead != "''" and not instead.lstrip("-").isdigit():
+            raise Refuse("condition_function", node)
+        return {"ref": reference(node.this), "of": "ifnull", "instead": instead}
     if isinstance(node, exp.DateDiff):
         only(node, "this", "expression", "unit", "big_int", "date_part_boundary")
         unit = node.args.get("unit")
@@ -623,7 +627,7 @@ class Figure:
     def values_of(self, part: Part, node: exp.Expression) -> str:
         """The column (or product) an aggregate runs over; returns its type."""
         node = _bare(node)
-        if isinstance(node, exp.Cast):
+        if type(node) is exp.Cast:
             only(node, "this", "to")
             kind = str(getattr(node.args["to"].this, "value", node.args["to"].this)).casefold()
             if kind not in ("float", "double"):
@@ -787,7 +791,7 @@ class Figure:
     def _side(self, node: exp.Expression) -> str:
         """One side of a division: an aggregate, possibly converted or replaced when empty."""
         node = _bare(node)
-        if isinstance(node, exp.Cast):
+        if type(node) is exp.Cast:
             only(node, "this", "to")
             kind = str(getattr(node.args["to"].this, "value", node.args["to"].this)).casefold()
             if kind not in ("float", "double", "decimal") or (kind == "decimal" and node.this.find(exp.Div)):
@@ -826,7 +830,7 @@ class Figure:
             kind = self.read(node.this, outer=False)
             self.combine.when_null = "0"
             return kind
-        if isinstance(node, exp.Cast):
+        if type(node) is exp.Cast:
             only(node, "this", "to")
             to = node.args["to"]
             kind = str(getattr(to.this, "value", to.this)).casefold()

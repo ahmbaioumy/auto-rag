@@ -131,6 +131,28 @@ class RuleQueryInventoryTests(unittest.TestCase):
         self.assertTrue(codes)
         self.assertEqual(sorted(code for code in codes if f"RULE-QUERY-{code}" not in texts), [])
 
+    def test_what_changes_the_rows_and_is_not_read_is_never_complete(self):
+        catalog = rq.catalog("contact")
+        for query in (
+            "SELECT COUNT(*) FROM calls TABLESAMPLE (10 PERCENT)",
+            "SELECT COUNT(*) FROM calls FOR SYSTEM_TIME AS OF '2026-01-01'",
+            "SELECT COUNT(*) FROM calls WHERE outcome COLLATE Latin1_General_CS_AS = 'Answered'",
+            "SELECT COUNT(*) FROM calls WHERE offered_at AT TIME ZONE 'UTC' >= '2026-01-01'",
+            "SELECT COUNT(*) FROM calls CROSS APPLY (SELECT 1 AS x) a",
+            "SELECT COUNT(*) FROM calls GROUP BY ALL queue_id",
+            "SELECT COUNT(*) FROM calls WHERE queue_id !< 3",
+            "SELECT COUNT(*) FROM calls WHERE outcome LIKE 'a!%' ESCAPE '!'",
+            "SELECT COUNT(*) FROM calls OPTION (MAXRECURSION 5)",
+            "SELECT SUM(talk_seconds) FROM calls PIVOT (COUNT(call_id) FOR outcome IN ([answered])) p",
+            "IF 1 = 1 SELECT COUNT(*) FROM calls",
+            "WITH a AS (SELECT CHECKSUM_AGG(call_id) AS x FROM calls) SELECT COUNT(*) FROM a",
+            "WITH a AS (SELECT STRING_AGG(outcome, ',') AS x FROM calls) SELECT COUNT(*) FROM a",
+        ):
+            with self.subTest(query=query):
+                report = analyze(query, catalog=catalog)
+                self.assertEqual([m.formula.text for m in report.measures if m.form is not None], [])
+                self.assertNotEqual(report.state, "can be calculated")
+
 
 if __name__ == "__main__":
     unittest.main()
