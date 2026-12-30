@@ -1035,7 +1035,9 @@ class ConfirmWay:
                 break
             reply = again
             made = self._read(layer, reply)
-        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1]}
+        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1],
+                          "why": made[1] if made[0] == "refused" else "",
+                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else []}
         if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
             return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
