@@ -344,6 +344,14 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         else:
             group_blocked = True
 
+    twice: set[str] = set()  # a list that may be the same data again stays out of every total until decided
+    for question in asked("select_members", "copy"):
+        ids = question.choices[0].effect.target_ids
+        if given.choice(question) == "copy":
+            excluded.update({t: question for t in ids})
+        elif given.choice(question) != "both":
+            twice.update(ids)
+
     period_of = {m.id: m.period for m in topic.members}
     for question in asked("set_coverage"):  # the periods the admin decided
         chosen = given.chosen(question)
@@ -424,7 +432,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         period = period_of.get(table_id)
         span = month_span(period) if period and inside else (None, None)
         said = belongs.get(table_id) if table_id in topic.doubtful else members_question if members_yes else None
-        state = "excluded" if not inside else ("approved" if said and period else "proposed")  # no days: not counted, named
+        state = "excluded" if not inside else ("approved" if said and period and table_id not in twice else "proposed")  # no days: not counted, named
         decision = (decisions.yes(excluded[table_id]) if not inside else
                     decisions.yes(said) if state == "approved" else decisions.open(table_id))
         members.append(Member(table_id=table_id, source_id=package.source_id, schema_hash=package.payload.schema_hash,

@@ -379,6 +379,16 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", tuple(by_member),
                     (_s("unavailable"),)),), after=base)
     _periods(build, findings, topic, base)
+    for copy in findings.copies:
+        names = {m.id: (m.name if sum(x.name == m.name for x in topic.members) == 1 else
+                        f"{m.name} ({m.package.original_locator.uri.rsplit('/', 1)[-1] or m.package.source_id})")
+                 for m in topic.members}
+        build.add("membership", ("copy", copy.first, copy.second),
+                  _t("BUILD-Q-COPY", first=names[copy.first], second=names[copy.second], shared=copy.shared,
+                     rows=copy.lines, only=copy.only_second, examples="\n".join(copy.examples)),
+                  build.span((copy.first, copy.second), []),
+                  (("copy", "BUILD-A-COPY", _t("BUILD-C-COPY"), "select_members", (copy.second,), (_s("excluded"),)),
+                   ("both", "BUILD-A-BOTH-REAL", _t("BUILD-C-BOTH-REAL"), "reject", (copy.second,), ())), after=base)
     for overlap in findings.overlaps:
         build.add("membership", ("overlap", *overlap.member_ids),
                   _t("BUILD-Q-OVERLAP", shared=overlap.shared, rows=overlap.rows, tables=overlap.names,

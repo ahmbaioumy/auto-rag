@@ -153,7 +153,10 @@ class ConnectedGroup:
 
     @property
     def series(self) -> bool:
-        return sum((m.period or m.held) is not None for m in self.members) >= 2
+        """Lists of several periods: two names with a period, or rows of two different spans (the same list held twice
+        over the same days is no series)."""
+        return (sum(m.period is not None for m in self.members) >= 2
+                or len({m.period or m.held for m in self.members} - {None}) >= 2)
 
 
 def stated_meanings(code: str, text: str) -> str | None:

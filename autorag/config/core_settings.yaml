@@ -31,6 +31,7 @@ shown:
   build.amount_questions: {min: 0, max: 10, rare: true}
   build.list_columns: {min: 2, max: 40, rare: true, unit: columns}
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
+  build.same_data_share: {min: 0.2, max: 1, protects: numbers, decimal: true, rare: true, unit: share}
   build.period_share: {min: 0.5, max: 1, protects: numbers, decimal: true, rare: true, unit: share}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}

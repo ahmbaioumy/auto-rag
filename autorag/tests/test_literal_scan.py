@@ -413,6 +413,7 @@ _BUILD_REASONS: tuple[tuple[str, str, str], ...] = tuple(
     ("build_connect.py", _NUM.format(r"-2|1\.0|2"), "arithmetic: last but one, one divided by a factor, two lists make a series"),
     ("build_connect.py", _NUM.format("1000"), "bound of work: codes of one column looked at"),
     ("build_contract.py", _NUM.format("1|4|8|160|240"), "bounds of the reply format of the AI, part of the contract"),
+    ("build_copies.py", _NUM.format("2000000|3"), "bound of memory: longest list compared; lines shown as examples"),
     ("build_checks.py", _NUM.format("200"), "digits of exact decimal arithmetic"),
     ("build_decide.py", _NUM.format("9|18|60"), "digits and decimal places of exact decimal arithmetic and of the column type"),
     ("build_facts.py", _NUM.format(r"500|1\.0"), "bound of work: numbers sampled per column; the share 1 means all"),
