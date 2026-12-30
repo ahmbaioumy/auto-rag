@@ -36,11 +36,11 @@ MONTHS, EACH, DATABASE = 12, 200, "shopproof"
 def serve(kind: str, flag: str) -> int:
     from autorag import app_main
     from autorag.engine import refresh_wire
-    from autorag.engine.config import ConfigService
+    from autorag.engine.config import _PROOF_OVERRIDE_ALLOWLIST, ConfigService
     from autorag.tests.test_build_layer import Scripted
 
     read, factory, made = ConfigService.engine_setting, app_main.web_server_factory, ConfigService.__init__
-    keep = refresh_wire.keep_published_rows
+    keep, build = refresh_wire.keep_published_rows, ConfigService._validate_and_build  # noqa: SLF001
 
     def engine_setting(self, section, key):
         return True if (section, key) == ("build_route", "new_build") else read(self, section, key)
@@ -62,9 +62,13 @@ def serve(kind: str, flag: str) -> int:
         parts.update_service.layer.adapter = model.answering_adapter
         return server
 
+    def proof_build(self, merged, unlocked_proof_keys=frozenset()):  # saving the connection keeps the switch too
+        return build(self, merged, unlocked_proof_keys=_PROOF_OVERRIDE_ALLOWLIST)
+
     ConfigService.engine_setting = engine_setting
     if kind == "sqlserver":
         ConfigService.__init__ = proof_init
+        ConfigService._validate_and_build = proof_build  # noqa: SLF001
     refresh_wire.keep_published_rows = held
     app_main.web_server_factory = scripted_server
     return app_main.main([])

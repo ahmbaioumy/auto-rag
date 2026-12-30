@@ -220,7 +220,8 @@ def test_manual_build_drops_kept_rows_only_when_drop_is_confirmed(tmp_path):
 def test_document_question_carries_across_a_new_month_only_when_document_and_values_match():
     def question(subjects, document_text="Same approved wording"):
         evidence = Evidence(content_id="document-passage", content_hash=hashlib.sha256(document_text.encode()).hexdigest(),
-                            locator=Locator(uri="guide.pdf", page=1), quote=document_text)
+                            locator=Locator(uri="guide.pdf", page=1, sheet=None, region=None, row=None, column=None,
+                                            start=None, end=None, selector=None), quote=document_text)
         return Question(id="q:unit:document", kind="unit", proposal_hash="a" * 64, subject_ids=tuple(subjects),
                         scope=QuestionScope(subject_ids=tuple(subjects), period_start=None, period_end=None),
                         choices=(Choice(id="same", label="Same", consequence="Same", effect=ChoiceEffect(

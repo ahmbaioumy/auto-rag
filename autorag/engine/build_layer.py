@@ -203,6 +203,8 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
         raise ModelFailure("cancelled")
     if after_copy is not None:
         after_copy(build_run.file_of(data_root, svc, "copy_file"), packages)
+    if stopped():  # pressed while the copy was finished: nothing of this run is taken
+        raise ModelFailure("cancelled")
     packages += documents
 
     characters = int(svc.engine_setting("w2.ai", "chars_per_token_estimate"))

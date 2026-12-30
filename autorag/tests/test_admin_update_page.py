@@ -91,7 +91,7 @@ class UpdatePageTests(unittest.TestCase):
         page = self.client.get("/admin/update", headers=_HOST)
         self.assertIn("Waiting for your answer", page.text)
         self.assertIn("#update-question", page.text)
-        self.assertIn('select name="choice"', page.text)
+        self.assertIn('name="choice" required', page.text)
         self.assertEqual(page.text.count('action="/admin/update/missing"'), 1)
         self.assertNotIn("<td>Completed</td>", page.text)
 

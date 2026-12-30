@@ -275,8 +275,10 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     for approved in maps:
         result = materialize(ready, approved, service=svc)
         scan_answers.block(ready, approved, unread, result.readiness, svc)
-        why = _unanswerable(result.readiness, svc) if reconcile(ready, approved, service=svc).ok else \
-            text(svc, "counts_do_not_match")
+        counted = reconcile(ready, approved, service=svc)
+        if not counted.ok:  # which check, for whoever reads the log; table and column names only, no value
+            logging.getLogger(__name__).error("table_check_failed checks=%s", " | ".join(counted.failures))
+        why = _unanswerable(result.readiness, svc) if counted.ok else text(svc, "counts_do_not_match")
         if not why:
             used.append(approved)
             blocks += [b.reason for b in result.readiness.blocks]

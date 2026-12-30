@@ -187,13 +187,12 @@ def _schedule_form(ctx: AdminContext, request: Request, schedule: Schedule) -> s
         _t(ctx, "UI-ADMIN-UPDATE-DAYS"), days, _about(ctx, "weekdays"), _t(ctx, "UI-SAVE"), _t(ctx, "UI-RESET-DEFAULT"))
 
 
-def _missing_rows_form(ctx: AdminContext, request: Request, tables: tuple[str, ...], admin: str, source_id: str) -> str:
+def _missing_rows_form(ctx: AdminContext, request: Request, tables: tuple[str, ...]) -> str:
+    """The tables the administrator chose on the data page, which lists every one of them to any administrator."""
     configured = ctx.config.engine_setting("update", "missing_rows_by_table") or {}
     default = str(ctx.config.engine_setting("update", "missing_rows"))
     options = []
     for table in tables:
-        if ctx.knowledge is not None and not ctx.knowledge.may_see_any(admin, ["", "/".join((source_id, *table.split(".", 1)))]):
-            continue
         override = next((value for name, value in configured.items() if str(name).casefold() == table.casefold()), {})
         selected = str(override.get("mode") or default) if isinstance(override, dict) else default
         days = int((override.get("keeps_days") if isinstance(override, dict) else 0)
@@ -337,8 +336,7 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
     panel = _pdf_notice(ctx) + panel
     tables = tuple(str(name) for name in (ctx.config.load().get("sources.selected_tables") or ()))
-    source_id = ctx.update.layer_id() if callable(getattr(ctx.update, "layer_id", None)) else ""
-    missing_rows = _missing_rows_form(ctx, request, tables, admin, source_id) if layer is not None else ""
+    missing_rows = _missing_rows_form(ctx, request, tables) if layer is not None else ""
     return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
             '<h2>{}</h2>{}{}{}').format(_t(ctx, "UI-ADMIN-BACK"),
         _t(ctx, "UI-ADMIN-UPDATE" if layer is None else "UI-UPDATE-PLAN"), _t(ctx, "UI-ADMIN-UPDATE-HELP"),
@@ -407,9 +405,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         admin, token, data = checked
-        source_id = ctx.update.layer_id() if ctx.update is not None and callable(getattr(ctx.update, "layer_id", None)) else ""
-        tables = {str(name) for name in (ctx.config.load().get("sources.selected_tables") or ())
-                  if ctx.knowledge is None or ctx.knowledge.may_see_any(admin, ["", "/".join((source_id, *str(name).split(".", 1)))])}
+        tables = {str(name) for name in (ctx.config.load().get("sources.selected_tables") or ())}
         current = ctx.config.engine_setting("update", "missing_rows_by_table") or {}
         updated = dict(current) if isinstance(current, dict) else {}
         valid = True
