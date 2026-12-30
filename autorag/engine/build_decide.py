@@ -213,6 +213,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_open: list[Question] = []
     correction_yes: list[Question] = []
     for question in asked("set_duplicate_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
         if chosen is None or chosen.id in ("other", "copies"):  # double lines in the source: no figure until removed
             correction_open.append(question)
@@ -221,6 +223,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             if chosen.id == "one":
                 repeat = "collapse_equal_same_identity"
     for question in asked("set_correction_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
         if chosen is None or chosen.id == "other":
             correction_open.append(question)
@@ -387,7 +391,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     # no record number to ask about, because the database itself declares one for every list: a line that is one event
     # (the admin's yes) is told apart by it inside its own list, never across lists
     record = []
-    if identity_question is None and row_kind == "event":
+    refused = identity_question is not None and given.choice(identity_question) == "no"  # not that field: the database's own
+    if (identity_question is None or refused) and row_kind == "event":
         primaries = [next((k for k in by_table[m].payload.keys if k.kind == "primary"), None) for m in member_ids]
         wanted = {i for k in primaries if k is not None for i in k.columns}
         found = [c for c in columns if c.ids() <= wanted and (not c.private or countable is not None

@@ -137,19 +137,9 @@ def built(tmp_path_factory):
         layer=layer_publish.publish_run(data, svc=svc, store=store, egress=egress, actor=actor))
     service.served = lambda: str((layer_publish.served_record(store) or {}).get("map", ""))
     asked = answer(service, made)
-    for question in made.outcome.questions:
-        if question.kind == "coverage":
-            print("COVER", question.wording.replace("\n", " / "), [(c.id, [v.value for v in c.effect.values]) for c in question.choices])
-    for one in build_run.approve_all(data, svc)[2]:
-        print("MEMBERS", [(m.period_start, m.period_end, m.state) for m in one.map.group.members])
-    print("\n".join(asked))
     assert service.finish("admin") == "saved", service.overview()
     shown = service.overview()
     print(shown)
-    with closing(sqlite3.connect(build_run.file_of(data, svc, "ready_file"))) as db:
-        print("LEFT", db.execute("SELECT table_id,reason,COUNT(*),MIN(row_ordinal) FROM copy_exceptions GROUP BY 1,2").fetchall())
-        print("BLOCKS", db.execute("SELECT * FROM topic_blocks").fetchall())
-        print("IDS", db.execute("SELECT * FROM topic_columns").fetchall())
     assert service.publish("admin") == "saved"
     source, settings = served["layer"]
     month.confirm_figures(store, source.source_id, settings)
@@ -172,6 +162,10 @@ def own(database, statement: str):
 
 def test_every_list_that_records_something_is_used_in_one_publication(built):
     assert len(built["maps"]) == len(LISTS), built["tables"]
+
+
+def test_nothing_is_held_back_after_the_admins_answers(built):
+    assert not built["overview"]["blocked"], built["overview"]["blocked"]
 
 
 def test_one_total_and_one_count_per_list_are_right(built):
