@@ -353,7 +353,8 @@ class ReportRules:
 
     def _why(self, measure: Any) -> str:
         names = ", ".join(n.split(".")[-1] for n in measure.names)
-        for key in ("RULE-QUERY-" + measure.reason, measure.reason):
+        for key in (measure.reason if "_" in measure.reason and not measure.state == "not_understood"
+                    else "RULE-QUERY-" + measure.reason,):
             text = self.say.text(key) if hasattr(self.say, "text") else ""
             if text:
                 return f"{text} ({names})" if names else text

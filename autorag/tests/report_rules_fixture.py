@@ -43,17 +43,17 @@ def workbook() -> bytes:
     from openpyxl import Workbook
 
     queries = {
-        "Volume": "SELECT QueueName, COUNT(*) AS CallsOffered FROM dbo.Calls GROUP BY QueueName",
-        "Answering": "SELECT SUM(CASE WHEN IsAnswered = 1 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS AnswerRate FROM dbo.Calls",
+        "Volume": "SELECT QueueName, COUNT(*) AS CallsOffered FROM Calls GROUP BY QueueName",
+        "Answering": "SELECT SUM(CASE WHEN IsAnswered = 1 THEN 1 ELSE 0 END) * 1.0 / COUNT(*) AS AnswerRate FROM Calls",
     }
     modules = {
         "Daily": "".join(_macro("Load" + sheet, sheet, text) for sheet, text in queries.items()),
         "ForManagers": _macro("SpeedForManagers", "Speed",
-                              "SELECT COUNT(CASE WHEN WaitSeconds <= 20 THEN 1 END) AS AnsweredFast FROM dbo.Calls"),
+                              "SELECT COUNT(CASE WHEN WaitSeconds <= 20 THEN 1 END) AS AnsweredFast FROM Calls"),
         "ForClient": _macro("SpeedForClient", "Speed",
-                            "SELECT COUNT(CASE WHEN WaitSeconds <= 30 THEN 1 END) AS AnsweredFast FROM dbo.Calls"),
+                            "SELECT COUNT(CASE WHEN WaitSeconds <= 30 THEN 1 END) AS AnsweredFast FROM Calls"),
         "Ranking": _macro("BusiestFirst", "Rank",
-                          "SELECT QueueName, RANK() OVER (ORDER BY COUNT(*) DESC) AS QueuePlace FROM dbo.Calls "
+                          "SELECT QueueName, RANK() OVER (ORDER BY COUNT(*) DESC) AS QueuePlace FROM Calls "
                           "GROUP BY QueueName"),
     }
     data = rows()
