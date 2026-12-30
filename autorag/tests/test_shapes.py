@@ -554,3 +554,38 @@ def test_linking_rows_never_multiply_money(tmp_path_factory):
             assert _ran(app, f"SELECT SUM(f.{money}) FROM {join} WHERE b.{goal_key} = 1 AND g.{value} = '{word}'")[0] is None
         finally:
             world.close()
+
+
+# ---- rights on the other new paths ---------------------------------------------------------------------------------------------
+
+def _closed(app, statement: str, path: str) -> None:
+    """The statement gives a figure; with `path` closed to the person it gives none."""
+    _file, engine, _user = app
+    assert _ran(app, statement)[0], statement
+    check = engine._gate.check  # noqa: SLF001
+
+    class _No:
+        allowed = False
+
+    engine._gate.check = lambda who, paths: _No() if any(path in p for p in paths) else check(who, paths)  # noqa: SLF001
+    try:
+        assert _ran(app, statement)[0] is None, f"{statement}: a figure although {path} is closed"
+    finally:
+        engine._gate.check = check  # noqa: SLF001
+
+
+def test_a_closed_table_or_column_closes_every_shape(tmp_path_factory):
+    for name, make, statement, path in (
+            ("far", _traders, "SELECT COUNT(DISTINCT m.maker_id) FROM order_lines l JOIN goods g ON l.good_id = g.good_id "
+                              "JOIN makers m ON g.maker_id = m.maker_id", "goods/maker_id"),
+            ("gap", _delivery, "SELECT AVG(DATEDIFF(day, ordered_date, delivered_date)) FROM parcels",
+             "parcels/delivered_date"),
+            ("two", _prices, "SELECT SUM(c.pieces) FROM sales c JOIN price_list p ON c.product_no = p.product_no AND "
+                             "c.region = p.region WHERE p.price_band = 'low'", "price_list/region"),
+            ("many", _labels_of, "SELECT SUM(f.amount) FROM order_topics b JOIN orders f ON b.order_id = f.order_id JOIN "
+                                 "topics g ON b.topic_id = g.topic_id WHERE g.theme = 'rush'", "order_topics")):
+        world, app = _database(tmp_path_factory, name, make)
+        try:
+            _closed(app, statement, path)
+        finally:
+            world.close()
