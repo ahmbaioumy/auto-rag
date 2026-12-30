@@ -41,11 +41,12 @@ from autorag.tests import topic_calls as tc
 from autorag.tests import topic_world as tw
 from autorag.tests.test_build_layer import Scripted
 
-setUpModule = tr.setUpModule  # noqa: N816
-tearDownModule = tr.tearDownModule  # noqa: N816
 SIZE = int(os.environ.get("CORE_MAP_SIZE", "100"))
 SQL_SERVER = bool(os.environ.get("CORE_REFRESH_SQLSERVER"))
 START = dt.date(2024, 1, 1)
+if not SQL_SERVER:  # the SQL Server proof needs the real socket; the app's own egress guard still stands
+    setUpModule = tr.setUpModule  # noqa: N816
+    tearDownModule = tr.tearDownModule  # noqa: N816
 
 
 # ---- 1. rows that vanish, on made copies -----------------------------------------------------------------------------------
@@ -530,7 +531,10 @@ def test_09_a_new_month_waits_and_then_is_answered(chain):
     world, database = chain.world, chain.world.names[1]
     before = chain.shown()
     world.new_month(database, "calls_2026_01", "calls_2025_11")
-    world.run(database, _copy_rows(world, database, "calls_2025_11", "calls_2026_01", "M", "1=1",
+    early = chain.update()  # the month's table is there before its first row
+    assert early.result in ("published", "unchanged", "waiting"), early
+    assert chain.shown() == before
+    world.run(database, _copy_rows(world, database, "calls_2025_11", "calls_2026_01", "M", "delivery_id LIKE 'D%'",
                                    call_id="'M'" + world.cat + "call_id", call_date=world.date_later("call_date")))
     made = chain.update()
     assert made.result == "waiting" and made.values["count"] > 0, made

@@ -48,7 +48,7 @@ from autorag.engine import meanings
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
-from autorag.engine import dialog_way, plan_way
+from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
@@ -111,6 +111,7 @@ MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every 
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
 MSG_KEY_REPEATS = "MSG-SEM-130"  # a measured key repeats now: the link stops
+MSG_JOIN_NOT_WHOLE = "MSG-SEM-131"  # {link}: a joined query relies on a link that not every row follows any more
 MSG_FOUND_LINK = "MSG-SEM-105"  # {link}: a connection the app found by itself, used by this answer
 MSG_GROUPS_OVERLAP = "CAT-NOTE-OVERLAP"  # a thing in several groups is counted in each
 MSG_SPELLINGS = "CAT-NOTE-SPELLINGS"  # {stored} {folded}: the count with and without capitals and blanks
@@ -485,12 +486,15 @@ def _fieldless_text(message_id: str) -> str:
 _IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
 
 
-def cg_top(rows: list[Any], top: int, value: Callable[[Any], Any]) -> list[Any]:
+def cg_top(rows: list[Any], top: int, value: Callable[[Any], Any], low: bool = False) -> list[Any]:
     """The `top` rows with the largest values, ties at the last place included (never one of two equals silently). 0 = all."""
     if not top:
         return rows
-    ordered = sorted((r for r in rows if value(r) is not None), key=value, reverse=True)
-    return [r for r in ordered if value(r) >= value(ordered[min(top, len(ordered)) - 1])] if ordered else []
+    ordered = sorted((r for r in rows if value(r) is not None), key=value, reverse=not low)
+    if not ordered:
+        return []
+    last = value(ordered[min(top, len(ordered)) - 1])
+    return [r for r in ordered if (value(r) <= last if low else value(r) >= last)]
 
 
 class _Stop(Exception):
@@ -787,6 +791,7 @@ class AnswerEngine:
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
+        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default off
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -883,7 +888,8 @@ class AnswerEngine:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
-    def _asks_protected(self, question: str, principal_id: str, built: bool = False) -> bool:
+    def _asks_protected(self, question: str, principal_id: str, built: bool = False,
+                        named_by: "set[str] | None" = None) -> bool:
         """Whether the question names a protected column (its stored name, its words, a slip of the pen), by a person who may
         see its table. Words that also name something open do not count, unless the protected table stands beside them.
         `built`: the text is a button this server wrote; words in it that are exactly the name of an open column or table
@@ -914,6 +920,7 @@ class AnswerEngine:
         def whole(word: str, target: str) -> bool:  # the whole word: "driven" is no "driver", "dates" no "birth_date"
             return word == target or (len(target) >= 5 and word == target + "s")
 
+        hit = False
         for table, column, everyday in cat.protected:
             named = self._open_name_places(said, open_, cat, principal_id, table=table)
             words = split(column)
@@ -934,16 +941,22 @@ class AnswerEngine:
                         joined = "".join(window)
                         same = alike(joined, target) if len(parts) > 1 else whole(joined, target)
                         found = found or (not fits_open and same)
+                        if named_by is not None and not fits_open and same:
+                            named_by.update(window)
             # one word of the name ("phone"): only when no open column, table or value fits that word
-            found = found or any(whole(word, part) for part in words if len(part) >= 3 for at, word in enumerate(said)
-                                 if word not in known and at not in named)
+            single = {word for part in words if len(part) >= 3 for at, word in enumerate(said)
+                      if whole(word, part) and word not in known and at not in named}
+            found = found or bool(single)
             if found and self._may_see_column(principal_id, table, column, source):
                 if cat.member_reader is not None:  # a word that is a value this person may see is that value
                     values = {w for _, value in cat.member_reader(principal_id) for w in split(str(value))}
                     if values & {w for w in said if w not in known} and not {w for w in said if w not in known} - values:
                         continue
-                return True
-        return False
+                if named_by is None:
+                    return True
+                hit = True
+                named_by.update(single)
+        return hit
 
     def _open_name_places(self, said: list[str], open_: list[Any], cat: Any, principal_id: str,
                           table: str = "") -> set[int]:
@@ -1007,8 +1020,21 @@ class AnswerEngine:
         self._tls.call = None
         self._tls.generation = generation
         self._tls.made = self._tls.asked = None
+        confirming = self._confirm_way.on()
+        closed: set[str] = set()
+        if confirming:  # a button of the way with confirmation is the app's own sentence, never typed text
+            pressed = self._confirm_answer(question, principal_id, conversation_id, None)
+            if pressed is not None:
+                return pressed
         if self._asks_protected(question, principal_id, built=self._plan_way.is_button(question, principal_id,
-                                                                                       conversation_id)):
+                                                                                       conversation_id),
+                                named_by=closed if confirming else None):
+            if confirming and ai is not None and not without_ai and self._plan_way.model_leads(ai):
+                # the COLUMN the plan uses decides, not a word: the way with confirmation gives the figure or refuses
+                self._tls.planner, self._tls.thinking = ai, thinking
+                shown = self._confirm_answer(question, principal_id, conversation_id, ai, tuple(closed))
+                if shown is not None:
+                    return shown
             out = Answer(ar.REFUSAL, message_id=cg.PROTECTED, message=get_message(cg.PROTECTED))
             self._record(principal_id, out, _Call())
             return out
@@ -1019,6 +1045,7 @@ class AnswerEngine:
                 return friendly
         # run-ask-plan V2: with the plan maker ready, the model reads the question into a plan for a click (below), not the loop
         planner = ai if ai is not None and not without_ai and self._plan_way.model_leads(ai) else None
+        reader = planner  # the way with confirmation reads cards, not the list: it does not wait for the list to be read
         getting_ready = planner is not None and not self._plan_way.ready(principal_id, planner)
         if getting_ready:  # a question never waits for the model to read: this one goes the way with the AI off
             planner = ai = None
@@ -1027,6 +1054,10 @@ class AnswerEngine:
             return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
+        if self._confirm_way.on():
+            shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            if shown is not None:
+                return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
         confirmed = self._plan_way.clicked(question, principal_id, conversation_id, learn=learn)  # run-ask-plan: a pressed reading
         if confirmed is None:
@@ -1126,6 +1157,23 @@ class AnswerEngine:
             self._tls.catalogue = None
             self._tls.planner = None
             self._tls.thinking = None
+
+    def _confirm_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                        closed: tuple[str, ...] = ()) -> Answer | None:
+        """core3: the chat on top of the layer, with confirmation. None: the way below answers."""
+        try:
+            try:
+                out = self._confirm_way.clicked(question, principal_id, conversation_id)
+                if out is None and ai is not None:
+                    out = self._confirm_way.answer(question, principal_id, conversation_id, ai, closed)
+            except Exception as error:
+                self._record_failure(principal_id, error, _Call())
+                if isinstance(error, EgressBlockedError) or not self._database_gone():
+                    raise
+                return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
+            return out
+        finally:
+            self._tls.catalogue = None
 
     def _ai_exits(self, question: str, led: Any) -> Answer:
         """ai-wire W2: the loop's answer through the exits of `_once` (latest guard, wording, hidden names now), its own question
@@ -1267,16 +1315,19 @@ class AnswerEngine:
     def forget_conversation(self, principal_id: str, conversation_id: str) -> None:
         """Nothing said before in this conversation is continued (it used information closed since)."""
         self._plan_way.forget_conversation(principal_id, conversation_id)
+        self._confirm_way.forget(principal_id, conversation_id)
 
-    def calculate(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
+    def calculate(self, plan: Mapping[str, Any], principal_id: str,
+                  whole: Sequence[tuple[str, str, str, str]] = ()) -> Calculation:
         """One plan {operation, column, filters, split, year, month, top} through the SAME guarded path as a question. What the
         catalogue does not allow is refused with the true reason; a person without the right learns nothing about a column.
         A result of several calculations comes from one state of the data: when an update arrives between two of them the
-        whole is calculated once again, and when that one is met too, no number is given."""
+        whole is calculated once again, and when that one is met too, no number is given. `whole`: the links a joined
+        query notation relied on (`sql_notation.Translation.joins`): no number when a row of one lacks its parent now."""
         for _again in (False, True):
             self._tls.states = states = []
             try:
-                result = self._calculate_plan(plan, principal_id)
+                result = self._calculate_plan(plan, principal_id, whole)
             finally:
                 self._tls.states = None
             if self._one_state(states):
@@ -1293,7 +1344,23 @@ class AnswerEngine:
         generations = [generation for generation, _ in states]
         return not generations or self._store.only_words_since(min(generations), max(generations))
 
-    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str) -> Calculation:
+    def _whole_links(self, catalogue: Catalogue, whole: Sequence[tuple[str, str, str, str]], principal_id: str) -> None:
+        for child, child_column, parent, parent_column in whole:
+            link = (child, child_column, parent, parent_column)
+            paths = [f"{path}/{column}" for table, column in ((child, child_column), (parent, parent_column))
+                     for path in mb.table_paths((table,), catalogue.source_id)]
+            accepted = any(k.accepted and not k.private
+                           and (k.child_table, k.child_column, k.parent_table, k.parent_column) == link
+                           for k in catalogue.model.links)
+            if not accepted or not self._gate.check(principal_id, tuple(paths)).allowed:
+                raise cg.Refused(cg.UNKNOWN, name=child_column)
+            decision = mb.rows_without_parent(*link)
+            rows = self._release(self._connector.execute_query(decision.sql(self._connector.dialect)), decision)
+            if not rows or next(iter(rows[0].values())) != 0:
+                raise cg.Refused(MSG_JOIN_NOT_WHOLE, link=f"{child}.{child_column} -> {parent}.{parent_column}")
+
+    def _calculate_plan(self, plan: Mapping[str, Any], principal_id: str,
+                        whole: Sequence[tuple[str, str, str, str]] = ()) -> Calculation:
         try:
             asked = cg.read_plan(plan)
             catalogue = self.catalogue_now()
@@ -1301,6 +1368,7 @@ class AnswerEngine:
             if catalogue.topic is not None:
                 catalogue.topic.refuse_private(asked)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
+            self._whole_links(catalogue, whole, principal_id)
             if catalogue.topic is not None:
                 catalogue.topic.require(prepared, asked.period())
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
@@ -1461,6 +1529,9 @@ class AnswerEngine:
             if prepared.overlap and out.message_id is None:
                 notes = (*out.answer_notes, AnswerNote("groups_overlap", (), MSG_GROUPS_OVERLAP))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+            if prepared.unnamed and out.message_id is None:
+                notes = (*out.answer_notes, AnswerNote("only_number", (), "CAT-NOTE-ONLY-NUMBER"))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
                 notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
@@ -1509,7 +1580,7 @@ class AnswerEngine:
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         marked = [(labels, value, thing) for labels, (thing, value)
                   in zip(_labels([thing for thing, _ in found]), found)]
-        marked = cg_top(marked, plan.top, lambda row: row[1])
+        marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
@@ -1542,7 +1613,7 @@ class AnswerEngine:
             return self._no_share(prepared, part, why, None if split else wholes[0], principal_id)
         rows = [(labels, part_value * 100 / whole_value) for (labels, _, _), part_value, whole_value
                 in zip(pairs, parts, wholes)]  # exact: no float on the way
-        rows = cg_top(rows, plan.top, lambda row: row[1])
+        rows = cg_top(rows, plan.top, lambda row: row[1], plan.low)
         out = self._combined(part.answer, rows, percent=True)
         shown = [Decimal(line.rpartition(" ")[2].removesuffix("%")) for line in out.text.split("\n")]
         if abs(sum(value for _, value in rows) - 100) < _WHOLE_TOLERANCE and sum(shown) != 100:
@@ -1569,7 +1640,7 @@ class AnswerEngine:
         settings = av.VerifierSettings.from_config(self._config)
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures], settings,
                          outer=prepared.operation if prepared.plan.per else "")
-        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1])
+        rows = cg_top(list(part.rows), prepared.plan.top, lambda row: row[1], prepared.plan.low)
         out = _noted(self._combined(part.answer, rows, places), AnswerNote(why, (), _NOTE_IDS[why]))
         if total is not None:
             written = av.number_text(total, settings, places, av.list_places([total, *(v for _, v in rows)], settings, places))
@@ -2108,7 +2179,7 @@ class AnswerEngine:
         if call.group_by and self._group_row_count(built) > int(self._service.load().get("sources.max_rows_per_query")):
             raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
         if plan.top and not plan.time_split and plan.operation != gm.SHARE:
-            pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN))
+            pairs = cg_top(pairs, plan.top, lambda pair: pair[1].get(mg.VALUE_COLUMN), plan.low)
             if len(pairs) > plan.top:  # equal figures at the last place: said, never one of them shown as the best
                 call.group_notes.append(AnswerNote("tie", (("count", len(pairs)), ("top", plan.top)), "CAT-NOTE-TIE"))
         if call.plan.numbered:  # "Store 1": the number that stands for a thing without a name

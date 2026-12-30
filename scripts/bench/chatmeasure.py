@@ -1,0 +1,249 @@
+"""The chat with confirmation measured with the real model, through the app's own `answer`.
+
+Each question is counted as: right_at_once | right_click (the reading a person who means the question would take) | refused |
+caught (buttons or a sentence with "I assumed", none of them right) | wrong (a figure that is shown as the answer and is not,
+or a reading without any mark, none right). The click is decided HERE from the key; the app and the model never see it.
+Databases: the app's own Build, then the admin's Yes to every column and link (as in the earlier measurements)."""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import statistics
+import sys
+import time
+import traceback
+import unittest
+from pathlib import Path
+from typing import Any
+
+import aiprobe as A
+import notation_check as N
+import runner as R
+
+from autorag.engine.config import get_message
+
+VERDICT = {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["ONE", "ASK"]}},
+           "required": ["verdict"], "additionalProperties": False}
+VERDICT_ASK = ("Write no statement now. Reply ONE if the question says exactly one calculation over these tables, ASK if it "
+               "could mean several or names nothing to count or add up.\nQUESTION: ")
+
+
+def fits(rows: Any, key: list[tuple[Any, ...]]) -> bool:
+    found = [[*labels, value] for labels, value in rows]
+    return bool(found) and N.rows_match([""] * len(found[0]), found, key)
+
+
+class Asked:
+    """One engine with the switch on; `ask` is one question as the person has it."""
+
+    def __init__(self, engine: Any, user: str, ai: Any) -> None:
+        self.engine, self.user, self.ai = engine, user, ai
+        way = engine._confirm_way  # noqa: SLF001
+        way.on = lambda: True
+        if not hasattr(ai, "systems"):
+            real, ai.systems, ai.real = ai.plan_form, [], ai.plan_form
+
+            def watched(question: str, principal: str, **more: Any) -> Any:
+                ai.systems.append(more["system_prompt"])
+                return real(question, principal, **more)
+
+            ai.plan_form = watched
+
+    def ask(self, sentence: str, conversation: str, kind: str, key: list[tuple[Any, ...]]) -> dict[str, Any]:
+        engine, way, user = self.engine, self.engine._confirm_way, self.user  # noqa: SLF001
+        place = (user, conversation)
+        way.last.pop(place, None)
+        began = time.monotonic()
+        out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
+        record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
+        last = way.last.get(place, {})
+        record.update(reply=last.get("reply", "")[:600], first=last.get("first", "")[:600], first_why=last.get("first_why", ""), way="confirm" if last else "other")
+        if out.choices:
+            none = get_message("CONFIRM-NONE")
+            pending = way._pending.get(place)  # noqa: SLF001
+            shown = dict(pending.shown) if pending else {}
+            labels = [c.label for c in out.choices if c.label != none]
+            record.update(offered=labels, marked=[list(r.marks) for r in shown.values()])
+            right = None
+            for label in labels:
+                reading = shown.get(label)
+                if reading is None:
+                    break
+                engine._tls.catalogue = None  # noqa: SLF001
+                got, rows = way.figures(reading, user)
+                if not got.message_id and kind == "answer" and fits(rows, key):
+                    right = label
+                    break
+            if right is not None:
+                engine.answer(right, user, conversation_id=conversation, ai=self.ai)
+                record["outcome"] = "right_click"
+            else:
+                record["outcome"] = "caught" if any(r.marks for r in shown.values()) else \
+                    ("refused" if not shown else "wrong")
+        elif out.message_id:
+            record.update(outcome="refused", message=str(out.message)[:300])
+        else:
+            rows = last.get("rows")
+            record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12])
+            if rows is None:
+                record["outcome"] = "other_way_number"
+            else:
+                record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"
+        return record
+
+    def verdict(self, sentence: str) -> str:
+        """Measured beside, not wired: would an own short decision before the notation ask back?"""
+        if not self.ai.systems:
+            return ""
+        got = self.ai.real(VERDICT_ASK + sentence, self.user, system_prompt=self.ai.systems[-1], schema=VERDICT, think=False,
+                           seconds=60, max_tokens=12, schema_name="one_or_ask")
+        return str((got or {}).get("verdict", ""))
+
+
+def made_up(folder: Path) -> None:
+    """The invented repair business of the tests, as one file."""
+    from autorag.tests.test_confirm_way import _make
+
+    folder.mkdir(parents=True, exist_ok=True)
+    _make(folder / "repairs.sqlite")
+
+
+def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
+    """The 40 questions on the 24 month tables, on the layer published from the test helper's approved map."""
+    from autorag.engine.mapped_relation import materialize
+    from autorag.tests import test_app3_rights as tr
+    from autorag.tests import topic_calls as tc
+    from autorag.tests import topic_world as tw
+    from scripts.coredata import expected
+
+    case = unittest.TestCase()
+    folder.mkdir(parents=True, exist_ok=True)
+    size = 100
+    copy, found = tc.copy(folder, size)
+    approved = tc.approved(found)
+    materialize(copy, approved)
+    world = tw.Topic(case, copy, approved)
+    world.prepare()
+    real = tw.real_store(folder, world.svc)
+    world.publish(real)
+    engine = tw.engine(world, real)
+    rows = []
+    for record in expected.build_expected(calls_per_month=size):
+        value = record["answer"]
+        key: list[tuple[Any, ...]] = []
+        if isinstance(value, list):
+            key = [tuple(item.values()) for item in value]
+        elif isinstance(value, dict) and "first" in value:
+            key = [(value["first"],), (value["second"],)]
+        elif isinstance(value, dict):
+            key = [tuple(value.values())]
+        elif value is not None:
+            key = [(value,)]
+        rows.append({"id": record["id"], "sentence": record["question"], "key": key,
+                     "kind": "answer" if record["expect"] == "calculate" else "refuse"})
+    return rows, engine, case
+
+
+def run(args: argparse.Namespace) -> int:
+    args.out.mkdir(parents=True, exist_ok=True)
+    A.STEP_SECONDS = 300  # a turn is up to two model calls on a slow machine; its seconds are reported as they are
+    out_file = args.out / f"chatmeasure-{args.set}.json"
+    records: list[dict[str, Any]] = []
+
+    def save() -> None:
+        out_file.write_text(json.dumps(records, indent=1, default=str) + "\n", encoding="utf-8")
+
+    databases: dict[str, Any] = {}
+    server = None
+    try:
+        if args.set == "topic":
+            names = A.SETS["hard"][:1]
+            rows, engine, _case = topic_questions(args.out.resolve() / "work")
+        elif args.set == "third":
+            data = json.loads((Path(__file__).parent / "third_questions.json").read_text(encoding="utf-8"))
+            names, rows = ("repairs",), data
+            args.sqlite_dir = args.out.resolve() / "work"
+            made_up(args.sqlite_dir)
+        else:
+            data = json.loads(args.sentences.read_text(encoding="utf-8"))
+            names = A.SETS[args.set]
+            rows = [r for name in names for r in data if r["database"] == name]
+        databases = {names[0]: A.Database(names[0], (args.sqlite_dir / f"{names[0]}.sqlite").resolve())}
+        server, _adapter, ai = R._serve(databases[names[0]].bench, "8b", args.model_cache.resolve())  # noqa: SLF001
+        asked: dict[str, Asked] = {}
+        if args.set == "topic":
+            shared = Asked(engine, "ann", ai)
+            asked = collections.defaultdict(lambda: shared)
+        else:
+            for name in names:
+                database = databases.get(name) or A.Database(name, (args.sqlite_dir / f"{name}.sqlite").resolve())
+                databases[name] = database
+                database.prepare(ai)
+                other = A.confirmed_copy(database, ai)
+                databases[f"{name}*"] = other
+                asked[name] = Asked(other.engine, other.bench.user, ai)
+        by_id = {r["id"]: r for r in rows}
+
+        def root(row: dict[str, Any]) -> str:
+            while row.get("after") in by_id:
+                row = by_id[row["after"]]
+            return str(row["id"])
+
+        for row in rows:
+            if args.minutes and time.monotonic() - A.STARTED > args.minutes * 60:
+                break
+            name = row.get("database", "")
+            one = asked[name]
+            try:
+                if args.set == "topic":
+                    kind, key, doubt = row["kind"], row["key"], ""
+                else:
+                    kind = R._sql_kind(row)  # noqa: SLF001
+                    key, doubt = R._key(databases[name].path, row)  # noqa: SLF001
+                if doubt:
+                    raise RuntimeError(f"doubtful key: {doubt}")
+                record = A.limited(one.ask, row["sentence"], root(row), kind, key)
+                if args.set != "topic" or kind != "answer" or len(records) % 2 == 0:
+                    record["verdict"] = A.limited(one.verdict, row["sentence"])
+                record.update(kind=kind, key=[list(k) for k in key[:12]])
+            except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
+                traceback.print_exc()
+                record = {"outcome": "fault", "fault": f"{type(error).__name__}: {error}"[:300]}
+            record.update(id=row["id"], database=name, sentence=row["sentence"])
+            records.append(record)
+            save()
+            print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
+                  f"{record.get('message_id')} {record.get('verdict')} {record.get('reply', '')[:250]!r} "
+                  f"{record.get('marked', '')}", flush=True)
+        for kind in ("answer", "refuse", "ask"):
+            found = [r for r in records if r.get("kind") == kind]
+            if found:
+                print(f"TOTAL {kind} {len(found)}: {dict(collections.Counter(r['outcome'] for r in found))}")
+        print(f"TOTAL seconds median {statistics.median([r['seconds'] for r in records if 'seconds' in r] or [0])}")
+    finally:
+        save()
+        if server is not None:
+            try:
+                server.stop()
+            except Exception:  # noqa: BLE001
+                traceback.print_exc()
+        for database in databases.values():
+            database.bench.close()
+    return 0 if any(r["outcome"] != "fault" for r in records) else 1
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Measure the chat with confirmation")
+    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic"], required=True)
+    parser.add_argument("--sqlite-dir", type=Path, required=True)
+    parser.add_argument("--sentences", type=Path, required=True)
+    parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--minutes", type=float, default=0)
+    return run(parser.parse_args(argv))
+
+
+if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    raise SystemExit(main())

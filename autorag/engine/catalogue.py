@@ -34,7 +34,7 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure", "from", "to"})
+                        "of", "words_not_understood", "sure", "from", "to", "low"})
 _DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -92,6 +92,7 @@ class Plan:
     typed: tuple[tuple[str, str, str], ...] = ()  # (column, stored value, "yesno" | "number") of a condition named by its column
     compare: tuple[tuple[str, str], ...] = ()  # (column, comparison) of the filters that are not "="
     days: tuple[_dt.date, _dt.date] | None = None  # a range of days or months, half-open; then year and month are 0
+    low: bool = False  # `top` takes the SMALLEST figures
 
     def period(self) -> tuple[_dt.date, _dt.date] | None:
         return self.days or span(self.year, self.month)
@@ -142,7 +143,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
-                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw))
+                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True)
     if plan.days and (plan.year or plan.month):
         raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
@@ -151,7 +152,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
         raise Refused(PERIOD if (plan.month or plan.year) else BAD_FORM)
     if plan.operation == gm.SHARE and not (plan.filters or plan.split):
         raise Refused(SHARE)
-    if plan.top and not plan.split:
+    if (plan.top or plan.low) and not plan.split:
         raise Refused(TOP)
     return plan
 
@@ -210,6 +211,26 @@ def _naming_key(catalogue: Any, known: Mapping[str, Any], table: str) -> Any:
     return next((e for e in catalogue.entries if e.table == table and e.kind == gm.COLUMN and e.role == gm.R_ID), None)
 
 
+def name_column(catalogue: Any, known: Mapping[str, Any], entry: Any) -> Any:
+    """The entry of the approved NAME of the thing `entry` points at (a list of the published table, or a whole link to a
+    table with one name column); None when there is none."""
+    if entry.kind != gm.COLUMN:
+        return None
+    topic = getattr(catalogue, "topic", None)
+    pairs = getattr(topic, "named", None) or {}
+    if entry.table == getattr(topic, "table", None) and entry.column in pairs:
+        found = known.get(f"{entry.table}.{pairs[entry.column]}")
+        return found if found is not None and found.role != gm.R_PERSONAL else None
+    for link in catalogue.model.links:
+        if link.accepted and not link.private and not link.orphans and not link.noted \
+                and (link.child_table, link.child_column) == (entry.table, entry.column) and link.parent_table != entry.table:
+            names = [e for e in catalogue.entries if e.table == link.parent_table and e.kind == gm.COLUMN
+                     and e.role != gm.R_PERSONAL and e.column != link.parent_column and _names_a_row(e.table, [e.column])]
+            if len(names) == 1:
+                return names[0]
+    return None
+
+
 @dataclass(frozen=True)
 class Prepared:
     """A plan turned into what the guarded path reads: one figure, its measures, the group ids and the filters."""
@@ -236,6 +257,7 @@ class Prepared:
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
     automatic: bool = False  # usable at once, nobody has confirmed it yet
     scale: int = 0  # decimals of a figure that is stored as a whole number
+    unnamed: bool = False  # a group is an id without an approved name: only the number is known
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -471,14 +493,38 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=other.name)
         return found
 
-    groups = tuple(numbered_group(place, known[name]) if known[name].numbered else dimension(name)
-                   for place, name in enumerate(plan.groups))
+    dimension_of = {(d.table, d.column): d.id for d in catalogue.model.dimensions}
+    said_by: dict[str, Any] = {}  # an id that is grouped by -> the name it is shown with
+    unnamed = False
+    for name in plan.groups:
+        other = known[name]
+        if other.numbered:
+            unnamed = True
+            continue
+        shown_as = name_column(catalogue, known, other)
+        if shown_as is not None and (shown_as.table, shown_as.column) in dimension_of and shown_as.id not in plan.groups:
+            said_by[name] = shown_as
+        elif other.role in (gm.R_ID, gm.R_LINK):
+            unnamed = True
+    groups = tuple(numbered_group(place, known[name]) if known[name].numbered
+                   else dimension(said_by[name].id if name in said_by else name) for place, name in enumerate(plan.groups))
     keyed: list[int] = []
     open_keys: list[int] = []
+    for name, shown_as in said_by.items():
+        needed.append((shown_as.table, shown_as.column))
     split_tables: dict[str, list[str]] = {}
     for name in plan.groups:
         if known[name].kind == gm.COLUMN:
             split_tables.setdefault(known[name].table, []).append(known[name].column)
+    topic_table = getattr(getattr(catalogue, "topic", None), "table", None)
+    for name, shown_as in said_by.items():  # by the NAME and the number: two things with one name stay two
+        own = known[name]
+        if own.table == topic_table or own.table != shown_as.table:
+            keys.append(mg.Dimension(f"gm_key_{len(groups)}", own.table, own.column, own.column_type))
+            keyed.append(len(groups))
+            open_keys.append(len(groups))
+            groups = (*groups, keys[-1].id)
+            needed.append((own.table, own.column))
     for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
         key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
         if key is None or key.column in mine:
@@ -532,7 +578,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             literal[found] = (value, True)
         elif name in typed:
             literal[found] = (value, False)
-        places = catalogue.topic.scales.get((other.table, other.column), 0) if catalogue.topic else 0
+        topic = getattr(catalogue, "topic", None)
+        places = topic.scales.get((other.table, other.column), 0) if topic else 0
         if places and is_number:  # asked in the unit of the figure, stored as a whole number
             stored = Decimal(value).scaleb(places)
             if stored != stored.to_integral_value():
@@ -582,7 +629,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}
-    scales = catalogue.topic.scales if catalogue.topic else {}
+    scales = catalogue.topic.scales if getattr(catalogue, "topic", None) else {}
     if over is not None:
         columns = tuple(dict.fromkeys((*columns, (fact, over[1]), (fact, over[2]))))
     additivity = "additive" if operation in _ADDING or operation == gm.ROWS else "non_additive"
@@ -649,4 +696,4 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated, scale=scale)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed)

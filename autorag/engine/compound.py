@@ -1,0 +1,245 @@
+"""A statement that is several plain statements: two periods side by side, a share, one table kept in equal parts.
+
+Nothing here calculates or reads data. A statement is taken apart into plain SELECTs; each of them goes through the same
+translator and the same guarded calculation as any other statement. A form that is not exactly one of these is left as it is,
+and the translator then refuses it."""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from typing import Mapping, Sequence
+
+import sqlglot
+from sqlglot import exp
+
+from autorag.engine import sql_notation
+
+ONE, COMPARE, SHARE, PARTS = "one", "compare", "share", "parts"
+
+
+@dataclass(frozen=True)
+class Taken:
+    kind: str
+    statements: tuple[str, ...]  # compare: the two periods; share: (the part, the whole); parts: one statement per table
+
+
+def _parse(text: str) -> exp.Expression | None:
+    text = re.sub(r"\bMINUS\b(?=\s+SELECT\b)", "EXCEPT", text, flags=re.IGNORECASE)
+    try:
+        found = sqlglot.parse(text, read=sql_notation._Notation)  # noqa: SLF001 - the one reading of the notation
+    except Exception:  # noqa: BLE001 - the translator says why
+        return None
+    return found[0] if len(found) == 1 else None
+
+
+def _written(node: exp.Expression) -> str:
+    return node.sql(dialect=sql_notation._Notation)  # noqa: SLF001
+
+
+def _short(name: str) -> str:
+    return str(name).rsplit(".", 1)[-1].strip("[]`\"").casefold()
+
+
+def renamed(select: exp.Expression, old: str, new: str) -> exp.Expression:
+    """The same statement with the table `old` called `new` (its qualified columns with it)."""
+    made = select.copy()
+    for node in list(made.find_all(exp.Table)):
+        if _short(node.name) == _short(old):
+            node.set("this", exp.to_identifier(new, quoted=True))
+    for node in list(made.find_all(exp.Column)):
+        if node.table and _short(node.table) == _short(old):
+            node.set("table", exp.to_identifier(new, quoted=True))
+    return made
+
+
+def _leaves(tree: exp.Expression) -> list[exp.Select] | None:
+    """The SELECTs of UNION / EXCEPT, or None when a part is something else (its own ORDER BY or LIMIT included)."""
+    if isinstance(tree, exp.Select):
+        return [tree]
+    if isinstance(tree, (exp.Union, exp.Except)):
+        left, right = _leaves(tree.this), _leaves(tree.expression)
+        return None if left is None or right is None else [*left, *right]
+    return None
+
+
+def take(sql: str, groups: Mapping[str, Sequence[str]]) -> Taken:
+    """`groups`: name of a table kept in parts -> the names of its parts. `sql` unchanged (kind ONE) when nothing applies."""
+    tree = _parse(sql)
+    same = Taken(ONE, (sql,))
+    if tree is None:
+        return same
+    leaves = _leaves(tree)
+    if leaves is None:
+        return same
+    for leaf in leaves:  # an order over the whole statement changes no figure
+        if len(leaves) > 1:
+            leaf.set("order", None)
+    if len(leaves) > 1:
+        for name, members in groups.items():
+            normal, used = [], []
+            for leaf in leaves:
+                tables = [_short(t.name) for t in leaf.find_all(exp.Table)]
+                found = [m for m in members if _short(m) in tables]
+                if len(found) != 1:
+                    break
+                used.append(found[0])
+                normal.append(_written(renamed(leaf, found[0], name)))
+            else:
+                if len(set(normal)) == 1 and len(set(used)) == len(used) == len(members):
+                    return Taken(PARTS, tuple(_written(renamed(leaves[0], used[0], m)) for m in members))
+        if len(leaves) == 2 and _written(leaves[0]) != _written(leaves[1]):
+            return Taken(COMPARE, (_written(leaves[0]), _written(leaves[1])))
+        return same
+    select = leaves[0]
+    share = _share(select)
+    if share is not None:
+        return share
+    for name, members in groups.items():
+        if any(_short(t.name) == _short(name) for t in select.find_all(exp.Table)):
+            return Taken(PARTS, tuple(_written(renamed(select, name, m)) for m in members))
+    return same
+
+
+def _unwrapped(node: exp.Expression) -> exp.Expression:
+    while isinstance(node, (exp.Paren, exp.Cast)):
+        node = node.this
+    return node
+
+
+def _number(node: exp.Expression) -> str:
+    node = _unwrapped(node)
+    return str(node.this).split(".")[0] if isinstance(node, exp.Literal) and not node.is_string else ""
+
+
+def _without_hundred(node: exp.Expression) -> exp.Expression:
+    """x * 100, 100.0 * x and x written inside them."""
+    node = _unwrapped(node)
+    if isinstance(node, exp.Mul):
+        for one, other in ((node.this, node.expression), (node.expression, node.this)):
+            if _number(one) == "100":
+                return _without_hundred(other)
+    return node
+
+
+def _case_condition(node: exp.Expression, counted: bool) -> exp.Expression | None:
+    """The condition of CASE WHEN c THEN 1|100 [ELSE 0] END. `counted`: inside COUNT, where ELSE must be nothing."""
+    node = _unwrapped(node)
+    if not isinstance(node, exp.Case) or node.this is not None or len(node.args.get("ifs") or ()) != 1:
+        return None
+    case, default = node.args["ifs"][0], node.args.get("default")
+    if counted:
+        fits = case.args.get("true") is not None and (default is None or isinstance(default, exp.Null))
+    else:
+        fits = _number(case.args["true"]) in ("1", "100") and default is not None and _number(default) == "0"
+    return case.this if fits else None
+
+
+def _conditions(node: exp.Expression | None) -> list[exp.Expression]:
+    if node is None:
+        return []
+    node = node.this if isinstance(node, (exp.Where, exp.Paren)) else node
+    if isinstance(node, exp.And):
+        return [*_conditions(node.this), *_conditions(node.expression)]
+    return [node]
+
+
+def _share(select: exp.Select) -> Taken | None:
+    """The share of the rows that meet a condition, in the ways it is written."""
+    fields = [f.this if isinstance(f, exp.Alias) else f for f in select.expressions]
+    ratios = [f for f in fields if isinstance(_without_hundred(f), (exp.Div, exp.Avg))]
+    if len(ratios) != 1:
+        return None
+    ratio = _without_hundred(ratios[0])
+    top, condition, whole_where = None, None, None
+    if isinstance(ratio, exp.Avg):
+        condition = _case_condition(ratio.this, counted=False)
+    else:
+        top, bottom = _without_hundred(ratio.this), _unwrapped(ratio.expression)
+        if isinstance(bottom, exp.Subquery) and isinstance(bottom.this, exp.Select):
+            inner = bottom.this
+            if len(inner.expressions) != 1 or not _all_rows(inner.expressions[0]) or not _all_rows(top) \
+                    or _written(inner.args.get("from_")) != _written(select.args.get("from_")) \
+                    or inner.args.get("joins") or select.args.get("joins") or inner.args.get("group"):
+                return None
+            outer = {_written(c): c for c in _conditions(select.args.get("where"))}
+            kept = [_written(c) for c in _conditions(inner.args.get("where"))]
+            if not set(kept) < set(outer):
+                return None
+            whole_where = [outer[c] for c in kept]
+            condition = exp.and_(*[c for text, c in outer.items() if text not in kept]) if len(outer) > len(kept) else None
+        elif _all_rows(bottom):
+            if isinstance(top, exp.Count):
+                condition = _case_condition(top.this, counted=True)
+            elif isinstance(top, exp.Sum):
+                condition = _case_condition(top.this, counted=False)
+                if condition is None and isinstance(top.this, exp.Column):  # the column that says yes with 1
+                    condition = exp.EQ(this=top.this.copy(), expression=exp.Literal.number(1))
+    if condition is None:
+        return None
+    whole = select.copy()
+    figure = exp.Count(this=exp.Star())
+    place = fields.index(ratios[0])
+    group = [_written(g) for g in (select.args.get("group").expressions if select.args.get("group") else ())]
+    keep = [f.copy() for at, f in enumerate(select.expressions) if at != place]
+    if any(_written(f.this if isinstance(f, exp.Alias) else f) not in group for f in keep):
+        return None
+    whole.set("expressions", [*keep, figure])
+    whole.set("order", None)
+    whole.set("limit", None)
+    if whole_where is not None:
+        whole.set("where", exp.Where(this=exp.and_(*whole_where)) if whole_where else None)
+        conditions = _conditions(select.args.get("where"))
+    else:
+        conditions = [*_conditions(select.args.get("where")), *_conditions(condition)]
+    part = whole.copy()
+    part.set("where", exp.Where(this=exp.and_(*(c.copy() for c in conditions))))
+    for name in ("order", "limit"):  # "which has the highest share": the order and the number of groups asked for
+        if select.args.get(name) is not None:
+            part.set(name, select.args[name].copy())
+    order = part.args.get("order")
+    if order is not None:
+        if not group:
+            return None
+        ranked = order.expressions[0]
+        ranked.set("this", figure.copy())  # ranked by the share; the parts are only fetched in any order
+    return Taken(SHARE, (_written(part), _written(whole)))
+
+
+def _all_rows(node: exp.Expression) -> bool:
+    node = _without_hundred(node.this if isinstance(node, exp.Alias) else node)
+    return isinstance(node, exp.Count) and isinstance(_unwrapped(node.this), exp.Star)
+
+
+def reseated(sql: str, columns: Mapping[str, set[str]], links: Sequence[tuple[str, str, str, str]]) -> str:
+    """A column qualified with a table that does not hold it, taken from the one table that does: one already in the
+    statement, else the one parent over a link (joined in). `columns`: table name -> its column names; `links`: (child,
+    column, parent, parent column). "" when there is nothing of this kind to repair or it is not clear."""
+    tree = _parse(sql)
+    if not isinstance(tree, exp.Select):
+        return ""
+    held = {_short(t): {c.casefold() for c in names} for t, names in columns.items()}
+    names = {t.alias_or_name.casefold(): _short(t.name) for t in tree.find_all(exp.Table)}
+    called = {short: alias for alias, short in names.items()}
+    changed = False
+    for node in list(tree.find_all(exp.Column)):
+        table = names.get(node.table.casefold())
+        column = node.name.casefold()
+        if not table or column in held.get(table, {column}):
+            continue
+        present = [t for t in called if column in held.get(t, ())]
+        if len(present) == 1:
+            node.set("table", exp.to_identifier(called[present[0]], quoted=True))
+            changed = True
+            continue
+        above = [k for k in links if _short(k[0]) in called and column in held.get(_short(k[2]), ())]
+        if present or len(above) != 1:
+            return ""
+        child, key, parent, parent_key = above[0]
+        short = _short(parent)
+        tree.append("joins", exp.Join(this=exp.Table(this=exp.to_identifier(parent, quoted=True)), on=exp.EQ(
+            this=exp.column(key, table=called[_short(child)], quoted=True),
+            expression=exp.column(parent_key, table=parent, quoted=True))))
+        called[short] = names[short] = parent
+        node.set("table", exp.to_identifier(parent, quoted=True))
+        changed = True
+    return _written(tree) if changed else ""

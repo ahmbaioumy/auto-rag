@@ -406,7 +406,11 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
     except OSError:
         made = Update("failed", "UI-UPDATE-DISK")
     except Exception as failure:  # noqa: BLE001 - the update never takes the app down; only the kind is logged
-        _LOG.error("update_failed err=%s", type(failure).__name__)
+        at = failure.__traceback__
+        while at.tb_next is not None:  # the place only: a message can hold a value of the data
+            at = at.tb_next
+        _LOG.error("update_failed err=%s at=%s:%d", type(failure).__name__,
+                   Path(at.tb_frame.f_code.co_filename).name, at.tb_lineno)
         made = Update("stopped" if cancelled() else "failed",
                       "UI-UPDATE-STOPPED" if cancelled() else "UI-UPDATE-FAILED")
     if made.result not in ("published", "unchanged"):

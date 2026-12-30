@@ -1,0 +1,28 @@
+// The server sends every list open, so all of it is reachable without this script. With it, the lists start closed
+// (data-close), the column search works and a form cannot be sent twice.
+for (const list of document.querySelectorAll("details[data-close]")) list.open = false;
+for (const box of document.querySelectorAll(".layer-search-box")) box.hidden = false;
+const wrong = document.querySelector("[autofocus]");
+const asked = location.hash && document.getElementById(location.hash.slice(1));
+if (wrong) wrong.scrollIntoView({block: "center"});
+else if (asked) asked.scrollIntoView();
+
+document.addEventListener("input", (event) => {
+  if (!event.target.matches(".layer-search")) return;
+  const query = event.target.value.trim().toLocaleLowerCase();
+  const section = event.target.closest(".finished-layer");
+  for (const column of section.querySelectorAll(".layer-column")) {
+    column.hidden = query !== "" && !column.dataset.search.toLocaleLowerCase().includes(query);
+  }
+  const table = section.querySelector(".layer-table");
+  if (table) table.open = query !== "" && table.querySelector(".layer-column:not([hidden])") !== null;
+});
+
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (form.dataset.sent) event.preventDefault();
+  else form.dataset.sent = "1";
+});
+window.addEventListener("pageshow", () => {
+  for (const form of document.querySelectorAll("form[data-sent]")) delete form.dataset.sent;
+});
