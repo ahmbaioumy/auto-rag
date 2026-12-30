@@ -291,7 +291,7 @@ class BuildReviewService:
     def answer(self, principal: str, question_id: str, proposal_hash: str, choice_id: str,
                fields: Mapping[str, str], confirmed: bool,
                confirmation_hash: str | None = None, seen: str | None = None) -> tuple[str, dict[str, Any]]:
-        """("saved" | "stale" | "invalid" | "confirm", what the confirmation page shows)."""
+        """("saved" | "stale" | "elsewhere" | "invalid" | "confirm", what the confirmation page shows)."""
         journal, questions, states, _answers = self._load()
         question = next((q for q in questions if q.id == question_id), None)
         if journal is None or question is None or question.proposal_hash != proposal_hash:
@@ -302,7 +302,7 @@ class BuildReviewService:
             return "stale", {}
         if question.kind == "scan":
             if seen is not None and seen != journal.answer_records().get(question_id, {}).get("id", "none"):
-                return "stale", {}  # answered in another window meanwhile: that answer was not on this page
+                return "elsewhere", {}  # answered in another window meanwhile: that answer was not on this page
             if choice_id == "right" and fields:  # "all shown values are right": the values standing in the fields
                 cells = self._own_fields(question)["cells"]
                 if set(fields) - {c["key"] for c in cells}:

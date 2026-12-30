@@ -197,7 +197,7 @@ def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: 
                     'value="{}" aria-label="{}" dir="auto"></td></tr>'.format(
                         label, pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
                         _say(t, "BUILD-REVIEW-SCAN-FIRST"), _e(cell["read"]),
-                        _say(t, "BUILD-REVIEW-SCAN-SECOND"), _e(cell.get("second_read", "")),
+                        _say(t, "BUILD-REVIEW-SCAN-SECOND"), _e(cell.get("second_read", "")) or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
                         _say(t, "BUILD-REVIEW-SCAN-CORRECT"), _e(cell["key"]), _e(cell["key"]),
                         _e(cell.get("value", cell["read"])), label))
     table = '<div class="table-scroll scan-review"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(

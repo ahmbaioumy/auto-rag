@@ -1789,6 +1789,7 @@ BUILD-Q-SCAN: "{file}, part {part} of {parts}: {count} doubtful values. Confirm 
 BUILD-M-SCAN-AGAIN: "This page is hard to read. A new scan at 300 dpi, straight and clean, gives fewer questions."
 BUILD-A-SCAN-RIGHT: "All shown values are right"
 BUILD-C-SCAN-RIGHT: "The values as read are used. A value that was not read at all stays without a number."
+BUILD-REVIEW-ELSEWHERE: "This question was answered in another window, so nothing from this page was saved. Open the questions again to see the saved values."
 BUILD-REVIEW-SCAN-HOW: "Compare both readings with each picture and correct a field where it is wrong. Then press the button: the values in the fields are used. An empty field is left out of the answers."
 BUILD-REVIEW-SCAN-PLACE: "Page {page}: {column}, row {row} {name}"
 BUILD-REVIEW-SCAN-PICTURE: "The place on the scanned page"

@@ -285,7 +285,7 @@ def test_a_second_window_cannot_overwrite_an_answer_it_did_not_show(built, tmp_p
     q, h = first["id"], first["proposal_hash"]
     assert service.answer("ada", q, h, "dont_know", {}, False, None, second["seen"])[0] == "saved"
     same = {"cell:0": "18", "cell:1": "7"}
-    assert service.answer("ada", q, h, "right", same, False, None, first["seen"])[0] == "stale"
+    assert service.answer("ada", q, h, "right", same, False, None, first["seen"])[0] == "elsewhere"
     assert journal.answer_records()[q]["choice_id"] == "dont_know"
 
 

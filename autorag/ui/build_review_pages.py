@@ -73,6 +73,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return shown(request, token, build_review_view.confirm(found, form, say, request.cookies.get("csrf", "")))
         if result == "stale":
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
+        if result == "elsewhere":
+            return refused(ctx, request, token, "BUILD-REVIEW-ELSEWHERE", 409)
         if result == "failed":
             return refused(ctx, request, token, "BUILD-REVIEW-FAILED", 409)
         if result != "saved":
