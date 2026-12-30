@@ -139,7 +139,8 @@ class Pages(unittest.TestCase):
         self.assertIn('class="switch"', reading)
         self.assertIn('type="number"', reading)
         self.assertIn("Recommended:", visible(reading))
-        self.assertNotIn("<textarea", reading)
+        lists = [r for r in pages.rules_of("reading") if r.kind == "lines"]
+        self.assertEqual(reading.count("<textarea"), len(lists))  # one box for each list of words, no other
         self.assertEqual(reading.count("/group/reading\""), 1)  # one form, one save button
 
     def test_search_finds_by_the_words_on_the_page(self):

@@ -99,6 +99,9 @@ class LayerSettings:
                       if key.startswith("sources.")}
             merged["sources"] = {**merged.get("sources", {}), **locked, "selected_tables": [],
                                  "sql_connections": [connection]}
+            if merged["sources"].get("sql_driver") == "python-tds" and not merged["sources"].get("python_tds_enabled"):
+                driver = self._svc._schema["sources"]["sql_driver"]["default"]  # noqa: SLF001 - the proof's driver goes too
+                merged["sources"]["sql_driver"] = driver
             config = self._svc._validate_and_build(merged)  # noqa: SLF001 - the service's own check of a settings tree
             self._built = (key, config)
         return config
