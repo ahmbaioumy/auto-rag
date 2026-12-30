@@ -231,8 +231,9 @@ def name_column(catalogue: Any, known: Mapping[str, Any], entry: Any) -> Any:
     if entry.kind != gm.COLUMN:
         return None
     topic = getattr(catalogue, "topic", None)
-    pairs = getattr(topic, "named", None) or {}
-    if entry.table == getattr(topic, "table", None) and entry.column in pairs:
+    one = topic.of(entry.table) if topic is not None else None
+    pairs = getattr(one, "named", None) or {}
+    if entry.table == getattr(one, "table", None) and entry.column in pairs:
         found = known.get(f"{entry.table}.{pairs[entry.column]}")
         return found if found is not None and found.role != gm.R_PERSONAL else None
     for link in catalogue.model.links:
@@ -472,6 +473,15 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     def no(reason_id: str) -> Refused:
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
 
+    one = catalogue.topic.of(entry.table) if getattr(catalogue, "topic", None) is not None else None
+    if one is not None and (why := one.unproven_state()):
+        raise Refused(TOPIC, why=why)
+    states = one is not None and one.state is not None and bool(one.state[1])  # a proven list of states
+    if states and plan.operation == gm.OP_LAST and ready.get(gm.OP_LAST):  # read on one date by the answer: its plain total
+        plan = replace(plan, operation=gm.OP_SUM)
+        ready[gm.OP_SUM] = True
+    elif states and plan.operation == gm.OP_SUM and ready.get(gm.OP_LAST):
+        ready[gm.OP_SUM] = True
     if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
         raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
     first = ""  # the first of two steps
@@ -488,7 +498,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
         raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
     operation = first or plan.operation
-    if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per:
+    if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per and not states:
         if entry.holds == "daily" and ready.get(gm.OP_LAST):
             operation = gm.OP_LAST  # a state is never added over days: the newest one, named on the card
         elif entry.holds == "single" and (plan.period() or plan.time_split):

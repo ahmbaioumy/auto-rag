@@ -94,6 +94,7 @@ class Findings:
     missing_lists: tuple[tuple[str, str], ...] = ()  # (source, numbered lists that are not there)
     unproven: dict = field(default_factory=dict)  # column id -> (name, meaning, unit) read without evidence
     copies: tuple = ()  # lists that hold the same lines twice (`build_copies.Copy`)
+    link_targets: frozenset = frozenset()  # names of the lists these lines point to
     vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
 
 
@@ -146,6 +147,7 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     # a key that stands twice in its list is many-to-many: refused, however the source declared it
     found.refused_links = tuple((link.vias, link.target) for link in keyed_links if link.measure and not link.measure.unique)
     keyed_links = [link for link in keyed_links if (link.vias, link.target) not in found.refused_links]
+    found.link_targets = frozenset(link.target for link in keyed_links)
     keyed = {via for link in keyed_links for via in link.vias}  # a part of a key is a key, not a code to be spelled out
     for canonical in topic.canonicals:
         ids = {c.resource.id for c in canonical.members.values()}

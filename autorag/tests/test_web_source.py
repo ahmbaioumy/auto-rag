@@ -161,4 +161,4 @@ def test_chat_path_never_imports_the_web_reader():
                 names = [node.value] if node.value.endswith("web_source") else []
             if any(name.rsplit(".", 1)[-1] == "web_source" for name in names):
                 importers.add(path.relative_to(root).as_posix())
-    assert importers == set()
+    assert importers == {"engine/web_package_adapter.py"}

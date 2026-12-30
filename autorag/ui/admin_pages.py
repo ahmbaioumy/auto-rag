@@ -334,8 +334,10 @@ def _layer_body(ctx: AdminContext) -> str:
     if base is None or not ctx.config.engine_setting("build_route", "new_build"):
         return ""
     found = finished_layer.load(base)
-    return "" if found is None else links_view.finished_layer_section(
-        found, lambda key, **values: _text(ctx.config, key, **values))
+    if found is None:
+        return ""
+    said = lambda key, **values: _text(ctx.config, key, **values)  # noqa: E731
+    return "".join(links_view.finished_layer_section(one, said) for one in (found, *found.get("more", ())))
 
 
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
@@ -345,6 +347,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if source_state.get("last_reading_at"):
         source_state["last_reading"] = _local_time(ctx.config, source_state["last_reading_at"])
     has_source = bool(ctx.sources and ctx.sources._connections())
+    if not has_source and ctx.sources and ctx.config.engine_setting("build_route", "new_build"):
+        has_source = ctx.sources.web_enabled() and bool(ctx.sources.web_addresses())  # web pages alone can be built
     store = getattr(ctx.sources, "store", None)
     has_generation = bool(store is not None and store.active_generation() is not None)
     active_id = ctx.sources.active_id() if ctx.sources is not None else ""
@@ -648,7 +652,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         principal, token, _ = checked
-        body = await run_in_threadpool(_layer_body, ctx) or await run_in_threadpool(_data_body, ctx, request, principal)
+        layer = await run_in_threadpool(_layer_body, ctx)
+        # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
+        body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal)
+        body += layer
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result

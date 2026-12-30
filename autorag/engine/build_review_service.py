@@ -143,11 +143,26 @@ class BuildReviewService:
         ready = journal.ready()
         if ready is not None:
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
-                    "can_publish": self.publisher is not None, **common}
+                    "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
+                    "tables": self._tables(questions, states), **common}
         first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)
         if first is None:
             return {"screen": "finish", **common}
         return {"screen": "question", "at": first, **common}
+
+    def _tables(self, questions: list[Question], states: Mapping[str, str]) -> dict[str, Any] | None:
+        """"n of m tables used": each one left out with its reason and, where an answer left it out, the way back."""
+        rows = build_run.used_tables(self.root, self.svc)
+        if not rows:
+            return None
+        def asked(table: str) -> int | None:
+            return next((n for n, q in enumerate(questions) if states[q.id] == "answered" and q.kind == "membership"
+                         and any(table in c.effect.target_ids for c in q.choices if c.effect.kind == "select_members")),
+                        None)
+        return {"used": sum(role != "left" for _t, _n, role, _w in rows), "of": len(rows),
+                "explains": [name for _t, name, role, _w in rows if role == "explains"],
+                "left": [{"name": name, "reason": why, "at": asked(table)}
+                         for table, name, role, why in rows if role == "left"]}
 
     def page(self, at: int | None = None) -> dict[str, Any]:
         data = self.overview()

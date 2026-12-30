@@ -213,6 +213,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_open: list[Question] = []
     correction_yes: list[Question] = []
     for question in asked("set_duplicate_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
         if chosen is None or chosen.id in ("other", "copies"):  # double lines in the source: no figure until removed
             correction_open.append(question)
@@ -221,6 +223,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             if chosen.id == "one":
                 repeat = "collapse_equal_same_identity"
     for question in asked("set_correction_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
         if chosen is None or chosen.id == "other":
             correction_open.append(question)
@@ -326,6 +330,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     members_question = next((q for q in asked("select_members", "yes")
                              if sure <= set(q.choices[0].effect.target_ids)), None)
     members_yes = members_question is not None and given.choice(members_question) == "yes"
+    if members_question is None and len(member_ids) == 1 and grain_chosen is not None and grain_chosen.id != "other":
+        members_question, members_yes = grain_question, True  # one list on its own: saying what a line is takes it in
     group_blocked, excluded = False, {}
     belongs: dict[str, Question] = {}
     for question in asked("select_members", "belongs"):  # a list that only resembles the others counts after its own yes
@@ -385,14 +391,17 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     # no record number to ask about, because the database itself declares one for every list: a line that is one event
     # (the admin's yes) is told apart by it inside its own list, never across lists
     record = []
-    if identity_question is None and row_kind == "event":
+    refused = identity_question is not None and given.choice(identity_question) == "no"  # not that field: the database's own
+    daily = row_kind in ("snapshot", "cumulative")  # a state per day: never added over days, newest = its last date
+    if daily or (identity_question is None or refused) and row_kind == "event":
         primaries = [next((k for k in by_table[m].payload.keys if k.kind == "primary"), None) for m in member_ids]
         wanted = {i for k in primaries if k is not None for i in k.columns}
         found = [c for c in columns if c.ids() <= wanted and (not c.private or countable is not None
                                                                and all(countable(i) for i in c.ids()))]
         if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
             record = found
-    columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record)
+    columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record
+                                          and not (daily and c is date_column))
                and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
     # a field that only lists hold which the admin said are something else is no field of the one table
     out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
@@ -470,6 +479,9 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     # ---- the group
     identity_yes = identity_question is not None and given.choice(identity_question) == "yes"
     declared = bool(record) and grain_question is not None
+    thing = (identity.id,) if identity_yes else ()
+    if daily:  # the thing repeats from day to day: no line replaces or collapses another one
+        identity_yes, declared, repeat, correction, correction_open = False, False, "keep_all", "none", []
     key_ids = (identity.id,) if identity_yes else tuple(c.id for c in record) if declared else ()
     identity_decision = (decisions.yes(identity_question) if identity_yes else
                          decisions.yes(grain_question) if declared else decisions.open("identity"))
@@ -479,7 +491,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_decision = (decisions.open("correction") if correction_open else
                            decisions.yes(correction_yes[-1]) if correction_yes else
                            decisions.yes(identity_question) if identity_yes else
-                           decisions.yes(grain_question) if declared else decisions.open("correction"))
+                           decisions.yes(grain_question) if declared or daily else decisions.open("correction"))
     order = tuple(c.id for c in markers) if correction == "latest" and not correction_open else ()
     if not order:
         correction = "none"
@@ -523,7 +535,13 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     taken = {c.name.casefold() for c in columns}
     lookups = _lookups(findings, given, decisions, columns, topic, by_table, taken)
     taken |= {c.name.casefold() for rule in lookups for c in rule.columns}
-    made = ApprovedMap(map=execution, lookups=lookups, table_name=name,
+    things: list[tuple[str, ...]] = []
+    if daily:  # confirmed record number, approved links, the key the database declares; then all of them together
+        linked = tuple(dict.fromkeys(v for rule in lookups if rule.decision.state == "approved" for v in rule.vias))
+        declared_key = tuple(c.id for c in record if c is not date_column)
+        union = tuple(dict.fromkeys((*thing, *linked, *declared_key)))
+        things = list(dict.fromkeys(found for found in (thing, linked, declared_key, union) if found))
+    made = ApprovedMap(map=execution, lookups=lookups, table_name=name, things=tuple(things),
                        amounts=_amounts(given, decisions, columns, taken),
                        private=frozenset(c.id for c in columns if c.private))
     verify(made, packages)

@@ -2,6 +2,13 @@
 # [name, one sentence of help, what happens when it is higher (switch: when on), when it is lower (switch: when off)]
 # For a choice the last two say what the first and the other choices do. No setting names, no code words.
 settings:
+  web_read.enabled: ["Read web pages", "A Build reads the web addresses added on the Sources page.", "The added pages are read at the next Build.", "No connection to any page is tried."]
+  web_read.allow_internet: ["Allow addresses on the internet", "Addresses outside your company network may be read.", "Pages on the internet can be added and read.", "Only addresses of the company network or this computer are read."]
+  web_read.max_page_bytes: ["Largest web page that is read", "A larger page is named on the Sources page and not read.", "Larger pages are read and take longer.", "More pages are left out as too large."]
+  web_read.timeout_seconds: ["Longest wait for one web page", "A page that takes longer is named and keeps its last reading.", "A slow server gets more time.", "A slow page is given up sooner."]
+  web_read.max_pages: ["Following pages of one address", "The most pages read by following the next link of one address.", "More of a long list is read.", "A long list is cut off sooner."]
+  web_read.respect_robots: ["Respect the site's rules for programs", "A page that asks programs not to read it is left out.", "Pages that ask not to be read are left out.", "Every added page is read."]
+  web_read.host_pause_seconds: ["Pause between two requests", "The shortest wait between two requests to the same server.", "The server is asked less often and reading takes longer.", "Reading is faster and the server is asked more often."]
   chat_history.max_turns: ["Saved answers per person", "How many answers of one person are kept in their chats; the oldest go first.", "Longer history, more room on the disk.", "Old chats go sooner."]
   chat_history.retention_days: ["Days a chat is kept", "Chats older than this are removed when the person opens or uses the chat page.", "Longer history.", "Old chats go sooner."]
   chat_history.feedback_admin_visible: ["Administrator sees ratings", "Ratings and notes sent while this is on are listed for the administrator, with the question.", "People are told at the buttons that you can read it.", "Ratings are kept with the chat only."]
@@ -133,12 +140,6 @@ settings:
   answer.dialog_friendly_replies: ["Friendly replies in chat", "Greetings and small talk get a short friendly reply.", "Greetings are answered.", "Only data questions are answered."]
   answer.dialog_rounds: ["Questions back before giving up", "In a leading chat, how often the app asks before it stops.", "More patience.", "Stops sooner."]
   answer.dialog_list_tokens: ["Size of the list the leading AI reads", "Longest list given to the AI that leads the chat, counted in word pieces.", "More is visible, slower.", "Only entries named by the question."]
-  answer.confirm_way: ["Ask me to confirm what is calculated", "The app says in one sentence what it will calculate; what you did not say waits for a click.", "You see each reading before an assumed number.", "Questions are answered as before."]
-  answer.confirm_card_tokens: ["Size of the table descriptions the AI reads", "How much of the description of the data the AI gets with a question.", "More tables are read, slower.", "Faster, a table may be left out."]
-  answer.confirm_model_seconds: ["Longest time for one question", "Time for the AI's reading of a question and its new tries together.", "A slow computer gets more time.", "You wait less, a slow reading is stopped."]
-  answer.confirm_out_tokens: ["Longest reply of the AI for one reading", "How long the reply of the AI may be.", "Long calculations fit, slower.", "Faster, a long calculation may be cut."]
-  answer.confirm_repairs: ["New tries after a reading that cannot be calculated", "How often the AI is asked again.", "More waiting, fewer refusals.", "Faster refusals."]
-  answer.confirm_choices: ["Most readings offered as buttons", "The most ways of reading a question you can pick from here.", "More ways to choose from.", "Only the most likely one."]
   answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
   answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
   answer.chars_per_token: ["Letters per word piece", "Used to estimate text length when the AI cannot count.", "Texts are estimated shorter, a request may be too long.", "Texts are estimated longer, less fits."]
@@ -209,6 +210,8 @@ units:
   percent: "percent"
   columns: "columns"
   items: "items"
+  bytes: "bytes"
+  pages: "pages"
   pieces: "word pieces"
   pairs: "pairs"
   values: "values"

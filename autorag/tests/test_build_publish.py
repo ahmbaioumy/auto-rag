@@ -103,6 +103,8 @@ def answer_on_the_pages(service, made):
     columns = {c.resource.id: (p.resource_id, c.resource.name) for p in made.packages for c in p.payload.columns}
     admin = scripted.ScriptedAdmin(SimpleNamespace(column_name=columns))
     for question in made.outcome.questions:
+        if service._load()[2][question.id] == "not_needed":  # noqa: SLF001 - the pages never show it
+            continue
         choice = admin.answer(question)
         entries = service._entries(question)  # noqa: SLF001 - a list the admin ticks
         if entries:

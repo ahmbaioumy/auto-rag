@@ -178,6 +178,8 @@ topic_table:
     amount_too_large: "The numbers for {column} are too large to be worked out exactly."
     thing_name: "{list} key"
     identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
+    state_twice: "{table} holds one line per thing and day, but {count} times the same thing stands twice on a day. Until the administrator has this solved, no figure of it is given."
+    state_no_thing: "{table} holds one line per thing and day, but it is not confirmed which column names the thing, so no figure of it is given."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
     scan_number_not_read: "{count} values of {column} from {start} were read from a scan and nobody has confirmed them."
@@ -199,6 +201,11 @@ topic_table:
     marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
     marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
+    list_left_out: "{name} is not used: {reason}"
+    no_days: "No period of it is complete enough for a figure."
+    not_taken_in: "It has no date of its own and no used table points to it, or an answer leaves it out."
+    readings_do_not_fit: "What was read about its columns does not fit together; start the build again or choose another model."
+    counts_do_not_match: "Its rows do not add up after preparing."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
     sum_differs: "The sum of {column} differs for {table}."
@@ -2848,6 +2855,70 @@ build_route:
   file_preview_rows: 20
 
 # The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+web_read:
+  respect_robots:
+    name: "Follow website robots rules"
+    default: true
+    recommended: true
+    range: "on or off"
+    help: "Follow robots.txt rules when the Build reads an approved page."
+    topic: "web sources"
+  host_pause_seconds:
+    name: "Pause between calls to one website"
+    default: 1
+    recommended: 1
+    range: "0..30 seconds"
+    help: "Minimum pause between network calls to the same host."
+    topic: "web sources"
+  enabled:
+    name: "Read web pages"
+    default: false
+    recommended: false
+    range: "on or off"
+    help: "On: a Build reads the web addresses added on the Sources page. Off: no connection is tried."
+    topic: "web sources"
+  allow_internet:
+    name: "Allow addresses on the internet"
+    default: false
+    recommended: false
+    range: "on or off"
+    help: "Off: only addresses inside the company network or on this PC are read."
+    topic: "web sources"
+  max_page_bytes:
+    name: "Largest web page that is read"
+    default: 5000000
+    recommended: 5000000
+    range: "100000..50000000 bytes"
+    help: "A larger page is named and not read."
+    topic: "web sources"
+  timeout_seconds:
+    name: "Time limit for one web page"
+    default: 30
+    recommended: 30
+    range: "5..300 seconds"
+    help: "A page that takes longer is named and keeps its last state."
+    topic: "web sources"
+  max_pages:
+    name: "Following pages of one address"
+    default: 20
+    recommended: 20
+    range: "1..200 pages"
+    help: "The most pages read by following the next link of one address."
+    topic: "web sources"
+  state_file:
+    name: "File that keeps the last read web pages"
+    default: "web_pages.json"
+    recommended: "web_pages.json"
+    range: "a file name"
+    help: "Holds what was taken from each page, so that a page that can not be read keeps its last state."
+    topic: "web sources"
+  passages_file:
+    name: "File with the quotable text of web pages"
+    default: "web_passages.sqlite"
+    recommended: "web_passages.sqlite"
+    range: "a file name"
+    help: "Made by the Build, taken over at Publish."
+    topic: "web sources"
 build:
   read_columns:
     name: "Columns of one table in one call to the AI"
