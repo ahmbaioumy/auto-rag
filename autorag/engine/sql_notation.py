@@ -886,6 +886,53 @@ def _per_thing(tree: exp.Select, card: Relation, max_chars: int) -> tuple[cg.Pla
         raise _Reject("unsupported_shape") from error
 
 
+def _plain_list(tree: exp.Select) -> str:
+    """SELECT ... FROM (SELECT columns FROM ... [WHERE ...]) q as one SELECT: an inner list that only picks and filters rows
+    holds the same rows, so its names are put in place of the outer ones. "" for anything more (the figure-per-thing form,
+    DISTINCT, a limit, a name the list does not hand out)."""
+    source = tree.args["from_"]
+    sub = source.this
+    inner = sub.this
+    if _said_in(tree) - {"expressions", "from_", "where", "group", "order", "limit"} or _said_in(source) - {"this"} \
+            or _said_in(sub) - {"this", "alias"} or not isinstance(inner, exp.Select) \
+            or _said_in(inner) - {"expressions", "from_", "joins", "where"}:
+        return ""
+    handed: dict[str, exp.Expression] = {}
+    for item in inner.expressions:
+        node = item.this if isinstance(item, exp.Alias) else item
+        name = (item.alias if isinstance(item, exp.Alias) else getattr(node, "name", "")).casefold()
+        if not name or name in handed or not isinstance(node, (exp.Column, exp.Mul)) or isinstance(node.this, exp.Star):
+            return ""
+        handed[name] = node
+    outer_alias = sub.alias.casefold()
+    own_names = {item.alias.casefold() for item in tree.expressions if isinstance(item, exp.Alias)}
+    flat = inner.copy()
+    taken = tree.copy()
+    order = taken.args.get("order")
+    ordered_by_own = {id(c) for c in (order.find_all(exp.Column) if order is not None else ()) if c.name.casefold() in own_names}
+    parts = [*taken.expressions, *(taken.args[key] for key in ("where", "group", "order") if taken.args.get(key))]
+    for part in parts:
+        for column in list(part.find_all(exp.Column)):
+            if id(column) in ordered_by_own:
+                continue
+            if column.table and column.table.casefold() != outer_alias or column.name.casefold() not in handed:
+                return ""
+            made = handed[column.name.casefold()].copy()
+            if column is part:
+                parts_at = taken.expressions.index(column)
+                taken.expressions[parts_at].replace(made)
+            else:
+                column.replace(made)
+    flat.set("expressions", [e.copy() for e in taken.expressions])
+    wheres = [w.this.copy() for w in (inner.args.get("where"), taken.args.get("where")) if w is not None]
+    if wheres:
+        flat.set("where", exp.Where(this=exp.and_(*wheres)))
+    for key in ("group", "order", "limit"):
+        if taken.args.get(key) is not None:
+            flat.set(key, taken.args[key].copy())
+    return flat.sql(dialect=_Notation)
+
+
 def _nested(text: str) -> exp.Select | None:
     try:
         tree = parse_ast(text)
@@ -901,6 +948,8 @@ def translate(text: str, card: Relation, *, max_chars: int) -> Translation:
         if len(text) <= max_chars:
             text, max_chars = shapes.marked(text), len(shapes.marked(text))
         nested = _nested(text) if len(text) <= max_chars else None
+        if nested is not None and (flat := _plain_list(nested)):
+            text, max_chars, nested = flat, len(flat), None
         plan, whole = _per_thing(nested, card, max_chars) if nested is not None else _translate(text, card, max_chars)
         return Translation(plan=plan, joins=whole)
     except _Reject as error:

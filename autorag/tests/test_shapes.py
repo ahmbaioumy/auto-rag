@@ -86,7 +86,7 @@ def _shop(db) -> None:
     for place, (year, month) in enumerate(MONTHS):
         table = f"orders_{year}_{month:02d}"
         db.execute(f"CREATE TABLE {table} (line_id INTEGER PRIMARY KEY, order_id INTEGER NOT NULL, "
-                   "customer_id INTEGER NOT NULL REFERENCES customers, order_date DATE NOT NULL, amount INTEGER NOT NULL)")
+                   "customer_id INTEGER NOT NULL REFERENCES customers, order_date DATE NOT NULL, pieces INTEGER NOT NULL)")
         rows = []
         for number in range(12):
             order = place * 100 + number + 1
@@ -104,7 +104,7 @@ def _workshop(db) -> None:
     """Two branches that number their tickets on their own, without any list the numbers point at."""
     for place, branch in enumerate(("north", "south")):
         db.execute(f"CREATE TABLE repairs_{branch} (entry_id INTEGER PRIMARY KEY, ticket_id INTEGER NOT NULL, "
-                   "card_id INTEGER NOT NULL, fault TEXT NOT NULL, minutes INTEGER NOT NULL)")
+                   "device_id INTEGER NOT NULL, fault TEXT NOT NULL, minutes INTEGER NOT NULL)")
         db.executemany(f"INSERT INTO repairs_{branch} VALUES (?,?,?,?,?)", [
             (i + 1, i // 2 + 1, place * 1000 + i // 3 + 1, ("glass", "hinge", "lock", "seal")[(i + place) % 4], i % 9 + 1)
             for i in range(60)])
@@ -147,7 +147,7 @@ def test_a_customer_in_many_month_tables_is_one_customer(shop):
 
 def test_a_figure_per_thing_is_made_over_all_parts(shop):
     for key in ("order_id", "customer_id"):
-        inner = f"(SELECT {key}, SUM(amount) AS t FROM {{table}} GROUP BY {key}) q"
+        inner = f"(SELECT {key}, SUM(pieces) AS t FROM {{table}} GROUP BY {key}) q"
         _check(shop, "SELECT AVG(t) FROM " + inner.format(table="orders"),
                "SELECT AVG(t) FROM " + inner.format(table="every_order"))
     inner = "(SELECT customer_id FROM {table} GROUP BY customer_id HAVING COUNT(*) > 4) q"
@@ -159,9 +159,9 @@ def test_the_same_number_is_the_same_thing_only_if_it_is_known(workshop):
     for statement in ("SELECT COUNT(DISTINCT ticket_id) FROM repairs",
                       "SELECT AVG(t) FROM (SELECT ticket_id, SUM(minutes) AS t FROM repairs GROUP BY ticket_id) q"):
         _refused(workshop, statement, "CAT-REFUSE-SAME-NUMBER")
-    _check(workshop, "SELECT COUNT(DISTINCT card_id) FROM repairs", "SELECT COUNT(DISTINCT card_id) FROM every_repair")
+    _check(workshop, "SELECT COUNT(DISTINCT device_id) FROM repairs", "SELECT COUNT(DISTINCT device_id) FROM every_repair")
     _check(workshop, "SELECT COUNT(DISTINCT fault) FROM repairs", "SELECT COUNT(DISTINCT fault) FROM every_repair")
-    inner = "(SELECT card_id, SUM(minutes) AS t FROM {table} GROUP BY card_id) q"
+    inner = "(SELECT device_id, SUM(minutes) AS t FROM {table} GROUP BY device_id) q"
     _check(workshop, "SELECT MAX(t) FROM " + inner.format(table="repairs"),
            "SELECT MAX(t) FROM " + inner.format(table="every_repair"))
 
@@ -410,3 +410,41 @@ def test_the_time_for_the_server_passes_the_guard(parcels):
 def test_dates_of_two_records_are_not_compared(parcels):
     assert _ran(parcels, "SELECT COUNT(*) FROM parcels p JOIN parcel_events e ON e.parcel_id = p.parcel_id "
                          "WHERE e.note > p.ordered_date")[0] is None
+
+
+# ---- shape 4: by the number of a linked thing; a needless inner list -----------------------------------------------------------
+
+def _billing(db) -> None:
+    rng = random.Random(41)
+    db.execute("CREATE TABLE customers (customerNumber INTEGER PRIMARY KEY, customerName TEXT NOT NULL, country TEXT NOT NULL)")
+    db.execute("CREATE TABLE payments (customerNumber INTEGER NOT NULL REFERENCES customers, checkNumber TEXT NOT NULL, "
+               "paymentDate DATE NOT NULL, amount INTEGER NOT NULL, PRIMARY KEY (customerNumber, checkNumber))")
+    db.executemany("INSERT INTO customers VALUES (?,?,?)",
+                   [(100 + i, f"Firm {chr(65 + i)}{chr(75 + i % 7)}", TOWNS[i % 3]) for i in range(20)])
+    db.executemany("INSERT INTO payments VALUES (?,?,?,?)", [
+        (100 + rng.randrange(20), f"C{i:04d}", f"2024-{i % 12 + 1:02d}-{i % 27 + 1:02d}", rng.randrange(1, 900))
+        for i in range(150)])
+
+
+def test_a_linked_number_stands_for_the_linked_thing(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "billing", _billing)
+    try:
+        _check(app, "SELECT customerNumber, SUM(amount) FROM payments GROUP BY customerNumber",
+               "SELECT c.customerName, SUM(p.amount) FROM payments p JOIN customers c "
+               "ON p.customerNumber = c.customerNumber GROUP BY c.customerNumber")
+        _check(app, "SELECT AVG(v) FROM (SELECT amount AS v FROM payments WHERE YEAR(paymentDate) = 2024 "
+                    "AND amount > 100) q", "SELECT AVG(amount) FROM payments WHERE amount > 100")
+        _check(app, "SELECT COUNT(*) FROM (SELECT checkNumber FROM payments WHERE amount > 500) AS q",
+               "SELECT COUNT(*) FROM payments WHERE amount > 500")
+        _check(app, "SELECT SUM(q.amount) FROM (SELECT amount, customerNumber FROM payments) q WHERE q.customerNumber = 105",
+               "SELECT SUM(amount) FROM payments WHERE customerNumber = 105")
+        for statement in ("SELECT COUNT(*) FROM (SELECT DISTINCT amount FROM payments) q",
+                          "SELECT SUM(amount) FROM (SELECT amount FROM payments LIMIT 3) q",
+                          "SELECT SUM(amount) FROM (SELECT checkNumber FROM payments) q"):
+            got = _ran(app, statement)[0]
+            if "DISTINCT" in statement:  # the figure-per-thing form: it may answer, and then as the database would
+                assert got is None or got[0][1] == _hand(app, statement)[0][1], (statement, got)
+            else:
+                assert got is None, statement
+    finally:
+        world.close()

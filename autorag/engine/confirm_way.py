@@ -262,9 +262,10 @@ class Layer:
             found = cg.name_column(self.catalogue, self.raw, entry) if entry is not None and topic is not None else None
             if found is not None and found.id in self.shown:
                 keys[c.id] = found.id
+        pointing = {f"{link.child}.{link.column}" for link in self.links}
         for table, name in said.items():
             key = cg._naming_key(self.catalogue, self.raw, table)  # noqa: SLF001
-            if key is None:
+            if key is None or key.id in pointing:  # a number that points at another thing names that thing, not this row
                 continue
             keys[key.id] = name
             for link in self.links:
