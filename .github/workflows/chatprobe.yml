@@ -45,9 +45,9 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        include:  # this push only: the two jobs that hung in the database download
-          - {model: 8b, set: hard, way: grammar}
-          - {model: 8b, set: new, way: without}
+        model: [8b]
+        set: [hard, new, topic]
+        way: [without, examples, grammar, both]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
