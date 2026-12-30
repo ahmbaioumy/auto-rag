@@ -1383,7 +1383,7 @@ MSG-AI-02: "The AI was not used: no tested AI model is ready, so the app calcula
 MSG-AI-03: "The AI was not used: it was busy with other questions, so the app calculated this answer itself."
 MSG-AI-04: "The AI was not used: the AI model stopped during the question, so the app calculated this answer itself."
 MSG-AI-05: "The AI was not used: it found no answer it could prove, so the app calculated this answer itself."
-MSG-AI-07: "The AI was not used: a Build is using the model now, so the app calculated this answer itself."
+MSG-AI-10: "The AI was not used: a Build is using the model now, so the app calculated this answer itself."
 MSG-AI-06: "Answered without AI, as you chose."
 MSG-AI-07: "The AI's thoughts are not shown because they named something you may not see."
 MSG-AI-08: "The AI's thoughts (not checked)"
