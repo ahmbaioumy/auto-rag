@@ -148,6 +148,9 @@ def test_a_number_and_a_sentence_of_a_web_page_in_the_chat(built, request):
     patched.setattr(ConfigService, "engine_setting", lambda self, section, key: (
         "on" if (section, key) == ("answer", "confirm_way") else read(self, section, key)))
     request.addfinalizer(patched.undo)
+    admin = publishing.scripted.ScriptedAdmin.answer  # here "code" is what tells two sales apart, and the admin says so
+    patched.setattr(publishing.scripted.ScriptedAdmin, "answer",
+                    lambda self, question: "yes" if question.kind == "identity" else admin(self, question))
     build, packages, (source, shown) = build_and_publish(built)
     assert [p.state for p in build.web.pages] == ["read"], build.web.pages
     assert publishing.confirm_figures(built["store"], source.source_id, shown)  # the admin's yes to the figures
@@ -163,7 +166,7 @@ def test_a_number_and_a_sentence_of_a_web_page_in_the_chat(built, request):
     socket.create_connection = lambda *a, **k: tried.append(a) or real(*a, **k)
     try:
         number = answers.ask("ann", "talk", "What is the total amount?")
-        sentence = answers.ask("ann", "talk", "How long does the amber warranty last for a cobalt pump?")
+        sentence = answers.ask("ann", "other talk", "How long does the amber warranty last for a cobalt pump?")
     finally:
         socket.create_connection = real
     print("NUMBER", number.text, getattr(number, "message_id", ""))
