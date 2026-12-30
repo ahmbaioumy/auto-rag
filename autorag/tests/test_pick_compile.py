@@ -136,7 +136,8 @@ def _case(template: str, rng: random.Random) -> tuple[dict, str]:
                 "SELECT CAST(substr(started, 1, 4) AS INTEGER), COUNT(*) FROM trips GROUP BY 1")
     if template == "ranking":
         return (_choice("total", "trips.km", group_by="vans", top=1, **dated),
-                f"SELECT t.van_id, SUM(t.km) AS s FROM {TRIPS} WHERE {when} GROUP BY t.van_id ORDER BY s DESC LIMIT 1")
+                f"WITH g AS (SELECT t.van_id AS v, SUM(t.km) AS s FROM {TRIPS} WHERE {when} GROUP BY t.van_id) "
+                "SELECT v, s FROM g WHERE s = (SELECT MAX(s) FROM g)")  # every group that ties stands first
     if template == "compare_two_periods":
         return (_choice("total", "trips.km", date="trips.started",
                         periods=[{"from": "2021", "to": "2021"}, {"from": "2022", "to": "2022"}]),
@@ -173,7 +174,7 @@ def test_every_written_statement_gives_the_figure_on_300_random_databases():
                 assert written.sql, (template, written.why)
                 sql = written.sql
                 if template == "ranking":  # the statement names the group, the figure stands beside it
-                    assert [r[-1] for r in _rows(db, sql)] == [r[-1] for r in _rows(db, oracle)], (seed, sql)
+                    assert _rows(db, sql)[0][-1] == _rows(db, oracle)[0][-1], (seed, sql)
                 elif template in ("group", "per_period"):
                     assert _rows(db, sql) == _rows(db, oracle), (seed, template, sql)
                 elif template == "compare_two_periods":
@@ -210,8 +211,13 @@ def test_the_lists_hold_the_tables_links_and_values_of_the_layer(business):
     assert set(menu.tables) == {"depots", "vans", "trips"}
     assert ("trips", "van_id", "vans", "van_id") in menu.links
     assert set(menu.columns["vans.make"].values) == set(MAKES)
-    fields = pick_schema.schema(menu)["properties"]
-    assert "vans.make" in fields["group_by"]["enum"] and "trips.started" in fields["date"]["enum"]
+    forms = pick_schema.schema(menu, "how many trips of Oxley vans")["anyOf"]
+    rows = forms[0]["properties"]
+    assert "vans.make" in rows["group_by"]["enum"] and "trips.started" in rows["date"]["enum"]
+    assert "group_by" not in forms[0]["required"]  # left out when not used
+    offered = {branch["properties"]["column"]["enum"][0]: branch["properties"]["value"].get("enum", [])
+               for branch in rows["conditions"]["items"]["anyOf"]}
+    assert set(MAKES) <= set(offered["vans.make"]) and "trips.trip_id" not in offered
 
 
 @pytest.mark.parametrize("template", TEMPLATES)

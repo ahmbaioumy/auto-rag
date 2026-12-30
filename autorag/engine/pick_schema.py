@@ -17,7 +17,7 @@ PER_THING = {"per_thing_average": "AVG", "per_thing_smallest": "MIN", "per_thing
 CALCULATIONS = (*FIGURES, "count_rows", "count_different", *PER_THING, "things_having", "things_with", "things_without",
                 "share", "value_of_one", NOT_CLEAR, NOT_IN_DATA)
 COMPARISONS = ("=", "!=", "<", "<=", ">", ">=")
-MOST_VALUES = 40  # a column with more stored values is not listed value by value: the model writes the value
+MOST_LISTED = 12  # a column with at most so many stored values offers them all; else only those the question says
 MOST_CONDITIONS = 5
 
 
@@ -94,38 +94,65 @@ def _object(properties: Mapping[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": dict(properties), "required": list(properties), "additionalProperties": False}
 
 
-def _conditions(menu: Menu) -> dict[str, Any]:
-    plain = [c for c in menu.columns.values() if not c.date and not c.product]
-    listed = [c for c in plain if 0 < len(c.values) <= MOST_VALUES]
-    open_ = [c.id for c in plain if c not in listed]
-    branches = [_object({"words": {"type": "string"}, "column": _one_of([c.id]), "compare": _one_of(COMPARISONS),
-                         "value": _one_of(c.values)}) for c in listed]
+def _conditions(menu: Menu, question: str) -> dict[str, Any]:
+    """A condition can only be what there is a ground for: a stored value the question says, any value of a short list (the
+    person may have other words for it), a number where the question holds one. A column that only tells rows apart is
+    no list to choose from."""
+    said = f" {question.casefold()} "
+    number = any(c.isdigit() for c in question)
+    listed, open_ = [], []
+    for column in menu.columns.values():
+        if column.date or column.product:
+            continue
+        named = [v for v in column.values if v.casefold() in said and len(v) > 1]
+        short = not column.identity and 0 < len(column.values) <= MOST_LISTED
+        if short or named:
+            listed.append((column.id, list(column.values) if short else named))
+        elif column.numeric and number:
+            open_.append(column.id)
+        elif not column.values and not column.numeric and not column.identity:
+            open_.append(column.id)
+    branches = [_object({"column": _one_of([c]), "compare": _one_of(COMPARISONS), "value": _one_of(v)}) for c, v in listed]
     if open_:
-        branches.append(_object({"words": {"type": "string"}, "column": _one_of(open_), "compare": _one_of(COMPARISONS),
-                                 "value": {"type": "string"}}))
+        branches.append(_object({"column": _one_of(open_), "compare": _one_of(COMPARISONS), "value": {"type": "string"}}))
     if not branches:
         return {"type": "array", "items": {"type": "string"}, "maxItems": 0}
     return {"type": "array", "items": {"anyOf": branches}, "maxItems": MOST_CONDITIONS}
 
 
-def schema(menu: Menu) -> dict[str, Any]:
-    """The order of the fields is the order the model decides in."""
-    columns = list(menu.columns)
-    groups = [c.id for c in menu.columns.values() if c.group]
-    dates = [c.id for c in menu.columns.values() if c.date]
-    conditions = _conditions(menu)
-    return _object({
-        "calculation": _one_of(CALCULATIONS),
-        "of": _one_of([*menu.tables, *columns]),
-        "for_each_thing": _one_of([NONE, *menu.tables, *groups]),
-        "each_has": _object({"compare": _one_of((NONE, *COMPARISONS)), "number": {"type": "integer"}}),
-        "other_table": _one_of([NONE, *menu.tables]),
-        "conditions": conditions,
-        "part": conditions,
-        "date": _one_of([NONE, *dates]),
-        "periods": {"type": "array", "maxItems": 2,
-                    "items": _object({"from": {"type": "string"}, "to": {"type": "string"}})},
-        "group_by": _one_of([NONE, *(["year", "month"] if dates else []), *menu.tables, *groups]),
-        "top": {"type": "integer"},
-        "order": _one_of(["largest_first", "smallest_first"]),
-    })
+def schema(menu: Menu, question: str = "") -> dict[str, Any]:
+    """One form for each calculation, with the fields that calculation uses and no other; what may be left out is left out
+    when it is not used. The order of the fields is the order the model decides in."""
+    columns = list(menu.columns.values())
+    numbers = [c.id for c in columns if c.numeric and not c.identity and not c.date]
+    plain = [c.id for c in columns if not c.date and not c.product]
+    groups = [c.id for c in columns if c.group and not c.identity]
+    dates = [c.id for c in columns if c.date]
+    conditions = _conditions(menu, question)
+    when = {"date": _one_of([NONE, *dates]),
+            "periods": {"type": "array", "maxItems": 2 if dates else 0,
+                        "items": _object({"from": {"type": "string"}, "to": {"type": "string"}})}}
+    things = [*menu.tables, *groups]
+    ranked = {"group_by": _one_of([*(["year", "month"] if dates else []), *things]), "top": {"type": "integer"},
+              "order": _one_of(["largest_first", "smallest_first"])}
+
+    def form(names: Sequence[str], of: Sequence[str], fields: Mapping[str, Any] | None = None,
+             may: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        said = {"calculation": _one_of(names), "of": _one_of(of), **(fields or {}), **when, "conditions": conditions}
+        return {"type": "object", "properties": {**said, **(may or {})}, "required": list(said),
+                "additionalProperties": False}
+
+    each = {"for_each_thing": _one_of(things)}
+    forms = [form(["count_rows"], menu.tables, may=ranked),
+             form(["things_with", "things_without"], menu.tables, {"other_table": _one_of(menu.tables)}),
+             form(["things_having"], [*menu.tables, *numbers], each,
+                  {"each_has": _object({"compare": _one_of(COMPARISONS), "number": {"type": "integer"}})}),
+             form(["share"], menu.tables, {"part": conditions}, ranked)]
+    if plain:
+        forms.append(form(["count_different"], plain, may=ranked))
+    if numbers:
+        forms += [form(list(FIGURES), numbers, may=ranked), form(list(PER_THING), [*menu.tables, *numbers], each),
+                  form(["value_of_one"], numbers)]
+    forms.append(_object({"calculation": _one_of([NOT_CLEAR, NOT_IN_DATA])}))
+    # type and required beside anyOf: what the app's own call reads; the server's grammar follows anyOf
+    return {"type": "object", "required": ["calculation"], "anyOf": forms}

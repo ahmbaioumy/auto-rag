@@ -28,7 +28,7 @@ GROUPS = {  # page -> (title, sections)
     "reading": ("CORE-GROUP-READING", ("build", "build_route")),
     "joining": ("CORE-GROUP-JOINING", ("topic_table",)),
     "checks": ("CORE-GROUP-CHECKS", ("generated_measures",)),
-    "chat": ("CORE-GROUP-CHAT", ("answer",)),
+    "chat": ("CORE-GROUP-CHAT", ("answer", "chat")),
     "copy": ("CORE-GROUP-COPY", ("copy_writer", "update")),
     "pages": ("CORE-GROUP-PAGES", ("doc_ingest", "doc_retrieval")),
 }

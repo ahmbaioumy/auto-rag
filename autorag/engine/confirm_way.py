@@ -1173,7 +1173,7 @@ class ConfirmWay:
             chosen, parts = shown.carded
             menu = pick_schema.menu_of(shown, chosen, {n: m for n, m in parts.items() if m[0] in chosen})
             system = e._service.load_prompt("chat_pick_prompt") + "\n\nSCHEMA\n" + cards  # noqa: SLF001
-            choice = self._choose(ai, asked, principal_id, system, pick_schema.schema(menu), deadline)
+            choice = self._choose(ai, asked, principal_id, system, pick_schema.schema(menu, dated), deadline)
             if choice is None:
                 return None
             written = pick_compile.write(menu, choice)
