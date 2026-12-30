@@ -29,6 +29,8 @@ import notation_check  # noqa: E402
 import runner  # noqa: E402
 
 from autorag.engine import rule_chain as chain  # noqa: E402
+from autorag.engine.config import ConfigService  # noqa: E402
+from autorag.engine import generated_measures as gm  # noqa: E402
 from autorag.engine import sql_notation  # noqa: E402
 from autorag.engine.rule_bind import bind_rule  # noqa: E402
 from autorag.engine.rule_contract import rules_payload  # noqa: E402
@@ -61,7 +63,7 @@ def check(good: bool, text: str) -> None:
 # ----- the invented data ---------------------------------------------------------------------------------------------
 
 TABLES = {
-    ("dbo", "Agents"): (("AgentId", "int NOT NULL PRIMARY KEY"), ("TeamName", "nvarchar(40) NOT NULL")),
+    ("dbo", "Agents"): (("AgentId", "int NOT NULL PRIMARY KEY"), ("Team", "nvarchar(40) NOT NULL")),
     ("dbo", "Calls"): (("CallId", "int NOT NULL PRIMARY KEY"), ("CallDate", "date NOT NULL"),
                        ("QueueName", "nvarchar(40) NOT NULL"), ("Channel", "nvarchar(20) NOT NULL"),
                        ("AgentId", "int NOT NULL REFERENCES dbo.Agents(AgentId)"), ("IsAnswered", "int NOT NULL"),
@@ -174,9 +176,9 @@ CONTACT = {
     "Totals": ("SELECT COUNT(*) AS MonthCalls, SUM(IsAnswered) AS MonthAnswered, SUM(TalkSeconds) AS MonthTalkTime, "
                "SUM(HoldSeconds) AS MonthHold, MAX(TalkSeconds) AS MonthLongestTalk",
                f" FROM dbo.Calls WHERE {dated('CallDate')}"),
-    "ByTeam": ("SELECT a.TeamName, COUNT(*) AS TeamCalls, SUM(c.TalkSeconds) AS TeamTalk",
+    "ByTeam": ("SELECT a.Team, COUNT(*) AS TeamCalls, SUM(c.TalkSeconds) AS TeamTalk",
                f" FROM dbo.Calls c JOIN dbo.Agents a ON c.AgentId = a.AgentId WHERE {dated('c.CallDate')} "
-               "GROUP BY a.TeamName"),
+               "GROUP BY a.Team"),
 }
 LIBRARY = {
     "ByBranch": ("SELECT BranchName, COUNT(*) AS LoanCount, SUM(WasReturned) AS ReturnedLoans, SUM(Fine) AS FineTotal, "
@@ -315,6 +317,11 @@ class NotCalculated(Exception):
     pass
 
 
+def personal(column: str) -> bool:
+    """The app's own word on a column of the table of agents: does it wait for the admin as a person's?"""
+    return gm.is_personal(column, gm.Settings.read(ConfigService()), "Agents")
+
+
 class App:
     def __init__(self, path: Path):
         self.path = path
@@ -334,6 +341,7 @@ class App:
             translated = sql_notation.translate(plain, card, max_chars=len(plain))
             if not translated.accepted:
                 if translated.refusal.code == "unknown_name":
+                    say(f"closed in the app's copy? Agents.Team {personal('Team')}, Agents.TeamName {personal('TeamName')}")
                     say("card columns: " + " ".join(sorted(c.id for c in card.columns)))
                     say("card links: " + " ".join(f"{k.child_relation}.{k.child_column}>{k.parent_relation}.{k.parent_column}"
                                                   for k in card.links))
@@ -403,6 +411,7 @@ def run(root: Path) -> None:
     packages = looked["packages"]
     privacy = {c.resource.name: c.privacy for p in packages for c in p.payload.columns}
     check(all(privacy.get(name) not in (None, "public") for name in PRIVATE), f"a private column is public: {privacy}")
+    say(f"for the app's owner: a column Agents.TeamName would wait for the admin as a person's name: {personal('TeamName')}")
     layer = confirmed_layer(packages)
 
     bundle = rules_payload(files)

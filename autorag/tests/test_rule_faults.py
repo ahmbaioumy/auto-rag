@@ -36,13 +36,18 @@ def test_a_hole_is_marked_where_it_is_missing(body, text):
 # ----- b) anything that is not '&' of written texts and known values is one hole -----
 
 @pytest.mark.parametrize("expression", [
-    'Format(Date, "yyyy-mm-dd")', 'Replace("a;b", ";", ",")', 'Join(parts, ",")', '"x" + "y"', 'IIf(a > 1, "p", "q")',
+    'Format(Date, "yyyy-mm-dd")', 'Join(parts, ",")', '"x" + "y"', 'IIf(a > 1, "p", "q")',
     'Array("p", "q")', 'UCase("north")', 'Chr(39)', 'parts(2)', 'total * 2', '-1', '#1/31/2024#', 'obj.Name', "1.50",
 ])
 def test_no_pieces_of_an_expression_are_glued_into_the_text(expression):
     query = _one(f'cn.Execute "SELECT * FROM T WHERE x = " & {expression} & " ORDER BY 1"')
     assert query.state == "unresolved"
     assert query.text.startswith("SELECT * FROM T WHERE x = {{") and query.text.endswith("}} ORDER BY 1")
+
+
+def test_replace_of_written_texts_is_the_text_vba_would_build():
+    query = _one('cn.Execute "SELECT * FROM T WHERE x = \'" & Replace("a;b", ";", ",") & "\'"')
+    assert (query.text, query.state) == ("SELECT * FROM T WHERE x = 'a,b'", "resolved")
 
 
 def test_line_continuation_inside_quotes_is_a_hole():
