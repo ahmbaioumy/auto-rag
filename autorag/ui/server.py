@@ -460,12 +460,6 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
         return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
 
 
-def _ui_enabled(config: Any, section: str, key: str) -> bool:
-    found = _ui_setting(config, section, key)
-    value = found.get("default", False) if isinstance(found, dict) else found
-    return value is True
-
-
 def _setting_default(config: Any, section: str, key: str) -> Any:
     value = _ui_setting(config, section, key)
     return value.get("default") if isinstance(value, dict) else value
@@ -1794,7 +1788,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     understood_pages.register(app, admin_context)
     from autorag.ui import build_review_pages
     build_review_pages.register(app, admin_context)
-    if _ui_enabled(config_service, "rule_pages", "enabled") and rule_pages is not None: from autorag.ui import rule_pages_pages; rule_pages_pages.register(app, admin_context)
+    from autorag.ui import rule_pages_pages
+    rule_pages_pages.register(app, admin_context)  # off (404) until the setting is on
     return app
 
 

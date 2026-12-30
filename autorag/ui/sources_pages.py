@@ -15,6 +15,7 @@ import logging
 import tempfile
 import threading
 from datetime import datetime, timezone
+import html as html_text
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -1411,6 +1412,10 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             edit_tables=bool(query.get("edit_tables") or query.get("select") or search),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
             pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
+        if ctx.config.engine_setting("report_rules", "enabled") is True and state["has_source"]:
+            html += '<section class="card"><h2>{}</h2><p>{}</p><a class="button-link secondary" href="{}">{}</a></section>'.format(
+                *(html_text.escape(_text(ctx.config, key)) for key in ("RULE-PAGES-TITLE", "RULE-PAGES-READ-DETAIL")),
+                "/admin/report-rules", html_text.escape(_text(ctx.config, "RULE-PAGES-ADD")))
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result

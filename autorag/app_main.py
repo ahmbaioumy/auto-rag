@@ -255,6 +255,7 @@ class Answers:
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
         self._ai: Any = None  # ai-wire: the app's AiRunner (None = the calculated path only, as before)
+        self.report_rule: Any = None  # (question, principal, engine) -> answer by an approved report rule, else None
 
     def attach_ai(self, runner: Any) -> None:
         """ai-wire W1: the AI loop leads on whichever engine answers (a swapped engine included: the loop is built per question
@@ -442,6 +443,8 @@ class Answers:
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
+        elif self.report_rule is not None and (ruled := self.report_rule(question, principal_id, engine)) is not None:
+            out = ruled  # an approved calculation of a report, named in the question
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
             takes = inspect.signature(engine.answer).parameters
@@ -1521,14 +1524,26 @@ class WebServer:
                                   model_service=parts.model_service, publish_state=publish_state,
                                   publish_readiness=publish_readiness)
         review = getattr(self.app.state, "build_review", None)
+        from autorag.engine import report_rules
+        from autorag.ui.rule_pages_pages import Words
+
+        words = Words(parts.config_service)
+        rules = report_rules.ReportRules(parts.config_service, data_root, engine=lambda: parts.answers._engine,  # noqa: SLF001
+                                         say=words, private=review)
+        rules.store = parts.store
+        self.app.state.rule_pages = rules
+        parts.answers.report_rule = lambda question, principal, engine: report_rules.answer(
+            question, principal, engine, parts.store, words) if parts.config_service.engine_setting(
+            "report_rules", "enabled") is True else None
         if review is not None:
             def publish(principal: str) -> None:
                 source, settings = layer_publish.publish_run(
                     data_root, svc=parts.config_service, store=parts.store,
-                    egress=parts.egress, actor=principal, audit=parts.audit)
+                    egress=parts.egress, actor=principal, audit=parts.audit,
+                    extra={report_rules.FILE: rules.payload(principal)})
                 source_ready(source, settings=settings)
 
-            review.publisher = publish
+            review.publisher = rules.publisher = publish
             review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)

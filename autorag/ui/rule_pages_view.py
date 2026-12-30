@@ -1,7 +1,6 @@
-"""Small, escaped admin pages for report rules. Inputs are plain dictionaries from rule services."""
+"""Small, escaped admin pages for report rules. Inputs are plain dictionaries from engine/report_rules."""
 from __future__ import annotations
 
-import re
 from html import escape
 from typing import Any, Callable, Mapping
 
@@ -12,111 +11,80 @@ def _e(value: Any) -> str:
     return escape(str(value), quote=True)
 
 
-def _say(t: Callable[..., str], key: str, **values: Any) -> str:
-    return _e(t(key, **values))
+def _hidden(csrf: str, **values: str) -> str:
+    return "".join(f'<input type="hidden" name="{_e(n)}" value="{_e(v)}">' for n, v in {"csrf_token": csrf, **values}.items())
 
 
 def _button(label: str, red: bool, name: str = "", value: str = "") -> str:
     fields = f' name="{_e(name)}" value="{_e(value)}"' if name else ""
-    return f'<button type="submit"{fields}{"" if red else " class=\"secondary\""}>{label}</button>'
+    kind = "" if red else ' class="secondary"'
+    return f'<button type="submit"{fields}{kind}>{label}</button>'
 
 
-def red_button_count(html: str) -> int:
-    page = re.sub(r"<details\b.*?</details>", "", html, flags=re.S)
-    return sum("secondary" not in attrs for attrs in re.findall(r"<button([^>]*)>", page)) + sum(
-        "secondary" not in attrs for attrs in re.findall(r'<a class="button-link([^\"]*)"', page))
+def _link(href: str, label: str, red: bool = False) -> str:
+    return '<a class="button-link{}" href="{}">{}</a>'.format("" if red else " secondary", href, label)
 
 
-def _rule_rows(rules: list[Mapping[str, Any]], t: Callable[..., str], page: int, page_size: int) -> str:
-    start = page * page_size
-    shown = rules[start:start + page_size]
-    groups: dict[str, list[str]] = {"understood": [], "needs_answer": [], "unreadable": []}
-    for rule in shown:
-        state = str(rule.get("state", "unreadable"))
-        bucket = state if state in groups else "unreadable"
-        detail = ""
-        if rule.get("reason"):
-            detail = " <span>{}</span>".format(_e(rule["reason"]))
-        groups[bucket].append("<li>{}{}</li>".format(_e(rule.get("name", "")), detail))
-    labels = {"understood": "understood", "needs_answer": "answer", "unreadable": "unreadable"}
-    content = "".join('<section class="card"><h2>{}</h2><ul>{}</ul></section>'.format(
-        _say(t, labels[state]), "".join(rows)) for state, rows in groups.items() if rows)
-    last = (len(rules) - 1) // page_size if rules else 0
-    links = []
+def _overview(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_size: int, page: int) -> str:
+    out = ["<p>{}</p>".format(_e(say("waiting", count=data["waiting"]) if data["waiting"] else say("nothing_waits")))]
+    items = [(report["name"], item) for report in data["reports"] for item in report["items"]]
+    shown = items[page * page_size:(page + 1) * page_size]
+    red_given = False
+    for report in data["reports"]:
+        rows = []
+        for name, item in shown:
+            if name != report["name"]:
+                continue
+            why = f"<p>{_e(item['why'])}</p>" if item["why"] else ""
+            where = f"<p>{_e(say('in_macro', macro=item['macro']))}</p>" if item["macro"] else ""
+            action = ""
+            if item["link"]:
+                action = _link(f"{PATH}?question={_e(item['link'])}", _e(say("answer_now")), not red_given)
+                red_given = True
+            rows.append('<section class="card"><h3>{}</h3><p><strong>{}</strong></p>{}{}{}</section>'.format(
+                _e(item["name"]), _e(say("state_" + item["state"])), why, where, action))
+        if rows:
+            out.append("<h2>{}</h2>{}".format(_e(report["name"]), "".join(rows)))
     if page:
-        links.append(f'<a class="button-link secondary" href="{PATH}?page={page - 1}">{_say(t, "previous")}</a>')
-    links.append("<span>{}</span>".format(_say(t, "page", current=page + 1)))
-    if page < last:
-        links.append(f'<a class="button-link secondary" href="{PATH}?page={page + 1}">{_say(t, "next")}</a>')
-    return content + '<nav aria-label="{}">{}</nav>'.format(_say(t, "rules_navigation"), " ".join(links))
-
-
-def _overview(data: Mapping[str, Any], t: Callable[..., str], page: int, page_size: int, step_limit: int) -> str:
-    reports = data.get("reports", ())
-    if not reports:
-        return "<p>{}</p>".format(_say(t, "empty"))
-    out = []
-    for report in reports:
-        steps = "".join("<li>{}</li>".format(_e(step)) for step in list(report.get("steps", ()))[:step_limit])
-        counts = "<dl><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd></dl>".format(
-            _say(t, "understood"), _e(report.get("understood", 0)), _say(t, "answer"),
-            _e(report.get("needs_answer", 0)), _say(t, "unreadable"), _e(report.get("unreadable", 0)))
-        reasons = "".join("<li>{}</li>".format(_e(reason)) for reason in report.get("reasons", ()))
-        private = "<p><strong>{}</strong>: {}</p>".format(_say(t, "private"), _say(t, "private_detail")) \
-            if report.get("private") else ""
-        original = ""
-        if report.get("original") and not report.get("private"):
-            original = '<details><summary>{}</summary><pre>{}</pre></details>'.format(
-                _say(t, "show_original"), _e(report["original"]))
-        body = '<article class="card"><h2>{}</h2><h3>{}</h3><ol>{}</ol>{}<ul>{}</ul>{}{}</article>'.format(
-            _e(report.get("name", "")), _say(t, "steps"), steps, counts, reasons, private,
-            _rule_rows(list(report.get("rules", ())), t, page, page_size) if report.get("rules") else original)
-        out.append(body)
+        out.append(_link(f"{PATH}?page={page - 1}", _e(say("previous"))))
+    if (page + 1) * page_size < len(items):
+        out.append(_link(f"{PATH}?page={page + 1}", _e(say("next"))))
+    if data["changed"]:
+        out.append('<form method="post" action="{}/publish">{}<p>{}</p>{}</form>'.format(
+            PATH, _hidden(csrf), _e(say("publish_text")), _button(_e(say("publish")), not red_given)))
+        red_given = True
+    out.append(_link(f"{PATH}/add", _e(say("add")), not red_given))
     return "".join(out)
 
 
-def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str, page_number: int,
-         page_size: int, step_limit: int) -> str:
+def _question(data: Mapping[str, Any], say: Callable[..., str], csrf: str) -> str:
+    sides = "".join('<section class="card"><h2>{}</h2>{}<p>{}</p></section>'.format(
+        _e(side["head"]), '<p><strong style="font-size:2em">{}</strong> {}</p>'.format(_e(side["number"]), _e(side["label"]))
+        if side["number"] else "", _e(side["text"])) for side in data["sides"])
+    choices = data["choices"]
+    buttons = "".join(_button(_e(label), at == 0 and value != "later", "choice", value)
+                      for at, (value, label) in enumerate(choices))
+    return '<h1>{}</h1><p>{}</p>{}<form method="post" action="{}/answer">{}{}</form>{}'.format(
+        _e(data["title"]), _e(data.get("text", "")), sides, PATH, _hidden(csrf, question_id=data["id"]), buttons,
+        _link(PATH, _e(say("back"))))
+
+
+def page(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_number: int = 0, page_size: int = 25) -> str:
     screen = str(data.get("screen", "empty"))
+    title = "<h1>{}</h1>".format(_e(say("title")))
     if screen == "add":
-        return '<h1>{}</h1><form method="post" enctype="multipart/form-data" action="{}/add">'.format(
-            _say(t, "add"), PATH) + '<input type="hidden" name="csrf_token" value="{}">'.format(_e(csrf)) + \
-            '<label for="report">{}</label><input id="report" name="report" type="file">'.format(
-                _say(t, "file")) + '<label for="folder">{}</label><input id="folder" name="folder" type="file" webkitdirectory multiple>'.format(
-                _say(t, "folder")) + '<h2>{}</h2><p>{}</p><p><strong>{}</strong></p>'.format(
-                    _say(t, "read"), _say(t, "read_detail"), _say(t, "never_run")) + \
-            _button(_say(t, "add_button"), True) + "</form>"
+        return ('<h1>{}</h1><p>{}</p><p><strong>{}</strong></p><form method="post" action="{}/add" id="rule-add" '
+                'data-upload>{}<label for="report">{}</label><input id="report" type="file" multiple>'
+                '<div id="rule-files"></div>{}</form><script src="/static/report-rules.js"></script>{}').format(
+            _e(say("add")), _e(say("read_detail")), _e(say("never_run")), PATH, _hidden(csrf), _e(say("file")),
+            _button(_e(say("add_button")), True), _link(PATH, _e(say("back"))))
     if screen == "overview":
-        body = "<h1>{}</h1>{}".format(_say(t, "overview"), _overview(data, t, page_number, page_size, step_limit))
-        return body + f'<a class="button-link" href="{PATH}/add">{_say(t, "add")}</a>'
+        return title + _overview(data, say, csrf, page_size, page_number)
     if screen == "question":
-        sides = "".join('<section class="card"><h2>{}</h2><p>{}</p></section>'.format(
-            _say(t, label), _e(data.get(key, ""))) for label, key in (("report_a", "left"), ("report_b", "right")))
-        title = _e(data.get("title", ""))
-        today = "<p>{}</p>".format(_e(data["today"])) if data.get("today") else ""
-        return '<h1>{}</h1><h2>{}</h2>{}{}<form method="post" action="{}/answer">'.format(
-            _say(t, "question"), title, today, sides, PATH) + \
-            '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="question_id" value="{}">'.format(
-                _e(csrf), _e(data.get("id", ""))) + "".join(
-                    _button(_say(t, key), key == "yes", "choice", key) for key in ("yes", "no", "later")) + "</form>"
-    if screen == "comparison":
-        rows = "".join("<tr><th>{}</th><td>{}</td></tr>".format(_say(t, key), _e(data.get(field, ""))) for key, field in (
-            ("saved", "saved"), ("calculated", "calculated"), ("difference", "difference"), ("place", "place")))
-        reasons = "".join("<li>{}</li>".format(_e(reason)) for reason in data.get("possible_reasons", ()))
-        same = '<p><strong>{}</strong> {}</p>'.format(_say(t, "same"), _say(t, "same_note")) if data.get("same") else ""
-        return '<h1>{}</h1>{}<table>{}</table><h2>{}</h2><ul>{}</ul>{}'.format(
-            _say(t, "comparison"), same, rows, _say(t, "possible"), reasons, _back(t))
-    if screen == "private":
-        return '<h1>{}</h1><p>{}</p>{}'.format(_say(t, "private"), _say(t, "private_detail"), _back(t))
+        return _question(data, say, csrf)
+    if screen == "no_build":
+        return title + "<p>{}</p>{}".format(_e(say("no_build")), _link("/admin/sources", _e(say("to_sources")), True))
     if screen == "error":
-        return '<h1>{}</h1><p class="notice" role="alert">{}</p>{}'.format(
-            _say(t, "overview"), _say(t, "error"), _cta(t))
-    return '<h1>{}</h1><p>{}</p>{}'.format(_say(t, "overview"), _say(t, "empty"), _cta(t))
-
-
-def _cta(t: Callable[..., str]) -> str:
-    return '<a class="button-link" href="{}/add">{}</a>'.format(PATH, _say(t, "add"))
-
-
-def _back(t: Callable[..., str]) -> str:
-    return '<a class="button-link" href="{}">{}</a>'.format(PATH, _say(t, "back"))
+        return title + '<p class="notice" role="alert">{}</p>{}'.format(_e(say("error")), _link(PATH, _e(say("back")), True))
+    return title + "<p>{}</p><p>{}</p>{}".format(_e(say("empty")), _e(say("never_run")),
+                                                  _link(f"{PATH}/add", _e(say("add")), True))

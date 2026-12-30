@@ -2783,6 +2783,11 @@ numbers:
     range: [1024, 1048576]
     topic: "model"
 
+# Rules from the administrator's reports (macros, saved SQL, formulas). The files are read, never run.
+report_rules:
+  enabled: false
+  page_size: 25
+
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
   new_build: false
