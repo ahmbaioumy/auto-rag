@@ -11,7 +11,7 @@ import sqlite3
 import threading
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_run
 from autorag.engine import finished_layer
@@ -117,7 +117,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
                   audit: Any = None, packages: Sequence[Any] = (),
                   extra: dict[str, bytes] | None = None,
-                  passages: Path | None = None) -> tuple[KnowledgeSource, LayerSettings]:
+                  passages: Path | None = None,
+                  listed_names: frozenset[str] = frozenset()) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
@@ -146,7 +147,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
         kept = [*_confirmed(store, ident),
                 *(item for one in maps for item in _no_second_product(one, staging, ident, prepared, actor))]
-        kept += _other_names(maps, tables, staging, ident, prepared, actor)
+        kept += _other_names(maps, tables, staging, ident, prepared, actor, listed_names)
         if kept:
             kb.republish(staging, staging.active_generation(), add_items=kept)
         cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
@@ -162,6 +163,15 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
+
+
+def _listed_names(record: Mapping[str, Any]) -> frozenset[str]:
+    """The other names the admin took from the list, as the run holds them."""
+    return frozenset(
+        name.strip().casefold() for entry in record.get("metadata_entries", ())
+        if entry["other_names"]["approved"] and not entry["private"]
+        for name in str(entry["other_names"]["value"] or "").replace(";", "\n").replace(",", "\n").splitlines()
+        if name.strip())
 
 
 def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: str, prepared: Any,
@@ -180,10 +190,12 @@ def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: st
 
 
 def _other_names(maps: Sequence[ApprovedMap], tables: Sequence[str], staging: KnowledgeStore, ident: str, prepared: Any,
-                 actor: str) -> list[Any]:
-    """The other names of a confirmed column (the admin's, and what a month called it) are words the chat knows it by."""
-    wanted = {(table, str(column.name)): column.aliases for one, table in zip(maps, tables)
-              for column in one.map.group.columns if column.aliases and column.decision.state == "approved"}
+                 actor: str, listed: frozenset[str]) -> list[Any]:
+    """The names the admin's own list gives a confirmed column are words the chat knows it by. What a month merely
+    called the column is not the admin's word and is not published."""
+    wanted = {(table, str(column.name)): words for one, table in zip(maps, tables) for column in one.map.group.columns
+              if column.decision.state == "approved"
+              and (words := [word for word in column.aliases if word.casefold() in listed])}
     if not wanted:
         return []
     build = gm.current_build(staging, ident, config_service=prepared, pack={},
@@ -249,6 +261,6 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
                          audit=audit, packages=packages, extra=extra,
                          passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
-                         else None)
+                         else None, listed_names=_listed_names(record))
     refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this
     return served

@@ -37,3 +37,14 @@ def test_only_explicitly_approved_unit_field_produces_unit_claim():
 
 def test_private_entries_produce_no_build_claims():
     assert confirmed_claims((metadata(description="private note", unit="minutes", private=True),), (_package(private=True),)) == ()
+
+
+def test_only_the_names_of_the_list_are_published_as_other_names():
+    from autorag.engine import layer_publish
+
+    record = {"metadata_entries": [
+        {"private": False, "other_names": {"approved": True, "value": "Working time; effort\nhandle time"}},
+        {"private": False, "other_names": {"approved": False, "value": "not taken"}},
+        {"private": True, "other_names": {"approved": True, "value": "closed"}}]}
+    assert layer_publish._listed_names(record) == {"working time", "effort", "handle time"}  # noqa: SLF001
+    assert layer_publish._listed_names({}) == frozenset()  # noqa: SLF001 - no list: nothing new for the chat

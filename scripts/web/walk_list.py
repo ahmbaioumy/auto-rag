@@ -1,7 +1,7 @@
 """The description list through the started app: Build stops at its questions, the list is downloaded, filled in
 LibreOffice, uploaded, chosen row by row and for all, saved; the settled questions are gone; Publish; the chat.
 
-    python scripts/web/walk_list.py sql|excel|big OUTPUT-FOLDER
+    python scripts/web/walk_list.py sql|plain|excel|big OUTPUT-FOLDER
     python scripts/web/walk_list.py serve          the app with a Build model that says it does not know
 """
 from __future__ import annotations
@@ -207,12 +207,24 @@ def connect(pages: Pages, url: str, topic: str, data: Path) -> None:
         if page.locator("form[action='/admin/sources/choice'] button").count():
             pages.press(page.locator("form[action='/admin/sources/choice'] button"))
     else:
-        wb.connect(pages, url, "workshop" if topic == "sql" else "wide", data)
+        wb.connect(pages, url, "wide" if topic == "big" else "workshop", data)
+
+
+def go(page, address: str) -> None:
+    """A page that is still reloading itself cancels the next visit: a person simply goes there again."""
+    for attempt in range(5):
+        try:
+            page.goto(address)
+            return
+        except Exception as exc:  # noqa: BLE001
+            if "ERR_ABORTED" not in str(exc) or attempt == 4:
+                raise
+            page.wait_for_timeout(2000)
 
 
 def build(pages: Pages, url: str) -> None:
     page = pages.page
-    page.goto(url + "/admin/data")
+    go(page, url + "/admin/data")
     for selector in ("form[action='/admin/sources/storage-consent'] button", "form[action='/admin/sources/build'] button"):
         if page.locator(selector).count():
             pages.press(page.locator(selector).first)
@@ -221,7 +233,7 @@ def build(pages: Pages, url: str) -> None:
         if time.monotonic() - began > 1500:
             raise RuntimeError("no questions: " + page.locator("main").inner_text()[:900])
         time.sleep(3)
-        page.goto(url + "/admin/data")
+        go(page, url + "/admin/data")
     print(f"BUILD SECONDS {time.monotonic() - began:.0f}", flush=True)
 
 
@@ -312,6 +324,21 @@ def chat(pages: Pages, url: str, model: str, t: dict) -> None:
     with page.expect_navigation(timeout=600000):
         page.click("form[action='/admin/model/test'] button", timeout=600000)
 
+    go(page, url + "/admin/understood")  # the admin confirms what the page asks, then the user asks
+    tried: set[str] = set()
+    for _ in range(60):
+        cards = page.locator("article.u-doubt:visible")
+        keys = [cards.nth(i).get_attribute("data-doubt") for i in range(cards.count())]
+        key = next((k for i, k in enumerate(keys) if k not in tried
+                    and cards.nth(i).locator(".u-buttons button:not(.secondary)").count()), None)
+        if key is None:
+            break
+        tried.add(key)
+        print("UNDERSTOOD " + " ".join(page.locator(f'article.u-doubt[data-doubt="{key}"]').inner_text().split())[:300])
+        pages.press(page.locator(f'article.u-doubt[data-doubt="{key}"] .u-buttons button:not(.secondary)'))
+        go(page, url + "/admin/understood")
+    print("UNDERSTOOD PAGE " + " ".join(page.locator("main").inner_text().split())[:2500], flush=True)
+
     def send(button) -> str:
         with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=600000):
             button.click()
@@ -333,6 +360,9 @@ def chat(pages: Pages, url: str, model: str, t: dict) -> None:
             print(f"CHAT {name} offered: " + " | ".join(offered.all_inner_texts())[:500], flush=True)
             said = send(offered.first)
         print(f"CHAT {name} <{question}> -> " + " ".join(said.split())[:700], flush=True)
+        if rs.text("CONFIRM-UNSUPPORTED").split("{")[0].strip() in said:
+            page.eval_on_selector_all("#answer details", "els => els.forEach(e => e.open = true)")
+            print(f"WHY {name} " + " ".join(page.locator("#answer").inner_text().split())[:900], flush=True)
         pages.look(f"chat-{name}", own=False)
         return " ".join(said.split())
 
@@ -485,7 +515,7 @@ def main(topic: str, out_arg: str) -> int:
     app = pages = None
     try:
         (work / "data").mkdir()
-        data = {"sql": workshop, "excel": library, "big": wide}[topic](work / "data")
+        data = {"sql": workshop, "plain": workshop, "excel": library, "big": wide}[topic](work / "data")
         rs.make_pack(work / "packs" / rs.PACK_ID)
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
@@ -512,7 +542,12 @@ def main(topic: str, out_arg: str) -> int:
             connect(pages, url, topic, data)
             build(pages, url)
             data_root = next(root.rglob("build_journal.sqlite")).parent
-            if topic == "big":
+            if topic == "plain":  # the same data without the list: what the chat does by itself
+                page.goto(url + wb.PATH)
+                print(f"QUESTIONS BEFORE {len(open_questions(data_root))}", flush=True)
+                print(f"CLICKS without the list {answer_rest(pages, data_root)}", flush=True)
+                chat(pages, url, model, TOPICS["sql"])
+            elif topic == "big":
                 big(pages, url, out, data_root)
             else:
                 small_topic(pages, url, work, out, topic, data_root, app, password, model)
@@ -540,6 +575,6 @@ def main(topic: str, out_arg: str) -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["serve"]:
         raise SystemExit(serve())
-    if len(sys.argv) != 3 or sys.argv[1] not in ("sql", "excel", "big"):
-        raise SystemExit("usage: walk_list.py sql|excel|big output-folder | serve")
+    if len(sys.argv) != 3 or sys.argv[1] not in ("sql", "plain", "excel", "big"):
+        raise SystemExit("usage: walk_list.py sql|plain|excel|big output-folder | serve")
     raise SystemExit(main(sys.argv[1], sys.argv[2]))
