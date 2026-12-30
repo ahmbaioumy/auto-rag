@@ -179,6 +179,7 @@ topic_table:
     thing_name: "{list} key"
     identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
     state_twice: "{table} holds one line per thing and day, but {count} times the same thing stands twice on a day. Until the administrator has this solved, no figure of it is given."
+    state_every_group: "Each line would have its own highest or lowest day. Ask for one item at a time, or ask which item is highest."
     state_no_thing: "{table} holds one line per thing and day, but it is not confirmed which column names the thing, so no figure of it is given."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."

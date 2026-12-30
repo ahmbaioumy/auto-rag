@@ -223,7 +223,7 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
 
 def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done: str,
-             used: tuple[str, str] | None, edge: bool) -> str:
+             used: tuple[str, str] | None, edge: bool, daily: bool = False) -> str:
     """The parts of a plan as a list. `done`: the operation that is calculated; `used`: the (table, column) of the date it
     reads, None = the usual one; `edge`: the first or last day of a date column, days after today included."""
     known = _by_id(entries)
@@ -249,7 +249,9 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
         parts = [get_message(f"PLAN-SAY-{form['counts'].upper()}", thing=name(form["of"]), rows=name(form["column"]))]
     entry = known.get(form["column"], {})
     table = entry.get("table", "")
-    if form.get("per"):  # two steps, said as two steps
+    if daily:
+        parts.append(get_message("PLAN-SAY-DAILY-TOTALS"))
+    elif form.get("per"):  # two steps, said as two steps
         parts.append(get_message("PLAN-SAY-STEPS", thing=known.get(form["per"], {}).get("name", form["per"])))
     elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
@@ -313,7 +315,7 @@ def bare_facts(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
         return plan_words(form, entries)
     if prepared is not None and used is None:
         used = ("", "")  # the calculation reads no date
-    said = _reading(form, entries, operation, used, edge)
+    said = _reading(form, entries, operation, used, edge, getattr(prepared, "daily", "") == "days")
     return f"{said}; {get_message('ASK-TIES')}" if form["top"] else said
 
 _LONG_NAME = 4  # words; a longer name, or one with signs, stands in quotation marks
@@ -361,7 +363,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     entry = known.get(form["column"])
     home = known.get(entry["table"]) if entry else None
     named = [*split, *(f["column"] for f in form["filters"])]
-    if entry is None or home is None or form.get("per") or operation == gm.SHARE \
+    if entry is None or home is None or form.get("per") or operation == gm.SHARE or getattr(prepared, "daily", "") \
             or any(i not in known and i not in (cg.YEAR, cg.MONTH) for i in named) \
             or top and (len(split) != 1 or operation not in (gm.ROWS, gm.DIFFERENT, gm.OP_SUM, gm.OP_AVG, gm.OP_MAX,
                                                              gm.OP_LAST)):
