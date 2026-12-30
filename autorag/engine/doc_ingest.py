@@ -75,6 +75,11 @@ class ExtractedSection:
     table_regions_lines: tuple[tuple[int, int, int], ...] = ()
     repeats_head_of: int | None = None
     unreadable: bool = False  # fixed "not read" marker page: kept out of keyword search, shown in parent text
+    method: str = "native"
+    numeric_proposals: tuple[Any, ...] = ()
+    ocr_words: tuple[Any, ...] = ()
+    ocr_table_proposals: tuple[Any, ...] = ()
+    unreadable_reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -1009,7 +1014,61 @@ def _extract_xlsx(path: Path, raw: bytes, svc: ConfigService, *, limit: int) -> 
                     pass
 
 
-def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
+_PDF_PICTURE = 3  # the PDF library's number for a picture object
+
+
+def _ocr_section(words: tuple[Any, ...], label: str, svc: ConfigService) -> ExtractedSection:
+    """One page read from a scan. That it was read from a scan is carried beside the text, never inside it."""
+    from autorag.engine.ocr_reader import table_proposals, text_from_words
+
+    text, proposals = text_from_words(
+        words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+        minimum_confidence=float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
+        unverified_number=svc.get_message("UI-SOURCE-OCR-UNVERIFIED-NUMBER"))
+    tables = table_proposals(
+        words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+        column_tolerance=int(svc.engine_setting("sources_admin", "ocr_table_column_tolerance_px")),
+        minimum_rows=int(svc.engine_setting("sources_admin", "ocr_table_minimum_rows")))
+    return ExtractedSection(label=label, text=text, method="ocr", numeric_proposals=proposals,
+                            ocr_words=tuple(words), ocr_table_proposals=tables)
+
+
+def _extract_picture(path: Path, svc: ConfigService, *, stop: Callable[[], bool] | None = None
+                     ) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
+    """Every page of a picture file; a page that cannot be read is named and the others go on."""
+    from autorag.engine.ocr_reader import OCRUnavailable, picture_page_count, recognize_image_file
+
+    count = picture_page_count(path)
+    limit = int(svc.engine_setting("sources_admin", "ocr_max_picture_pages"))
+    if count > limit:
+        message_id = "UI-SOURCE-OCR-TOO-MANY-PAGES"
+        raise DocRefusal(message_id, svc.get_message(message_id, count=count, limit=limit))
+    marker = str(_setting(svc, "pdf_unreadable_marker"))
+    prefix = str(_setting(svc, "pdf_page_label_prefix"))
+    sections: list[ExtractedSection] = []
+    unread: list[int] = []
+    for index in range(count):
+        label = f"{prefix}{index + 1}"
+        message_id = "UI-SOURCE-OCR-PAGE-UNREADABLE"
+        try:
+            words = recognize_image_file(path, svc=svc, stop=stop, page=index)
+        except OCRUnavailable as exc:
+            words = ()
+            if exc.program_unavailable:
+                message_id = "UI-SOURCE-OCR-PAGE-MISSING"
+        if words:
+            sections.append(_ocr_section(tuple(words), label, svc))
+        else:
+            sections.append(ExtractedSection(label=label, text=marker, unreadable=True,
+                                             unreadable_reason=svc.get_message(message_id, page=index + 1)))
+            unread.append(index + 1)
+    if len(unread) == count:
+        message_id = "UI-SOURCE-OCR-PAGE-UNREADABLE"
+        raise DocRefusal(message_id, sections[0].unreadable_reason)
+    return tuple(sections), tuple(unread)
+
+
+def _extract_pdf(path: Path, raw: bytes, svc: ConfigService, *, stop: Callable[[], bool] | None = None) -> tuple[tuple[ExtractedSection, ...], tuple[int, ...]]:
     import pypdfium2
 
     pdf = None
@@ -1032,12 +1091,41 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
                 textpage = page.get_textpage()
                 txt = str(textpage.get_text_range() or "").strip()
                 label = f"{page_prefix}{idx + 1}"
-                if txt:
+                objects = tuple(page.get_objects())
+                has_objects = bool(objects)
+                has_body_text = bool(txt)
+                # Text only in head and foot: a scan under a printed head, when the page also holds a picture.
+                if txt and any(getattr(item, "type", _PDF_PICTURE) == _PDF_PICTURE for item in objects):
+                    margin = float(svc.engine_setting("sources_admin", "pdf_margin_percent")) / 100
+                    page_height = page.get_height()
+                    has_body_text = any(
+                        (box := textpage.get_charbox(char_index))[1] > margin * page_height
+                        and box[3] < (1 - margin) * page_height
+                        for char_index in range(textpage.count_chars())
+                    )
+                if txt and has_body_text:
                     sections.append(ExtractedSection(label=label, text=txt))
-                elif next(iter(page.get_objects()), None) is not None:
-                    # An image, path or form without text is never dropped silently.
-                    sections.append(ExtractedSection(label=label, text=marker, unreadable=True))
-                    unread.append(idx + 1)
+                elif has_objects:
+                    # Keep a scan page in the same page-scoped evidence flow as native PDF text.
+                    try:
+                        from autorag.engine.ocr_reader import OCRUnavailable, recognize_pdf_page
+
+                        words = recognize_pdf_page(page, svc=svc, stop=stop)
+                        if words:
+                            sections.append(_ocr_section(tuple(words), label, svc))
+                        elif txt:
+                            sections.append(ExtractedSection(label=label, text=txt))
+                        else:
+                            sections.append(ExtractedSection(label=label, text=marker, unreadable=True,
+                                                             unreadable_reason=svc.get_message("UI-SOURCE-OCR-PAGE-UNREADABLE", page=idx + 1)))
+                            unread.append(idx + 1)
+                    except OCRUnavailable as exc:
+                        message_id = "UI-SOURCE-OCR-PAGE-MISSING" if exc.program_unavailable else "UI-SOURCE-OCR-PAGE-UNREADABLE"
+                        sections.append(ExtractedSection(label=label, text=marker, unreadable=True,
+                                                         unreadable_reason=svc.get_message(message_id, page=idx + 1)))
+                        unread.append(idx + 1)
+                elif txt:
+                    sections.append(ExtractedSection(label=label, text=txt))
             finally:
                 if textpage is not None:
                     textpage.close()
@@ -1051,6 +1139,10 @@ def _extract_pdf(path: Path, raw: bytes, svc: ConfigService) -> tuple[tuple[Extr
             pdf.close()
 
     if not any(not sec.unreadable for sec in sections):
+        page_warning = next((sec.unreadable_reason for sec in sections if sec.unreadable_reason), None)
+        if page_warning:
+            message_id = "UI-SOURCE-OCR-PAGE-UNREADABLE"
+            raise DocRefusal(message_id, page_warning)
         refuse(svc, "MSG-DOC-02", name=path.name)
     return tuple(sections), tuple(unread)
 
@@ -1180,6 +1272,7 @@ def extract_document(
     *,
     config: EngineConfig,
     svc: ConfigService | None = None,
+    stop: Callable[[], bool] | None = None,
 ) -> ExtractedDocument:
     """Pure document extractor for txt/md/docx/pdf/xlsx. Stores nothing."""
     svc = svc or ConfigService()
@@ -1189,7 +1282,14 @@ def extract_document(
     office_ext = [str(e).lower() for e in _setting(svc, "office_extensions")]
     image_ext = [str(e).lower() for e in _setting(svc, "image_extensions")]
     if suffix in image_ext:
-        refuse(svc, "MSG-DOC-02", name=path.name)
+        limit_mb = int(config.get("documents.max_file_mb"))
+        if path.stat().st_size > limit_mb * int(_setting(svc, "bytes_per_mb")):
+            refuse(svc, "MSG-DOC-04", name=path.name, limit_mb=limit_mb)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        secs, unread_pages = _extract_picture(path, svc, stop=stop)
+        return ExtractedDocument(source_path=path, format_name="image", sections=secs,
+                                 text="\n\n".join(sec.text for sec in secs if not sec.unreadable),
+                                 raw_sha256=digest, unread_pages=unread_pages)
     allowed = text_ext + office_ext
     if suffix not in allowed:
         refuse(svc, "MSG-DOC-01", name=path.name, supported=", ".join(allowed))
@@ -1224,7 +1324,7 @@ def extract_document(
     elif suffix == ".xlsx":
         secs = _extract_xlsx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     else:
-        secs, unread_pages = _extract_pdf(path, raw, svc)
+        secs, unread_pages = _extract_pdf(path, raw, svc, stop=stop)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),

@@ -52,6 +52,9 @@ class PageTests(unittest.TestCase):
         page = client.post("/ask", data={"question": question, "csrf_token": client.cookies["csrf"]},
                            headers={**origin, "Content-Type": "application/x-www-form-urlencoded", "HX-Request": "true"}).text
         card = html.unescape(page.split("<article>", 1)[1].split("</article>", 1)[0].split("turn-answer", 1)[1])
+        # the chat's own id, the form token and the clock differ from page to page and name nothing
+        card = re.sub(r'(name="(?:conversation_id|csrf_token)" value=")[^"]*', r"\1-", card)
+        card = re.sub(r'(<time class="answer-date">)[^<]*', r"\1-", card)
         for note in answers.out.note_texts:
             self.assertIn(note, card)
             self.assertNotIn("<details", card[:card.index(note)])  # under the number, never only inside a folded block

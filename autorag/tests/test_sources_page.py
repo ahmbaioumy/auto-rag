@@ -23,7 +23,39 @@ HIDDEN_WORD = "private-secret"  # invented test value
 LONG_WORD = "long-invented-" * 200  # invented test value
 
 
+class TableListDuringBuildTests(unittest.TestCase):
+    def test_a_running_build_shows_the_list_read_before_without_asking_the_database(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        controller = SourcesController.__new__(SourcesController)
+        controller._listed, controller._state = {}, {}
+        entry = {"id": "a", "dialect": "sqlite", "path": "one"}
+        controller._connections = lambda: [entry]
+        controller._read_tables = Mock(return_value=[{"name": "t", "columns": 1}])
+        controller.list_tables("a")
+        controller.list_tables("a")
+        self.assertEqual(controller._read_tables.call_count, 2)  # no Build: always fresh
+        controller._state = {"state": "running"}
+        self.assertEqual(controller.list_tables("a"), [{"name": "t", "columns": 1}])
+        self.assertEqual(controller._read_tables.call_count, 2)
+        entry["path"] = "two"  # a changed connection is read again
+        controller.list_tables("a")
+        self.assertEqual(controller._read_tables.call_count, 3)
+
+
 class SourcesViewTests(unittest.TestCase):
+    def test_ocr_review_question_shows_a_safe_cropped_image_beside_reading(self) -> None:
+        from autorag.ui.sources_view import progress_html
+
+        picture = "data:image/png;base64,Y3JvcA=="
+        state = {"state": "ready", "ocr_reviews": [{"page": "Page 2", "file": 'scan"><script>', "count": 3,
+                 "numbers": [{"number": "9", "image_data": picture}, {"number": "8", "image_data": picture}]}]}
+        html = progress_html(state, lambda key, **values: key.format(**values))
+        self.assertEqual(html.count('<img src="data:image/png;base64,Y3JvcA=="'), 2)
+        self.assertEqual(html.count("UI-SOURCE-OCR-NUMBER-QUESTION"), 1)
+        self.assertIn("UI-SOURCE-OCR-MORE-NUMBERS", html)
+        self.assertNotIn('<script>', html)
+
     def test_step_two_type_page_has_one_password_field_and_unique_ids(self) -> None:
         html = build_page([], [], (), {}, lambda key, **values: key, kind="sql_server")
         self.assertIn("UI-SOURCE-STEP-CONNECT", html)

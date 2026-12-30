@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import build_run
+from autorag.engine import build_run, scan_answers
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
@@ -82,6 +82,10 @@ class BuildReviewService:
         path = build_run.file_of(self.root, self.svc, "journal_file")
         return BuildJournal(path) if create or path.is_file() else None
 
+    def _read_without_questions(self, journal: BuildJournal | None) -> bool:
+        """A Build that ran to its end and had nothing to ask: its figures can be prepared and published like any other."""
+        return journal is not None and build_run.file_of(self.root, self.svc, "run_file").is_file()
+
     def _load(self) -> tuple[BuildJournal | None, list[Question], dict[str, str], dict[str, str]]:
         """journal, the questions (what a question depends on comes before it), their states, the answers that hold."""
         journal = self.journal()
@@ -128,7 +132,7 @@ class BuildReviewService:
         events = journal.copy_events() if journal is not None else ()
         if events and events[-1][0] == "changed":
             return {"screen": "copy"}
-        if not questions:
+        if not questions and not self._read_without_questions(journal):
             return {"screen": "none"}
         left = sum(1 for state in states.values() if state in ("open", "waiting"))
         common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
@@ -177,7 +181,13 @@ class BuildReviewService:
             "unknown_consequence": next((c.consequence for c in question.choices if c.id == "dont_know"), ""),
             "previous": earlier[-1] if earlier else None}
         entries = self._entries(question)
-        if entries:
+        if question.kind == "scan":
+            item["other"] = self._own_fields(question)
+            held = {(c["column_id"], str(c["row"])): c["crops"] for c in build_run.load_scans(self.root, self.svc)}
+            values = next(c for c in question.choices if c.id == "other").effect.values
+            for cell, v in zip(item["other"]["cells"], values):
+                cell["crops"] = held.get((v.value[1], v.value[2]), [])
+        elif entries:
             for entry in entries:
                 entry["private"] = all(i in columns and columns[i][1].privacy != "public" for i in entry["ids"])
             item["entries"] = entries
@@ -240,6 +250,9 @@ class BuildReviewService:
         other = next((c for c in question.choices if c.id == "other"), None)
         if other is None:
             return {}
+        if question.kind == "scan":
+            return {"type": "scan", "cells": [{"key": scan_answers.cell_key(n), "row": v.value[2], "read": v.value[3],
+                                               "column": v.value[4]} for n, v in enumerate(other.effect.values)]}
         if any(c.effect.kind == "set_unit" for c in question.choices):
             return {"type": "factor"}
         if question.kind == "codes":
@@ -350,6 +363,13 @@ class BuildReviewService:
             if set(values) != {"day"} or not first <= day < after:
                 return None
             return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]
+        if kind == "scan":
+            cells = {cell["key"]: cell for cell in wanted["cells"]}
+            if set(values) - set(cells):
+                return None
+            own = {key: value for key, value in values.items() if value}
+            shown = [("{} {}".format(cells[key]["column"], cells[key]["row"]), value) for key, value in own.items()]
+            return json.dumps({"scan": own}, ensure_ascii=False, sort_keys=True), shown
         if kind == "names":
             names = [values.get("name:{}".format(n), "") for n in range(len(wanted["names"]))]
             if len(values) != len(names) or not all(names) or len({n.casefold() for n in names}) != len(names):
@@ -381,11 +401,12 @@ class BuildReviewService:
 
     def finish(self, principal: str) -> str:
         journal, questions, states, _answers = self._load()
-        if journal is None or not questions or any(s in ("open", "waiting") for s in states.values()) or self.running():
+        if journal is None or (not questions and not self._read_without_questions(journal)) or any(s in ("open", "waiting") for s in states.values()) or self.running():
             return "stale"
         try:
             build_run.finish(self.root, self.svc, principal)
         except build_run.RunError as exc:
+            logging.getLogger(__name__).error("figures_failed reason=%s", exc)  # a reason code, no data
             return "stale" if str(exc) == "build_changed" else "failed"
         return "saved"
 

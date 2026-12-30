@@ -13,10 +13,12 @@ import shutil
 import sqlite3
 import sys
 import time
+import traceback
 import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -25,6 +27,9 @@ from autorag.engine import answer_factory as af
 from autorag.engine import build_layer
 from autorag.engine import build_run
 from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
+from autorag.engine import topic_answers
 from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
 from autorag.engine.audit import AuditStore
@@ -244,6 +249,8 @@ class ServerSources(Sources):
         for output in built["outputs"]:
             server.drop(output["database"])
             server.sqlcmd(["-i", output["tsql"]])
+            # the setting a company database needs so the tables are read as of one moment (off by default)
+            server.sqlsrv._admin(f"ALTER DATABASE [{output['database']}] SET ALLOW_SNAPSHOT_ISOLATION ON;")  # noqa: SLF001
             server.give_read(output["database"])
 
     def sources(self):
@@ -335,8 +342,12 @@ class Chain:
         bp.confirm_figures(self.store, source.source_id, shown)
 
     def publish(self, actor: str) -> None:
-        self.served = layer_publish.publish_run(self.data, svc=self.svc, store=self.store, egress=self.egress,
-                                                actor=actor, audit=self.audit)
+        try:
+            self.served = layer_publish.publish_run(self.data, svc=self.svc, store=self.store, egress=self.egress,
+                                                    actor=actor, audit=self.audit)
+        except Exception:  # the pages log the kind only; the data here is invented
+            traceback.print_exc()
+            raise
 
     def update(self, *, sources=None, cancelled=lambda: False, adapter=None) -> rw.Update:
         adapter = adapter or Scripted()
@@ -379,10 +390,21 @@ class Chain:
         assert got == [tuple(w) for w in wanted], what
 
     def answer_the_questions(self) -> None:
+        """Only what is still open: the answers carried from before stay as they are."""
         outcome = build_run.replay(self.data, self.svc)
-        made = type("Made", (), {"outcome": outcome, "packages": build_run.load_packages(self.data, self.svc)})
+        states = self.service._load()[2]  # noqa: SLF001
+        rest = []
         for question in outcome.questions:
+            if states[question.id] not in ("open", "waiting"):
+                continue
             print("asked:", question.kind, question.wording.split("\n")[0][:200], flush=True)
+            if question.kind == "codes" and not {"right", "leave"} & {c.id for c in question.choices}:
+                # no document says it for these months: the admin does not know either, the values stay unnamed
+                self.service.answer("admin", question.id, question.proposal_hash, "dont_know", {}, False)
+            else:
+                rest.append(question)
+        made = type("Made", (), {"outcome": type("Open", (), {"questions": rest}),
+                                 "packages": build_run.load_packages(self.data, self.svc)})
         bp.answer_on_the_pages(self.service, made)
 
     def state(self) -> dict:
@@ -537,7 +559,7 @@ def test_09_a_new_month_waits_and_then_is_answered(chain):
     world.run(database, _copy_rows(world, database, "calls_2025_11", "calls_2026_01", "M", "delivery_id LIKE 'D%'",
                                    call_id="'M'" + world.cat + "call_id", call_date=world.date_later("call_date")))
     made = chain.update()
-    assert made.result == "waiting" and made.values["count"] > 0, made
+    assert made.result == "waiting" and 0 < made.values["count"] <= 8, made  # only what the new month raises
     assert chain.state()["status"] == "waiting" and chain.shown() == before
     chain.answer_the_questions()
     _published(chain, "new month")
@@ -560,6 +582,200 @@ def test_10_a_new_column(chain):
     chain.check("new column")
 
 
+def answer_first_way(service: BuildReviewService) -> None:
+    """Every open question on the pages: a list is confirmed, else the first answer (a month is complete, the sale number is one sale, a
+    sale written twice counts once)."""
+    clicks = 0
+    while (page := service.page())["screen"] == "question":
+        item, clicks = page["question"], clicks + 1
+        assert clicks < 60
+        if item.get("entries"):
+            service.confirm_list("admin", item["id"], item["proposal_hash"], [e["key"] for e in item["entries"]])
+            continue
+        choice = "complete" if item["kind"] == "coverage" else item["choices"][0]["id"]  # the shop is closed after the 27th
+        result, _ = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
+        if result == "confirm":
+            service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
+
+
+def test_only_the_next_month_of_a_series_is_taken_over_without_asking():
+    def table(ident: str, name: str, *columns: str):
+        payload = SimpleNamespace(table=SimpleNamespace(name=name), columns=[
+            SimpleNamespace(resource=SimpleNamespace(id=c)) for c in columns])
+        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload)
+
+    old = [table("t1", "sale_2024_01", "a"), table("t2", "sale_2024_02", "b")]
+    new = [table("t2", "sale_2024_02", "b", "extra"), table("t3", "sale_2024_03", "c"), table("t4", "refunds", "d")]
+    added, gone = rw.month_changes(old, new)
+    assert added == {"t3", "c"} and gone == {"t1", "a"}
+
+
+# ---- 3b. a second topic: ten updates of a shop's month tables in one SQLite file -------------------------------------------
+
+# The line number is the table's key; the sale number is what one sale is told apart by, and the app asks about it
+SHOP = "(line_id INTEGER PRIMARY KEY, sale_id INTEGER, sale_date TEXT, amount INTEGER)"
+
+
+@pytest.mark.skipif(SQL_SERVER, reason="the SQLite topic")
+def test_ten_updates_of_a_second_topic(tmp_path):
+    case = unittest.TestCase()
+    path, data = tmp_path / "shop.sqlite", tmp_path / "data"
+
+    def run(*statements: str) -> None:
+        with closing(sqlite3.connect(path)) as db, db:
+            for statement in statements:
+                db.execute(statement)
+
+    with closing(sqlite3.connect(path)) as db, db:
+        for month in range(1, 13):
+            db.execute(f"CREATE TABLE sale_2024_{month:02d} {SHOP}")
+            db.executemany(f"INSERT INTO sale_2024_{month:02d} (sale_id,sale_date,amount) VALUES (?,?,?)",
+                           ((month * 100_000 + i, f"2024-{month:02d}-{i % 27 + 1:02d}", i % 90) for i in range(200)))
+        # some sales are written twice by the till: one sale, counted once
+        db.execute("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id,sale_date,amount FROM sale_2024_12 "
+                   "WHERE sale_id%40=7")
+    svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
+    egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
+                                     last_block_path=tmp_path / "block.json")
+    sources = lambda: [layer_publish.reading("shop", lambda: path, svc, None, egress)]  # noqa: E731
+    store = KnowledgeStore(replace(StoreSettings.from_config(svc), store_folder=str(tmp_path / "store")))
+    audit, auth, served = AuditStore(tmp_path / "audit.sqlite"), tr._auth(case), []  # noqa: SLF001
+
+    def publish(actor: str) -> None:
+        served.append(layer_publish.publish_run(data, svc=svc, store=store, egress=egress, actor=actor, audit=audit))
+
+    data.mkdir()
+    build_layer.build_layer(sources(), svc=svc, config=svc.load(), data_root=data, adapter=Scripted(),
+                            token=build_layer.CancelToken())
+    service = BuildReviewService(data, svc=svc)
+    service.publisher = publish
+    answer_first_way(service)
+    assert service.finish("admin") == "saved" and service.publish("admin") == "saved"
+    source, shown = served[-1]
+    auth.grant_resource("analyst", [source.source_id])
+    bp.confirm_figures(store, source.source_id, shown)
+
+    year, late, january = ((dt.date(2024, 1, 1), dt.date(2025, 1, 1)), (dt.date(2024, 11, 1), dt.date(2025, 1, 1)),
+                           (dt.date(2025, 1, 1), dt.date(2025, 2, 1)))
+    kept = {year: [0, 0], late: [0, 0], january: [0, 0]}
+
+    def published_figures(period) -> list[int]:
+        source, shown = served[-1]
+        engine, _entry, _admin = app_main.build_source_components(
+            source, store=store, config=shown.load(), config_service=shown, pack={}, egress=egress, audit=audit,
+            gate=af.make_gate(shown, AuthPolicySource(auth)), auth=auth)
+        table = build_run.approve(data, svc)[2].table_name
+        got = []
+        for operation, column in ((gm.ROWS, table), (gm.OP_SUM, f"{table}.amount")):
+            plan = {"operation": operation, "column": column, "from": period[0].isoformat(),
+                    "to": (period[1] - dt.timedelta(1)).isoformat()}
+            try:
+                rows = tw.ask(engine, plan)
+            except LookupError:  # say what the layer of this topic lists
+                held = engine._catalogue_for(store.active_generation())  # noqa: SLF001
+                print("asked for", column, "listed:", [(e.id, e.kind, e.role) for e in held.entries], flush=True)
+                generation, hidden = store.active_generation(), kb.read_hidden_names(store, store.active_generation())
+                structure = kb.read_structure(store, generation, source.source_id)
+                print("scanned:", None if structure is None else [
+                    (t.name, [(c.name, c.sensitive, c.sensitive_reason) for c in t.columns]) for t in structure.tables])
+                made = kl.compute(store, generation, source.source_id, config_service=shown, pack={},
+                                  hidden=tuple(hidden), confirm_groups=False)
+                print("hidden:", hidden, "layer:", None if made is None else (
+                    [t.name for t in made.model.tables], [e.id for e in made.entries]), flush=True)
+                raise
+            got.append(int(rows[0][1] or 0) if rows else 0)
+        return got
+
+    def independent_figures(period) -> list[int]:
+        with closing(sqlite3.connect(path)) as db:
+            names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sale%'")]
+            parts = " UNION ALL ".join(f"SELECT sale_id,sale_date,amount FROM {name}" for name in names)
+            return list(db.execute(f"SELECT COUNT(*),COALESCE(SUM(amount),0) FROM (SELECT DISTINCT sale_id,sale_date,amount "
+                                   f"FROM ({parts})) WHERE sale_date>=? AND sale_date<?",
+                                   (period[0].isoformat(), period[1].isoformat())).fetchone())
+
+    def shown_now() -> list[list[int]]:
+        return [published_figures(period) for period in (year, late)]
+
+    def check(what: str, *periods) -> None:
+        for period in periods or (year, late):
+            wanted = [n + k for n, k in zip(independent_figures(period), kept[period])]
+            got = published_figures(period)
+            print(f"shop {what} {period[0]}: published {got} independent {wanted}", flush=True)
+            assert got == wanted, what
+
+    def update(*, lost: bool = False, cancelled=lambda: False) -> rw.Update:
+        def refused(allowed):
+            raise ConnectionError()
+
+        found = (lambda: [replace(sources()[0], connect=refused)]) if lost else sources
+        made = rw.update_layer(data, svc=svc, sources=found, adapter=Scripted(), publish=publish,
+                               cancelled=cancelled, today=dt.date(2025, 3, 1))
+        print(f"shop update: {made.result} {made.key} built={made.built} calls={made.calls}", flush=True)
+        return made
+
+    def settled() -> None:
+        made = update()
+        if made.result == "waiting":
+            answer_first_way(service)
+            made = update()
+        assert made.result == "published", (made.result, made.key, made.values)
+
+    check("first Publish")
+    generation = store.active_generation()
+    made = update()  # 1
+    assert (made.result, made.built, made.calls) == ("unchanged", False, 0) and store.active_generation() == generation
+    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+1000,sale_date,amount FROM sale_2024_12 "
+        "WHERE sale_id%10=0")  # 2
+    settled()
+    check("new rows")
+    run("UPDATE sale_2024_11 SET amount=amount+7 WHERE sale_id%50=1")  # 3
+    settled()
+    check("corrections")
+    run("CREATE TABLE again AS SELECT * FROM sale_2024_11", "DELETE FROM sale_2024_11",  # 4: the same delivery again
+        "INSERT INTO sale_2024_11 SELECT * FROM again", "DROP TABLE again")
+    made = update()
+    assert (made.result, made.built, made.calls) == ("unchanged", False, 0), made
+    check("repeated delivery")
+    before = shown_now()
+    made = update(lost=True)  # 5
+    assert (made.result, made.key) == ("failed", "UI-UPDATE-SOURCE-FAILED") and shown_now() == before, made
+    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+2000,sale_date,amount FROM sale_2024_12 "
+        "WHERE sale_id%25=0")  # 6
+    asked_to_stop: list = []
+    made = update(cancelled=lambda: asked_to_stop.append(1) or len(asked_to_stop) > 4)
+    assert made.result == "stopped" and shown_now() == before, made
+    settled()
+    check("after the stop")
+    run("DELETE FROM sale_2024_10 WHERE sale_id%25=0")  # 7: 4 % gone
+    settled()
+    check("4 % gone")
+    before = shown_now()
+    run("DELETE FROM sale_2024_10 WHERE sale_id%25=1")  # 8: and again: asked
+    made = update()
+    assert (made.result, made.key) == ("question", "UI-UPDATE-QUESTION-ROWS") and shown_now() == before, made
+    assert rw.answer_missing(data, rw.KEPT)
+    settled()
+    assert shown_now() == before, "cleaned up only: the layer keeps them"
+    kept[year] = [a - b for a, b in zip(before[0], independent_figures(year))]
+    assert kept[year][0] > 0
+    check("kept")
+    before = shown_now()
+    run("DELETE FROM sale_2024_09")  # 9: a whole month gone, on purpose
+    made = update()
+    assert made.result == "question" and shown_now() == before, made
+    assert rw.answer_missing(data, rw.DELETED)
+    settled()
+    check("a month deleted")
+    run(f"CREATE TABLE sale_2025_01 {SHOP}",  # 10: a new month with a new column
+        "INSERT INTO sale_2025_01 (sale_id,sale_date,amount) SELECT DISTINCT sale_id+5000000,"
+        "'2025-01'||substr(sale_date,8),amount FROM sale_2024_12",
+        "ALTER TABLE sale_2025_01 ADD COLUMN shop_note TEXT")
+    settled()
+    check("new month with a new column", year, late, january)
+    case.doCleanups()
+
+
 # ---- 3. about a million rows ------------------------------------------------------------------------------------------------
 
 ROWS = int(os.environ.get("CORE_REFRESH_ROWS", "0"))
@@ -579,8 +795,8 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
     each = ROWS // 12
     with closing(sqlite3.connect(path)) as db, db:
         for month in range(1, 13):
-            db.execute(f"CREATE TABLE sale_2024_{month:02d} (sale_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)")
-            db.executemany(f"INSERT INTO sale_2024_{month:02d} VALUES (?,?,?)",
+            db.execute(f"CREATE TABLE sale_2024_{month:02d} {SHOP}")
+            db.executemany(f"INSERT INTO sale_2024_{month:02d} (sale_id,sale_date,amount) VALUES (?,?,?)",
                            ((month * 10_000_000 + i, f"2024-{month:02d}-{i % 27 + 1:02d}", i % 90) for i in range(each)))
     svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
     egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
@@ -597,17 +813,7 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
                             token=build_layer.CancelToken())
     service = BuildReviewService(data, svc=svc)
     service.publisher = publish
-    clicks = 0
-    while (page := service.page())["screen"] == "question":
-        item, clicks = page["question"], clicks + 1
-        assert clicks < 60
-        if item.get("entries"):
-            service.confirm_list("admin", item["id"], item["proposal_hash"], [e["key"] for e in item["entries"]])
-            continue
-        choice = "no" if item["kind"] == "identity" else item["choices"][0]["id"]
-        result, _ = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
-        if result == "confirm":
-            service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
+    answer_first_way(service)
     assert service.finish("admin") == "saved" and service.publish("admin") == "saved"
     print(f"{ROWS} rows: first Build and Publish {time.monotonic() - began:.0f} s, peak {_peak_mb():.0f} MB")
 
@@ -615,6 +821,16 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
         return rw.update_layer(data, svc=svc, sources=sources, adapter=Scripted(), publish=publish,
                                cancelled=lambda: False)
 
+    def published_as_the_source() -> None:
+        """The layer holds every row and the same total as the source."""
+        table = build_run.approve(data, svc)[2].table_name
+        with closing(sqlite3.connect(store.gen_dir(store.active_generation()) / topic_answers.FILE_NAME)) as db:
+            got = db.execute(f'SELECT COUNT(*),SUM(amount) FROM "{table}"').fetchone()
+        with closing(sqlite3.connect(path)) as db:
+            parts = " UNION ALL ".join(f"SELECT amount FROM sale_2024_{m:02d}" for m in range(1, 13))
+            assert got == db.execute(f"SELECT COUNT(*),SUM(amount) FROM ({parts})").fetchone()
+
+    published_as_the_source()
     began = time.monotonic()
     assert update().result == "unchanged"
     print(f"update with nothing changed {time.monotonic() - began:.0f} s, peak {_peak_mb():.0f} MB")
@@ -625,4 +841,5 @@ def test_time_and_memory_with_one_percent_changed(tmp_path):
     print(f"update with 1 % changed: {made.result} {made.key} {time.monotonic() - began:.0f} s, calls {made.calls}, "
           f"peak {_peak_mb():.0f} MB, python {sys.version.split()[0]}")
     assert made.result == "published", made
+    published_as_the_source()
     case.doCleanups()

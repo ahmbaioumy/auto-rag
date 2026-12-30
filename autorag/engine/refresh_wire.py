@@ -8,14 +8,16 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import json
+import re
 import logging
 import os
 import shutil
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import AbstractSet as Set, Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_layer as layer
 from autorag.engine import build_run
@@ -342,38 +344,93 @@ def looks_like_window(copy: Path, info: Mapping[str, Any], most_days: int, today
 
 # ---- the admin's answers to questions that mean the same -------------------------------------------------------------------
 
-def _meaning(question: Question) -> str:
-    """What a question decides, without the figures that grow with every day (row counts, the last day read)."""
+def _meaning(question: Question, aside: Set[str] = frozenset()) -> str:
+    """What a question decides, without the figures that grow with every day (row counts, the last day read). `aside`:
+    ids of tables and columns that only one of the two runs has (a new month, a month that is gone)."""
     choices = []
     for choice in question.choices:
         values = [value.model_dump(mode="json")["value"] for value in choice.effect.values]
         if choice.effect.kind == "set_codes" or (question.kind == "codes" and choice.id == "other"):
-            values = sorted(json.dumps(list(v)[:3]) for v in values)
+            rows = [tuple(v[:3]) for v in values]  # table, code, meaning
+            stay = [r for r in rows if r[0] not in aside]
+            known = {r[1:] for r in stay}
+            values = sorted({json.dumps(r[1:]) for r in stay} | {json.dumps(r[1:]) for r in rows if r[1:] not in known})
         elif choice.id == "through":
             values = []
-        choices.append([choice.id, choice.effect.kind, sorted(choice.effect.target_ids), values])
+        elif question.kind == "mapping" and choice.effect.kind == "set_mapping":  # list entries: table, name, columns
+            values = sorted(json.dumps([v[1], sorted(set(v[2:]) - aside)]) if isinstance(v, list) else json.dumps(v)
+                            for v in values)
+        else:
+            values = [[x for x in v if x not in aside] if isinstance(v, list) else v for v in values]
+        choices.append([choice.id, choice.effect.kind, sorted(set(choice.effect.target_ids) - aside), values])
     return json.dumps([question.kind, choices], sort_keys=True)
 
 
-def answered_before(journal: BuildJournal) -> dict[str, tuple[str, dict]]:
-    """question id -> (meaning, the answer that holds)."""
+def answered_before(journal: BuildJournal) -> dict[str, tuple[Question, dict]]:
+    """question id -> (question, the answer that holds)."""
     asked = {q.id: q for q in (Question.model_validate_json(p) for p, _s in journal.questions())}
-    return {key: (_meaning(asked[key]), record) for key, record in journal.answer_records().items() if key in asked}
+    return {key: (asked[key], record) for key, record in journal.answer_records().items() if key in asked}
 
 
-def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[str, dict]]) -> list[Question]:
+def table_series(packages: Sequence[Any]) -> dict[str, tuple[str, frozenset[str]]]:
+    """table id -> (its series: the source and the name without its numbers, the ids of the table and its columns)."""
+    return {p.resource_id: (f"{p.source_id} {re.sub('[0-9]+', '#', p.payload.table.name.casefold())}",
+                            frozenset([p.resource_id, *(c.resource.id for c in p.payload.columns)]))
+            for p in packages if p.payload_kind == "TABLE"}
+
+
+def month_changes(old: Sequence[Any], new: Sequence[Any]) -> tuple[frozenset[str], frozenset[str]]:
+    """(added, gone) ids. Added counts only a further table of a series that was there (the next month): any other new
+    table or column is asked about."""
+    before, now = table_series(old), table_series(new)
+    series = {name for name, _ids in before.values()}
+    everything = frozenset(i for _name, ids in before.values() for i in ids)
+    added = frozenset(i for table, (name, ids) in now.items() if table not in before and name in series for i in ids)
+    gone = everything - frozenset(i for _name, ids in now.values() for i in ids)
+    return added, gone
+
+
+def _prerequisites_first(asked: Sequence[Question]) -> list[Question]:
+    """`question_states` needs what a question depends on before it; the journal keeps the questions in another order."""
+    by_id, order = {q.id: q for q in asked}, {}
+
+    def place(question: Question) -> None:
+        if question.id not in order:
+            for needed in question.dependencies:
+                if needed.id in by_id:
+                    place(by_id[needed.id])
+            order[question.id] = question
+
+    for question in asked:
+        place(question)
+    return list(order.values())
+
+
+def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[Question, dict]],
+                  added: Set[str] = frozenset(), gone: Set[str] = frozenset()) -> list[Question]:
     """Gives the earlier answers to the questions that decide the same; returns what is still open."""
     asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
     held = journal.answer_records()
+    then = {key: _meaning(question, gone) for key, (question, _record) in before.items()}
+    now = {question.id: _meaning(question, added) for question in asked}
+    once_then, once_now = Counter(then.values()), Counter(now.values())
+    by_meaning = {meaning: key for key, meaning in then.items() if once_then[meaning] == 1}
     for question in asked:
-        earlier = before.get(question.id)
-        if question.id in held or earlier is None or earlier[0] != _meaning(question):
+        meaning = now[question.id]
+        key = question.id if then.get(question.id) == meaning else (
+            by_meaning.get(meaning) if once_now[meaning] == 1 else None)  # its id names the tables, so it moved
+        if question.id in held or key is None:
             continue
-        record = earlier[1]
+        record = before[key][1]
+        selected = record["selected_ids"]
+        if selected is not None:  # a ticked entry of a list takes its column of the new month with it
+            yes = next(c for c in question.choices if c.id == "yes")
+            selected = tuple(i for v in yes.effect.values if v.kind == "string_list"
+                             and set(v.value[2:]) & set(selected) for i in v.value[2:])
         journal.submit_answer(question.id, question.proposal_hash, record["actor_id"], record["verbatim"],
-                              record["choice_id"], selected=record["selected_ids"],
+                              record["choice_id"], selected=selected,
                               confirmed_hash=record["confirmed_patch_hash"], replace=True)
-    states = question_states(asked, journal.answers())
+    states = question_states(_prerequisites_first(asked), journal.answers())
     return [q for q in asked if states[q.id] in ("open", "waiting")]
 
 
@@ -465,7 +522,7 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         if not reachable:
             raise UpdateStopped("failed", "UI-UPDATE-SOURCE-FAILED", source=ident)
     journal = BuildJournal(build_run.file_of(root, svc, "journal_file"))
-    before = answered_before(journal)
+    before, packages_before = answered_before(journal), build_run.load_packages(root, svc)
     read_at = _now()
     found: dict[str, Any] = {"read": (), "changed": []}
     state = read_state(root)
@@ -494,15 +551,18 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
     if cancelled():
         raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
     try:
+        # a source without a snapshot: what the admin accepted for the data in use holds for its updates too
         built = layer.build_layer(list(chosen.values()), svc=svc, config=config, data_root=root, adapter=adapter,
-                                  token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy)
+                                  token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy,
+                                  accept_unaligned=build_run.not_one_moment(root, svc))
     except UpdateStopped as stop:
         if stop.result == "unchanged":
             return Update("unchanged", tables_read=found["read"])
         raise
     if built.failed_units:
         raise UpdateStopped("failed", "UI-UPDATE-AI-FAILED")
-    open_questions = carry_answers(journal, before)
+    open_questions = carry_answers(journal, before,
+                                   *month_changes(packages_before, build_run.load_packages(root, svc)))
     common = {"tables_read": found["read"], "tables_changed": tuple(found["changed"]), "built": True,
               "calls": built.calls}
     if open_questions:
