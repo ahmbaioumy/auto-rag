@@ -50,6 +50,7 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
+from autorag.engine import shapes
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
 from autorag.engine import waiting_count
@@ -1431,6 +1432,7 @@ class AnswerEngine:
                 catalogue.topic.refuse_private(asked)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
             self._whole_links(catalogue, whole, principal_id)
+            shapes.proven(self, catalogue, prepared, principal_id)
             if catalogue.topic is not None:
                 catalogue.topic.require(prepared, asked.period())
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False

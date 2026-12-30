@@ -25,6 +25,7 @@ from autorag.engine import ask_back, build_examples, compound, language, plan_li
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
+from autorag.engine import shapes
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
@@ -1348,6 +1349,11 @@ class ConfirmWay:
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
+        if taken.kind == compound.PARTS and shapes.needs_together(found[0][0]):
+            made = shapes.one_form([part for part in found if _may_hold(layer, part[0])] or found, layer.table_of)
+            if made is None:
+                return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+            return "plan", compound.ONE, [made], ""
         if taken.kind not in (compound.ONE, compound.WITHOUT) and any(form.get("per") for form, _ in found):
             return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
@@ -1400,6 +1406,8 @@ class ConfirmWay:
 
     def _offer(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], form: dict[str, Any],
                joins: Any, reply: str, confirmed: Mapping[str, Any] | None, read_again: Any = None) -> Any:
+        if shapes.is_shape(form):
+            return shapes.offer(self, layer, question, principal_id, key, form, joins, reply, confirmed)
         found = [r for r in (self._reading(layer, f, joins, confirmed, principal_id) for f in readings(layer, form))
                  if r is not None]
         if not any(r.form == form for r in found):  # the model's own plan is refused: say the true reason, no substitute

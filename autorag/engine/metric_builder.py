@@ -602,7 +602,8 @@ def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.dat
     known = {t.name: t for t in model.tables}
     if table not in known:
         raise ValueError(table)  # unreachable: the table comes from a certified plan of this model
-    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via else mg._table_node(table)
+    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via \
+        else mg.derived_source(known[table], table.split(".")[-1]) if known[table].parts or known[table].keep else mg._table_node(table)
     select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(source)
     time_column = known[table].time_column
     if period is not None and time_column is not None:

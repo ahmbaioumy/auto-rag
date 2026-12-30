@@ -24,6 +24,7 @@ from sqlglot import exp
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
+from autorag.engine import shapes
 from autorag.engine import wording
 from autorag.engine.config import ConfigService, get_message
 
@@ -34,7 +35,7 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure", "from", "to", "low", "things", "having"})
+                        "of", "words_not_understood", "sure", "from", "to", "low", "things", "having", "parts"})
 _DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -95,6 +96,7 @@ class Plan:
     low: bool = False  # `top` takes the SMALLEST figures
     things: bool = False  # the figure is HOW MANY things of `per` there are (whose first step fits `having`)
     having: tuple[str, str] = ()  # (comparison, number) on the first step of each thing
+    parts: tuple[str, ...] = ()  # the other tables of one table kept in parts: read together as one, never added up
 
     @property
     def second(self) -> str:
@@ -157,7 +159,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
                 "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True, things,
-                tuple(having))
+                tuple(having), _tables(raw.get("parts", ())))
     if plan.days and (plan.year or plan.month):
         raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
@@ -169,6 +171,12 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if (plan.top or plan.low) and not plan.split:
         raise Refused(TOP)
     return plan
+
+
+def _tables(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(t, str) or not t for t in raw) or len(set(raw)) != len(raw):
+        raise Refused(BAD_FORM)
+    return tuple(raw)
 
 
 def _range(raw: Mapping[str, Any]) -> tuple[_dt.date, _dt.date] | None:
@@ -270,6 +278,7 @@ class Prepared:
     literal: Mapping[str, tuple[str, bool]] = field(default_factory=dict)  # dimension -> (stored value, as a number)
     compare: Mapping[str, str] = field(default_factory=dict)  # dimension -> comparison, where it is not "="
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
+    union: mg.Table | None = None  # the table with its other parts: its rows are read from all of them
     automatic: bool = False  # usable at once, nobody has confirmed it yet
     scale: int = 0  # decimals of a figure that is stored as a whole number
     unnamed: bool = False  # a group is an id without an approved name: only the number is known
@@ -286,7 +295,7 @@ class Prepared:
     def key(self) -> str:
         return json.dumps([self.operation, self.plan.column, self.shown_filters, self.groups, self.plan.per, self.plan.operation,
                            self.plan.things, self.plan.having,
-                           self.plan.date_column, sorted(self.compare.items())],
+                           self.plan.date_column, sorted(self.compare.items()), self.plan.parts],
                           ensure_ascii=False)
 
     @property
@@ -332,7 +341,8 @@ class Prepared:
         dimensions = (*catalogue.model.dimensions, *self.extra)
         if self.per:
             dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
-        tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
+        own = self.union or self.dated
+        tables = tuple(own if own and t.name == own.name else t for t in catalogue.model.tables)
         model = replace(catalogue.model, tables=tables, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
         return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
 
@@ -462,6 +472,9 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
         if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
             raise Refused(PROTECTED)  # never the name of the column or of its table
         out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
+    if plan.parts:  # the person needs the same right on every part
+        base = known[plan.column].table
+        out += [(part, c) for part in plan.parts for table, c in out if table == base]
     return tuple(dict.fromkeys(out))
 
 
@@ -773,8 +786,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = tuple(replace(m, additivity="additive") for m in measures)
         plan, operation = replace(plan, per=entry.table), gm.OP_SUM
     columns = tuple(dict.fromkeys((*columns, *needed)))
-    return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
+    prepared = Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)
+    return shapes.together(catalogue, prepared) if plan.parts else prepared

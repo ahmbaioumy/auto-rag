@@ -134,6 +134,8 @@ class Table:
     entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
     # rows without a date of their own: (own link column, parent table, parent key, parent date column); time_column is then ROW_DATE
     date_via: tuple[str, str, str, str] | None = None
+    parts: tuple[str, ...] = ()  # other tables that hold rows of this one table (kept in parts)
+    keep: tuple[str, ...] = ()  # the columns the calculation reads, when the rows are read through `derived_source`
 
 
 ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
@@ -160,6 +162,18 @@ def dated_source(table: Table, alias: str) -> exp.Expression:
     rows = rows.from_(_table_node(table.name).as_("gm_c")).join(
         _table_node(parent).as_("gm_p"), on=exp.EQ(this=exp.column(column, table="gm_c"), expression=exp.column(key, table="gm_p")),
         join_type="left")
+    return rows.subquery(alias)
+
+
+def derived_source(table: Table, alias: str) -> exp.Expression:
+    """The rows of a table kept in parts, all of them together (UNION ALL: every row once, as the parts hold it)."""
+    rows: exp.Expression | None = None
+    for index, name in enumerate((table.name, *table.parts)):
+        own = f"gm_u{index}"
+        read = [exp.alias_(exp.column(c, table=own), c) for c in table.keep] or [exp.alias_(exp.Literal.number(1), "gm_one")]
+        one = exp.select(*read).from_(_table_node(name).as_(own))
+        rows = one if rows is None else exp.union(rows, one, distinct=False)
+    assert rows is not None
     return rows.subquery(alias)
 
 
@@ -596,6 +610,8 @@ class _World:
         dated = self.tables.get(table)
         if dated is not None and dated.date_via:
             return dated_source(dated, alias)  # type: ignore[return-value]
+        if dated is not None and (dated.parts or dated.keep):
+            return derived_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
 
     def column_home(self, name: str) -> tuple[str, str]:
