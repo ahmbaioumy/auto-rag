@@ -98,8 +98,8 @@ def test_a_condition_nobody_asked_for_is_marked_and_can_be_left_out(shop):
     out, _last, _model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "b")
     labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
     assumed = get_message("CONFIRM-ASSUMED", what="")
-    assert len(labels) == 2 and assumed in labels[0] and assumed not in labels[1], labels
-    assert _click(shop, "b", labels[1]) == [600]
+    assert len(labels) == 2 and assumed not in labels[0] and assumed in labels[1], labels  # nothing assumed stands first
+    assert _click(shop, "b", labels[0]) == [600]
 
 
 def test_lines_and_the_things_they_belong_to_are_both_offered(shop):
@@ -268,3 +268,33 @@ def test_named_lines_are_offered_when_the_things_they_belong_to_would_be_counted
     assert len(labels) >= 2, (out.message, labels)  # never the number of jobs shown at once for "how many fittings"
     assert _click(shop, "lines", labels[0]) == [_plain(shop[0], "SELECT COUNT(*) FROM fittings f JOIN jobs j "
                                                       "ON j.job_id = f.job_id WHERE j.state = 'Waiting'")]
+
+
+class _Twice(_Scripted):
+    """The second reading of a question gets another statement."""
+
+    def __init__(self, first: str, second: str) -> None:
+        super().__init__()
+        self.replies = [first, second]
+
+    def plan_form(self, question, principal_id, *, system_prompt, **_more):
+        self.systems.append(system_prompt)
+        return {"reply": self.replies[min(len(self.systems), 2) - 1]}
+
+
+def test_two_different_readings_are_both_asked_about_and_neither_stands_first(shop):
+    _path, engine, user = shop
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'")
+    out = engine._confirm_way.answer("How many are there of the jobs that matter?", user, "two", model)  # noqa: SLF001
+    assert len(model.systems) == 2 and model.systems[0] != model.systems[1], "the cards in another order"
+    labels = [c.label for c in out.choices]
+    assert labels[0] == get_message("CONFIRM-NONE"), labels
+    assert any("Finished" in s for s in labels) and any("Waiting" in s for s in labels), labels
+    assert get_message("CONFIRM-D-FILTER") in out.message, out.message
+
+
+def test_a_reading_carried_whole_is_read_once(shop):
+    _path, engine, user = shop
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "SELECT COUNT(*) FROM workshops")
+    out = engine._confirm_way.answer("How many jobs were there in 2019?", user, "once", model)  # noqa: SLF001
+    assert not out.choices and len(model.systems) == 1

@@ -90,33 +90,38 @@ class Asked:
         engine, way, user = self.engine, self.engine._confirm_way, self.user  # noqa: SLF001
         place = (user, conversation)
         way.last.pop(place, None)
+        way._pending.pop(place, None)  # noqa: SLF001
         began = time.monotonic()
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
                       why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
-                      way="confirm" if last else "other")
+                      way="confirm" if last else "other",
+                      second_reply=last.get("second_reply", ""), second_seconds=last.get("second_seconds", 0))
         if out.choices:
             none = get_message("CONFIRM-NONE")
             pending = way._pending.get(place)  # noqa: SLF001
             shown = dict(pending.shown) if pending else {}
             labels = [c.label for c in out.choices if c.label != none]
             record.update(offered=labels, marked=[list(r.marks) for r in shown.values()],
-                          offered_plans=[r.form for r in shown.values()])
-            right = None
-            for at, label in enumerate(labels):
-                reading = shown.get(label)
-                if reading is None:
-                    break
+                          offered_plans=[r.form for r in shown.values()], no_first=out.choices[0].label == none)
+
+            def judged_button(reading: Any) -> str:
                 engine._tls.catalogue = None  # noqa: SLF001
                 got, rows = way.figures(reading, user)
-                good = not got.message_id and kind == "answer" and fits(rows, key)
-                if at == 0:
-                    record["first_button"] = "right" if good else ("refused" if got.message_id else "wrong")
-                if good:
-                    right = label
-                    break
+                if got.message_id:
+                    return "refused"
+                return "right" if kind == "answer" and fits(rows, key) else "wrong"
+
+            found = {label: judged_button(shown[label]) for label in labels if label in shown}
+            right = next((label for label, got in found.items() if got == "right"), None)
+            # "no reading stands first": the person who takes the first button gets no figure
+            record["first_button"] = "refused" if record["no_first"] or not labels else found.get(labels[0], "refused")
+            for name, (readings, first_ok) in last.get("variants", {}).items():
+                got = [judged_button(r) for r in readings]
+                record.setdefault("variants", {})[name] = {"first": got[0] if got and first_ok else "refused",
+                                                           "offered": "right" in got, "no_first": not first_ok}
             if right is not None:
                 engine.answer(right, user, conversation_id=conversation, ai=self.ai)
                 record["outcome"] = "right_click"
@@ -283,7 +288,14 @@ def run(args: argparse.Namespace) -> int:
                 firsts = collections.Counter(first_of(r) for r in found)
                 print(f"SCORE {kind} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
                       f"{firsts['refused']}; beside it: right at once {counts['right_at_once']}, right button offered "
-                      f"{counts['right_click']}")
+                      f"{counts['right_click']}; no reading first {sum(1 for r in found if r.get('no_first'))}")
+                for variant in ("one", "one_ordered", "two", "two_ordered"):
+                    got = [r.get("variants", {}).get(variant) for r in found]
+                    firsts = collections.Counter(v["first"] if v else first_of(r) for v, r in zip(got, found))
+                    offered = sum(1 for v, r in zip(got, found)
+                                  if (v["offered"] if v else r["outcome"] == "right_click"))
+                    print(f"VARIANT {variant} {kind} {len(found)}: first button right {firsts['right']}, wrong "
+                          f"{firsts['wrong']}, refused {firsts['refused']}; right button offered {offered}")
         seconds = [r["seconds"] for r in records if "seconds" in r] or [0]
         late = sum(1 for r in records if r.get("message_id") == "CONFIRM-AI-LATE")
         print(f"TOTAL model {args.model}: seconds median {statistics.median(seconds)} slowest {max(seconds)}, "

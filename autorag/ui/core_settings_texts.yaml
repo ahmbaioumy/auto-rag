@@ -130,6 +130,7 @@ settings:
   answer.confirm_model_seconds: ["Longest time for one question", "Time for the AI's reading of a question and its new tries together.", "A slow computer gets more time.", "You wait less, a slow reading is stopped."]
   answer.confirm_out_tokens: ["Longest reply of the AI for one reading", "How long the reply of the AI may be.", "Long calculations fit, slower.", "Faster, a long calculation may be cut."]
   answer.confirm_repairs: ["New tries after a reading that cannot be calculated", "How often the AI is asked again.", "More waiting, fewer refusals.", "Faster refusals."]
+  answer.confirm_two_readings: ["Read the question a second time before asking you", "When a click would be needed, the AI reads the question once more in another order.", "Better order of the buttons, more waiting.", "Faster, one reading only."]
   answer.confirm_choices: ["Most readings offered as buttons", "The most ways of reading a question you can pick from here.", "More ways to choose from.", "Only the most likely one."]
   answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
   answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
