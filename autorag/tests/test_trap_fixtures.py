@@ -69,6 +69,15 @@ def test_must_ask_readings_differ_and_say_what_to_ask(databases):
         assert len({value for _, value in fx.values(case)}) >= 2, case.id
 
 
+def test_no_column_is_nearly_a_record_number_without_being_one(databases):
+    """A column that is almost unique makes the app ask whether it is the record number: none of the invented ones is."""
+    for database in [databases["contact"]]:
+        for table, in _query(database, "SELECT name FROM sqlite_master WHERE type='table'"):
+            for column in [r[1] for r in _query(database, f"PRAGMA table_info({table})")]:
+                filled, distinct = _query(database, f"SELECT COUNT({column}), COUNT(DISTINCT {column}) FROM {table}")[0]
+                assert distinct == filled or distinct <= .8 * filled, (table, column, filled, distinct)
+
+
 def test_months_named_best_have_no_tie(databases):
     for column, table, group in (("COUNT(*)", "calls", "call_time"), ("SUM(answered)", "calls", "call_time"),
                                  ("COUNT(*)", "contracts", "contract_date")):
@@ -96,7 +105,7 @@ def test_every_trap_is_really_in_the_data(databases):
     # seconds in one list, minutes in another
     seconds = _query(contact, "SELECT SUM(talk_seconds) FROM calls WHERE call_time LIKE '2026-05%'")[0][0]
     minutes = _query(contact, "SELECT SUM(talk_minutes) FROM queue_report WHERE report_month='2026-05-01'")[0][0]
-    assert abs(seconds / 60 - minutes) <= 2
+    assert abs(seconds / 60 - minutes) <= 10  # minutes rounded per queue, a repeated one moved up
     # the persons asked about are there
     for name in ("Maren Holt", "Tovin Areska", "Ilse Varga"):
         assert _query(contact, f"SELECT COUNT(*) FROM calls WHERE agent_name='{name}'")[0][0] > 0

@@ -89,9 +89,14 @@ def _last_day(year: int, month: int) -> int:
 def rows(seed: int = SEED) -> dict[str, tuple]:
     rng = random.Random(seed)
     calls, budget, contracts, bills = [], [], [], []
+    taken: set[dt.datetime] = set()
     for at, (year, month) in enumerate(MONTHS):
         for _ in range(CALLS_PER_MONTH[at]):
-            when = dt.datetime(year, month, rng.randint(1, _last_day(year, month)), rng.randint(8, 17), rng.randrange(60))
+            when = dt.datetime(year, month, rng.randint(1, _last_day(year, month)), rng.randint(8, 17), rng.randrange(60),
+                               len(calls) % 60)
+            while when in taken:  # no two calls in one second
+                when += dt.timedelta(seconds=1)
+            taken.add(when)
             offered = int(rng.random() > .04)
             answered = int(offered and rng.random() < ANSWERED_SHARE[at])
             handled = int(answered and rng.random() > .09)
@@ -100,7 +105,7 @@ def rows(seed: int = SEED) -> dict[str, tuple]:
                               rng.randint(40, 900) if answered else 0))
         first = dt.date(year, month, 1)
         for pair in BUDGET_LINES:
-            parts = [Budget(first, line, rng.randrange(20, 400) * 100) for line in pair]
+            parts = [Budget(first, line, rng.randrange(20, 400) * 100 + len(budget) + n) for n, line in enumerate(pair)]
             budget += parts + [Budget(first, "Total", sum(p.amount_aed for p in parts))]
         for _ in range(HIRES_PER_MONTH[at]):
             contracts.append(Contract(len(contracts) + 1, dt.date(year, month, rng.randint(1, _last_day(year, month))),
@@ -120,11 +125,14 @@ def queue_reports() -> dict[str, list[dict[str, Any]]]:
     talk: dict[tuple, int] = defaultdict(int)
     for call in rows()["calls"]:
         talk[(call.call_time.year, call.call_time.month, call.queue)] += call.talk_seconds
-    result = {}
+    result, said = {}, set()
     for year, month in MONTHS:
         lines = []
         for queue in QUEUES:
-            line = {"report_month": f"{year}-{month:02d}-01", "queue": queue, "staffed_hours": rng.randint(300, 700), "talk_minutes": round(talk[(year, month, queue)] / 60)}
+            line = {"report_month": f"{year}-{month:02d}-01", "queue": queue, "staffed_hours": 300 + len(result) * 3 * 7 % 401 + QUEUES.index(queue) * 401 % 97, "talk_minutes": round(talk[(year, month, queue)] / 60)}
+            while line["talk_minutes"] in said:  # no column that is all but a record number (test)
+                line["talk_minutes"] += 1
+            said.add(line["talk_minutes"])
             if (year, month) == MISSING_REPORT:
                 del line["staffed_hours"]
             lines.append(line)
