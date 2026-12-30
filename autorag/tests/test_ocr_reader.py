@@ -1,5 +1,6 @@
 ﻿from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -358,7 +359,7 @@ def test_damaged_picture_is_reported_as_unreadable(monkeypatch, tmp_path: Path):
 def test_missing_portable_program_is_reported_as_unavailable(tmp_path: Path):
     try:
         _verified_program_cached(str(tmp_path / "missing"), "manifest.sha256.json", "tesseract.exe", "tessdata",
-                                 "eng.traineddata", "ara.traineddata")
+                                 "eng.traineddata", "ara.traineddata", None)
     except OCRUnavailable as exc:
         assert exc.program_unavailable
     else:
@@ -482,6 +483,25 @@ def test_real_program_in_a_folder_with_blanks_and_arabic_letters_and_after_damag
     with pytest.raises(OCRUnavailable) as removed:
         recognize_image_file(page, svc=ConfigService())
     assert removed.value.program_unavailable
+    _verified_program_cached.cache_clear()
+
+
+def test_a_program_damaged_while_the_app_runs_is_never_started(monkeypatch, tmp_path: Path):
+    folder = tmp_path / "tesseract"
+    (folder / "tessdata").mkdir(parents=True)
+    listed = {}
+    for name in ("tesseract.exe", "tessdata/eng.traineddata", "tessdata/ara.traineddata"):
+        (folder / name).write_bytes(b"as delivered " + name.encode())
+        listed[name] = hashlib.sha256((folder / name).read_bytes()).hexdigest()
+    (folder / "manifest.sha256.json").write_text(json.dumps({"sha256": listed}), encoding="utf-8")
+    monkeypatch.setattr(ocr_reader, "_program_folder", lambda _svc: folder)
+    monkeypatch.setattr(ocr_reader.subprocess, "Popen", lambda *_a, **_k: pytest.fail("damaged program started"))
+    _verified_program_cached.cache_clear()
+    ocr_reader._verified_program(ConfigService())
+    (folder / "tesseract.exe").write_bytes(b"damaged while the app runs")
+    with pytest.raises(OCRUnavailable) as damaged:
+        ocr_reader.read_once(None, svc=ConfigService(), page_mode=3)
+    assert damaged.value.program_unavailable
     _verified_program_cached.cache_clear()
 
 

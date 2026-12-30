@@ -358,7 +358,8 @@ def _child(root: Path, name: str) -> Path:
 
 @cache
 def _verified_program_cached(folder_name: str, manifest_name: str, executable_name: str, data_folder_name: str,
-                             english_data_name: str, arabic_data_name: str) -> tuple[Path, Path]:
+                             english_data_name: str, arabic_data_name: str,
+                             program_state: tuple[int, int] | None) -> tuple[Path, Path]:
     folder = Path(folder_name)
     manifest_path = _child(folder, manifest_name)
     data_folder = _child(folder, data_folder_name)
@@ -391,12 +392,21 @@ def _verified_program_cached(folder_name: str, manifest_name: str, executable_na
 
 def _verified_program(svc) -> tuple[Path, Path]:
     folder = _program_folder(svc)
+    executable_name = str(svc.engine_setting("sources_admin", "ocr_executable_name"))
+    # A program that was changed while the app runs is checked again before it is started: Windows can
+    # answer a damaged program file with a window that nobody sees, and the start then never returns.
+    try:
+        state = _child(folder, executable_name).stat()
+        program_state = (state.st_size, state.st_mtime_ns)
+    except OSError:
+        program_state = None
     return _verified_program_cached(
         str(folder), str(svc.engine_setting("sources_admin", "ocr_manifest_name")),
-        str(svc.engine_setting("sources_admin", "ocr_executable_name")),
+        executable_name,
         str(svc.engine_setting("sources_admin", "ocr_data_folder_name")),
         str(svc.engine_setting("sources_admin", "ocr_english_data_name")),
         str(svc.engine_setting("sources_admin", "ocr_arabic_data_name")),
+        program_state,
     )
 
 
