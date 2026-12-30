@@ -35,9 +35,9 @@ def _clinic(path: Path) -> None:
 
 def _fleet(path: Path) -> None:
     with closing(sqlite3.connect(path)) as db:
-        db.execute("CREATE TABLE vans (van_id INTEGER PRIMARY KEY, colour TEXT NOT NULL, seats INTEGER NOT NULL)")
+        db.execute("CREATE TABLE vans (van_id INTEGER PRIMARY KEY, fuel TEXT NOT NULL, seats INTEGER NOT NULL)")
         db.executemany("INSERT INTO vans VALUES (?,?,?)",
-                       [(i + 1, ("Red", "Blue", "Grey", "White")[i % 4], i % 7 + 2) for i in range(90)])
+                       [(i + 1, ("Diesel", "Petrol", "Electric", "Hybrid")[i % 4], i % 7 + 2) for i in range(90)])
         db.commit()
 
 
@@ -165,7 +165,8 @@ def test_with_the_examples_on_an_assumption_still_waits_for_a_click(made, monkey
     seen: dict[str, list] = {}
 
     class Model:
-        systems: list = []
+        def __init__(self) -> None:
+            self.systems: list = []
 
         def count_tokens(self, text):
             return len(text) // 4 + 1
@@ -229,7 +230,7 @@ def test_no_question_of_a_measured_set_stands_in_the_forms_the_code_or_the_promp
         asked += [row["sentence"] for row in json.loads((ROOT / "scripts" / "bench" / name).read_text(encoding="utf-8"))]
     from scripts.coredata import expected
 
-    asked += [row["question"] for row in expected.build_expected(calls_per_month=10)]
+    asked += [row["question"] for row in expected.build_expected(calls_per_month=20)]
     from autorag.tools.config_loader import shared_yaml
 
     forms = shared_yaml(confirm_way._EXAMPLE_TEXTS)["example_sentence_forms"].values()  # noqa: SLF001
