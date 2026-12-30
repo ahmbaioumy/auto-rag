@@ -196,6 +196,10 @@ def _keep_log(out: Path) -> None:
     log = rf.DATA / "app.log"
     if log.exists():
         (out / "server.log").write_text(rs.redact(log.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    for other in rf.DATA.rglob("*.log"):  # the model server's own log: why it ended
+        if other.name != "app.log":
+            kept = rs.redact(other.read_text(encoding="utf-8", errors="replace"))
+            (out / f"model-{other.name}").write_text(kept[-200_000:], encoding="utf-8")
 
 
 def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
