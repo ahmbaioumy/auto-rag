@@ -261,21 +261,67 @@ def _scan_run(tmp_path, world, cells):
     return journal, service
 
 
-def test_all_shown_values_are_right_uses_what_stands_in_the_fields(built, tmp_path):
+def _ticked(item):
+    """As the head tick does: every filled field is ticked."""
+    cells = item["other"]["cells"]
+    return {**{c["key"]: c["value"] for c in cells}, **{"mark:" + c["key"]: "ok" for c in cells if c["shown"]}}
+
+
+def _save(service, item, fields, confirmed=False, digest=None):
+    return service.answer("ada", item["id"], item["proposal_hash"], "save", fields, confirmed, digest, item["seen"])
+
+
+def test_ticked_values_are_saved_and_a_changed_one_is_shown_old_and_new_first(built, tmp_path):
     world, _outcome = built
     journal, service = _scan_run(tmp_path, world, _scan_cells())
     item = service.page(0)["question"]
-    q, h, same = item["id"], item["proposal_hash"], {"cell:0": "18", "cell:1": "7"}
-    assert service.answer("ada", q, h, "right", same, False, None, item["seen"])[0] == "saved"
+    q = item["id"]
+    untouched = {c["key"]: c["value"] for c in item["other"]["cells"]}
+    assert _save(service, item, untouched)[0] == "open" and journal.answers() == {}  # nothing ticked
+    assert _save(service, item, _ticked(item))[0] == "saved"
     assert journal.answer_records()[q]["choice_id"] == "right"
     item = service.page(0)["question"]
-    changed = {"cell:0": "13", "cell:1": "7"}
-    result, shown = service.answer("ada", q, h, "right", changed, False, None, item["seen"])
-    assert result == "confirm" and shown["typed"] == [("Revenue 1", "13"), ("Revenue 2", "7")]
+    changed = {**_ticked(item), "cell:0": "13"}
+    result, shown = _save(service, item, changed)
+    assert result == "confirm" and [(c["read"], c["value"]) for c in shown["changes"]] == [("18", "13")]
     assert journal.answer_records()[q]["choice_id"] == "right"  # nothing changed before the second click
-    assert service.answer("ada", q, h, "right", changed, True, shown["confirmation_hash"], item["seen"])[0] == "saved"
+    assert _save(service, item, changed, True, shown["confirmation_hash"])[0] == "saved"
     again = service.page(0)["question"]  # the saved corrections stand in the fields, not the first reading
     assert [c["value"] for c in again["other"]["cells"]] == ["13", "7"]
+
+
+def test_where_the_readings_differ_the_field_is_empty_and_nothing_passes_until_decided(built, tmp_path):
+    world, _outcome = built
+    cells = _scan_cells()
+    cells[0].update(second_read="13", readings=["18", "13"], agree=False)
+    journal, service = _scan_run(tmp_path, world, cells)
+    item = service.page(0)["question"]
+    first = item["other"]["cells"][0]
+    assert (first["value"], first["readings"], first["look"]) == ("", ["18", "13"], True)
+    q, h = item["id"], item["proposal_hash"]
+    assert service.answer("ada", q, h, "right", {}, False, None, item["seen"])[0] == "invalid"
+    result, found = _save(service, item, {**_ticked(item), "mark:cell:0": "ok"})
+    assert (result, found["open"]) == ("open", 1)  # a tick on an empty field accepts nothing
+    assert _save(service, item, {**_ticked(item), "pick:cell:0": "99"})[0] == "invalid"
+    picked = {**_ticked(item), "pick:cell:0": "13"}
+    result, shown = _save(service, item, picked)
+    assert result == "confirm" and [(c["read"], c["value"]) for c in shown["changes"]] == [("18", "13")]
+    assert _save(service, item, picked, True, shown["confirmation_hash"])[0] == "saved"
+    assert json.loads(journal.answer_records()[q]["verbatim"])["scan"] == {"cell:0": "13", "cell:1": "7"}
+
+
+def test_a_value_is_left_out_only_when_the_admin_says_so(built, tmp_path):
+    world, _outcome = built
+    journal, service = _scan_run(tmp_path, world, _scan_cells())
+    item = service.page(0)["question"]
+    refused = {**_ticked(item), "cell:0": "", "mark:cell:0": "no"}
+    assert _save(service, item, refused)[0] == "open"  # an X alone leaves it open
+    left = {**refused, "skip:cell:0": "yes"}
+    result, shown = _save(service, item, left)
+    assert result == "confirm" and shown["changes"][0]["value"] == ""
+    assert _save(service, item, left, True, shown["confirmation_hash"])[0] == "saved"
+    assert json.loads(journal.answer_records()[item["id"]]["verbatim"])["scan"] == {"cell:1": "7"}
+    assert service.page(0)["question"]["other"]["cells"][0]["skipped"]
 
 
 def test_a_second_window_cannot_overwrite_an_answer_it_did_not_show(built, tmp_path):
@@ -284,8 +330,7 @@ def test_a_second_window_cannot_overwrite_an_answer_it_did_not_show(built, tmp_p
     first, second = service.page(0)["question"], service.page(0)["question"]
     q, h = first["id"], first["proposal_hash"]
     assert service.answer("ada", q, h, "dont_know", {}, False, None, second["seen"])[0] == "saved"
-    same = {"cell:0": "18", "cell:1": "7"}
-    assert service.answer("ada", q, h, "right", same, False, None, first["seen"])[0] == "elsewhere"
+    assert _save(service, first, _ticked(first))[0] == "elsewhere"
     assert journal.answer_records()[q]["choice_id"] == "dont_know"
 
 
@@ -294,21 +339,63 @@ def test_a_document_read_again_refuses_the_page_that_showed_the_old_values(built
     _journal, service = _scan_run(tmp_path, world, _scan_cells())
     old = service.page(0)["question"]
     journal, service = _scan_run(tmp_path, world, _scan_cells(("19", "7")))
-    same = {"cell:0": "18", "cell:1": "7"}
-    assert service.answer("ada", old["id"], old["proposal_hash"], "right", same, False, None, old["seen"])[0] == "stale"
+    assert _save(service, old, _ticked(old))[0] == "stale"
     assert journal.answers() == {}
 
 
-def test_two_hundred_values_are_two_review_pages_and_two_clicks(built, tmp_path):
+def test_two_hundred_values_are_two_review_pages_and_two_saves(built, tmp_path):
     world, _outcome = built
     reads = tuple(str(n) for n in range(200))
     journal, service = _scan_run(tmp_path, world, _scan_cells(reads))
-    clicks = 0
     for at in (0, 1):
         item = service.page(at)["question"]
-        fields = {c["key"]: c["value"] for c in item["other"]["cells"]}
-        assert len(fields) == 100
-        assert service.answer("ada", item["id"], item["proposal_hash"], "right", fields, False, None,
-                              item["seen"])[0] == "saved"
-        clicks += 1
-    assert clicks == 2 and len(journal.answers()) == 2
+        assert len(item["other"]["cells"]) == 100
+        assert _save(service, item, _ticked(item))[0] == "saved"
+    assert len(journal.answers()) == 2
+
+
+def test_after_a_changed_document_only_changed_and_new_numbers_are_asked(built, tmp_path):
+    from autorag.engine import scan_answers
+    from autorag.engine.build_contract import Question
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    world, _outcome = built
+    cells = _scan_cells(("18", "7", "25"))
+    for n, cell in enumerate(cells):
+        cell["crops"] = ["picture {}".format(n)]
+    journal, service = _scan_run(tmp_path, world, cells)
+    item = service.page(0)["question"]
+    fields = {**_ticked(item), "cell:2": "26"}
+    result, shown = _save(service, item, fields)
+    assert _save(service, item, fields, True, shown["confirmation_hash"])[0] == "saved"
+    old_questions = [Question.model_validate_json(p) for p, _s in journal.questions()]
+
+    def asked(found):
+        builder = _Builder(0)
+        _scan_pages(builder, found)
+        return builder.questions
+
+    same = scan_answers.carry(cells, old_questions, journal.answer_records(), cells)
+    assert [q.id for q in asked(same)] == [q.id for q in old_questions]  # nothing changed: the answer stays
+    # row 2 shows another picture with the same reading, and a fourth value is new
+    again = [dict(c) for c in cells] + [{**cells[0], "row": "4", "read": "31", "crops": ["picture 3"]}]
+    again[1]["crops"] = ["another picture"]
+    found = scan_answers.carry(cells, old_questions, journal.answer_records(), again)
+    assert [(c["row"], c.get("held")) for c in found] == [("1", "18"), ("2", None), ("3", "26"), ("4", None)]
+    question, = asked(found)
+    assert [v.value[2] for v in question.choices[0].effect.values] == ["2", "4"]
+    assert "2 values" in question.wording
+    third = scan_answers.carry(found, asked(found), {}, again)  # what was held once stays held
+    assert [c.get("held") for c in third] == ["18", None, "26", None]
+
+
+def test_a_column_left_out_for_mixed_kinds_is_said_on_the_page(built, tmp_path):
+    from autorag.ui import build_review_view
+
+    world, _outcome = built
+    cells = _scan_cells() + [{"mixed": True, "file": "report.pdf", "table": "report", "column": "Calls"}]
+    _journal, service = _scan_run(tmp_path, world, cells)
+    data = service.page(0)
+    assert [c["column"] for c in data["mixed"]] == ["Calls"] and len(data["question"]["other"]["cells"]) == 2
+    html = build_review_view.page(data, lambda key, **values: "{} {}".format(key, values), "t")
+    assert "BUILD-REVIEW-SCAN-MIXED {'column': 'Calls', 'table': 'report'}" in html.replace("&#x27;", "'")

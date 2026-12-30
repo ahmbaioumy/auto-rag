@@ -33,6 +33,7 @@ class OCRWord:
     confirmed: bool = False  # the total line of its column confirms the number whatever the confidence says
     alternate_text: str = ""  # the second OCR reading at this place, when it differs
     readings_agree: bool = False  # at least one second reading found this number in the same form
+    other_texts: tuple[str, ...] = ()  # what each further reading read at this place ("" = nothing)
 
 
 @dataclass(frozen=True)
@@ -233,6 +234,15 @@ def join_decimals(words: Iterable[OCRWord], *, line_tolerance: int) -> list[OCRW
     return joined
 
 
+def same_reading(first: str, second: str) -> bool:
+    """Two readings of one place say the same: the same numbers, or (without a number) the same words."""
+    numbers = [_same(value) for value in _NUMBER_RE.findall(first)]
+    others = [_same(value) for value in _NUMBER_RE.findall(second)]
+    if numbers or others:
+        return numbers == others
+    return " ".join(first.casefold().split()) == " ".join(second.casefold().split())
+
+
 def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]], *, minimum_confidence: float,
                 line_tolerance: int, split_gap_ratio: float, total_words: tuple[str, ...],
                 column_tolerance: int, sum_confirms: bool = False) -> tuple[OCRWord, ...]:
@@ -307,7 +317,12 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
                 return text
         return ""
 
+    def each(word: OCRWord) -> tuple[str, ...]:
+        return tuple(" ".join(item.text for item in sorted((i for i in reading if _overlap(word, i)),
+                                                           key=lambda item: item.left)) for reading in others)
+
     return tuple(replace(word, unsure=unsure.get(id(word), word.unsure), doubt=id(word) in doubtful,
+                         other_texts=each(word),
                          alternate_text=alternate(word),
                          readings_agree=agrees(word),
                          confirmed=id(word) in confirmed and id(word) not in unsure)

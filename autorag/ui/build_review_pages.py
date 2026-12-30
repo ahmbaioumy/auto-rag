@@ -16,7 +16,7 @@ from autorag.ui.server import _text
 
 PATH = build_review_view.PATH
 _FIELDS = ("factor", "day", "words")
-_NUMBERED = ("code:", "name:", "cell:")
+_NUMBERED = ("code:", "name:", "cell:", "pick:", "mark:", "skip:")
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -71,6 +71,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             result, found = result
         if result == "confirm":
             return shown(request, token, build_review_view.confirm(found, form, say, request.cookies.get("csrf", "")))
+        if result == "open":  # values are still undecided: the same page again, with the choices made
+            data = await run_in_threadpool(service.page, found["at"])
+            if data.get("question"):
+                data["question"].update(sent=form, open=found["open"])
+            return shown(request, token, build_review_view.page(data, say, request.cookies.get("csrf", "")))
         if result == "stale":
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
         if result == "elsewhere":

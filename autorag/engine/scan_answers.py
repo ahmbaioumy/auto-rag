@@ -7,11 +7,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
+from collections import Counter
 from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from autorag.engine.copy_writer import CopyColumn, CopyWriteError, _converter
+from autorag.engine.ocr_reader import same_reading
 from autorag.engine.execution_map import ALL, ApprovedMap, Block, Readiness, text
 from autorag.engine.source_rows import DATE_ORDERS, NUMBER_FORMATS, parse_moment, parse_number
 
@@ -31,6 +33,66 @@ def typed(written: str, kind: str, scale: int | None) -> Any:
         only = found.pop() if len(found) == 1 else None  # a day that could be read two ways is not taken
         return only[0] if only and only[1] is None else None
     return written
+
+
+# something beside or inside the number speaks against it, even where all readings agree
+_LOOK = {"ink_beside", "split_number", "number_form", "letters_among_digits", "total_does_not_fit"}
+
+
+def readings(cell: Mapping[str, Any]) -> list[str]:
+    found = cell.get("readings")
+    if found is None:  # a file of cells written before the readings were kept one by one
+        found = [cell.get("read", ""), cell.get("second_read", "")]
+    return list(dict.fromkeys(text for text in found if text))
+
+
+def agrees(cell: Mapping[str, Any]) -> bool:
+    """Only then the field of this cell is filled in advance."""
+    read, second = cell.get("read", ""), cell.get("second_read", "")
+    return bool(cell.get("agree", bool(read) and (not second or same_reading(read, second))))
+
+
+def needs_look(cell: Mapping[str, Any]) -> bool:
+    """The tick in the head of the list leaves such a value alone."""
+    return not agrees(cell) or cell.get("why", "") in _LOOK
+
+
+def _shape(cell: Mapping[str, Any]) -> tuple:
+    return (cell.get("page"), cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"],
+            tuple(readings(cell)), tuple(cell.get("crops", ())))
+
+
+def carry(old_cells: Sequence[Mapping[str, Any]], old_questions: Sequence[Any],
+          answers: Mapping[str, Mapping[str, Any]], new_cells: Sequence[Mapping[str, Any]]) -> list[Mapping[str, Any]]:
+    """The cells of a document read again. A value the admin decided before is kept ("held") where the place shows
+    the same picture and the same readings; only changed and new numbers are asked again. A document in which nothing
+    changed keeps its questions as they were."""
+    old = [c for c in old_cells if not c.get("mixed")]
+    decided = {_shape(c): c["held"] for c in old if "held" in c}
+    places = {(c["table_id"], c["column_id"], str(c["row"])): c for c in old if "held" not in c}
+    for question in old_questions:
+        answer = answers.get(question.id)
+        if question.kind != "scan" or not answer or answer.get("choice_id") not in ("right", "other"):
+            continue
+        for table_id, column_id, row, value in values_of(question, answer):
+            cell = places.get((table_id, column_id, str(row)))
+            if cell is not None and cell.get("crops"):  # without a picture nothing shows that the place is unchanged
+                decided[_shape(cell)] = value
+    files = {c["file"] for c in new_cells if not c.get("mixed")}
+    same = {name for name in files if Counter(_shape(c) for c in old if c["file"] == name)
+            == Counter(_shape(c) for c in new_cells if not c.get("mixed") and c["file"] == name)}
+    before = {(c["file"], _shape(c)): c for c in old}
+    result = []
+    for cell in new_cells:
+        if cell.get("mixed"):
+            result.append(cell)
+        elif cell["file"] in same:
+            was = before[cell["file"], _shape(cell)]
+            result.append({**cell, "held": was["held"]} if "held" in was else cell)
+        else:
+            shape = _shape(cell)
+            result.append({**cell, "held": decided[shape]} if cell.get("crops") and shape in decided else cell)
+    return result
 
 
 def cell_key(n: int) -> str:
@@ -56,11 +118,11 @@ def apply(ready: Path, cells: Sequence[Mapping[str, Any]], questions: Sequence[A
     if not cells:
         return []
     unread: list[tuple[str, str]] = []
+    written_values = [value for question in questions if question.kind == "scan"
+                      for value in values_of(question, answers.get(question.id))]
+    written_values += [(c["table_id"], c["column_id"], int(c["row"]), c["held"]) for c in cells if "held" in c]
     with closing(sqlite3.connect(ready)) as db:
-        for question in questions:
-            if question.kind != "scan":
-                continue
-            for table_id, column_id, row, written in values_of(question, answers.get(question.id)):
+        for table_id, column_id, row, written in written_values:
                 physical, short, kind, scale = db.execute(
                     "SELECT physical_table,physical_column,storage_kind,scale FROM copy_layout "
                     "WHERE table_id=? AND column_id=?", (table_id, column_id)).fetchone()

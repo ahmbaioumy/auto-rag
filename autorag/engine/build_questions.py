@@ -116,8 +116,12 @@ class _Builder:
 def _scan_pages(build: _Builder, cells: Sequence[Mapping[str, Any]]) -> None:
     """One review question per scanned document, split by the page size; a confirmation covers only its shown cells."""
     files: dict[str, list[Mapping[str, Any]]] = {}
+    kept: dict[str, int] = {}  # decided before and unchanged: not asked again
     for cell in cells:
-        files.setdefault(cell["file"], []).append(cell)
+        if "held" in cell:
+            kept[cell["file"]] = kept.get(cell["file"], 0) + 1
+        elif not cell.get("mixed"):
+            files.setdefault(cell["file"], []).append(cell)
     for file, held in files.items():
         page_size = int(held[0].get("review_page_size", len(held) or 1))
         chunks = [held[start:start + page_size] for start in range(0, len(held), page_size)]
@@ -126,7 +130,11 @@ def _scan_pages(build: _Builder, cells: Sequence[Mapping[str, Any]]) -> None:
             values = tuple(StringListValue(kind="string_list", value=(
                 cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"], cell["column"])) for cell in chunk)
             again = "\n" + _t("BUILD-M-SCAN-AGAIN") if any(cell.get("weak") for cell in chunk) else ""
-            build.add("scan", (file, str(part), *(f"{c['page']}:{c['column_id']}:{c['row']}:{c['read']}" for c in chunk)),
+            if kept.get(file):
+                again += "\n" + _t("BUILD-M-SCAN-KEPT", count=kept[file])
+            # the picture is part of what is asked: the same reading over another picture is a new question
+            build.add("scan", (file, str(part), *(f"{c['page']}:{c['column_id']}:{c['row']}:{c['read']}" + (
+                ":" + hashlib.sha256("".join(c["crops"]).encode()).hexdigest()[:16] if c.get("crops") else "") for c in chunk)),
                       _t("BUILD-Q-SCAN", file=file, count=len(chunk), part=part, parts=len(chunks)) + again,
                       build.span(columns, []),
                       (("right", "BUILD-A-SCAN-RIGHT", _t("BUILD-C-SCAN-RIGHT"), "set_scan_values", columns, values),),

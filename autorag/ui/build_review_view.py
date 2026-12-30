@@ -5,6 +5,8 @@ import re
 from html import escape
 from typing import Any, Callable, Mapping
 
+from autorag.ui import tick_list
+
 PATH = "/admin/build-review"
 _MONTH = "(?:January|February|March|April|May|June|July|August|September|October|November|December) \\d{4}"
 _MONTH_LIST = re.compile("(?:%s, ){3,}%s" % (_MONTH, _MONTH))  # four months or more written one by one
@@ -79,6 +81,7 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             _form("use-anyway", guard, _button(_say(t, "BUILD-REVIEW-COPY-USE"), False)))
     if data.get("unaligned"):
         body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
+    body += _left_out(data, t)
     if screen == "question":
         body += _question(data, t, guard)
     elif screen == "finish":
@@ -198,26 +201,70 @@ def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, ident
 _PICTURE = "data:image/png;base64,"
 
 
+_WHY = ("ink_beside", "split_number", "number_form", "letters_among_digits", "total_does_not_fit", "low_confidence")
+
+
+def _scan_row(cell: Mapping[str, Any], sent: Mapping[str, str] | None, t: Callable[..., str]) -> tuple[str, str]:
+    """One value of a scanned page: its picture, what the readings saw, the field and its tick and X.
+    Returns (the row, what is decided about it now)."""
+    key = cell["key"]
+    place = t("BUILD-REVIEW-SCAN-PLACE", page=cell.get("page", ""), column=cell["column"], row=cell["row"],
+              name=cell.get("row_name", ""))
+    shown = cell["shown"]
+    if sent is None:  # as last saved; nothing is ticked before the admin does it
+        value, skip = cell["value"], cell.get("skipped", False)
+        mark, pick = ("ok" if cell.get("saved") and value == shown and value else ""), ""
+    else:  # Save found open rows: the choices stay on the screen
+        value, skip = sent.get(key, ""), "skip:" + key in sent
+        mark, pick = sent.get("mark:" + key, ""), sent.get("pick:" + key, "")
+    typed = value.strip()
+    state = "skip" if skip else "own" if (typed or pick) and (typed or pick) != shown else \
+        "ok" if typed and mark == "ok" else "open"
+    pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
+                       for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
+    found = cell["readings"]
+    said = []
+    if not found:
+        said.append(_say(t, "BUILD-REVIEW-SCAN-NOTHING"))
+    elif not cell["agree"]:
+        said.append(_say(t, "BUILD-REVIEW-SCAN-DIFFER"))
+    else:
+        said.append(_say(t, "BUILD-REVIEW-SCAN-AGREE", read=cell["read"]))
+    if cell.get("why") in _WHY:
+        said.append(_say(t, "BUILD-REVIEW-SCAN-WHY-" + cell["why"].upper().replace("_", "-")))
+    if cell["look"]:
+        said.append("<strong>{}</strong>".format(_say(t, "BUILD-REVIEW-SCAN-LOOK")))
+    buttons = "" if cell["agree"] or not found else '<span class="picks">{}</span>'.format("".join(
+        '<label class="pick"><input type="radio" name="pick:{}" value="{}"{}><span dir="auto">{}</span></label>'.format(
+            _e(key), _e(text), " checked" if pick == text else "", _e(text)) for text in found))
+    field = '<input id="f-{0}" name="{0}" type="text" value="{1}" aria-label="{2}" dir="auto">'.format(
+        _e(key), _e(value), _e(place))
+    out = '<label class="check"><input type="checkbox" name="skip:{}" value="yes"{}><span>{}</span></label>'.format(
+        _e(key), " checked" if skip else "", _say(t, "BUILD-REVIEW-SCAN-SKIP"))
+    marks = tick_list.icons(key, mark, place, t) if shown else '<span class="muted">{}</span>'.format(
+        _say(t, "BUILD-REVIEW-SCAN-NO-PROPOSAL"))
+    row = ('<tr data-row data-shown="{}"{}><th scope="row">{}</th><td><figure>{}</figure></td>'
+           '<td data-label="{}"><p>{}</p>{}{}{}</td><td>{}</td></tr>').format(
+        _e(shown), ' data-look="1"' if cell["look"] else "", _e(place),
+        pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"), _say(t, "BUILD-REVIEW-SCAN-CORRECT"), " ".join(said),
+        buttons, field, out, marks)
+    return row, state
+
+
 def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: str) -> str:
-    """One keyboard-friendly table for the uncertain values on this scanned page."""
-    rows = []
+    """The doubtful values of one document: one row each, nothing saved before Save."""
+    sent = item.get("sent")
+    rows, found = [], {"ok": 0, "no": 0, "own": 0, "skip": 0, "open": 0, "look": 0}
     for cell in item["other"]["cells"]:
-        pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
-                           for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
-        label = _say(t, "BUILD-REVIEW-SCAN-PLACE", page=cell.get("page", ""), column=cell["column"], row=cell["row"],
-                     name=cell.get("row_name", ""))
-        rows.append('<tr><th scope="row">{}</th><td><figure>{}</figure></td><td dir="auto" data-label="{}">{}</td>'
-                    '<td dir="auto" data-label="{}">{}</td><td data-label="{}"><input id="f-{}" name="{}" type="text" '
-                    'value="{}" aria-label="{}" dir="auto"></td></tr>'.format(
-                        label, pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
-                        _say(t, "BUILD-REVIEW-SCAN-FIRST"), _e(cell["read"]),
-                        _say(t, "BUILD-REVIEW-SCAN-SECOND"), _e(cell.get("second_read", "")) or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
-                        _say(t, "BUILD-REVIEW-SCAN-CORRECT"), _e(cell["key"]), _e(cell["key"]),
-                        _e(cell.get("value", cell["read"])), label))
+        row, state = _scan_row(cell, sent, t)
+        rows.append(row)
+        found[state] += 1
+        found["no"] += bool(sent and sent.get("mark:" + cell["key"]) == "no")
+        found["look"] += state == "open" and cell["look"]
     table = '<div class="table-scroll scan-review"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
         "".join('<th scope="col">{}</th>'.format(_say(t, key)) for key in
-                ("BUILD-REVIEW-SCAN-HEADING", "BUILD-REVIEW-SCAN-PICTURE", "BUILD-REVIEW-SCAN-FIRST",
-                 "BUILD-REVIEW-SCAN-SECOND", "BUILD-REVIEW-SCAN-CORRECT")), "".join(rows))
+                ("BUILD-REVIEW-SCAN-HEADING", "BUILD-REVIEW-SCAN-PICTURE", "BUILD-REVIEW-SCAN-CORRECT",
+                 "BUILD-REVIEW-SCAN-MARKS")), "".join(rows))
     proofs = "".join("<li>{}</li>".format(_say(t, "BUILD-REVIEW-SCAN-PROOF", column=proof["column"],
                                                     total=proof["total"], parts=", ".join(proof["parts"])))
                      for proof in item.get("proofs", ()))
@@ -225,17 +272,29 @@ def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: 
         _say(t, "BUILD-REVIEW-SCAN-PROOFS"), proofs) if proofs else "")
     if item.get("seen"):
         identity += _hidden("seen", item["seen"])
-    # one form: the red button confirms what stands in the fields. The disabled button first: Enter in a field does nothing
-    right = identity + '<button type="submit" class="secondary" disabled hidden></button>' + table + _button(
-        _say(t, "BUILD-REVIEW-SCAN-RIGHT"), True, "choice", "right")
+    left = ('<p class="notice" role="alert">{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-OPEN", count=item["open"]))
+            if item.get("open") else "")
+    # one form. The disabled button first: Enter in a field does nothing
+    inner = (identity + '<button type="submit" class="secondary" disabled hidden></button>' + tick_list.head(t) + table +
+             left + tick_list.counts(found, t) +
+             '<button type="submit" name="choice" value="save" data-save>{}</button>'.format(
+                 _say(t, "BUILD-REVIEW-SCAN-SAVE-BUTTON")))
     unknown = identity + _button(_say(t, "BUILD-REVIEW-SCAN-CANNOT"), False, "choice", "dont_know")
     body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-HOW"))
-    body += proof_list + _form("answer", guard, right) + _form("answer", guard, unknown)
+    body += proof_list + '<form method="post" action="{}/answer" data-tick-list>{}{}</form>'.format(PATH, guard, inner)
+    body += _form("answer", guard, unknown) + tick_list.SCRIPT
     if item["answer"]:
         label = t({"right": "BUILD-REVIEW-SCAN-RIGHT", "other": "BUILD-REVIEW-SCAN-SAVE"}.get(
             item["answer"], "BUILD-REVIEW-SCAN-CANNOT"))
         body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-CURRENT", label=label))
     return body
+
+
+def _left_out(data: Mapping[str, Any], t: Callable[..., str]) -> str:
+    """A column of a scanned table with mixed kinds of values gets no figures: said here, with the reason."""
+    rows = "".join("<li>{}</li>".format(_say(t, "BUILD-REVIEW-SCAN-MIXED", column=c["column"], table=c["table"]))
+                   for c in data.get("mixed", ()))
+    return '<section class="notice"><ul>{}</ul></section>'.format(rows) if rows else ""
 
 
 def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
@@ -293,13 +352,38 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
     return body + "</article>" + back
 
 
+def _changes(changes: list, t: Callable[..., str]) -> str:
+    """Every value that differs from the first reading: the old reading and the new value, marked with a word."""
+    rows = []
+    for c in changes:
+        old = '<s dir="auto">{}</s>'.format(_e(c["read"])) if c["read"] else _say(t, "BUILD-REVIEW-SCAN-NOTHING")
+        new = '<strong dir="auto">{}</strong>'.format(_e(c["value"])) if c["value"] else \
+            "<strong>{}</strong>".format(_say(t, "BUILD-REVIEW-SCAN-SKIP"))
+        rows.append('<tr class="changed"><th scope="row">{}</th><td><strong>&#9998; {}</strong></td>'
+                    '<td data-label="{}">{}</td><td data-label="{}">&rarr; {}</td></tr>'.format(
+                        _e(c["place"]), _say(t, "BUILD-REVIEW-SCAN-CHANGED"), _say(t, "BUILD-REVIEW-SCAN-OLD"), old,
+                        _say(t, "BUILD-REVIEW-SCAN-NEW"), new))
+    if not rows:
+        return ""
+    return '<div class="table-scroll scan-review"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        "".join('<th scope="col">{}</th>'.format(_say(t, key)) for key in
+                ("BUILD-REVIEW-SCAN-HEADING", "BUILD-REVIEW-SCAN-MARKS", "BUILD-REVIEW-SCAN-OLD",
+                 "BUILD-REVIEW-SCAN-NEW")), "".join(rows))
+
+
 def confirm(found: Mapping[str, Any], sent: Mapping[str, str], t: Callable[..., str], csrf: str) -> str:
     """The second choice: what was typed, or a converted figure that is not near the others."""
     title, fold = _shorter(found["question"], t)
+    changes = found.get("changes")
     body = '<h1>{}</h1><article class="card"><h2>{}</h2>{}<p><strong>{}</strong></p>'.format(
-        _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), title, fold, _e(found["choice"]))
+        _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), title, fold,
+        _say(t, "BUILD-REVIEW-SCAN-CHANGES", count=len(changes)) if changes is not None else _e(found["choice"]))
     keys = {"factor": "BUILD-REVIEW-OWN-FACTOR", "day": "BUILD-REVIEW-OWN-DAY", "words": "BUILD-REVIEW-OWN-WORDS"}
-    body += "".join("<p>{}: {}</p>".format(_say(t, keys[k]) if k in keys else _e(k), _e(v)) for k, v in found["typed"])
+    if changes is None:
+        body += "".join("<p>{}: {}</p>".format(_say(t, keys[k]) if k in keys else _e(k), _e(v))
+                        for k, v in found["typed"])
+    else:
+        body += _changes(changes, t)
     if found.get("typed") and found["typed"][0][0] == "words":
         body += "<p>{}</p>".format(_say(t, "BUILD-REVIEW-WORDS-ONLY"))
     if found.get("conversion"):

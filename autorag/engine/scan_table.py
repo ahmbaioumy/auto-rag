@@ -6,11 +6,12 @@ where nothing was read at all."""
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from autorag.engine.ocr_reader import _NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, _value, group_lines, is_total_line
+from autorag.engine.ocr_reader import (_NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, _value, group_lines, is_total_line,
+                                       same_reading)
 from autorag.engine.source_rows import Broken, Place, Table, finish_table
 
 NOT_READ = "scan_number_not_read"
@@ -23,6 +24,8 @@ class ScanCell:
     crops: tuple[str, ...] = ()
     why: str = ""
     second_read: str = ""
+    readings: tuple[str, ...] = ()  # every different thing the readings saw here, the first reading first
+    agree: bool = False  # something was read and every reading saw the same
 
 
 @dataclass(frozen=True)
@@ -54,6 +57,21 @@ def _text(words: Sequence[OCRWord]) -> str:
     if any(_RTL_RE.search(word.text) for word in words):
         words = words[::-1]
     return " ".join(word.text for word in words)
+
+
+def _readings(cell: Sequence[OCRWord]) -> tuple[tuple[str, ...], bool]:
+    """(the different readings of one cell, True when all of them say the same)."""
+    first = _text(cell)
+    others = [" ".join(_text([replace(w, text=w.other_texts[i] if i < len(w.other_texts) else w.text)
+                              for w in cell]).split())
+              for i in range(max(len(w.other_texts) for w in cell))]
+    found = [first] if first else []
+    for text in others:
+        if text and not any(same_reading(text, held) for held in found):
+            found.append(text)
+    agree = bool(first) and not any(w.unsure == "one_reading_only" for w in cell) \
+        and all(same_reading(first, text) for text in others)
+    return tuple(found), agree
 
 
 def _column(cell: Sequence[OCRWord], spans: Sequence[tuple[float, float]]) -> int:
@@ -133,7 +151,7 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
                              else w.doubt or w.confidence < text_confidence for w in cell),
                          tuple(w.review_crop for w in cell if w.review_crop),
                          next((w.unsure or "low_confidence" for w in cell if w.unsure or w.doubt), ""),
-                         " ".join(w.alternate_text for w in cell if w.alternate_text))
+                         " ".join(w.alternate_text for w in cell if w.alternate_text), *_readings(cell))
                 for cell in found), weak))
         proofs = _sum_proofs(lines, spans, page=page, total_words=total_words,
                              minimum_confidence=minimum_confidence) if sum_proofs else ()

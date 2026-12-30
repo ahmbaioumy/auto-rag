@@ -193,6 +193,39 @@ def dump(output: Path) -> None:
     (output / "ocr_readings.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
 
 
+def click_cost(words, truth, limit: float) -> list[tuple[bool, bool, bool]]:
+    """For every doubtful number of a page: (the head tick takes it, it differs from the first reading once it is
+    right, no shown reading is right so it has to be typed)."""
+    result = []
+    for word in words:
+        if not (ocr_reader._is_unsure(word, limit) and ocr_reader._NUMBER_RE.search(word.text)):
+            continue
+        here = [text for text, (left, top, r, bottom) in truth
+                if min(r, word.left + word.width) - max(left, word.left) > 0
+                and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3]
+        right = here[0].replace(" ", "") if here else ""  # "" = no number stands there: left out
+        agree = word.unsure != "one_reading_only" and all(
+            ocr_reader.same_reading(word.text, other) for other in word.other_texts)
+        head = agree and word.unsure in ("", "low_confidence")
+        shown = [word.text, *word.other_texts]
+        first = "" if word.unsure == "one_reading_only" else word.text.replace(" ", "")
+        result.append((head, first != right, not any(text.replace(" ", "") == right for text in shown if text)))
+    return result
+
+
+def clicks_of(found: list, size: int) -> tuple[int, dict]:
+    """The clicks of the review pages of one document: the head tick, one for every other value, Save, and Confirm
+    where a value differs from the first reading. An admin who also corrects a wrong agreed value needs one more."""
+    total = 0
+    for start in range(0, len(found), size):
+        part = found[start:start + size]
+        total += any(head for head, _c, _t in part) + sum(not head or changed for head, changed, _t in part) \
+            + 1 + any(changed for _h, changed, _t in part)
+    return total, {"head_tick_takes": sum(head for head, _c, _t in found),
+                   "one_click_each": sum(not head or changed for head, changed, _t in found),
+                   "of_them_typed": sum(typed for _h, _c, typed in found)}
+
+
 def run() -> None:
     output = Path(sys.argv[1])
     if sys.argv[2:] == ["dump"]:
@@ -213,6 +246,7 @@ def run() -> None:
         numbers = 0
         reasons: dict[str, int] = {}
         doubted, asking = 0, 0  # for the clicks of the review page
+        costs: list = []
         for index in range(first_page, first_page + count):
             image, truth = page(index, kind)
             numbers += len(truth)
@@ -243,6 +277,7 @@ def run() -> None:
                             wrong_lines += [(kind, index, expected, got) for expected, got in wrong]
                             doubted += len(asked)
                             asking += bool(asked)
+                            costs += click_cost(judged, truth, limit)
                             for item in asked:
                                 key = item.unsure or "low_confidence"
                                 reasons[key] = reasons.get(key, 0) + 1
@@ -253,8 +288,12 @@ def run() -> None:
             print(f"NUMBERS [{kind}] {label}: wrong_sure={total['wrong']} right_sure={total['right']} "
                   f"({100 * total['right'] / numbers:.1f}%) pages_asked={total['asked']} of {count}")
         print(f"NUMBERS [{kind}] why the chosen setting asks: {reasons}")
-        print(f"CLICKS [{kind}] {count} pages as one document: doubtful numbers={doubted}; before (one question a "
-              f"page) {asking} clicks, now (one page of {size}) {math.ceil(doubted / size)} clicks")
+        clicks, how = clicks_of(costs, size)
+        print(f"CLICKS [{kind}] {count} pages as one document: doubtful numbers={doubted} on {asking} pages, "
+              f"review pages={math.ceil(doubted / size)}, clicks={clicks} {how}")
+        if len(costs) >= 10:
+            ten, how = clicks_of(costs[:10], size)
+            print(f"CLICKS [{kind}] 10 doubtful numbers: clicks={ten} {how}")
         report[kind] = {"pages": count, "numbers": numbers, "totals": totals, "reasons": reasons}
     for index in range(13000, 13005):  # one clean page that holds 200 numbers
         image, truth = dense_page(index)
@@ -269,7 +308,7 @@ def run() -> None:
         asked = sum(1 for item in judged if ocr_reader._is_unsure(item, chosen_limit)
                     and ocr_reader._NUMBER_RE.search(item.text))
         print(f"DENSE page {index}: numbers={len(truth)} wrong_sure={len(wrong)} right_sure={len(right)} "
-              f"doubtful={asked} clicks_all_right={math.ceil(asked / size)}")
+              f"doubtful={asked} clicks=%d %s" % clicks_of(click_cost(judged, truth, chosen_limit), size))
     print(f"SECONDS per page {seconds / pages_done:.2f}")
     print(f"NUMBERS chosen = {'+'.join(chosen_names)}, limit {chosen_limit}, total confirms {settings['sum_confirms']}")
     for kind, index, expected, got in wrong_lines:

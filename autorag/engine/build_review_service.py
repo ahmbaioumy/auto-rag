@@ -134,7 +134,8 @@ class BuildReviewService:
         if not questions and not self._read_without_questions(journal):
             return {"screen": "none"}
         left = sum(1 for state in states.values() if state in ("open", "waiting"))
-        common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
+        common = {"mixed": [c for c in build_run.load_scans(self.root, self.svc) if c.get("mixed")],
+                  "left": left, "total": len(questions), "clicks": journal.clicks(),
                   "of": sum(1 for state in states.values() if state != "not_needed"),
                   "unaligned": build_run.not_one_moment(self.root, self.svc),
                   "answered": [{"at": n, "title": q.wording.split("\n")[0],
@@ -197,18 +198,24 @@ class BuildReviewService:
         entries = self._entries(question)
         if question.kind == "scan":
             item["other"] = self._own_fields(question)
-            held = {(c["column_id"], str(c["row"])): c for c in build_run.load_scans(self.root, self.svc)}
+            held = self._scan_cells()
             values = next(c for c in question.choices if c.id == "other").effect.values
             record = answers.get(question.id, {})
             item["seen"] = record.get("id", "none")  # the answer this page was drawn over
-            saved = (json.loads(record["verbatim"]).get("scan", {}) if record.get("choice_id") == "other" else None)
+            saved = None
+            if record.get("choice_id") == "other":
+                saved = json.loads(record["verbatim"]).get("scan", {})
+            elif record.get("choice_id") == "right":
+                saved = {cell["key"]: cell["read"] for cell in item["other"]["cells"]}
             for cell, v in zip(item["other"]["cells"], values):
                 source = held.get((v.value[1], v.value[2]), {})
                 cell["crops"] = source.get("crops", [])
-                cell["second_read"] = source.get("second_read", "")
                 cell["page"] = source.get("page", "")
                 cell["row_name"] = source.get("row_name", "")
-                cell["value"] = cell["read"] if saved is None else saved.get(cell["key"], "")
+                cell.update(self._judged_cell(cell["read"], source))
+                cell["saved"] = saved is not None
+                cell["value"] = cell["shown"] if saved is None else saved.get(cell["key"], "")
+                cell["skipped"] = saved is not None and not cell["value"]
                 item["proofs"] = source.get("proofs", [])
         elif entries:
             for entry in entries:
@@ -226,6 +233,54 @@ class BuildReviewService:
             factor = yes.effect.values[0].value
             item["conversion"] = self._conversion(found, factor, found["by_factor"].get(factor))
         return item
+
+    def _scan_cells(self) -> dict[tuple[str, str], Mapping[str, Any]]:
+        return {(c["column_id"], str(c["row"])): c
+                for c in build_run.load_scans(self.root, self.svc) if not c.get("mixed")}
+
+    @staticmethod
+    def _judged_cell(read: str, source: Mapping[str, Any]) -> dict[str, Any]:
+        """What the readings saw at one place. `shown`: the value filled in, only when every reading saw it."""
+        cell = {**source, "read": read}
+        agree = scan_answers.agrees(cell)
+        return {"readings": scan_answers.readings(cell), "agree": agree, "shown": read if agree else "",
+                "why": source.get("why", ""), "look": scan_answers.needs_look(cell)}
+
+    def _resolve(self, question: Question, fields: Mapping[str, str]) -> tuple[str, Any]:
+        """What Save means: ("open", number), ("invalid", None) or ("values", [(cell, value or "" = not used)])."""
+        cells = self._own_fields(question)["cells"]
+        keys = {c["key"] for c in cells}
+        if any(name.rpartition("cell:")[0] not in ("", "pick:", "mark:", "skip:")
+               or "cell:" + name.rpartition("cell:")[2] not in keys for name in fields):
+            return "invalid", None
+        held = self._scan_cells()
+        values = next(c for c in question.choices if c.id == "other").effect.values
+        result, still = [], 0
+        for cell, v in zip(cells, values):
+            key = cell["key"]
+            source = held.get((v.value[1], v.value[2]), {})
+            judged = self._judged_cell(cell["read"], source)
+            typed, pick = fields.get(key, "").strip(), fields.get("pick:" + key, "")
+            shown = judged["shown"].strip()
+            if pick and pick not in judged["readings"]:
+                return "invalid", None
+            if "skip:" + key in fields:
+                value = ""
+            elif typed and typed != shown:
+                value = typed
+            elif pick and not typed:
+                value = pick
+            elif shown and typed == shown and fields.get("mark:" + key) == "ok":
+                value = shown
+            else:
+                still += 1
+                continue
+            place = "{} {}{}".format(cell["column"], cell["row"],
+                                     " {}".format(source["row_name"]) if source.get("row_name") else "")
+            if source.get("page"):
+                place = "{}, {}".format(source["page"], place)
+            result.append(({**cell, "place": place}, value))
+        return ("open", still) if still else ("values", result)
 
     @staticmethod
     def _entries(question: Question) -> list[dict[str, Any]]:
@@ -318,14 +373,25 @@ class BuildReviewService:
         if question.kind == "scan":
             if seen is not None and seen != journal.answer_records().get(question_id, {}).get("id", "none"):
                 return "elsewhere", {}  # answered in another window meanwhile: that answer was not on this page
-            if choice_id == "right" and fields:  # "all shown values are right": the values standing in the fields
-                cells = self._own_fields(question)["cells"]
-                if set(fields) - {c["key"] for c in cells}:
+            changes = None
+            if choice_id == "save":
+                kind, found = self._resolve(question, fields)
+                if kind == "open":
+                    return "open", {"open": found, "at": next(n for n, q in enumerate(questions) if q.id == question_id)}
+                if kind == "invalid":
                     return "invalid", {}
-                if all(fields.get(c["key"], "").strip() == c["read"].strip() for c in cells):
-                    fields = {}
-                else:
-                    choice_id = "other"
+                changes = [{"place": c["place"], "read": c["read"], "value": value}
+                           for c, value in found if value != c["read"].strip() or not value]
+                choice_id = "other" if changes else "right"
+                fields = {c["key"]: value for c, value in found} if changes else {}
+            elif choice_id == "right":  # only where no value is left to be decided
+                held = self._scan_cells()
+                values = next(c for c in question.choices if c.id == "other").effect.values
+                if fields or not all(self._judged_cell(v.value[3], held.get((v.value[1], v.value[2]), {}))["shown"]
+                                     for v in values):
+                    return "invalid", {}
+        else:
+            changes = None
         choice = next((c for c in question.choices if c.id == choice_id), None)
         if choice is None or self._entries(question):
             return "invalid", {}
@@ -356,7 +422,7 @@ class BuildReviewService:
         scan_changed = scan_confirmation is not None and confirmed and confirmation_hash != scan_confirmation
         if (choice_id == "other" or check is not None) and (not confirmed or scan_changed):
             return "confirm", {"question": question.wording.split("\n")[0], "choice": choice.label, "typed": typed,
-                               "conversion": check, "confirmation_hash": scan_confirmation}
+                               "conversion": check, "confirmation_hash": scan_confirmation, "changes": changes}
         try:
             journal.submit_answer(question_id, proposal_hash, principal, verbatim, choice_id, replace=True,
                                   confirmed_hash=sha256_hex(verbatim) if choice_id == "other" else None,

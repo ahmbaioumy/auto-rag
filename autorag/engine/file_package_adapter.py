@@ -358,6 +358,10 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
         tables.append(package)
         typed_rows.append((package.resource_id, table))
         columns = {column.resource.native_key: column for column in package.payload.columns}
+        for position, found in enumerate(table.columns, start=1):
+            column = columns.get(str(position))  # a column with a hidden name is not in the package and not named
+            if column is not None and found.reason == "mixed_values":
+                cells.append({"mixed": True, "file": path.name, "table": table.name, "column": column.resource.name})
         for ordinal, row in enumerate(scanned.rows, start=1):
             for position, cell in enumerate(row.cells, start=1):
                 column = columns.get(str(position))
@@ -365,6 +369,7 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
                                   "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
+                                  "readings": list(cell.readings), "agree": cell.agree,
                                   "row_name": _row_name(row, columns, position),
                                   "proofs": _public_sum_proofs(scanned, columns, row.page),
                                   "review_page_size": int(context.svc.engine_setting("sources_admin", "ocr_review_page_values")),
