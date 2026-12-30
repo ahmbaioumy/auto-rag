@@ -224,7 +224,7 @@ class WebReader:
             elif 400 <= status < 500:
                 parser.parse([])
             else:
-                raise ReadError("robots_rules_unreadable")
+                raise ReadError(f"server_status_{status}" if status >= 500 else "robots_rules_unreadable")
             self._robots[key] = parser
         return self._robots[key].can_fetch(CLIENT_NAME, url)
 

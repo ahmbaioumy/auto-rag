@@ -252,3 +252,6 @@ def test_only_not_found_says_missing_and_a_failed_reading_keeps_the_last_state(s
     gone = ingest(first)
     assert gone.pages[0].state == "missing" and gone.packages == first.packages
     assert any(q.startswith("page_missing:") for q in gone.questions)
+    PAGES["/robots.txt"] = (503, {}, "")  # the whole server is broken: say that, not "rules unreadable"
+    broken = ingest(first)
+    assert broken.pages[0].reason == "server_status_503" and broken.packages == first.packages
