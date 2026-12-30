@@ -13,6 +13,7 @@ import re
 import tempfile
 import threading
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -42,7 +43,7 @@ class Rule:
     choices: tuple[str, ...] = ()
     protects: str = ""  # "numbers" or "privacy": a warning, and a second confirmation before a change
     rare: bool = False  # closed under "more"
-    scale: int = 1  # the page shows value / scale
+    scale: float = 1  # the page shows value / scale
     unit: str = ""
 
     @property
@@ -71,8 +72,18 @@ def rules() -> dict[str, Rule]:
         else:
             kind = "float" if isinstance(default, float) or spec.get("decimal") else "int"
         out[dotted] = Rule(section, key, kind, default, spec.get("min"), spec.get("max"), choices,
-                           spec.get("protects", ""), bool(spec.get("rare")), int(spec.get("scale", 1)), spec.get("unit", ""))
+                           spec.get("protects", ""), bool(spec.get("rare")), float(spec.get("scale", 1)), spec.get("unit", ""))
     return out
+
+
+def exact(value: float) -> Decimal:
+    """A number as it is written, so that percent and the stored share turn into each other without a rest."""
+    return Decimal(repr(value))
+
+
+def as_shown(rule: Rule, value: float) -> str:
+    """A stored number as the page writes it (stored / scale)."""
+    return format((exact(value) / exact(rule.scale)).normalize(), "f")
 
 
 def left_out() -> dict[str, str]:
@@ -103,7 +114,8 @@ def value_allowed(section: str, key: str, value: Any) -> bool:
         return all(isinstance(item, str) and 0 < len(item.strip()) <= LINE_LETTERS for item in value)
     if not _number(value) or (rule.kind == "int" and not isinstance(value, int)):
         return False
-    return rule.low * rule.scale <= value <= rule.high * rule.scale  # the list states the limits as the page shows them
+    scale = exact(rule.scale)  # the list states the limits as the page shows them
+    return exact(rule.low) * scale <= exact(value) <= exact(rule.high) * scale
 
 
 def default_prompt(key: str) -> str:
