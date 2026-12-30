@@ -2762,6 +2762,13 @@ build:
     range: "0..15"
     help: "Days missing at the end of a month before the app asks whether it is recorded in full."
     topic: "build"
+  same_data_share:
+    name: "Share of equal lines from which two lists are asked about as the same data"
+    default: 0.5
+    recommended: 0.5
+    range: "0.2..1"
+    help: "When this share of the lines of one list stands in another, the app asks whether it is the same data twice."
+    topic: "build"
   period_share:
     name: "Share of rows that fixes the period of a list"
     default: 0.8

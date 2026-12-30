@@ -10,6 +10,7 @@ from typing import Any, Mapping, Sequence
 
 from autorag.engine import build_links, build_texts
 from autorag.engine.build_periods import gaps, name_token, span as month_span
+from autorag.engine.build_copies import same_data
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
@@ -92,6 +93,7 @@ class Findings:
     disagreements: list = field(default_factory=list)  # a document says something else than the lists
     missing_lists: tuple[tuple[str, str], ...] = ()  # (source, numbered lists that are not there)
     unproven: dict = field(default_factory=dict)  # column id -> (name, meaning, unit) read without evidence
+    copies: tuple = ()  # lists that hold the same lines twice (`build_copies.Copy`)
     vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
 
 
@@ -170,6 +172,7 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
     found.unproven = _unproven(topic, claims, passages)
+    found.copies = same_data(topic, facts, float(settings["same_data_share"]))
     return found
 
 
