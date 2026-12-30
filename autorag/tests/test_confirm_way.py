@@ -258,3 +258,13 @@ def test_which_date_is_meant_waits_for_a_click_when_dated_records_point_at_the_t
     assumed = get_message("CONFIRM-ASSUMED", what="")
     assert out.choices and assumed in out.choices[0].label, (out.message, last)
     assert get_message("CONFIRM-M-DATE", name="bought").split("bought")[0].strip() in out.choices[0].label, out.choices
+
+
+def test_named_lines_are_offered_when_the_things_they_belong_to_would_be_counted(shop):
+    out, _last, _model = _ask(shop, "How many fittings are on waiting jobs?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting' AND job_id IN (SELECT job_id FROM fittings)",
+                              "lines")
+    labels = [c.label for c in out.choices or () if c.label != get_message("CONFIRM-NONE")]
+    assert len(labels) >= 2, (out.message, labels)  # never the number of jobs shown at once for "how many fittings"
+    assert _click(shop, "lines", labels[0]) == [_plain(shop[0], "SELECT COUNT(*) FROM fittings f JOIN jobs j "
+                                                      "ON j.job_id = f.job_id WHERE j.state = 'Waiting'")]

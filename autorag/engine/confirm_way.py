@@ -472,7 +472,7 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
             marks.append(get_message("CONFIRM-M-FIGURE", name=title(form["column"])))
     when = form.get("date", "")  # the thing has a date of its own AND dated records point at it: which date is meant is open
     if (form["year"] or form.get("from")) and when != kept.get("date") and layer.table_of(when) == table \
-            and not layer.names_column(when) and any(
+            and not set(name_stems(when)) & set(name_stems(table)) and not layer.names_column(when) and any(
                 e.role == gm.R_DATE and e.kind == gm.COLUMN and e.id in layer.shown
                 for k in layer.links if k.parent == table and k.child != table
                 for e in layer.catalogue.entries if e.table == k.child):
@@ -638,6 +638,19 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     said = layer.names_table(table)
     lines = layer.line_links(table)
     operation = form["operation"]
+    # things with lines are counted while the lines are named: the lines may be what is meant
+    of_things = form.get("per", "") if form.get("things") and not form.get("having") else \
+        form["column"] if operation == gm.DIFFERENT else ""
+    for link in lines:
+        if f"{table}.{link.column}" == of_things and said and not form["split"] \
+                and layer.table_compacts[table] not in layer.table_compacts[link.parent] \
+                and layer.table_compacts[link.parent] not in layer.table_compacts[table]:
+            other = {k: v for k, v in form.items() if k not in ("per", "things")}
+            other.update(operation=gm.ROWS, column=table)
+            asked = [stem(w) for w in _TOKEN.findall(layer.question)]
+            first_at = [min((at for at, w in enumerate(asked) if w in name_stems(t)), default=len(asked))
+                        for t in (table, link.parent)]
+            (lead if first_at[0] < first_at[1] else others).append(other)
     if form.get("things"):
         pass  # a number of things has no other reading of this kind
     elif operation == gm.ROWS:
