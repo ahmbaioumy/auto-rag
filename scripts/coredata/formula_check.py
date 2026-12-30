@@ -14,6 +14,7 @@ import datetime as dt
 import json
 import os
 import random
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -36,7 +37,7 @@ LISTS = {
     "Readings": {"Machine": "word", "Shift": "word", "Temperature": "signed", "Output": "whole", "Faults": "zeros",
                  "Booked": "date", "Coded": "codes"},
     "Loans": {"Branch": "word", "Genre": "word", "Days": "gap", "Fee": "money", "Renewals": "zeros", "Note": "blank"},
-    "Orders": {"Product": "word", "Channel": "word", "Units": "whole", "Price": "money", "Refund": "signed",
+    "Orders": {"Product": "word", "Channel": "word", "Pieces": "whole", "Score": "money", "Refund": "signed",
                "Discount": "gap"},
 }
 WORDS = {"Carrier": ("Northline", "northline", "Seaway", "Hillfast"), "Region": ("North", "South", "NORTH", "West"),
@@ -357,7 +358,7 @@ def truth_240(say) -> None:
             for rule in formula_rules(content, unit):
                 total += 1
                 reason = "understood: " + unit.evidence[:30] if rule.state == "understood" else rule.reason
-                found[reason.split(":")[0] if rule.state != "understood" else reason] += 1
+                found[re.sub(r"\b[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?\b", "(cell)", reason) if rule.state != "understood" else reason] += 1
     say(f"THE 240: {total} formulas")
     for reason, count in found.most_common():
         say(f"  {count:4d}  {reason}")

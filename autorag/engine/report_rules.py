@@ -270,6 +270,7 @@ class ReportRules:
         self._lock = threading.RLock()
         self._seen: tuple[Any, Any] = (None, None)
         self._differing: dict[tuple, bool] = {}
+        self._not_calculated: dict[str, str] = {}
 
     # ---- files and answers -------------------------------------------------------------------------------------------
 
@@ -373,6 +374,7 @@ class ReportRules:
                           if re.search(rf"\b{re.escape(column)}\b", text, re.IGNORECASE))
             hide = unit.kind == "formula" and bool(needs or measure.state == "closed")
             rules.append({"id": mark_id, "measure": measure, "report": report, "macro": macro, "needs": needs,
+                          "cell": unit.kind == "formula",
                           "saved": None, "lines": _lines(unit.evidence, shut, unit.kind, self._clean, hide)})
         for report, content in files.items():
             if PurePosixPath(report).suffix.casefold() not in {".xlsm", ".xlsx"}:
@@ -440,7 +442,9 @@ class ReportRules:
         key = (self._seen[0], rule["id"], principal, id(self.engine()),
                store.active_generation() if store is not None else None)
         if key not in self._differing:
-            self._differing[key] = self._compare(rule, principal)["status"] == "differs"
+            result = self._compare(rule, principal)
+            self._differing[key] = result["status"] == "differs"
+            self._not_calculated[rule["id"]] = result.get("why", "") if result["status"] == "not_calculated" else ""
         return self._differing[key]
 
     def _describe(self, form: Any) -> str:
@@ -500,12 +504,15 @@ class ReportRules:
             for rule in read["rules"]:
                 measure, state = rule["measure"], self._state(rule, answers)
                 item = {"name": words_of(measure.name) if measure.name else self.say("a_figure"), "macro": rule["macro"],
-                        "state": state, "why": "", "link": "", "warn": "", "lines": ""}
+                        "state": state, "why": "", "link": "", "warn": "", "lines": "", "cell": rule.get("cell", False)}
                 if state == "unread":
                     item["why"], item["lines"] = self._why(measure), rule["lines"]
                 # said until the admin has published; which of two ways is meant is asked on its own page
-                if state in ("question", "approved") and rule["id"] not in published and self._differs(rule, principal):
-                    item["warn"] = self.say("differs_from")
+                if state in ("question", "approved") and rule["id"] not in published:
+                    if self._differs(rule, principal):
+                        item["warn"] = self.say("differs_from")
+                    elif rule.get("cell"):  # a formula the app reads but cannot calculate: said here, not only after a click
+                        item["why"] = self._not_calculated.get(rule["id"], "")
                 if state == "closed":
                     if rule["needs"] in asked:
                         continue

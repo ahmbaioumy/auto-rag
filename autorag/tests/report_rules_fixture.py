@@ -127,6 +127,7 @@ def planted_workbook() -> bytes:
             ("quick calls", f'=COUNTIFS(Data!C2:C{last},"<=25")', sum(r[2] <= 20 for r in data)),
             ("talk with total", f"=SUM(Data!E2:E{last + 1})", TALK),
             ("caller talk time", f"=SUM(Data!C2:C{last})", TALK),
+            ("waiting seconds", f"=SUM(Data!C2:C{last})", sum(r[2] for r in data) - 500),
             ("talk entries", f"=COUNT(Data!E2:E{last})", 850)), 1):
         summary.cell(2 * at, 1, label)
         summary.cell(2 * at, 2, formula)

@@ -112,6 +112,7 @@ RULE-PAGES-NO-BUILD: "First connect your data and finish the Build. Then add you
 RULE-PAGES-TO-SOURCES: "Go to data sources"
 RULE-PAGES-WAITING: "Questions waiting for your answer: {count}"
 RULE-PAGES-NOTHING-WAITS: "Nothing is waiting for your answer."
+RULE-PAGES-IN-CELL: "Found in the cell: {macro}"
 RULE-PAGES-IN-MACRO: "Found in the macro: {macro}"
 RULE-PAGES-ANSWER-NOW: "Answer"
 RULE-PAGES-STATE-QUESTION: "Understood. Waiting for your Yes."

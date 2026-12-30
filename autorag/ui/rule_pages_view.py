@@ -41,7 +41,7 @@ def _overview(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_
             if name != report["name"]:
                 continue
             why = f"<p>{_e(item['why'])}</p>" if item["why"] else ""
-            where = f"<p>{_e(say('in_macro', macro=item['macro']))}</p>" if item["macro"] else ""
+            where = f"<p>{_e(say('in_cell' if item.get('cell') else 'in_macro', macro=item['macro']))}</p>" if item["macro"] else ""
             action = ""
             if item["link"]:
                 action = _link(f"{PATH}?question={_e(item['link'])}", _e(say("answer_now")), not red_given)
