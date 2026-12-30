@@ -12,12 +12,6 @@
 
   /* capture phase: runs before htmx, so a second send is stopped completely */
   document.addEventListener("submit", (event) => {
-    const confirmation = event.target.dataset.confirm;
-    if (confirmation && !window.confirm(confirmation)) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
     if (!isAsk(event.target)) return;
     if (busy) {
       event.preventDefault();

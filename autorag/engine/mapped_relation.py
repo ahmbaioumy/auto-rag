@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from decimal import Context, Decimal, Inexact, InvalidOperation
 from pathlib import Path
 
-from autorag.engine import plausibility
+from autorag.engine import plausibility, private_codes
 from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyWriteError, register_exact_sum
 from autorag.engine.execution_map import (ALL, NUMERIC, ApprovedMap, Readiness, check_map, text, write_readiness)
@@ -29,6 +29,9 @@ _CONTEXT = Context(prec=100)
 _EXACT = Context(prec=100, traps=[Inexact, InvalidOperation])
 _NUMBER = re.compile(r"\s*-?\d+(\.\d+)?\s*")
 _INT_LIMIT = 2 ** 63
+_TOO_FINE = re.compile(r"\.\d{6}\d*[1-9]")  # a time finer than a microsecond cannot be kept exactly
+_EPOCH = dt.datetime(1970, 1, 1)
+_ORDER_PLACES, _ORDER_OFFSET, _ORDER_WIDTH = 18, 10 ** 45, 46
 _SQL_TYPE = {"bool": "INTEGER", "int": "INTEGER", "float64": "REAL", "date": "DATE", "binary": "BLOB"}
 
 
@@ -71,7 +74,10 @@ def _number(value: object, storage: str, scale: int | None) -> Decimal:
     if storage in ("int", "bool"):
         return Decimal(value)
     if storage == "float64":
-        return Decimal(repr(value))
+        number = Decimal(repr(value))
+        if not number.is_finite():
+            raise ConversionError("not_finite")
+        return number
     if not isinstance(value, str) or not _NUMBER.fullmatch(value):
         raise ConversionError("not_a_number")
     return Decimal(value.strip())
@@ -105,7 +111,10 @@ def _typed(value: object, kind: str, places: int, sql_type: str) -> object:
             return int(shifted)
         return format(number.quantize(Decimal(1).scaleb(-places), context=_CONTEXT), "f")
     if kind == "float64":
-        return float(value)
+        found = float(value)
+        if not math.isfinite(found):
+            raise ConversionError("not_finite")
+        return found
     if kind == "date":
         try:
             return dt.date.fromisoformat(str(value)).isoformat()
@@ -116,7 +125,8 @@ def _typed(value: object, kind: str, places: int, sql_type: str) -> object:
     return value
 
 
-def _converter(mapping, column, encodings, storage: str, scale: int | None) -> Callable[[object], object]:
+def converter(mapping, column, encodings, storage: str, scale: int | None) -> Callable[[object], object]:
+    """The one conversion of a stored value into the canonical type: the copy and the live part use the same."""
     sql_type, places = scaled_column(column, encodings)
     kind = column.type.kind
     codes = {pair.source.lexical: pair.target.lexical for pair in mapping.codes}
@@ -144,6 +154,29 @@ def _converter(mapping, column, encodings, storage: str, scale: int | None) -> C
         return _typed(value, kind, places, sql_type)
 
     return convert
+
+
+def order_key(value: object, descending: bool) -> str:
+    """One correction mark as a text that sorts like the mark itself: numbers and times exactly, to the microsecond."""
+    try:
+        if isinstance(value, str) and not _NUMBER.fullmatch(value):
+            if _TOO_FINE.search(value):
+                raise ConversionError("marker_unreadable")
+            moment = dt.datetime.fromisoformat(value.strip())
+            zone = "a" if moment.tzinfo else "n"
+            if moment.tzinfo:
+                moment = moment.astimezone(dt.timezone.utc).replace(tzinfo=None)
+            number = Decimal((moment - _EPOCH) // dt.timedelta(microseconds=1))
+        else:
+            zone = ""
+            number = Decimal(repr(value)) if isinstance(value, float) else Decimal(value)
+        whole = number.scaleb(_ORDER_PLACES, _CONTEXT)
+        if not number.is_finite() or whole != whole.to_integral_value() or abs(whole) >= _ORDER_OFFSET:
+            raise ConversionError("marker_unreadable")
+    except (ValueError, TypeError, InvalidOperation) as exc:
+        raise ConversionError("marker_unreadable") from exc
+    shifted = _ORDER_OFFSET + int(whole) if descending else _ORDER_OFFSET - int(whole)
+    return f"{zone}{shifted:0{_ORDER_WIDTH}d}"
 
 
 def copy_layout(connection: sqlite3.Connection) -> dict[str, dict[str, tuple[str, str, str, int | None]]]:
@@ -180,10 +213,26 @@ class _Materializer:
         self.ready = check_map(approved, {key: set(value) for key, value in self.layout.items()}, service)
         self.batch = int(service.engine_setting("topic_table", "batch_size"))
         self.findings: list[str] = []
+        self.links: list[tuple[str, str, str, str, str]] = []  # (column, over, list, its key column, its value column)
         self.figures: dict[str, plausibility.Figures] = {}
         self.late: list[tuple[str, int]] = []  # rows dated before their table: kept only as a correction of an earlier row
         self.members = [m for m in self.group.members if m.state == "approved" and m.table_id in self.layout
                         and m.period_start is not None]
+        # a canonical column that is private in any table is held as one-way codes in every table
+        self.coded = {m.canonical_column_id for m in self.group.mappings
+                      if self.layout.get(m.table_id, {}).get(m.source_column_id, ("", "", ""))[2] == private_codes.STORAGE}
+        self._secret: bytes | None = None
+        self.zones: set[str] = set()
+
+    def secret(self) -> bytes:
+        """The key that made the codes of this copy, and no other."""
+        if self._secret is None:
+            found = self.db.execute("SELECT fingerprint FROM copy_key").fetchone()
+            key = private_codes.key()
+            if key is None or found is None or private_codes.fingerprint(key) != found[0]:
+                raise CopyWriteError("private_key_changed")
+            self._secret = key
+        return self._secret
 
     def setting(self, key: str):
         return self.service.engine_setting("topic_table", key)
@@ -199,7 +248,7 @@ class _Materializer:
     def stage(self) -> None:
         columns = ",".join(f"v{i}" for i in range(len(self.columns)))
         self.db.execute(f"CREATE TEMP TABLE stage (table_id TEXT,row_ordinal INTEGER,source_id TEXT,key TEXT,sig TEXT,"
-                        f"marker INTEGER,state TEXT,winner TEXT,{columns})")
+                        f"marker,state TEXT,winner TEXT,{columns})")
         self.db.execute("DELETE FROM copy_exceptions WHERE table_id IN (%s)" % ",".join("?" * len(self.group.members)),
                         [m.table_id for m in self.group.members])
         for number, member in enumerate(self.members):
@@ -225,7 +274,7 @@ class _Materializer:
                 choices.append((wanted.index(mapping.source_column_id) + 1,
                                 mapping.effective_from and mapping.effective_from.date().isoformat(),
                                 mapping.effective_to and mapping.effective_to.date().isoformat(),
-                                _converter(mapping, mapping_column, self.encodings, storage, scale)))
+                                self.value_of(mapping, mapping_column, storage, scale)))
             plan.append((self.place[mapping_column.id], choices))
         date_place = self.place.get(self.map.period_binding.canonical_date_column_id)
         time_id = self.map.period_binding.mapping_time_column_id
@@ -239,7 +288,7 @@ class _Materializer:
         rows: list[list] = []
         exceptions: list[tuple] = []
         failed: dict[int, int] = {}
-        outside = 0
+        outside = unordered = 0
         for row in read_columns(self.db, held, wanted):
             ordinal = row[0]
             values: list = [None] * len(self.columns)
@@ -277,7 +326,12 @@ class _Materializer:
             elif not rejected:
                 rejected = "no_identity"
                 exceptions.append((member.table_id, ordinal, None, "rejected", rejected, None, None))
-            marker = self.marker([values[i] for i in marker_places])
+            try:
+                marker = self.marker([values[i] for i in marker_places])
+            except ConversionError as exc:
+                marker, rejected = None, str(exc)
+                unordered += 1
+                exceptions.append((member.table_id, ordinal, None, "rejected", rejected, None, None))
             rows.append([member.table_id, ordinal, member.source_id, key, sig, marker,
                          "rejected" if rejected else "accepted", None, *values])
             if len(rows) >= self.batch:
@@ -290,23 +344,37 @@ class _Materializer:
             stops_all = place == date_place or place in identity
             self.block(ALL if stops_all else column.id, span, "values_not_converted", count=count, column=str(column.name),
                        start=first)
+        if unordered:
+            self.block(ALL, span, "marker_unreadable", count=unordered, start=first)
         if outside or any(e[4] in ("no_date", "no_identity") for e in exceptions):
             self.block(ALL, span, "rows_rejected", start=first)
 
-    def marker(self, values: list) -> int | None:
-        """The rank of a row's correction marker. None = the marker is empty."""
-        if self.group.correction.mode != "latest" or not values or values[0] is None:
+    def value_of(self, mapping, column, storage: str, scale: int | None) -> Callable[[object], object]:
+        if storage == private_codes.STORAGE:  # made at the copy
+            return lambda value: value
+        if column.id in self.coded:  # open in this table, private elsewhere: the same codes
+            secret = self.secret()
+            return lambda value: None if value is None else private_codes.code(secret, value)
+        return converter(mapping, column, self.encodings, storage, scale)
+
+    def marker(self, values: list) -> str | None:
+        """The rank of a row's correction mark over all order columns. None = every one of them is empty."""
+        if self.group.correction.mode != "latest" or all(value is None for value in values):
             return None
-        value = values[0]
-        if isinstance(value, str):
-            value = int(dt.datetime.fromisoformat(value).timestamp()) if "-" in value else int(value)
-        return value if self.group.correction.direction == "descending" else -value
+        descending = self.group.correction.direction == "descending"
+        keys = ["" if value is None else order_key(value, descending) for value in values]
+        self.zones |= {key[0] for key in keys if key[:1] in ("a", "n")}
+        if len(self.zones) > 1:  # times with and without a zone cannot be put in order
+            raise ConversionError("marker_unreadable")
+        return "|".join(keys)
 
     # ---- identity, repeated deliveries, corrections ------------------------------------------------------------------------
 
     def resolve(self) -> None:
         db, correction, policy = self.db, self.group.correction, self.map.delivery_policy
         db.execute("CREATE INDEX temp.stage_key ON stage(key)")
+        if correction.mode == "latest" and any(key not in self.place for key in correction.order_column_ids):
+            self.block(ALL, None, "marker_missing_column")
         if correction.mode == "priority":
             order = {table_id: len(correction.table_priority) - i for i, table_id in enumerate(correction.table_priority)}
             db.executemany("UPDATE stage SET marker=? WHERE table_id=?", [(rank, table) for table, rank in order.items()])
@@ -476,8 +544,21 @@ class _Materializer:
 
     # ---- the one table ---------------------------------------------------------------------------------------------------
 
-    def lookups(self) -> tuple[list[str], list[str], list[tuple[str, str, str]]]:
-        """(join clauses, selected expressions, (id, name, SQL type)) of the linked columns."""
+    def linked_type(self, rule, place: int) -> tuple[str, str, int]:
+        """(kind of the value, SQL type, decimals) of one column brought over a link: the list's own type is kept."""
+        held = [self.layout[t.table_id][t.value_column_ids[place]] for t in rule.targets
+                if t.value_column_ids[place] in self.layout.get(t.table_id, {})]
+        kind = rule.columns[place].kind
+        if any(found[2] == private_codes.STORAGE for found in held):
+            return "text", private_codes.CODE_SQL_TYPE, 0
+        if kind == "decimal" and held and all(found[2] == "scaled_integer" for found in held):
+            return "decimal", "INTEGER", max(found[3] or 0 for found in held)
+        if kind in ("int", "bool", "float64", "date"):
+            return kind, _SQL_TYPE[kind], 0
+        return "text", "TEXT", 0
+
+    def lookups(self) -> tuple[list[str], list[str], list[tuple[str, str, str, int]]]:
+        """(join clauses, selected expressions, (id, name, SQL type, decimals)) of the linked columns."""
         joins, selected, described = [], [], []
         for number, rule in enumerate(self.approved.lookups):
             if rule.via_column_id not in self.place:
@@ -487,16 +568,30 @@ class _Materializer:
             self.db.execute(f"CREATE TEMP TABLE link{number} (source_id TEXT,key,{fields})")
             via = next(c for c in self.columns if c.id == rule.via_column_id)
             sql_type, places = scaled_column(via, self.encodings)
+            types = [self.linked_type(rule, place) for place in range(count)]
             for target in rule.targets:
                 held = self.layout.get(target.table_id, {})
                 ids = [target.key_column_id, *target.value_column_ids]
                 if rule.decision.state != "approved" or any(i not in held for i in ids):
                     continue
+                coded_key = held[target.key_column_id][2] == private_codes.STORAGE
+                if coded_key and via.id not in self.coded:
+                    continue  # a private key and an open one cannot be matched: unmatched rows block
                 rows = []
                 for row in read_columns(self.db, held, ids):
                     cells = [None if v is None else _plain(v, held[i][2], held[i][3]) for i, v in zip(ids, row[1:])]
-                    if cells[0] is not None:
-                        rows.append((target.source_id, _typed(cells[0], via.type.kind, places, sql_type), *cells[1:]))
+                    if cells[0] is None:
+                        continue
+                    if via.id in self.coded:
+                        key = cells[0] if coded_key else private_codes.code(self.secret(), row[1])
+                    else:
+                        key = _typed(cells[0], via.type.kind, places, sql_type)
+                    linked = [None if cell is None else
+                              private_codes.code(self.secret(), raw) if kind == private_codes.CODE_SQL_TYPE
+                              and held[i][2] != private_codes.STORAGE else
+                              cell if name == "text" else _typed(cell, name, scale, kind)
+                              for cell, raw, i, (name, kind, scale) in zip(cells[1:], row[2:], ids[1:], types)]
+                    rows.append((target.source_id, key, *linked))
                 self.db.executemany(f"INSERT INTO link{number} VALUES ({','.join('?' * (count + 2))})", rows)
             self.db.execute(f"CREATE INDEX temp.link{number}_key ON link{number}(source_id,key)")
             many = self.db.execute(f"SELECT 1 FROM link{number} GROUP BY source_id,key HAVING COUNT(*)>1 LIMIT 1").fetchone()
@@ -505,13 +600,15 @@ class _Materializer:
                 for column in rule.columns:
                     self.block(column.id, None, "link_not_one", column=column.name)
                     selected.append("NULL")
-                    described.append((column.id, column.name, "TEXT"))
+                    described.append((column.id, column.name, "TEXT", 0))
                 continue
             joins.append(f" LEFT JOIN link{number} l{number} ON l{number}.source_id=s.source_id AND "
                          f"l{number}.key={via_value}")
             for index, column in enumerate(rule.columns):
                 selected.append(f"l{number}.x{index}")
-                described.append((column.id, column.name, "TEXT"))
+                described.append((column.id, column.name, types[index][1], types[index][2]))
+                self.links.extend((column.id, rule.via_column_id, target.table_id, target.key_column_id,
+                                   target.value_column_ids[index]) for target in rule.targets)
             if rule.unmatched == "block":
                 for member in self.members:
                     lost = self.db.execute(
@@ -526,9 +623,10 @@ class _Materializer:
 
     def write(self, name: str) -> tuple[str, int]:
         db = self.db
-        described = [(c.id, str(c.name), *scaled_column(c, self.encodings)) for c in self.columns]
+        described = [(c.id, str(c.name), private_codes.CODE_SQL_TYPE, 0) if c.id in self.coded else
+                     (c.id, str(c.name), *scaled_column(c, self.encodings)) for c in self.columns]
         joins, linked, extra = self.lookups()
-        every = [(i, n, t, p) for i, n, t, p in described] + [(i, n, t, 0) for i, n, t in extra]
+        every = [*described, *extra]
         if len({n.casefold() for _i, n, _t, _p in every} | {"source_table", "source_row"}) != len(every) + 2:
             raise CopyWriteError("duplicate_column_name")
         for old, in db.execute("SELECT table_name FROM topic_tables WHERE group_id=?", (self.group.id,)).fetchall():
@@ -550,6 +648,8 @@ class _Materializer:
         db.execute("DELETE FROM topic_columns WHERE group_id=?", (self.group.id,))
         db.executemany("INSERT INTO topic_columns VALUES(?,?,?,?,?)",
                        [(self.group.id, i, n, t, p) for i, n, t, p in every])
+        db.execute("DELETE FROM topic_links WHERE group_id=?", (self.group.id,))
+        db.executemany("INSERT INTO topic_links VALUES(?,?,?,?,?,?)", [(self.group.id, *link) for link in self.links])
         return name, rows
 
     def indexes(self, name: str, every: list) -> None:
@@ -612,7 +712,9 @@ _META = (("topic_tables", "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTE
          ("topic_counts", "group_id TEXT,table_id TEXT,source INTEGER,accepted INTEGER,superseded INTEGER,rejected INTEGER,"
                           "left_out INTEGER"),
          ("topic_sums", "group_id TEXT,table_id TEXT,column_id TEXT,accepted TEXT,superseded TEXT,rejected TEXT"),
-         ("topic_findings", "group_id TEXT,finding TEXT"))
+         ("topic_findings", "group_id TEXT,finding TEXT"),
+         ("topic_links", "group_id TEXT,column_id TEXT,via_column_id TEXT,table_id TEXT,key_column_id TEXT,"
+                         "value_column_id TEXT"))
 
 
 def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigService | None = None) -> RelationResult:
@@ -644,7 +746,7 @@ def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: Config
             source, superseded, rejected, left_out = work.account()
             connection.execute("DELETE FROM topic_findings WHERE group_id=?", (work.group.id,))
             connection.executemany("INSERT INTO topic_findings VALUES(?,?)", [(work.group.id, f) for f in work.findings])
-            write_readiness(connection, work.ready)
+            write_readiness(connection, work.ready, work.group.id)
             connection.commit()
         finally:
             connection.close()

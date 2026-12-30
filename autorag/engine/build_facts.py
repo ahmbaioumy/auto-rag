@@ -47,6 +47,10 @@ class SqlFacts:
     """`locate(table_id)` -> (database file, FROM clause, {column id: SQL expression})."""
 
     private: frozenset[str] = frozenset()  # column ids whose values are never looked at
+    coded: frozenset[str] = frozenset()  # of those, the ones held as one-way codes: they can be told apart and counted
+
+    def countable(self, column_id: str) -> bool:
+        return column_id not in self.private or column_id in self.coded
 
     def locate(self, table_id: str) -> tuple[Path, str, dict[str, str]]:
         raise NotImplementedError
@@ -74,6 +78,15 @@ class SqlFacts:
                                               f"GROUP BY 1 LIMIT {limit + 1}")
         return None if found is None or len(found) > limit else {str(value): count for value, count in found}
 
+    def common_values(self, table_id, column_id, limit) -> list[tuple[str, int]]:
+        """The `limit` most frequent values with their counts, written as a person writes them."""
+        if column_id in self.private:
+            return []
+        found = self._ask(table_id, lambda c: f"SELECT {c[column_id]},COUNT(*) FROM {{table}} WHERE {c[column_id]} IS NOT NULL "
+                                              f"GROUP BY 1 ORDER BY 2 DESC,1 LIMIT {int(limit)}")
+        return [(str(int(value)) if isinstance(value, float) and value.is_integer() else str(value), count)
+                for value, count in found or ()]
+
     def numbers(self, table_id, column_id):
         if column_id in self.private:
             return ()
@@ -85,7 +98,7 @@ class SqlFacts:
             return ()
 
     def unique_share(self, table_id, column_id):
-        if column_id in self.private:
+        if not self.countable(column_id):
             return None
         found = self._ask(table_id, lambda c: f"SELECT COUNT(DISTINCT {c[column_id]}),COUNT({c[column_id]}) FROM {{table}}")
         return found[0][0] / found[0][1] if found and found[0][1] > 1 else None
@@ -125,7 +138,7 @@ class SqlFacts:
 
     def values(self, table_id, column_id) -> list[str] | None:
         """Every value, one per row, as text (to see which entries stand in another list too)."""
-        if column_id in self.private:
+        if not self.countable(column_id):
             return None
         found = self._ask(table_id, lambda c: f"SELECT {c[column_id]} FROM {{table}}")
         return None if found is None else [None if row[0] is None else str(row[0]) for row in found]
@@ -141,7 +154,7 @@ class SqlFacts:
 
     def repeats(self, table_id, column_id, ignore):
         _path, _source, columns = self.locate(table_id)
-        if column_id in self.private or column_id not in columns:
+        if not self.countable(column_id) or column_id not in columns:
             return None
         names = [i for i in columns if i != column_id and i not in set(ignore)]
         found = self._ask(table_id, lambda c: f"SELECT {','.join(c[i] for i in (column_id, *names))} FROM {{table}}")
@@ -171,6 +184,12 @@ class CopyFacts(SqlFacts):
         self.path, self.private = Path(copy_path), private
         with closing(sqlite3.connect(self.path)) as db:
             self.layout = copy_layout(db)
+        self.coded = frozenset(column_id for held in self.layout.values() for column_id, place in held.items()
+                               if place[2] == "code")
+
+    def common(self, column_id, limit) -> list[tuple[str, int]]:
+        table_id = next((table for table, held in self.layout.items() if column_id in held), None)
+        return [] if table_id is None else self.common_values(table_id, column_id, limit)
 
     def locate(self, table_id):
         held = self.layout.get(table_id)

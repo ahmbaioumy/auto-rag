@@ -50,7 +50,7 @@ def codes(pairs: dict, kind: str) -> tuple:
 
 def template(table_id: str, columns) -> CopyTable:
     return CopyTable(table_id=table_id, schema_hash=HASH,
-                     source_column_ids=tuple(c.id for c in columns if not c.private and not c.reason),
+                     source_column_ids=tuple(c.id for c in columns if c.copied),
                      canonical_column_ids=(), group_id=None, map_hash=None,
                      counts=Counts(source=0, accepted=0, superseded=0, rejected=0, excluded=0), rows_hash=HASH,
                      coverage=Coverage(inventory_complete=True, inventory_hash=HASH, units=(), copy_complete=False,

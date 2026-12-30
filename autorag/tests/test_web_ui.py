@@ -85,6 +85,7 @@ class AnswerWordingRenderingTests(unittest.TestCase):
         self.assertIn('action="/ask"', shown)
         self.assertIn('value="original choice"', shown)
         self.assertIn('action="/feedback"', shown)
+        self.assertNotIn('name="note" value="up"', shown)
         self.assertIn('name="ordinal" value="4"', shown)
         self.assertIn("administrator viewing is off", shown)
         self.assertIn("2026", shown)
@@ -1181,7 +1182,7 @@ class WebUiTests(unittest.TestCase):
             self.assertIn("Saved answer", page.text)
             self.assertIn("Useful", page.text)
             self.assertIn("2026", page.text)
-            self.assertIn('data-confirm="Delete this chat?"', reopened.get("/chat").text)
+            self.assertIn('action="/chat/delete"', reopened.get("/chat").text)
             renamed = reopened.post("/chat/rename", data={"conversation_id": ident, "title": "A named chat",
                                                            "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
             self.assertEqual(renamed.status_code, 303)

@@ -24,6 +24,8 @@ _PATTERNS = {
 ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("audit.py", '"0" * 64', "_GENESIS_HASH: start of the audit hash chain, not a provenance"),
     ("config.py", "g1_config.yaml", "the engine's own config file name, not a table"),
+    ("core_options.py", "g1_config.yaml", "the engine's own config file name, not a table"),
+    ("finished_layer.py", "g1_config.yaml", "the engine's own config file name, not a table"),
     ("discovery_cli.py", "g1_config.yaml", "docstring names the engine's own config file"),
     ("sensitive.py", "g1_config.yaml", "docstring names the engine's own config file"),
     ("metric_guards.py", "g3_", "generated SQL alias prefix (risk: a real column with that name)"),
@@ -32,6 +34,7 @@ ALLOWED: tuple[tuple[str, str, str], ...] = (
     ("auth_session.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
     ("auth_store.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
     ("model_adapter.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
+    ("private_codes.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
     ("win_owner.py", "g9_security", "name of the G9 settings section in the engine settings file, not a test table (PM ruling 2026-12-23)"),
     ("unicode_fold_table.py", "GENERATED FILE", "docstring lists SHA-256 digests of the Unicode data files (generated file)"),
 )
