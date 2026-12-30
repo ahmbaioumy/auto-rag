@@ -39,6 +39,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
 from autorag.engine import layer_publish
+from autorag.engine import refresh_wire
 from autorag.engine import catalogue as cg
 from autorag.engine import wording
 from autorag.engine import knowledge_model as km
@@ -461,9 +462,13 @@ class Answers:
             if pair_changed or (check_generation and generation is not None and self._store_generation() != generation):
                 raise _AnswerPairChanged()
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
-            # "nothing in the data is called that" is the reply a question about the documents gets
-            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
-                out = self._pdf_answer(principal_id, question, fallback=True) or out
+            # "nothing in the data is called that" and the model's "the tables do not hold this" are the replies a question
+            # about the documents gets; with nothing found there, they stay
+            if (out.kind == ar.TEXT or out.message_id in (plan_way.NOTHING_CALLED, "CONFIRM-MISSING")) and out.handoff is None and not out.choices:
+                quoted = self._web_answer(principal_id, question)
+                if quoted is None and self._pdf_index_ready():
+                    quoted = self._pdf_answer(principal_id, question, fallback=True)
+                out = quoted or out
         if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
             out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))
         handoff = getattr(out, "handoff", None)
@@ -555,6 +560,36 @@ class Answers:
     def _pdf_index_ready(self) -> bool:
         return (self._documents_index_path is not None and self._documents_index_path.is_file()
                 and self._pdf_selection is not None and self._pdf_selection() is not None)
+
+    def _web_answer(self, principal_id: str, question: str) -> ae.Answer | None:
+        """Sentences of the web pages of the published layer, quoted with address and read time; never calculated, never
+        given to a model, and nothing is fetched here. None: no page, no passage, or no right (the right of the layer)."""
+        from autorag.engine import doc_index, layer_publish, pdf_library
+
+        service, store = self._config_service, self._store
+        if service is None or store is None or self._gate is None or not hasattr(store, "gen_dir"):
+            return None
+        try:
+            record = layer_publish.served_record(store)
+            if record is None:
+                return None
+            index_path = store.gen_dir(store.active_generation()) / layer_publish.WEB_PASSAGES
+            resources = (str(record["source_id"]),)
+            if not index_path.is_file() or not self._gate.check(principal_id, resources).allowed:
+                return None
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service,
+                                                   principal=doc_index.Principal(principal_id, frozenset(), True))
+            if not hits:
+                return None
+            lines = [service.get_message("UI-WEB-FOUND")]
+            for hit in hits:
+                read_at, _, address = str(hit.source_path).partition(" ")
+                lines.append(service.get_message("UI-WEB-PASSAGE", address=address, passage=hit.text,
+                                                 read=pdf_library.date_time_text(read_at, service.get_message)))
+            return _PdfAnswer(ar.TEXT, text="\n\n".join(lines), resources=resources)
+        except Exception as exc:  # noqa: BLE001 - the engine's own answer stays
+            _LOG.warning("web_search_failed error_type=%s", type(exc).__name__)
+            return None
 
     def _pdf_answer(self, principal_id: str, question: str, *, fallback: bool = False) -> ae.Answer | None:
         """Quoted passages with file and page; never calculated, never given to a model. The right is the same kind of grant as
@@ -1383,6 +1418,32 @@ class AdminKnowledge:
         return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
+def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
+                  publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
+    """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
+    def sources() -> list[Any]:
+        config, found = parts.config_service.load(), []
+        for entry in config.get("sources.sql_connections") or ():
+            try:
+                found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
+                                                  entry=entry, data_root=data_root, protected_roots=protected_roots))
+            except src.SourceRefused:  # a file that is gone: the update names it as not read
+                pass
+        return found
+
+    def files() -> list[Path]:
+        state = controller.state()
+        folder = str(state.get("pdf_folder") or "")
+        return [Path(folder) / str(name) for name in state.get("pdf_files", [])] if folder else []
+
+    def adapter() -> Any:
+        reader = getattr(parts.model_service, "answering_adapter", None)
+        return reader() if callable(reader) else None
+
+    return refresh_wire.LayerUpdates(data_root, svc=parts.config_service, store=parts.store, sources=sources,
+                                     adapter=adapter, publish=publish, files=files, audit=parts.audit)
+
+
 def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
                             config_service: ConfigService, pack: Mapping[str, Any], egress: EgressGuard,
                             audit: AuditStore, gate: Any, auth: AuthStore) -> tuple[ae.AnswerEngine, Any, AdminKnowledge]:
@@ -1467,6 +1528,7 @@ class WebServer:
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
             if parts.update_service is not None:  # a layer changes by a new Build and Publish, not by the daily reading
+                parts.update_service.built_layer = settings is not parts.config_service
                 parts.update_service.set_source(source if settings is parts.config_service else None)
 
         def source_unavailable() -> None:
@@ -1478,6 +1540,7 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = None
             if parts.update_service is not None:
+                parts.update_service.built_layer = False
                 parts.update_service.set_source(None)
 
         data_root = parts.data_root or parts.store.root.parent
@@ -1509,6 +1572,8 @@ class WebServer:
             update = parts.update_service.snapshot() if parts.update_service is not None else {}
             successful_update = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok"
                                     for run in update.get("runs", ())) if source_id else False
+            # figures of a published Build are read by that Build: there is no daily reading to wait for
+            successful_update = successful_update or bool(getattr(parts.update_service, "built_layer", False))
             users = parts.auth.policy_snapshot()[1]
             resources = parts.admin.resources() if parts.admin is not None else []
             paths = [path for path, _label in resources]
@@ -1545,6 +1610,9 @@ class WebServer:
                 source_ready(source, settings=settings)
 
             review.publisher = rules.publisher = publish
+            if parts.update_service is not None:
+                parts.update_service.layer = layer_updates(parts, source_controller, data_root, protected_roots,
+                                                           publish)
             review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
@@ -1858,6 +1926,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               pdf_changed=lambda: pdf_updater.request(), store=store, source=source)
             update_service = create_update_service(store=store, source=None if layer is not None else source,
                                                    pack=pack or None, config_service=svc, audit=audit)
+            update_service.built_layer = layer is not None
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path

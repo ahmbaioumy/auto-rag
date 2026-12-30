@@ -334,8 +334,10 @@ def _layer_body(ctx: AdminContext) -> str:
     if base is None or not ctx.config.engine_setting("build_route", "new_build"):
         return ""
     found = finished_layer.load(base)
-    return "" if found is None else links_view.finished_layer_section(
-        found, lambda key, **values: _text(ctx.config, key, **values))
+    if found is None:
+        return ""
+    said = lambda key, **values: _text(ctx.config, key, **values)  # noqa: E731
+    return "".join(links_view.finished_layer_section(one, said) for one in (found, *found.get("more", ())))
 
 
 def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
@@ -345,6 +347,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if source_state.get("last_reading_at"):
         source_state["last_reading"] = _local_time(ctx.config, source_state["last_reading_at"])
     has_source = bool(ctx.sources and ctx.sources._connections())
+    if not has_source and ctx.sources and ctx.config.engine_setting("build_route", "new_build"):
+        has_source = ctx.sources.web_enabled() and bool(ctx.sources.web_addresses())  # web pages alone can be built
     store = getattr(ctx.sources, "store", None)
     has_generation = bool(store is not None and store.active_generation() is not None)
     active_id = ctx.sources.active_id() if ctx.sources is not None else ""
@@ -360,6 +364,16 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
         return '<div class="admin-data-page">{}</div>'.format(build)
     if ctx.knowledge is None:
         return '<div class="admin-data-page">{}{}</div>'.format(build, "<p>{}</p>".format(_t(ctx, "UI-ADMIN-NO-DATA")))
+    # once the new Build has asked, "Answer the questions" is the one red button: those below are quiet
+    quiet = "questions" in source_state
+
+    def page(html: str) -> str:
+        if not quiet:
+            return html
+        head, _, rest = html.partition(build)
+        return head + build + rest.replace("button-link source-primary", "button-link secondary").replace(
+            ' class="source-primary"', "")
+
     review = ctx.knowledge.review(principal)
     offered = ctx.knowledge.recommendation()
     recommended = sum(len(offered[name]) for name in ("columns", "links", "ways"))
@@ -388,8 +402,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
             nothing, next_step = "", form(ctx, request, "/admin/data/confirm",
                 _hidden("fingerprint", review["fingerprint"]), "UI-ADMIN-CONFIRM").replace(
                     '<button type="submit">', '<button class="source-primary" type="submit">')
-        return '<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
-            build, head, next_step, nothing, undecided, doubtful, details)
+        return page('<div class="admin-data-page">{}<section id="understood-review">{}{}{}{}{}{}</section></div>'.format(
+            build, head, next_step, nothing, undecided, doubtful, details))
     rows = "".join("<tr><td>{}</td><td>{}</td><td>{}</td></tr>".format(_escape(path), _t(ctx, "UI-TAG-" + now), _t(ctx, "UI-TAG-" + proposed))
                    for path, now, proposed in review["columns"])
     columns = "<details><summary>{}</summary><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}" \
@@ -402,9 +416,9 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     if not recommended and not review["open"]:
         button = '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
             _t(ctx, "UI-ADMIN-NEXT-CHECK"))
-    return '<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
+    return page('<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
         build, head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
-        bindings, button, doubtful, undecided, details)
+        bindings, button, doubtful, undecided, details))
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -479,6 +493,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if ctx.update is not None:
             snapshot = await run_in_threadpool(ctx.update.snapshot)
             failed = snapshot.get("failed")
+            from autorag.ui.update_pages import _date_time, changes_notice, structure_button  # late: that module imports this one
+
             if failed is not None:
                 from autorag.engine.app_update import classify_update_action, classify_update_failure
 
@@ -487,9 +503,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                                items=", ".join(failed.changed_items))
                 action = _text(ctx.config, classify_update_action(failed.failure_kind),
                                error_id=failed.message_id or "MSG-REF-04")
+                source_name = next((str(entry.get("name") or entry.get("id"))
+                                    for entry in (ctx.config.load().get("sources.sql_connections") or ())
+                                    if isinstance(entry, dict) and str(entry.get("id") or "") == failed.source_id),
+                                   _text(ctx.config, "UI-ADMIN-UPDATE-SOURCE-GENERIC"))
+                valid_at = snapshot.get("active_data", {}).get("read_at")
                 body += '<p class="error-card"><a href="/admin/update">{}</a></p>'.format(_t(ctx, "UI-ADMIN-UPDATE-FAILED",
-                       reason=reason, next_step=action))
-            from autorag.ui.update_pages import changes_notice, structure_button  # late: that module imports this one
+                       source=source_name,
+                       valid_at=_date_time(ctx, valid_at) if valid_at else _text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME"),
+                       next_run=_date_time(ctx, snapshot["next_run"]), reason=reason, next_step=action))
 
             if failed is not None:
                 body += structure_button(ctx, failed)
@@ -630,7 +652,10 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         principal, token, _ = checked
-        body = await run_in_threadpool(_layer_body, ctx) or await run_in_threadpool(_data_body, ctx, request, principal)
+        layer = await run_in_threadpool(_layer_body, ctx)
+        # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
+        body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal)
+        body += layer
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result

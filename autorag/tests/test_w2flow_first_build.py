@@ -113,5 +113,23 @@ class OwnNumber(unittest.TestCase):
         self.assertEqual(self.compare("EUR", "count", "1200"), "different")
 
 
+class PublishedLayerStep(unittest.TestCase):
+    def test_a_published_layer_marks_the_build_step_done_and_unlocks_the_next(self) -> None:
+        from autorag.engine import finished_layer
+        from autorag.ui import server
+
+        config = SimpleNamespace(settings_file=lambda: Path("settings.yaml"), engine_setting=lambda *_a: True,
+                                 get_message=lambda key, **_v: key)
+        sources = SimpleNamespace(active_id=lambda: "s", selected_for=lambda _i: ["t"], state=lambda: {"state": "ready"})
+        knowledge = SimpleNamespace(store=SimpleNamespace(active_generation=lambda: 2),
+                                    review=lambda _p: {"open": True})  # the old source review has no page in the new way
+        for published, expected in ((None, "open"), ({"columns": []}, "done")):
+            with mock.patch.object(finished_layer, "load", return_value=published), \
+                    mock.patch.object(server, "admin_choice", return_value=True):
+                facts = server._step_facts(config, sources, knowledge, None, None, None, None, "admin")  # noqa: SLF001
+            self.assertEqual(server.step_states(facts)[2]["step"], "build")
+            self.assertEqual("done" if facts["build"]["done"] else "open", expected)
+
+
 if __name__ == "__main__":
     unittest.main()

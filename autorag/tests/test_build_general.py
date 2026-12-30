@@ -85,3 +85,42 @@ def test_a_period_names_the_part_no_list_covers():
     found = check_period(ready, ["n"], dt.date(2025, 1, 1), dt.date(2026, 1, 1))
     assert found.state == "partial"
     assert found.reasons == ("The data does not cover the whole period 2025-03-01 to 2025-03-31.",)
+
+
+def test_a_name_that_says_nothing_gets_no_meaning_without_evidence():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine.build_runner import no_guessed_names
+
+    def column(ident, comment=None):
+        return NS(comment=comment, resource=NS(id=ident))
+
+    class Claim(NS):
+        def model_copy(self, update):
+            return Claim(**{**vars(self), **update})
+
+    def claim(ident, field="meaning"):
+        return Claim(field=field, subject_ids=(ident,), value=NS(value="school identifier"), unknown_reason=None,
+                     validation="supported")
+
+    columns = {"f1": column("a"), "f2": column("b", "number of the school"), "school": column("c"), "st": column("d")}
+    payload = NS(keys=(), links=())
+    group = NS(members=(NS(package=NS(payload=payload)),),
+               canonicals=[NS(names=[name], members={"t": c}) for name, c in columns.items()])
+    facts = NS(codes=lambda _t, ident, _n: ("open", "closed") if ident == "d" else ("1", "2"))
+    found = no_guessed_names([claim(i) for i in "abcd"] + [claim("a", "unit")], [group], facts, (), 12)
+    assert [(c.subject_ids[0], c.field, c.value is None) for c in found] == [
+        ("a", "meaning", True), ("b", "meaning", False), ("c", "meaning", False), ("d", "meaning", False),
+        ("a", "unit", False)]
+
+
+def test_each_database_explains_its_own_codes():
+    from autorag.engine.build_findings import _Lists, _from_lists
+
+    lists = _Lists.__new__(_Lists)
+    lists.found = [(f"list-{s}", "sites", ["code", "town"], [("D1", town), ("D2", f"{town} port")])
+                   for s, town in (("east", "Elmford"), ("north", "Northam"))]
+    lists.source_of = {"a": "east", "b": "north", "list-east": "east", "list-north": "north"}
+    found = _from_lists({"a": {"D1", "D2"}, "b": {"D1", "D2"}}, {"a": None, "b": None}, lists)
+    assert found[1] == {"a": {"D1": "Elmford", "D2": "Elmford port"}, "b": {"D1": "Northam", "D2": "Northam port"}}
+    assert found[2][("D1", "Northam")].resource_id == "list-north"
