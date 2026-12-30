@@ -237,6 +237,15 @@ class SourcePreviewTests(unittest.TestCase):
                 if not column["covered"]:
                     self.assertTrue(all(row[index] is not None for row in result["rows"]), (column, result))
 
+    def test_hidden_sheet_table_and_formula_without_value_are_said(self):
+        from autorag.ui.preview_pages import render_file
+        table = {"place": {"sheet": "Old", "region": "A1:B2"}, "columns": [], "rows": [], "row_count": 1}
+        result = {"kind": "excel", "source": "a.xlsx", "sheets": [{"name": "Old", "hidden": True}], "tables": [table],
+                  "notes": ["uncached_formula_has_no_value"]}
+        page = render_file(result, lambda key, **values: "said " + key, 16)
+        self.assertIn("UI-SOURCE-PREVIEW-NOTE-uncached_formula_has_no_value", page)
+        self.assertEqual(page.count("UI-SOURCE-PREVIEW-SHEET-HIDDEN"), 2)
+
     def test_display_choices_are_not_persisted_in_preview_result(self):
         result = preview_sql_tables([], page_size=10)
         self.assertNotIn("selected", result)

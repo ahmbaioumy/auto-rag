@@ -141,6 +141,7 @@ def render_file(result: Mapping[str, Any], t: Say, min_font_px: int, choice: str
     if kind == "pdf":
         body += "<p>{}</p>".format(t("UI-SOURCE-PREVIEW-PAGES", count=result.get("page_count", 0)))
     body += _notes(t, result.get("notes") or ())
+    hidden = {sheet["name"] for sheet in result.get("sheets") or () if sheet["hidden"]}
     for table in result.get("tables") or ():
         place = table.get("place") or {}
         if kind == "excel":
@@ -149,6 +150,8 @@ def render_file(result: Mapping[str, Any], t: Say, min_font_px: int, choice: str
             title = t("UI-SOURCE-PREVIEW-AT-PAGE", page=place.get("page") or "")
         else:
             title = t("UI-SOURCE-PREVIEW-TABLE-FOUND")
+        if kind == "excel" and place.get("sheet") in hidden:  # its table is never mistaken for one the app uses
+            title = "{} — {}".format(title, t("UI-SOURCE-PREVIEW-SHEET-HIDDEN"))
         rows = t("UI-SOURCE-PREVIEW-ROWS", count="{:,}".format(table.get("row_count") or 0))
         body += "<h3>{}</h3><p>{}</p>{}".format(title, rows, render_grid(table, t))
     for page in result.get("pages") or ():

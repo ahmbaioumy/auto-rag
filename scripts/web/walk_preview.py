@@ -268,6 +268,7 @@ def main(out_arg: str) -> int:
                 look(f"excel-{name}-answer")
 
             page.goto(url + "/admin/sources?pdf_folder=" + str(made["pdfs"]).replace("\\", "%5C").replace(":", "%3A"))
+            page.evaluate("() => document.querySelectorAll('details').forEach(fold => fold.open = true)")
             for box in page.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]").all():
                 box.check()
             pages.press(page.locator("form[action='/admin/sources/pdfs'] button"))
