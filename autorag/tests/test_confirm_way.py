@@ -336,3 +336,19 @@ def test_a_reading_carried_whole_is_read_once(shop):
     model = _Twice("SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "SELECT COUNT(*) FROM workshops")
     out = engine._confirm_way.answer("How many jobs were there in 2019?", user, "once", model)  # noqa: SLF001
     assert not out.choices and len(model.systems) == 1
+
+
+def test_the_latest_value_is_never_offered_over_all_dates(shop):
+    out, _last, _model = _ask(shop, "What are the latest job hours?", "SELECT SUM(hours) FROM jobs", "latest")
+    assert not out.choices and out.message_id == "CONFIRM-UNSUPPORTED", out
+
+
+def test_the_apps_own_reading_stands_in_only_where_the_statement_cannot_be_calculated(shop):
+    engine = shop[1]
+    engine._tls.instead = lambda: "own reading"  # noqa: SLF001
+    try:
+        got, _last, _model = _ask(shop, "How many jobs?", "UNSUPPORTED: no", "instead")
+        missing, _last, _model = _ask(shop, "How many jobs?", "MISSING: drivers", "instead")
+    finally:
+        engine._tls.instead = None  # noqa: SLF001
+    assert got == "own reading" and missing.message_id == "CONFIRM-MISSING"

@@ -486,7 +486,8 @@ class AppModelService:
                                            "available": int(getattr(exc, "available", 0))}
                 elif reason == _NOT_ANSWERING:
                     self._reason_values = {"checked_at": self._now()}
-            _LOG.warning("model_choice_failed reason=%s", type(exc).__name__)
+            _LOG.warning("model_choice_failed reason=%s", type(exc).__name__,
+                         exc_info=type(exc).__name__ == "EgressBlockedError")
             return False
 
     def _start_monitor(self) -> None:

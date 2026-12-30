@@ -185,7 +185,7 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
         print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']} first={record['first']}] {record.get('seconds')}s "
               f"{record.get('message_id')} {str(record.get('reply', ''))[:200]!r}", flush=True)
     firsts = collections.Counter(r["first"] for r in records)
-    at_once = sum(r["outcome"] == "wrong" for r in records)
+    at_once = sum(r["outcome"] == "wrong" and "offered" not in r for r in records)  # a figure shown without a click
     seconds = [r["seconds"] for r in records if "seconds" in r] or [0]
     print(f"SCORE {name} of {len(records)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
           f"{firsts['refused']}, fault {firsts['fault']}; wrong at once {at_once}; seconds median "

@@ -1073,13 +1073,20 @@ class AnswerEngine:
             return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
-        if self._confirm_way.on():
+        self._tls.code_after = None
+        if self._confirm_way.on() and not self._plan_way.is_button(question, principal_id, conversation_id):
             if reader is not None:  # what the app's own reading proves stands at once; the AI's reading is a button
                 proven = self._code_proven(question, principal_id, conversation_id, reader, period, filters, draft,
                                            default_period)
                 if proven is not None:
                     return proven
-            shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            after = self._tls.code_after
+            if after:  # where the AI's statement cannot be calculated, the app's own reading may still be offered
+                self._tls.instead = lambda: self._offer_reading(question, principal_id, conversation_id, after)
+            try:
+                shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            finally:
+                self._tls.instead = None
             if shown is not None:
                 return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1090,6 +1097,9 @@ class AnswerEngine:
         if confirmed is None:
             confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
+            if confirming and conversation_id:  # the next words continue this turn, not an older reading of the AI
+                self._confirm_way.forget(principal_id, conversation_id)
+                self._confirm_way.answered_without((principal_id, conversation_id), self._tls.asked or question)
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
@@ -1168,6 +1178,9 @@ class AnswerEngine:
                 out, call, extra = self._ask_back.respond(
                     question, principal_id, conversation_id,
                     lambda asked: self._once(asked, principal_id, period, filters, draft, default_period))
+            if out.message_id and (self._plan_way.applies(out, question, principal_id)
+                                   or self._plan_way.applies_by_column(out, question, principal_id)):
+                self._tls.code_after = out.message_id
             if out.message_id or out.choices or call is None or not call.claims \
                     or self._plan_way.applies(out, question, principal_id) \
                     or self._plan_way.applies_by_column(out, question, principal_id):
@@ -1188,6 +1201,16 @@ class AnswerEngine:
             self._plan_way.answered(question, principal_id, conversation_id, [c.raw_value for c in call.claims])
             self._confirm_way.answered_without(key, question)
         return out
+
+    def _offer_reading(self, question: str, principal_id: str, conversation_id: str, after: str) -> Answer | None:
+        """The app's own reading of the question as buttons; never a figure without a click."""
+        self._tls.catalogue = None
+        reading = self._plan_way.offer(question, principal_id, conversation_id, after)
+        if reading is None or not reading.choices:
+            return None
+        self._confirm_way.forget(principal_id, conversation_id)
+        self._record(principal_id, reading, _Call(), {"plan_shown": True, "word_reader": after})
+        return reading
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None, learn: bool = True) -> Answer:

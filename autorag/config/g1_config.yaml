@@ -1510,6 +1510,8 @@ answer:
   confirm_card_tokens: 2500
   # Topic: answers. Plain name: "Seconds for one question (the AI's reading and its new tries together)". Default 90, recommended 90, range 10-300.
   confirm_model_seconds: 90
+  # Topic: answers. Plain name: "Seconds for the first question while the model still reads the data description". Default 240, recommended 240, range 10-600.
+  confirm_first_read_seconds: 240
   # Topic: answers. Plain name: "Longest reply of the model for one reading". Default 400, recommended 400, range 100-2000.
   confirm_out_tokens: 400
   # Topic: answers. Plain name: "New tries after a statement that cannot be calculated". Default 1, recommended 1, range 0-2.

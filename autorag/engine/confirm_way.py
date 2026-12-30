@@ -914,6 +914,11 @@ class _Pending:
     sql: str = ""
 
 
+def _names_a_time(form: Mapping[str, Any]) -> bool:
+    return bool(form.get("year") or form.get("month")
+                or any(re.match(r"\d{4}-\d\d", str(f.get("value"))) for f in form.get("filters", ())))
+
+
 class ConfirmWay:
     def __init__(self, engine: Any, way: plan_way.PlanWay) -> None:
         self.engine, self.way = engine, way
@@ -1142,6 +1147,10 @@ class ConfirmWay:
         from autorag.engine.answer_engine import Answer, _Call
 
         e = self.engine
+        instead = getattr(e._tls, "instead", None) if message_id == "CONFIRM-UNSUPPORTED" else None  # noqa: SLF001
+        got = instead() if instead is not None else None
+        if got is not None:
+            return got
         out = e._worded(Answer(ar.REFUSAL, message_id=message_id, message=get_message(message_id, **fields)))  # noqa: SLF001
         e._record(principal_id, out, _Call())  # noqa: SLF001
         return out
@@ -1255,6 +1264,9 @@ class ConfirmWay:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
         user = "\n".join(lines)
         seconds = self._set("confirm_model_seconds")  # ONE limit for the question: the try and every new try share it
+        read = getattr(ai, "has_read", None)
+        if read is not None and not read(system):  # first question on this text: the model reads it all first
+            seconds = max(seconds, self._set("confirm_first_read_seconds"))
         deadline = time.monotonic() + seconds
         reply = self._ask(ai, user, principal_id, system, deadline, grammar)
         if reply is None:
@@ -1298,6 +1310,9 @@ class ConfirmWay:
         if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
             return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
+            if language.load().asks_for_latest(question) and not any(_names_a_time(form) for form, _ in made[2]):
+                # the latest value was asked: a figure over all dates is another one and is not offered
+                return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason="")
             kind, statements, group = made[1], made[2], made[3]
             if kind != compound.ONE:
                 return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply,

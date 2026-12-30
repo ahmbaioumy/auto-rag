@@ -144,6 +144,7 @@ shown:
   answer.confirm_at_once: {choices: ['on', 'off'], protects: numbers, rare: true}
   answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
   answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
+  answer.confirm_first_read_seconds: {min: 10, max: 600, unit: seconds}
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, unit: choices}
@@ -198,6 +199,7 @@ shown:
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
   answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
   answer.confirm_model_seconds: {min: 10, max: 300, rare: true, unit: seconds}
+  answer.confirm_first_read_seconds: {min: 10, max: 600, rare: true, unit: seconds}
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, rare: true}

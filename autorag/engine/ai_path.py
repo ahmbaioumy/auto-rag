@@ -500,7 +500,13 @@ class AiRunner:
                                          template_args={"enable_thinking": think},
                                          **({"free_text": free_text} if free_text else {}),
                                          **({"grammar": grammar} if grammar else {}))
-            return None if token.is_cancelled() else reply["parsed"]
+            if token.is_cancelled():
+                return None
+            if answering:  # the server holds this text now, so a later question has nothing to read again
+                mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+                with self._turn:
+                    self._read.add(mark)
+            return reply["parsed"]
         except EgressBlockedError:
             raise
         except Exception:  # late, busy, a broken form, a model that died: no model reading

@@ -734,10 +734,12 @@ class Flow:
         with self.part("right taken away"):
             ticked = [n for n in self.boxes if n.endswith("shipment")]
             self.set_right(ticked, False)
-            figure, said, status = self.ask(self.user, ASKED[0][1])
+            figure, said, status = self.ask(self.user, ASKED[0][1], follow=False)
             self.shot(self.user, "73-right-taken-away")
             self.ok("a right taken away refuses the user", bool(ticked) and status == 200
-                    and not rs.shows(said, self.sql(ASKED[0][2])[0][0]) and not numbers(figure), said)
+                    and not rs.shows(said, self.sql(ASKED[0][2])[0][0])
+                    # a question back may name another, still permitted figure; it shows none
+                    and (not numbers(figure) or "Is this what you mean" in said), said)
             self.set_right(ticked, True)
 
     def set_right(self, names: list[str], granted: bool) -> None:
