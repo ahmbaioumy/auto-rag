@@ -234,3 +234,17 @@ button.linklike:hover { background: none; }
 .layer-column td:first-child { white-space: nowrap; }
 .changes pre { white-space: pre-wrap; }
 
+
+.metadata-list { font-size: 16px; }
+.metadata-list table { width: 100%; border-collapse: collapse; }
+.metadata-list th, .metadata-list td { padding: .55rem; text-align: left; vertical-align: top; }
+.metadata-list td { border-top: 1px solid currentColor; }
+.metadata-list fieldset label { display: block; padding: .35rem 0; }
+.metadata-list input[type="radio"], .metadata-list input[type="checkbox"] { min-width: 1rem; min-height: 1rem; }
+@media (max-width: 40rem) {
+  .metadata-list-table { overflow-x: auto; }
+  .metadata-list table { min-width: 40rem; }
+}
+
+.metadata-list .choice-button { display: block; border: 1px solid currentColor; border-radius: .25rem; cursor: pointer; padding: .35rem; }
+.metadata-list .metadata-bulk { margin: 0; }

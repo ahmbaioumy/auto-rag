@@ -1813,3 +1813,52 @@ answer_loop:
     recommended: 2
     range: [0, 5]
     topic: "AI model"
+metadata_exchange:
+  largest_file_for_descriptions_mb:
+    name: "Largest file for descriptions (MB)"
+    default: 20
+    recommended: 20
+    range: [1, 100]
+    topic: "Metadata exchange"
+  largest_unpacked_description_file_mb:
+    name: "Largest expanded description file (MB)"
+    default: 80
+    recommended: 80
+    range: [1, 400]
+    topic: "Metadata exchange"
+  largest_description_list_rows:
+    name: "Largest description list (rows)"
+    default: 2000
+    recommended: 2000
+    range: [1, 100000]
+    topic: "Metadata exchange"
+  largest_description_text_characters:
+    name: "Largest description text (characters)"
+    default: 20000
+    recommended: 20000
+    range: [1, 100000]
+    topic: "Metadata exchange"
+  regional_csv_delimiter:
+    name: "CSV separator for regional spreadsheet settings"
+    default: ";"
+    recommended: ";"
+    range: [",", ";", tab]
+    topic: "Metadata exchange"
+  items_per_metadata_list_page:
+    name: "Items per descriptions list page"
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: "Metadata exchange"
+  review_database_filename:
+    name: "Metadata review database file"
+    default: "metadata-review.sqlite"
+    recommended: "metadata-review.sqlite"
+    range: ["metadata-review.sqlite"]
+    topic: "Metadata exchange"
+  metadata_bulk_review_scope:
+    name: "Bulk review covers"
+    default: current_page
+    recommended: current_page
+    range: [current_page, all_pages]
+    topic: "Metadata exchange"

@@ -667,6 +667,35 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
             running=lambda: sources.state().get("state") == "running")
     app.state.build_review = build_review
+    app.state.metadata_review = None
+    app.state.metadata_inventory = lambda: ()
+    if getattr(sources, "data_root", None) is not None:
+        from autorag.engine import build_run
+        from autorag.engine.build_contract import Claim
+        from autorag.engine.build_journal import BuildJournal
+        from autorag.engine.metadata_inventory import build_inventory
+        from autorag.engine.metadata_review import MetadataReviewService
+        review_path = sources.data_root / str(config_service.engine_setting("metadata_exchange", "review_database_filename"))
+        app.state.metadata_review = MetadataReviewService(
+            review_path, busy_timeout_seconds=config_service.engine_setting("web", "db_busy_timeout_sec"))
+
+        def metadata_entries():
+            packages = build_run.load_packages(sources.data_root, config_service)
+            proposals = {}
+            run_path = build_run.file_of(sources.data_root, config_service, "run_file")
+            if run_path.is_file():
+                run_data = json.loads(run_path.read_text(encoding="utf-8"))
+                journal = BuildJournal(build_run.file_of(sources.data_root, config_service, "journal_file"))
+                field_names = {"meaning": "description", "unit": "unit", "code": "code_meanings", "alias": "other_names"}
+                for payload in journal.claims(run_data["run_id"]):
+                    claim = Claim.model_validate_json(payload)
+                    field_name = field_names.get(claim.field)
+                    if claim.validation == "supported" and claim.value is not None and field_name:
+                        proposals.setdefault(claim.subject_ids[0], {})[field_name] = str(claim.value.value)
+            current = build_inventory(packages, proposals=proposals)
+            return app.state.metadata_review.confirmed_entries(current)
+
+        app.state.metadata_inventory = metadata_entries
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -1791,6 +1820,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     understood_pages.register(app, admin_context)
     from autorag.ui import build_review_pages
     build_review_pages.register(app, admin_context)
+    from autorag.ui import metadata_list_pages
+    metadata_list_pages.register(app, admin_context)
     return app
 
 

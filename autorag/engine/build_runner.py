@@ -387,7 +387,8 @@ TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than
 
 
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
-                read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = ()) -> BuildOutcome:
+                read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = (),
+                metadata_entries: Sequence[Any] = ()) -> BuildOutcome:
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
@@ -447,6 +448,9 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
         found_claims, found = registry.handler("READ_TEXT")(work, package)
         claims += found_claims
         statements += found
+    if metadata_entries:
+        from autorag.engine.metadata_bindings import confirmed_claims
+        claims.extend(confirmed_claims(metadata_entries, packages))
     meanings, identity = supported_claims(claims)
 
     groups = []
