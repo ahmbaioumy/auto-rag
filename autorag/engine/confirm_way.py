@@ -370,6 +370,17 @@ def _form(plan: Any) -> dict[str, Any]:
     return form
 
 
+def _is_yes_no(layer: Layer, column: str) -> bool:
+    """A column that only says yes or no: naming it says "yes". A 1 of any other column is a number like every other and is
+    carried only when the question says it."""
+    entry = layer.raw.get(column)
+    if entry is not None and (entry.role == gm.R_YESNO
+                              or str(entry.column_type).split("(")[0].strip().lower() in ("bit", "bool", "boolean")):
+        return True
+    stored = layer.stored(column)
+    return bool(stored) and {v.casefold() for v in stored} <= _YES_NO
+
+
 def _day_said(layer: Layer, text: str) -> bool:
     """A day of the plan, "2019-04-15": written so, or its number, month and year each in the question."""
     return text in layer.question or (_period_said(layer, int(text[:4]), int(text[5:7]))
@@ -489,7 +500,7 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         column, value = item["column"], item["value"]
         if (column, value, item.get("op", "=")) in earlier:
             continue
-        if value.casefold() in _YES_NO:
+        if value.casefold() in _YES_NO and _is_yes_no(layer, column):
             said = layer.names_column(column)
         elif _month_word(layer, value, form):
             said = False

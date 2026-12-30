@@ -94,6 +94,12 @@ def test_a_reading_the_question_carries_is_calculated_at_once(shop):
     assert '"jobs"' in model.systems[0] and "one row" in model.systems[0]
 
 
+def test_an_invented_1_is_not_carried_by_a_word_of_its_column_name(shop):
+    out, _last, _model = _ask(shop, "How many pieces were fitted in all?",
+                              "SELECT SUM(pieces) FROM fittings WHERE piece_no = 1", "one")
+    assert out.choices, "a condition the question never said gave a figure at once"
+
+
 def test_a_condition_nobody_asked_for_is_marked_and_can_be_left_out(shop):
     out, _last, _model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "b")
     labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
