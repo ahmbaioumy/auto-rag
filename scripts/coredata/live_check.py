@@ -123,8 +123,9 @@ class World:
         self.audit = AuditStore(folder / "audit.sqlite")
         self.case = unittest.TestCase()
 
-    def read(self, sources):
-        """(packages per source as the Build takes them, the copy, the private column ids)."""
+    def read(self, sources, *, moving: bool = False):
+        """(packages per source as the Build takes them, the copy, the private column ids). `moving`: the source has no
+        snapshot and the admin takes the reading anyway."""
         registry = SourceRegistry(self.data / "build_ids.sqlite")
         copy = self.data / "build_copy.sqlite"
 
@@ -139,7 +140,8 @@ class World:
                 with source.network(), pytest.MonkeyPatch.context() as patched:
                     patched.setattr(build_layer, "package_snapshot", tb.opening)
                     looked.append((source, build_layer.source_packages(source, svc=self.sql, config=self.sql.load(),
-                                                                       registry=registry, audit=self.audit, copy=builder)))
+                                                                       registry=registry, audit=self.audit, copy=builder,
+                                                                       accept_unaligned=moving)))
             builder.finish()
         unsupported = frozenset(self.svc.engine_setting("copy_writer", "unsupported_types"))
         closed = {c.id for _s, mine in looked for p in mine for c in copy_columns(p, unsupported_types=unsupported)
@@ -190,7 +192,7 @@ def calls(folder: Path, size: int) -> None:
     world = World(folder / "calls")
     sources = [server(world.sql, world.egress, world.audit, name) for name in databases]
     started = time.monotonic()
-    looked, copy, closed = world.read(sources)
+    looked, copy, closed = world.read(sources, moving=True)  # these databases allow no snapshot: the other way
     packages = [p for _s, mine in looked for p in mine]
     facts = CopyFacts(copy, closed)
     outcome = build_chain(tb.work_of(world.data / "build_journal.sqlite", tb.Scripted()), tuple(packages), facts)
@@ -341,6 +343,7 @@ def load_parcels(folder: Path) -> tuple[dict, list[str]]:
         target.write_text("\n".join(script) + "\n", encoding="utf-8")
         sqlserver_check.sqlcmd(["-i", str(target)])
         sqlserver_check.give_read(database)
+        sqlsrv._admin(f"ALTER DATABASE [{database}] SET ALLOW_SNAPSHOT_ISOLATION ON;")  # one moment for every read
     return truth, sorted(paths)
 
 
@@ -358,7 +361,12 @@ def topic(folder: Path) -> None:
     approved = parcels.approved(found)
     engine = world.publish(approved, copy, (), tuple(databases))
     places = {name: LivePlace(source, name, "ci") for name, source in zip(databases, sources)}
-    live = world.live(engine, approved, packages, places)
+    # the hand map also names the week one database has not; a Build never approves a list it did not read
+    read = {p.resource_id for p in packages}
+    group = approved.map.group.model_copy(update={"members": tuple(m for m in approved.map.group.members
+                                                                   if m.table_id in read)})
+    mine = dataclasses_replace(approved, map=approved.map.model_copy(update={"group": group}))
+    live = world.live(engine, mine, packages, places)
     first, table = parcels.week_of, approved.table_name
 
     def plan(operation, column="", weeks=(1, 5), **more):
@@ -382,7 +390,7 @@ def topic(folder: Path) -> None:
     cases = [
         ("count", plan(gm.ROWS), [((), len(of((1, 5))))]),
         ("sum of four decimals", plan(gm.OP_SUM, "charge"), [((), sum(v["charge"] for _k, v in of((1, 5))))]),
-        ("sum of large amounts", plan(gm.OP_SUM, "insured"), [((), sum(v["insured"] for _k, v in of((1, 5))))]),
+        ("sum of amounts held as text", plan(gm.OP_SUM, "insured"), None),  # the published layer adds no text
         ("average", plan(gm.OP_AVG, "charge"),
          [((), sum(v["charge"] for _k, v in of((1, 5))) / len(of((1, 5))))]),
         ("different numbers", plan(gm.DIFFERENT, "parcel_no"), [((), len({k[1] for k, _v in of((1, 5))}))]),
@@ -395,6 +403,7 @@ def topic(folder: Path) -> None:
         ("sum per town", plan(gm.OP_SUM, "charge", split=[f"{table}.depot_city"]),
          grouped((1, 5), lambda values: sum(v["charge"] for v in values))),
         ("a week one database has not", plan(gm.ROWS, weeks=(5, 8)), None),
+        ("a week one database has not, sum", plan(gm.OP_SUM, "charge", weeks=(5, 8)), None),
     ]
     for label, asked, want in cases:
         got = live.calculate(asked, "ann")
@@ -419,6 +428,7 @@ def topic(folder: Path) -> None:
             say(f"      sql {got.sql[:6000]}")
         good = not why and same(stored)
         check(f"parcels {label} OFF=hand", good, "" if good else f"OFF {why or stored} hand {want}")
+    say(f"note beside a parcel figure: {got.note}")
     world.case.doCleanups()
 
 

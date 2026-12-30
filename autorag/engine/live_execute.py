@@ -95,7 +95,7 @@ class LiveCalculator:
         groups = tuple(g if g in (cg.MONTH, cg.YEAR) else column_id(g) for g in asked.split)
         measure = "" if asked.operation == gm.ROWS else column_id(asked.column)
         period = asked.period()
-        resources = tuple(path + f"/{column}" for table, column in prepared.columns
+        resources = tuple(path + (f"/{column}" if column else "") for table, column in prepared.columns
                           for path in mb.table_paths((table,), catalogue.source_id))
         return (Ask(asked.operation, measure, filters, groups, *(period or (None, None))), asked, resources)
 
@@ -142,11 +142,11 @@ class LiveCalculator:
         """(table id -> schema, month lists that look like members and are not approved). Refused when a table or a column
         of what the Build read is gone, renamed, new or of another type."""
         wanted = [*(m.table_id for m in members), *linked]
+        source_of = self._sources()
         by_database: dict[str, list[str]] = {}
         for table_id in wanted:
             by_database.setdefault(self.places[source_of[table_id]].database, []).append(table_id)
         member_ids = {m.table_id for m in members}
-        source_of = self._sources()
         schemas: dict[str, str] = {}
         unapproved: list[tuple[str, dt.date]] = []
         excluded = {self.tables[m.table_id].name.casefold() for m in self.approved.map.group.members
