@@ -126,6 +126,12 @@ shown:
   answer.dialog_friendly_replies: {choices: ['on', 'off']}
   answer.dialog_rounds: {min: 1, max: 5, rare: true, unit: questions}
   answer.dialog_list_tokens: {min: 600, max: 20000, rare: true, unit: pieces}
+  answer.confirm_way: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
+  answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
+  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
+  answer.confirm_choices: {min: 1, max: 5, unit: choices}
   answer.w2_chat_examples: {min: 1, max: 6, rare: true, unit: examples}
   answer.w2_chat_sentences: {min: 1, max: 4, rare: true, unit: sentences}
   answer.chars_per_token: {min: 1, max: 8, rare: true, unit: letters}

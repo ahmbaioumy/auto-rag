@@ -1775,6 +1775,7 @@ CONFIRM-WITHOUT: "Those without any: {whole} \u2014 less those that have at leas
 CONFIRM-LOOKUP: "The value of one record (only if exactly one fits): {value}"
 CONFIRM-NOT-ONE-ROW: "This asks for the value of one record, but none or several records fit. Please say which one is meant."
 CONFIRM-NOT-ALL-SEEN: "To say which have none, every record must be visible to you; that cannot be shown here."
+CONFIRM-NONE-AT-ALL: "Not one of them has such a record here, so these records may simply be missing from the data. No figure is shown."
 CONFIRM-AI-LATE: "The AI did not finish within the time for one question, so no figure is shown. Please ask again, or say it more simply."
 CONFIRM-AI-EMPTY: "The AI gave no usable reply to this question, so no figure is shown. Please ask again, or say it more simply."
 CONFIRM-ONE-STATEMENT: "Only one statement can be calculated at a time."

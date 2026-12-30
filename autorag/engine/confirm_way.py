@@ -929,6 +929,8 @@ class ConfirmWay:
                                      "CONFIRM-NOTE-SHARE")
         elif reading.kind == compound.WITHOUT:  # all things less those that have a row
             whole, part = exact
+            if not part.get(()):  # not one has a row (in the period): the rows may just be missing from the data
+                return self._refuse(principal_id, "CONFIRM-NONE-AT-ALL"), ()
             rows = [((), whole.get((), Decimal(0)) - part.get((), Decimal(0)))]
             shown = e._combined(good[-1].answer, rows, 0)  # noqa: SLF001
         elif reading.kind == compound.LOOKUP:
