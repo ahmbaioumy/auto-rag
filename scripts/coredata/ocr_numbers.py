@@ -206,7 +206,7 @@ def run() -> None:
     chosen_names = tuple(str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(","))
     chosen_limit = int(settings["minimum_confidence"])
     reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
-    size = int(svc.engine_setting("build_review", "scan_values_per_page"))
+    size = int(svc.engine_setting("sources_admin", "ocr_review_page_values"))
     report, wrong_lines, seconds, pages_done = {}, [], 0.0, 0
     for kind, first_page, count in QUALITIES:
         totals: dict[str, dict[str, int]] = {}

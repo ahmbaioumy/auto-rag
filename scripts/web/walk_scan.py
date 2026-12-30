@@ -60,6 +60,7 @@ def main() -> int:
         cells, packages = [], []
         for number, image in enumerate(images):
             _path, result = scanned(folder, f"{kind}_{number}", image)
+            print(f"SCAN {kind} {number}: {list(result.limitations)}", flush=True)
             cells += [{**cell, "file": f"{kind}.pdf", "page": number + 1} for cell in result.scan_cells]
             packages += result.packages
         print(f"SCAN {kind}: doubtful values = {len(cells)}", flush=True)

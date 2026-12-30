@@ -367,7 +367,7 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                                   "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
                                   "row_name": _row_name(row, columns, position),
                                   "proofs": _public_sum_proofs(scanned, columns, row.page),
-                                  "review_page_size": int(context.svc.engine_setting("build_review", "scan_values_per_page")),
+                                  "review_page_size": int(context.svc.engine_setting("sources_admin", "ocr_review_page_values")),
                                   "weak": row.weak, "why": cell.why})
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))

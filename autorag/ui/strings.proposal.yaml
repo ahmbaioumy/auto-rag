@@ -2054,6 +2054,7 @@ UI-SOURCE-OCR-LINE-TOLERANCE: "Words at nearly the same height are read together
 UI-SOURCE-OCR-ENGINE-MODE: "OCR uses the LSTM engine needed by the bundled fast language data."
 UI-SOURCE-OCR-PIXELS: "Larger picture pages are named as unreadable before they are rendered."
 UI-SOURCE-OCR-TABLE-ROWS: "Aligned rows are shown only as a table proposal for administrator review."
+UI-SOURCE-OCR-REVIEW-PAGE: "How many doubtful numbers of a scanned document are shown, and confirmed together, on one review page."
 UI-SOURCE-OCR-TABLE-COLUMNS: "How close word positions must be to count as one table column."
 UI-SOURCE-OCR-MORE-NUMBERS: "{count} more numbers of this page are not shown."
 UI-SOURCE-OCR-TOO-MANY-PAGES: "This picture file has {count} pages. At most {limit} pages are read; split the file or raise the limit."

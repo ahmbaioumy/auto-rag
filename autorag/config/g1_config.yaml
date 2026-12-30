@@ -817,6 +817,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_review_page_values:
+    name: "Doubtful scan values shown on one review page"
+    default: 100
+    recommended: 100
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-PAGE
   ocr_extra_readings:
     name: "Further readings of each scanned page"
     default: "60:3,50:6"

@@ -192,7 +192,7 @@ def test_scan_review_is_a_table_with_both_readings_and_one_edit_field():
     html = build_review_view._scan(item, say, "", "")  # noqa: SLF001
     assert "<table" in html and "Revenue" in html and "7" in html
     assert "18" in html and "13" in html and 'name="cell:0"' in html
-    assert "12 = 5, 7" in html
+    assert "BUILD-REVIEW-SCAN-PROOF" in html and "'total': '12'" in unescape(html) and "'parts': '5, 7'" in unescape(html)
 
 
 def test_scan_confirmation_carries_the_hash_of_the_values_reviewed():

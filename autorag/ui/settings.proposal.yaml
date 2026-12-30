@@ -15,14 +15,6 @@ web:
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
 build_review:
-  scan_values_per_page:
-    name: "Doubtful scan values shown on one review page"
-    type: int
-    default: 100
-    recommended: 100
-    range: [1, 200]
-    topic: "Build review"
-    help: "Limits how many doubtful values are shown and confirmed together on one scanned-page review screen."
   example_count:
     name: "Examples shown for each month"
     default: 3
@@ -447,6 +439,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_review_page_values:
+    name: "Doubtful scan values shown on one review page"
+    default: 100
+    recommended: 100
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-PAGE
   ocr_page_segmentation:
     name: "Tesseract page layout mode"
     type: int
