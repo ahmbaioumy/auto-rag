@@ -119,6 +119,8 @@ class ThingsStayThingsTest(unittest.TestCase):
         return result
 
     def test_every_county_of_a_thing_stays_in_an_average(self) -> None:
+        # a per cent in each row: only the admin's "one measured value per row" allows its plain average
+        gm.confirm_one(self.world.store, self.world.model(), "figures.fill_percent", gm.EACH, by="ada")
         result = self._calculate(trc._plan("average", "figures.fill_percent", split=["figures.county_name"]))  # noqa: SLF001
         self.assertEqual({labels[0] for labels, _ in result.rows}, set(_COUNTIES))
         self._calculate(trc._plan("rows", "depots", split=["depots.depot"]))  # noqa: SLF001 - its own name

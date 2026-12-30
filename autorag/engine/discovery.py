@@ -159,7 +159,8 @@ class ColumnInfo(_SnapModel):
 def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -> dict[str, str]:
     """{column: "a/b"} for every column that in EVERY row read equals a / b or 100 * a / b of two other columns, as far as its
     own decimals go. A whole number counts only as a per cent of two whole numbers (a count is no quotient). Where two of the
-    found columns are each other's quotient (a = b * c) neither is named: which one is the result is not proven."""
+    found columns are each other's quotient (a = b * c) neither is named: which one is the result is not proven. Where
+    a = b * c holds exactly in every row and c has no more decimals than a, c is what was typed (a price) and a the result."""
     values: dict[str, list[float | None]] = {}
     for name in names:
         column: list[float | None] = []
@@ -185,6 +186,11 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
             seen += 1
         return seen >= least
 
+    def typed(c: str, a: str, b: str) -> bool:  # a = b * c exactly: an amount of pieces at a price, not a quotient
+        return decimals[c] <= decimals[a] and all(
+            abs(top - got * under) <= 1e-9 * max(1.0, abs(top))
+            for got, top, under in zip(values[c], values[a], values[b]) if got is not None and top is not None and under)
+
     found: dict[str, tuple[str, str]] = {}
     for c in names:
         if c not in varied:
@@ -197,7 +203,7 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
                     if not decimals[c] and (scale == 1 or decimals[a] or decimals[b]
                                             or any(v is not None and not 0 <= v <= 100 for v in values[c])):
                         continue
-                    if holds(c, a, b, scale):
+                    if holds(c, a, b, scale) and not (scale == 1 and typed(c, a, b)):
                         found[c] = (a, b)
                         break
     mutual = {c for c, (a, b) in found.items() if b in found and found[b] == (a, c)}
@@ -1455,7 +1461,6 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
-            self.quotients(conn, t)
         from autorag.engine import person_evidence  # late: it imports generated_measures, which imports this module
 
         person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))
@@ -1468,6 +1473,11 @@ class _Scanner:
                               told={place: [c.name for c in cols] for place, cols in raw.columns.items()})
         self.drop_personal_values(tables)
         self._report_bad_values(tables)
+        try:  # last, after the personal columns are dropped: the checks above keep their reads
+            for t in live:
+                self.quotients(conn, t)
+        except _BudgetExhausted:
+            self.spot("limit_reached")
         return exempt
 
     def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:

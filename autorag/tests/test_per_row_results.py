@@ -10,6 +10,7 @@ import pytest
 
 from autorag.engine import confirm_way
 from autorag.engine import generated_measures as gm
+from autorag.engine.discovery import quotient_columns
 from autorag.tests.test_shapes import _check, _database, _hand, _ran
 
 DAYS = [f"2024-03-{d:02d}" for d in range(1, 29)]
@@ -153,6 +154,19 @@ def test_parts_of_one_without_a_telling_name_are_a_question_the_admin_can_answer
     gm.confirm_one(world.store, world.model(), "halls.occupancy", gm.EACH, by="admin")
     _check(app, "SELECT AVG(occupancy) FROM halls", "SELECT AVG(occupancy) FROM halls")
     assert _ran(app, "SELECT SUM(occupancy) FROM halls")[0] is None
+
+
+def test_a_quotient_is_proven_a_typed_price_is_not():
+    rng = random.Random(35)
+    lines, parts = [], []
+    for _ in range(60):
+        price, pieces = round(rng.uniform(5, 90), 2), rng.randrange(1, 9)
+        lines.append({"price": price, "pieces": pieces, "total": round(price * pieces, 2)})
+        put_in = rng.randrange(40, 900)
+        came_out = rng.randrange(put_in // 2, put_in)
+        parts.append({"put_in": put_in, "came_out": came_out, "kept": came_out / put_in})  # stored unrounded
+    assert quotient_columns(["price", "pieces", "total"], lines, 5) == {}
+    assert quotient_columns(["put_in", "came_out", "kept"], parts, 5) == {"kept": "came_out/put_in"}
 
 
 def test_an_old_yes_to_the_average_is_asked_again_and_says_why(fuel):
