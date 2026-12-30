@@ -427,14 +427,13 @@ def main() -> int:
         raise SystemExit("GitHub runner only")
     size, out = int(sys.argv[1]), Path(sys.argv[2])
     out.mkdir(parents=True, exist_ok=True)
-    tr.setUpModule()
+    # not tr.setUpModule: it blocks every socket, also the runner's own SQL Server; the app's egress guard stays
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         for part, run in (("parcels", lambda: topic(Path(folder))), ("calls", lambda: calls(Path(folder), size))):
             try:
                 run()
             except Exception:  # noqa: BLE001 - reported, the other topic still runs
                 check(f"{part} stopped", False, traceback.format_exc()[-4000:])
-    tr.tearDownModule()
     if SECONDS:
         say(f"ON seconds: median {statistics.median(SECONDS):.2f}, slowest {max(SECONDS):.2f}, {len(SECONDS)} calculations")
     say(f"differences: {len(WRONG)} {WRONG[:30]}")
