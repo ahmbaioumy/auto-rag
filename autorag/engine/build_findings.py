@@ -83,6 +83,19 @@ class Findings:
     vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
 
 
+_PADDED = re.compile(r"0\d+")
+
+
+def padded_codes(members: Mapping[str, Any], facts: Any) -> bool:
+    """One field that is a number in one source and text with leading zeros in another: it is a code, "01" is never 1."""
+    kinds = {table_id: column.type.kind for table_id, column in members.items()}
+    if not hasattr(facts, "values") or "text" not in kinds.values() or not set(kinds.values()) & {"int", "decimal", "float64"}:
+        return False
+    return any(value is not None and _PADDED.fullmatch(value)
+               for table_id, column in members.items() if kinds[table_id] == "text"
+               for value in facts.values(table_id, column.resource.id) or ())
+
+
 def ordered(groups: Sequence[ConnectedGroup]) -> tuple[ConnectedGroup, ...]:
     """The main topic first: a series over time with the most columns; many tiny lists are not it."""
     size = lambda g: sum(len(m.package.payload.columns) for m in g.members)
@@ -255,7 +268,10 @@ def _said_in_documents(topic, canonical: Canonical, passages, code: str) -> list
 
 def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, passages=(),
                date_ids=()) -> CodePage | None:
-    if canonical.private or any(c.type.kind != "text" or c.privacy != "public" for c in canonical.members.values()):
+    if canonical.private or any(c.privacy != "public" for c in canonical.members.values()):
+        return None
+    mixed = padded_codes(canonical.members, facts)
+    if not mixed and any(c.type.kind != "text" for c in canonical.members.values()):
         return None
     limit = int(settings["max_codes"])
     keys = {c for m in topic.members for key in m.package.payload.keys for c in key.columns}
@@ -286,7 +302,14 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
                 held[code] = held.get(code, 0) + count
     shifted = build_texts.shifted_codes(together, list(together), float(settings["code_share_points"]),
                                         float(settings["code_share_times"]))
-    listed = _from_lists(seen, periods, lists)
+    written: dict[str, dict[str, str]] = {table_id: {code: code for code in codes} for table_id, codes in seen.items()}
+    if mixed:  # a number is read as the padded code only where a list explains the padded form
+        pads = {int(code): code for table_id, codes in seen.items() if canonical.members[table_id].type.kind == "text"
+                for code in codes if _PADDED.fullmatch(code)}
+        written = {table_id: {code: pads.get(int(code), code) if canonical.members[table_id].type.kind != "text"
+                              and code.isdigit() else code for code in codes} for table_id, codes in seen.items()}
+        changed = True
+    listed = _from_lists({table_id: set(found.values()) for table_id, found in written.items()}, periods, lists)
     telling = listed is not None and listed[0] > 0
     if not (changed or short or telling or shifted):
         return None
@@ -295,7 +318,7 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
     name = None
     if listed is not None:
         _telling, found, support, name = listed
-        meanings = {t: dict(found[t]) for t in seen}
+        meanings = {t: {code: found[t].get(written[t][code]) for code in seen[t]} for t in seen}
     else:
         texts = [(c.resource.id, c.comment) for c in canonical.members.values() if c.comment]
         # a statement of the AI counts only where its passage names this column
@@ -333,8 +356,16 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
 
 
 def _example_rows(topic, canonical: Canonical, facts) -> dict[tuple[str, str], Support]:
-    """Three lines of the data, so that an open code can be recognised."""
-    table_id, column = next(iter(canonical.members.items()))
+    """Three lines of the data, so that an open code can be recognised; one field written two ways shows both."""
+    firsts = {column.type.kind: (table_id, column) for table_id, column in reversed(canonical.members.items())}
+    found: dict[tuple[str, str], Support] = {}
+    for table_id, column in (firsts.values() if "text" in firsts and len(firsts) > 1
+                             else (next(iter(canonical.members.items())),)):
+        found.update(_rows_of(topic, table_id, column, facts))
+    return found
+
+
+def _rows_of(topic, table_id, column, facts) -> dict[tuple[str, str], Support]:
     package = next(m.package for m in topic.members if m.id == table_id)
     others = [c for c in package.payload.columns if c.privacy == "public" and c.resource.id != column.resource.id]
     shown = [column, *others][:6]

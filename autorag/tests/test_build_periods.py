@@ -59,14 +59,14 @@ class World(scripted.truth.World):
     def __init__(self, folder, topic: str, lists: list[tuple[str, str, str]]):
         self.folder, key, day, amount = folder, *TOPICS[topic]
         path = folder / "data.sqlite"
-        tables, self.rows = [], []
+        tables, self.data = [], []
         with closing(sqlite3.connect(path)) as db:
             for number, (name, first, after) in enumerate(lists, 1):
                 name = name.format(t=topic)
                 rows = rows_of(topic, number, _d(first), _d(after))
                 db.execute(f'CREATE TABLE "{name}" ("{key}" INTEGER PRIMARY KEY, "{day}" DATE, "{amount}" INTEGER)')
                 db.executemany(f'INSERT INTO "{name}" VALUES (?,?,?)', rows)
-                self.rows += [(name, *row) for row in rows]
+                self.data += [(name, *row) for row in rows]
                 tables.append({"name": name, "columns": [(key, "INTEGER"), (day, "DATE"), (amount, "INTEGER")],
                                "rows": len(rows), "primary_key": [], "foreign_keys": []})
             db.commit()
@@ -120,7 +120,7 @@ def total(world, approved, result, target, first: dt.date, after: dt.date):
 
 
 def independent(world, first: dt.date, after: dt.date, leave: tuple[str, ...] = ()) -> int:
-    return sum(amount for name, _key, day, amount in world.rows
+    return sum(amount for name, _key, day, amount in world.data
                if first.isoformat() <= day < after.isoformat() and name not in leave)
 
 

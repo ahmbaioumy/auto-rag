@@ -12,6 +12,7 @@ from typing import Any, Mapping, Sequence
 from autorag.engine.build_contract import (
     Answer, CoverageRule, DeliveryPolicy, ExecutionMap, NumericEncoding, PeriodBinding, Question,
 )
+from autorag.engine.build_findings import padded_codes
 from autorag.engine.build_periods import name_period, span as month_span
 from autorag.engine.build_questions import question_states
 from autorag.engine.execution_map import ApprovedMap, LookupColumn, LookupRule, LookupTarget
@@ -521,6 +522,8 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
         return "date", 0
     if not kinds & set(_NUMBERS):
         return "text", 0
+    if padded_codes(column.members, facts):
+        return "text", 0  # leading zeros are never lost
     if "float64" in kinds:
         return "float64", 0
     places = 0
