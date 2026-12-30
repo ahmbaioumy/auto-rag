@@ -130,13 +130,14 @@ class LiveCalculator:
         return found
 
     def _rows(self, place: LivePlace, allowed: Sequence[str], sql: str, run: Callable[[Any, str], list]) -> list:
-        connector = place.source.connect(list(allowed))
-        try:
-            if not connector.test_connection().ok:
-                raise refusal("SOURCE_UNAVAILABLE")
-            return run(connector, sql)
-        finally:
-            getattr(connector, "close", lambda: None)()
+        with place.source.network():  # the app's network guard lets this source through, and nothing else
+            connector = place.source.connect(list(allowed))
+            try:
+                if not connector.test_connection().ok:
+                    raise refusal("SOURCE_UNAVAILABLE")
+                return run(connector, sql)
+            finally:
+                getattr(connector, "close", lambda: None)()
 
     def _check_source(self, members, linked: set[str], run) -> tuple[dict[str, str], list[tuple[str, dt.date]]]:
         """(table id -> schema, month lists that look like members and are not approved). Refused when a table or a column
@@ -224,9 +225,17 @@ class LiveCalculator:
             answer = self.engine._refusal(refused, principal)  # noqa: SLF001
             return LiveAnswer(code=answer.message_id, message=answer.message, seconds=time.monotonic() - started)
 
-    def _calculate(self, plan, principal, stop, started, read_from) -> LiveAnswer:
-        access = self._rights(principal)
-        ask, asked, resources = self._prepare(plan, principal)
+    def run(self, ask: Ask, stop: threading.Event) -> tuple[list, bool]:
+        """The source part alone, for a caller that has checked rights and the plan itself (`live_switch`): every group,
+        uncut, and whether all of it is of one moment. LiveRefusal = no figure."""
+        found, statement, members, snapshot = self._read(ask, stop, time.monotonic())
+        if not snapshot and not (self.setting("moving_data_accepted")
+                                 if self.moving_data_accepted is None else self.moving_data_accepted):
+            raise refusal("CONSISTENCY_UNAVAILABLE")
+        self._blocked(found, statement, members, ask)
+        return list(self._figures(found, statement, ask, None)), snapshot
+
+    def _read(self, ask: Ask, stop: threading.Event, started: float) -> tuple[list, Statement, list, bool]:
         members, linked = self._used()
         deadline = started + float(self.setting("time_limit_seconds"))
         server = self.places[members[0].source_id].server
@@ -258,6 +267,12 @@ class LiveCalculator:
             snapshot = used.get("snapshot", False)
         finally:
             gate.release()
+        return found, statement, members, snapshot
+
+    def _calculate(self, plan, principal, stop, started, read_from) -> LiveAnswer:
+        access = self._rights(principal)
+        ask, asked, resources = self._prepare(plan, principal)
+        found, statement, members, snapshot = self._read(ask, stop, started)
         accepted = self.moving_data_accepted
         if not snapshot and not (self.setting("moving_data_accepted") if accepted is None else accepted):
             raise refusal("CONSISTENCY_UNAVAILABLE")
@@ -393,7 +408,8 @@ class LiveCalculator:
         if not rows and not ask.groups:
             rows = [((), 0)]
         rows.sort(key=lambda r: tuple("" if label is None else label for label in r[0]))
-        rows = cg_top(rows, asked.top, lambda r: r[1], asked.low)
+        if asked is not None:  # None: the engine cuts the top itself
+            rows = cg_top(rows, asked.top, lambda r: r[1], asked.low)
         if len(rows) > int(self.setting("result_rows")):
             raise refusal("LIMIT_EXCEEDED")
         return tuple(rows)

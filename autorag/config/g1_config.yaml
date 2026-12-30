@@ -1276,6 +1276,9 @@ join_evidence:
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
 answer:
+  # Topic: answers. Plain name: "Read every figure live from the source". on = each figure is calculated in the source when
+  # it is asked; off = from the knowledge layer (the copy made by the last Build or update). Default off. Range on | off.
+  live_source: "off"
   max_empty_value_share: 0.05
   # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
   # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a

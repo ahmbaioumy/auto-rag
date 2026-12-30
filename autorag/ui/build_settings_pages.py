@@ -7,6 +7,7 @@ confirmation, and an import leaves it as it is unless the administrator ticks it
 """
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import secrets
@@ -18,7 +19,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.engine import core_options
+from autorag.engine import core_options, live_switch
 from autorag.engine.core_options import Rule
 from autorag.tools.config_loader import shared_yaml
 from autorag.ui.admin_pages import AdminContext, done, guard, _escape, _hidden, _t
@@ -197,8 +198,32 @@ def _setting(ctx: AdminContext, rule: Rule, error: str = "", form: Mapping[str, 
             '<ul class="effects muted">{}</ul>{}</article>').format(
                 "o-" + ident, control, marks, _escape(help_),
                 '<p class="field-error" role="alert">{}</p>'.format(_escape(error)) if error else "",
-                _t(ctx, "CORE-RECOMMENDED"), _escape(shown(ctx, rule, rule.default)), _t(ctx, _WHEN.get(rule.section, "CORE-WHEN-BUILD")),
-                _effects(ctx, rule, higher, lower), reset)
+                _t(ctx, "CORE-RECOMMENDED"), _escape(shown(ctx, rule, rule.default)), _t(ctx, "CORE-WHEN-LIVE" if rule.dotted == _LIVE else _WHEN.get(rule.section, "CORE-WHEN-BUILD")),
+                _effects(ctx, rule, higher, lower), (_live_lines(ctx) if rule.dotted == _LIVE else "") + reset)
+
+
+_LIVE = "answer.live_source"  # the one switch that says where figures come from
+
+
+def _live_file(path: Path) -> Path:
+    return path.with_name(path.name + ".live_source.json")
+
+
+def _live_lines(ctx: AdminContext) -> str:
+    """Under the switch: who changed it and when, and the sources it cannot read live, by name."""
+    out = []
+    path = _store(ctx)
+    try:
+        changed = json.loads(_live_file(path).read_text(encoding="utf-8")) if path is not None else None
+    except (OSError, ValueError):
+        changed = None
+    if changed:
+        out.append(_t(ctx, "CORE-LIVE-CHANGED", who=changed["by"], when=changed["at"]))
+    names = live_switch.not_live(ctx.config.load())
+    if names:
+        out.append(_t(ctx, "CORE-LIVE-NOT", names=", ".join(names)))
+    out.append(_t(ctx, "CORE-LIVE-DOCUMENTS"))
+    return "".join('<p class="muted">{}</p>'.format(line) for line in out)
 
 
 def _csrf(request: Request) -> str:
@@ -539,6 +564,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if path is None:
             return False
         core_options.write(path, dict(changes))
+        if _LIVE in changes:  # shown beside the switch
+            _live_file(path).write_text(json.dumps(
+                {"by": principal, "at": datetime.datetime.now().strftime("%d %b %Y %H:%M")}), encoding="utf-8")
         for dotted, value in changes.items():
             ctx.auth.audit_admin_action(principal, "core_setting_reset" if value is None else action, dotted)
         return True
@@ -571,6 +599,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                             _t(ctx, "CORE-IMPORT-PROTECTED-TICK")))
         if not imported:
             body.append('<p class="warn">{}</p>{}'.format(_t(ctx, "CORE-PROTECTED-WARNING"), _change_list(ctx, changes)))
+            if _LIVE in changes:  # what the yes means, in plain words
+                body.append('<p>{}</p>{}'.format(_escape(texts()["settings"][_LIVE][1]), _live_lines(ctx)))
         body.append('<button type="submit">{}</button></form>'.format(
             _t(ctx, "CORE-IMPORT-CONFIRM" if imported else "CORE-CONFIRM")))
         body.append(_SCRIPT)

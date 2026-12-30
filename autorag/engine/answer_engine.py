@@ -52,6 +52,8 @@ from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
+from autorag.engine.live_contract import LiveRefusal
+from autorag.engine.live_contract import refusal as live_refusal
 from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
@@ -162,6 +164,8 @@ _NOTE_IDS = {
     mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
+    "read_live": "CAT-NOTE-READ-LIVE", "read_live_moving": "CAT-NOTE-READ-LIVE-MOVING",
+    "read_layer": "CAT-NOTE-READ-LAYER", "read_layer_only": "CAT-NOTE-READ-LAYER-ONLY",
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
     **_SOURCE_NOTES,  # the workbook could not be read now: the number is from the last reading, and why
     "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
@@ -585,6 +589,11 @@ class _Call:
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
     additive: set[str] = field(default_factory=set)  # measures whose groups add up (a share may be said)
     summable: set[str] = field(default_factory=set)  # measures of which "total" may be said
+    live: str = ""  # the admin's switch for this calculation (live_switch: live, layer, layer_only); "" = none
+    live_filters: tuple[mg.Filter, ...] = ()
+    live_period: tuple[_dt.date, _dt.date] | None = None
+    live_at: _dt.datetime | None = None  # when the source was read
+    live_snapshot: bool = True  # the figures are all of one moment
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -1392,6 +1401,8 @@ class AnswerEngine:
 
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
 
+    live: Any = None  # the app's `live_switch.LiveSwitch`; None = the engine reads its own connector only
+
     def catalogue_now(self) -> Catalogue:
         """The catalogue of the active generation."""
         generation = self._store.active_generation() if self._catalogue_for is not None else None
@@ -2101,6 +2112,11 @@ class AnswerEngine:
                     self._enough_persons(built, [{}], [{}], call)
             getattr(self._tls, "trial_resources", []).extend(planned)
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
+        # the admin's switch: the figures of this calculation from the source or from the published layer
+        call.live = self.live.mode() if self.live is not None and builds and self._catalogue.topic is not None else ""
+        live, call.live_filters = call.live == "live", filters
+        if live:
+            self._live_possible(route, question, principal_id, builds, call)
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
         on_state, over_days = False, ""
@@ -2137,9 +2153,24 @@ class AnswerEngine:
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         if call.plan is not None and call.plan.range_only:  # a split by year or month: only the days with data are asked here
+            if live and call.plan.edge:
+                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+            if live and call.plan.plan.time_split:  # the approved lists, not the days the copy happens to hold
+                try:
+                    first, last = self.live.coverage(self._live_table(call))
+                except LiveRefusal as refused:
+                    raise _Stop(self._live_refusal(refused.code, str(refused))) from None
+                call.date_range = (first, min(last, self._today_limit() - _dt.timedelta(days=1)))
+                raise _Stop(Answer(route.kind))
             self._plan_range(route, builds, principal_id, period, filters, call)
             raise _Stop(Answer(route.kind))
-        if builds and call.latest_day is None:  # n10 point A: every period counts only rows up to today
+        if live:  # the source is asked for the period up to today; the copy's first and last day say nothing about it
+            limit = self._today_limit()
+            if period is not None and period[0] >= limit:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
+                    AnswerNote("period_in_future", (("start", period[0].isoformat()),), MSG_PERIOD_FUTURE),)))
+            call.live_period = None if period is None else (period[0], min(period[1], limit))
+        if builds and not live and call.latest_day is None:  # n10 point A: every period counts only rows up to today
             bounded = self._up_to_today(route, builds, principal_id, period, filters, call)
             if bounded != period:
                 period = bounded
@@ -2172,7 +2203,7 @@ class AnswerEngine:
         part_notes: tuple[AnswerNote, ...] = ()
         if builds:  # a data answer always states the filters, the period and any row limit the query used
             data_range, range_checked, part_notes = (self._partial_data_range(route, builds, principal_id, period, filters)
-                                                     if period is not None else (None, True, ()))
+                                                     if period is not None and not live else (None, True, ()))
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
@@ -2221,13 +2252,15 @@ class AnswerEngine:
             scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
         answer_notes.extend(_link_answer_notes(builds))
+        if call.live:
+            answer_notes.append(self._read_note(call))
         call.claims = list(claims)
         if builds and call.group_by and period is not None:
             answer_notes.extend(self._partial_groups(route, builds, principal_id, period, filters, call))
         answer_notes.extend(call.group_notes)
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
-        if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
+        if builds and not live and (not (claims or call.masked or call.dated) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
         if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None for c in claims)):
             # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
@@ -2260,6 +2293,67 @@ class AnswerEngine:
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
         return replace(released.response, handoff=handoff) if isinstance(released.response, Answer) else released.response
+
+    # ---- the switch: figures read from the source (engine/live_switch) --------------------------------------------------------
+
+    def _live_refusal(self, code: str, sentence: str = "") -> Answer:
+        if code == "NO_DATA":
+            return Answer(ar.REFUSAL, message_id=MSG_NO_DATA)
+        sentence = sentence or str(live_refusal(code))
+        return Answer(ar.REFUSAL, message_id="CAT-REFUSE-LIVE", message=get_message("CAT-REFUSE-LIVE", reason=sentence))
+
+    def _live_possible(self, route: ar.Route, question: str, principal_id: str,
+                       builds: Sequence[tuple[mb.MetricSpec, mb.Built]], call: _Call) -> None:
+        """What the source statement cannot do exactly gives no figure: never the copy's figure in its place."""
+        plan, lang = call.plan, language.load()
+        rows = self._row_rules(builds, principal_id)
+        columns = {f"{t}.{c}" for t, c in plan.columns} if plan is not None else set()
+        if (plan is None or len(builds) != 1 or plan.plan.per or plan.overlap or plan.plan.typed or plan.spec.where
+                or any(built.row_limited for _, built in builds) or not all(pg.lets_every_row(r) for r in rows.values())
+                or columns & self._crowd_columns() or lang.asks_for_latest(question) or lang.asks_for_today(question)
+                or call.latest_forced or self._state_of(builds) is not None):
+            raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+
+    def _live_table(self, call: _Call) -> str:
+        assert call.plan is not None
+        found = next((table for table, _ in call.plan.columns), "") or str(call.plan.plan.column).partition(".")[0]
+        return found.rpartition(".")[2]
+
+    def _live_rows(self, built: mb.Built, call: _Call) -> list[dict[str, Any]]:
+        """The rows of the plan as the statement on the layer would give them, calculated in the source."""
+        prepared = call.plan
+        assert prepared is not None
+        names = {d.id: d.column for d in self._catalogue.model.dimensions}
+
+        def name(entry: str) -> str:
+            return names.get(entry, entry.rpartition(".")[2])
+
+        filters = []
+        for found in call.live_filters:
+            if len(found.raw_values) != 1:  # several spellings counted as one: only the layer can
+                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+            value = str(found.number) if found.number is not None else str(found.raw_values[0])
+            filters.append((name(found.dimension), found.op, value))
+        operation = prepared.operation
+        try:
+            rows, snapshot, at = self.live.figures(
+                table=self._live_table(call), operation=operation,
+                measure="" if operation == gm.ROWS else name(prepared.plan.column), filters=filters,
+                groups=[name(g) for g in call.group_by], period=call.live_period,
+                date_column=name(prepared.plan.date_column) if prepared.plan.date_column else "")
+        except LiveRefusal as refused:
+            raise _Stop(self._live_refusal(refused.code, str(refused))) from None
+        call.live_at, call.live_snapshot = at, snapshot
+        columns = built.decision.columns[:len(call.group_by)]
+        return [{**dict(zip(columns, labels)), mg.VALUE_COLUMN: value} for labels, value in rows]
+
+    def _read_note(self, call: _Call) -> AnswerNote:
+        """Where the figure comes from and of when, said with every figure while the app has the switch."""
+        if call.live == "live":
+            kind = "read_live" if call.live_snapshot else "read_live_moving"
+            return AnswerNote(kind, (("time", self.live.moment(call.live_at)),), _NOTE_IDS[kind])
+        kind = "read_layer_only" if call.live == "layer_only" else "read_layer"
+        return AnswerNote(kind, (("time", self.live.moment(self._catalogue.read_at or "")),), _NOTE_IDS[kind])
 
     def _plan_filters(self, plan: cg.Prepared, route: ar.Route,
                       listed: Sequence[tuple[str, str]]) -> tuple[mg.Filter, ...]:
@@ -2333,8 +2427,9 @@ class AnswerEngine:
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
         # a published Build answers from its copy: the time that copy was published, never the time of asking
-        read_at = (self._catalogue.topic is not None and self._catalogue.read_at
-                   or self._wall().replace(microsecond=0).isoformat())
+        live_at = getattr(getattr(self._tls, "call", None), "live_at", None)
+        read_at = (live_at is None and self._catalogue.topic is not None and self._catalogue.read_at
+                   or (live_at or self._wall()).replace(microsecond=0).isoformat())
         lines = []
         for spec, built in builds:
             plan = built.decision.plan
@@ -3856,8 +3951,12 @@ class AnswerEngine:
         for place, (spec, built) in enumerate(builds):
             columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
-            raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
-            failed, notes = mg.check_result(built.decision, raw)
+            if call.live == "live":
+                raw = self._live_rows(built, call)
+                failed, notes = None, built.decision.notes  # the source statement makes its own link checks
+            else:
+                raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+                failed, notes = mg.check_result(built.decision, raw)
             if failed is not None:
                 link = failed.link
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
@@ -3878,14 +3977,14 @@ class AnswerEngine:
                 ))
             if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
                 builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
-            if built.decision.checks:  # the check columns are read here only; they are no part of the answer
+            if built.decision.checks and call.live != "live":  # the check columns are read here only; they are no part of the answer
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
             raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
-                if call.plan.scale:
+                if call.plan.scale and call.live != "live":  # the source holds the figure itself, not whole parts
                     rows = [{**row, mg.VALUE_COLUMN: Decimal(str(row[mg.VALUE_COLUMN])).scaleb(-call.plan.scale)}
                             if _is_number(row.get(mg.VALUE_COLUMN)) else row for row in rows]
                     call.rows[:] = [(labels, Decimal(str(v)).scaleb(-call.plan.scale) if _is_number(v) else v)
@@ -3912,7 +4011,7 @@ class AnswerEngine:
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
             if call.group_by:
                 row_limit = int(self._service.load().get("sources.max_rows_per_query"))
-                group_count = self._group_row_count(built)
+                group_count = len(raw) if call.live == "live" else self._group_row_count(built)
                 limit_note = self._group_row_limit_note(group_count, row_limit)
                 if limit_note is not None and not any(note.kind == "group_rows_limited" for note in call.group_notes):
                     call.group_notes.append(limit_note)

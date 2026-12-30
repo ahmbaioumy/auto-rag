@@ -1,0 +1,284 @@
+"""PROOF of the admin's switch "read every figure live" through the STARTED app with its real AI (GitHub runner only).
+
+The way to the chat is real_flow.py's; the source is an SQL Server (after scripts/sqlserver/setup.ps1) or an Excel workbook
+with the same invented data. Twelve questions in own words with the switch off, on and off again; then a changed row, a
+removed right and a stopped source. Every expected number is own SQL on the untouched copy.
+
+    python scripts/web/real_live.py sqlserver|excel OUTPUT-FOLDER [4b|8b]
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import json
+import os
+import sqlite3
+import statistics
+import sys
+import time
+from pathlib import Path
+
+import yaml
+
+import real_flow as rf
+import real_start as rs
+import real_words as rw
+
+sys.path.append(str(rf.ROOT / "scripts" / "sqlserver"))
+
+DATABASE = "depot"
+NAMES = ("march-sent", "june-deliveries", "may-billed", "march-back", "north-march", "per-area", "top-area", "one-day",
+         "different-items", "july-billed", "last-year", "per-delivery")
+QUESTIONS = [q for name in NAMES for q in rw.SET if q[0] == name]
+LIVE, LAYER = "Read live from the source at", "From the knowledge layer of"
+NOT_LIVE = "This source cannot be read live"
+TYPES = {"INTEGER": "INT", "TEXT": "NVARCHAR(100)", "DATE": "DATE"}
+
+
+class Live(rw.Words):
+    def __init__(self, out: Path, size: str, source: str) -> None:
+        super().__init__(out, size, False, True)
+        self.source, self.rounds = source, {}
+
+    # ---- the source --------------------------------------------------------------------------------------------------------
+
+    def install(self) -> None:
+        super().install()
+        if self.source == "sqlserver":
+            self.truth = self.work / "truth.sqlite"
+            with contextlib.closing(sqlite3.connect(self.database)) as db, contextlib.closing(sqlite3.connect(self.truth)) as to:
+                db.backup(to)
+            self.load_server()
+            self.allow_server()
+        else:
+            self.workbook = rf.BASES / "depot.xlsx"
+            self.write_workbook()
+
+    def load_server(self) -> None:
+        import sqlsrv
+
+        from scripts.coredata import sqlserver_check as sc
+
+        self.sqlsrv = sqlsrv
+        sc.drop(DATABASE)
+        sqlsrv._admin(f"CREATE DATABASE [{DATABASE}];")  # noqa: SLF001
+        sqlsrv._admin(f"ALTER DATABASE [{DATABASE}] SET ALLOW_SNAPSHOT_ISOLATION ON;")  # noqa: SLF001
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                info = db.execute(f'PRAGMA table_info("{name}")').fetchall()
+                keys = [r[1] for r in sorted(info, key=lambda r: r[5]) if r[5]]
+                columns = [f"[{r[1]}] {TYPES[r[2].upper()]} {'NOT NULL' if r[5] else 'NULL'}" for r in info]
+                if keys:
+                    columns.append("PRIMARY KEY (" + ", ".join(f"[{k}]" for k in keys) + ")")
+                sqlsrv._admin(f"CREATE TABLE dbo.[{name}] ({', '.join(columns)});", DATABASE)  # noqa: SLF001
+                rows = db.execute(f'SELECT * FROM "{name}"').fetchall()
+                for start in range(0, len(rows), 900):
+                    values = ",".join("(" + ",".join(
+                        "NULL" if v is None else str(v) if isinstance(v, int) else "N'" + str(v).replace("'", "''") + "'"
+                        for v in row) + ")" for row in rows[start:start + 900])
+                    sqlsrv._admin(f"INSERT INTO dbo.[{name}] VALUES {values};", DATABASE)  # noqa: SLF001
+        sc.give_read(DATABASE)
+
+    def allow_server(self) -> None:
+        """What a person sets once so that an SQL Server may be connected."""
+        from autorag import app_main
+        from autorag.engine.config import ConfigService
+
+        path = app_main.settings_path(None, ConfigService())
+        held = (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.is_file() else {}
+        rs.merge_into(held, {"sources": {"sql_server_enabled": True, "python_tds_enabled": True, "sql_driver": "python-tds"}})
+        rs.write_settings(held)
+
+    def write_workbook(self) -> None:
+        from openpyxl import Workbook
+
+        book = Workbook(write_only=True)
+        with contextlib.closing(sqlite3.connect(self.database)) as db:
+            for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall():
+                info = db.execute(f'PRAGMA table_info("{name}")').fetchall()
+                sheet = book.create_sheet(name)
+                sheet.append([r[1] for r in info])
+                days = [at for at, r in enumerate(info) if r[2].upper() == "DATE"]
+                for row in db.execute(f'SELECT * FROM "{name}"'):
+                    row = list(row)
+                    for at in days:
+                        row[at] = dt.datetime.fromisoformat(row[at])
+                    sheet.append(row)
+        book.save(self.workbook)
+
+    def step_data(self, tag: str = "20") -> None:
+        page = self.admin
+        if self.source == "sqlserver":
+            self.go(page, "/admin/sources")
+            self.press(page, "a[href*='kind=database']")
+            self.press(page, "a[href*='kind=sql_server']")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+            password = self.sqlsrv.PASSWORDS[self.sqlsrv.READER]
+            rs.SECRETS.append(password)
+            for field, value in (("name", rs.SOURCE_ID), ("server", self.sqlsrv.HOST), ("port", str(self.sqlsrv.PORT)),
+                                 ("database", DATABASE), ("username", self.sqlsrv.READER),
+                                 ("tls_cafile", str(self.sqlsrv.CA)), ("expected_hostname", "localhost"),
+                                 ("password", password)):
+                page.fill("#sql-" + field, value)
+            self.press(page, "#sql-source-form button[type=submit]", 120_000)
+        else:
+            self.go(page, "/admin/sources?kind=excel")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+            page.fill("#excel-workbook-path", f'"{self.workbook}"')
+            self.press(page, "form[action='/admin/sources/excel/path-preview'] button", 300_000)
+            self.press(page, "form[action='/admin/sources/excel/confirm'] button", 600_000)
+        boxes = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]")
+        for box in boxes.all():
+            if not box.is_checked():
+                box.check()
+        count = boxes.count()
+        if count:
+            self.press(page, self.button(page, "UI-SOURCE-SAVE-TABLES"), 120_000)
+        self.shot(page, tag + "-connected")
+        self.ok("the source is connected with all its tables", count == self.tables,
+                f"{count} tables: " + " ".join(page.locator("main").inner_text().split())[:500])
+
+    # ---- the switch and one question -------------------------------------------------------------------------------------
+
+    def switch(self, on: bool, tag: str) -> None:
+        page = self.admin
+        self.go(page, "/admin/core-settings/group/chat")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        box = page.locator("input[name='v:answer.live_source']")
+        box.check() if on else box.uncheck()
+        self.shot(page, tag + "-1-switch")
+        self.press(page, "form.core-form .save-bar button")
+        confirm = page.locator("form[action='/admin/core-settings/confirm'] button[type=submit]")
+        asked = confirm.count() == 1
+        self.shot(page, tag + "-2-confirm")
+        if asked:
+            self.press(page, "form[action='/admin/core-settings/confirm'] button[type=submit]")
+        self.go(page, "/admin/core-settings/group/chat")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        self.shot(page, tag + "-3-saved")
+        said = " ".join(page.locator("main").inner_text().split())
+        self.ok(f"the switch is {'on' if on else 'off'} after a second yes, with who and when",
+                asked and box.is_checked() == on and f"Last changed by {rs.ADMIN_USER}" in said, said[:400])
+
+    def one(self, name: str, kind: str, question: str, statement: str, label: str) -> dict:
+        """The person asks, presses the first reading where asked back; what stands on the page then."""
+        rows = self.sql(statement) if statement else []
+        got = self.put(question, kind != "follow")
+        said, seconds, buttons = got["said"], got["seconds"], got["choices"]
+        press = None
+        if buttons:
+            began = time.monotonic()
+            self.send(lambda: self.user.locator("#answer article").last.locator(".choices button").filter(
+                has_text=buttons[0]).first.click())
+            press = round(time.monotonic() - began, 2)
+            article = self.user.locator("#answer article").last
+            got = {"refused": bool(article.locator(".message-id code").count()),
+                   "figure": "\n".join(article.locator(".answer-text, .answer-table").all_inner_texts())}
+            said = " ".join(article.inner_text().split())
+        entry = {"name": name, "mode": label, "outcome": self.verdict(kind, got, rows), "seconds": seconds,
+                 "figure_seconds": press if press is not None else seconds, "button": buttons[:1],
+                 "figure": " ".join(got["figure"].split()), "said": rs.redact(said)[:700]}
+        print(f"LIVE {label} {name} {entry['outcome']} {entry['figure_seconds']}s -> {entry['said'][:400]}", flush=True)
+        return entry
+
+    def round_(self, label: str, note: str) -> list[dict]:
+        found = []
+        for name, kind, question, statement in QUESTIONS:
+            with self.part(f"{label} {name}"):
+                found.append(self.one(name, kind, question, statement, label))
+        self.rounds[label] = found
+        wrong = [e["name"] for e in found if e["outcome"] == "wrong"]
+        self.ok(f"{label}: every question put, no wrong number", len(found) == len(QUESTIONS) and not wrong, ", ".join(wrong))
+        bare = [e["name"] for e in found if e["outcome"] == "right" and note not in e["said"]]
+        self.ok(f"{label}: every figure says where it comes from", not bare, ", ".join(bare))
+        print(f"ROUND {label} right {sum(e['outcome'] == 'right' for e in found)} of {len(found)}", flush=True)
+        return found
+
+    def compare(self, off: list[dict], on: list[dict]) -> None:
+        by = {e["name"]: e for e in off}
+        differ = [e["name"] for e in on if e["name"] in by and by[e["name"]]["outcome"] == "right" and e["outcome"] == "right"
+                  and rs.numbers_in(by[e["name"]]["figure"]) != rs.numbers_in(e["figure"])]
+        lost = [e["name"] for e in on if e["name"] in by and by[e["name"]]["outcome"] == "right" and e["outcome"] != "right"]
+        self.ok("on = off = own SQL for every question answered off", not differ and not lost,
+                f"differ {differ} answered off and not on {lost}")
+
+    def change_row(self) -> str:
+        statement = ("UPDATE shipment SET units = units + 100000 WHERE shipment_id = (SELECT MIN(shipment_id) FROM shipment "
+                     "WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01')")
+        self.sqlsrv._admin(statement, DATABASE)  # noqa: SLF001
+        with contextlib.closing(sqlite3.connect(self.truth)) as db, db:
+            db.execute(statement)
+        return statement
+
+    # ---- the walk ----------------------------------------------------------------------------------------------------------
+
+    def chat(self) -> None:
+        server = self.source == "sqlserver"
+        note = LIVE if server else NOT_LIVE
+        with self.part("wait for the AI"):
+            self.ready()
+        off = self.round_("off", LAYER)
+        with self.part("switch on"):
+            self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+            self.switch(True, "40-on")
+        on = self.round_("on", note)
+        self.shot(self.user, "50-answer-on")
+        self.compare(off, on)
+        march = next(q for q in QUESTIONS if q[0] == "march-sent")
+        if server:
+            with self.part("a changed row"):
+                old = self.one(*march, "on")
+                self.change_row()
+                new = self.one(*march, "changed-on")
+                self.shot(self.user, "51-answer-changed-live")
+                self.ok("on follows a changed row at once", new["outcome"] == "right" and LIVE in new["said"], new["said"])
+                self.switch(False, "41-off")
+                kept = self.one(*march, "changed-off")
+                self.shot(self.user, "52-answer-changed-layer")
+                self.ok("off keeps the figure of the layer and says so", LAYER in kept["said"]
+                        and rs.numbers_in(kept["figure"]) == rs.numbers_in(old["figure"]), kept["said"])
+                self.switch(True, "42-on")
+        with self.part("a right taken away"):
+            names = [n for n in self.boxes if n.endswith("shipment")]
+            self.set_right(names, False)
+            gone = self.one(*march, "no-right")
+            self.ok("without the right no figure", not rs.numbers_in(gone["figure"]), gone["said"])
+            self.set_right(names, True)
+            back = self.one(*march, "right-again")
+            self.ok("the right given back: the figure again", back["outcome"] == "right", back["said"])
+        if server:
+            with self.part("the source stopped"):
+                self.sqlsrv._admin(f"ALTER DATABASE [{DATABASE}] SET OFFLINE WITH ROLLBACK IMMEDIATE;")  # noqa: SLF001
+                try:
+                    lost = self.one(*march, "stopped")
+                    self.shot(self.user, "53-answer-source-stopped")
+                    self.ok("a stopped source gives a message and no figure", not rs.numbers_in(lost["figure"])
+                            and LAYER not in lost["said"], lost["said"])
+                finally:
+                    self.sqlsrv._admin(f"ALTER DATABASE [{DATABASE}] SET ONLINE;")  # noqa: SLF001
+                again = self.one(*march, "online-again")
+                self.ok("the source back: the figure again", again["outcome"] == "right", again["said"])
+        with self.part("switch off"):
+            self.switch(False, "43-off")
+        if server:  # the layer still holds the data of before the change
+            with contextlib.closing(sqlite3.connect(self.truth)) as db, db:
+                db.execute("UPDATE shipment SET units = units - 100000 WHERE units > 100000")
+        self.round_("off-again", LAYER)
+        self.shot(self.user, "54-answer-off")
+        for label, found in self.rounds.items():
+            figure, whole = [e["figure_seconds"] for e in found], [e["seconds"] for e in found]
+            if found:
+                print(f"SECONDS {label}: figure median {statistics.median(figure)} slowest {max(figure)}; "
+                      f"question median {statistics.median(whole)} slowest {max(whole)}", flush=True)
+        (self.out / "live.json").write_text(json.dumps(self.rounds, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("sqlserver", "excel"):
+        raise SystemExit("usage: real_live.py sqlserver|excel output-folder [4b|8b]")
+    if not os.environ.get("GITHUB_ACTIONS"):
+        raise SystemExit("GitHub runner only")
+    rs.configure_utf8_output()
+    out_dir = Path(sys.argv[2]).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    raise SystemExit(Live(out_dir, (sys.argv + ["8b"])[3], sys.argv[1]).go_all("chat-live"))
