@@ -1,4 +1,4 @@
-﻿"""Example questions made from the confirmed layer, and the grammar of the notation the local model may write.
+"""Example questions made from the confirmed layer, and the grammar of the notation the local model may write.
 
 Code writes every statement, never a model. A statement is kept only when the app's own reader and checks accept it for this
 person (`accepts`), so an example can name nothing that person may not see and nothing the admin has not opened. The wording
