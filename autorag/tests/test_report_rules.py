@@ -118,7 +118,7 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     assert "answered" in out.read_note.casefold() and fixture.BOOK in out.read_note
     share = ask("show the answer rate")
     print(share.text)
-    assert f"{answered * 100 / 900:.1f}" in share.text
+    assert f"{answered * 100 / 900:.2f}" in share.text
     grouped = ask("calls offered")
     print(grouped.text)
     assert grouped.text.count("300") == 3
