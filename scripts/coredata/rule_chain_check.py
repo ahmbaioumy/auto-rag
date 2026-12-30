@@ -87,9 +87,9 @@ def data() -> dict[tuple[str, str], list[tuple]]:
     def day() -> dt.date:
         return dt.date(2026, 4, 10) + dt.timedelta(days=r.randrange(0, 75))
 
-    agents = [(i, ("Blue", "Green", "Red")[i % 3]) for i in range(1, 13)]
+    agents = [(i, ("Blue", "Green", "Red")[i % 3]) for i in range(1, 37)]  # 12 per team: no group under the app's smallest group of people
     calls = [(i, day(), r.choice(["Billing", "Orders", "Support", "Returns"]), r.choice(["Phone", "Chat", "Mail"]),
-              r.randrange(1, 13), int(r.random() < 0.82), r.randrange(0, 90), r.randrange(20, 900), r.randrange(0, 120),
+              r.randrange(1, 37), int(r.random() < 0.82), r.randrange(0, 90), r.randrange(20, 900), r.randrange(0, 120),
               int(r.random() < 0.12), f"+39 333 {r.randrange(1000000, 1400000)}",
               f"person{r.randrange(1, 900)}@example.org") for i in range(1, 1501)]
     loans = [(i, day(), r.choice(["Harbour", "Hill", "Market"]), r.choice(["Book", "Film", "Game", "Map"]),
