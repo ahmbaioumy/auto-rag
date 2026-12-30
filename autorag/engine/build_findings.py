@@ -173,6 +173,7 @@ class _Lists:
 
     def __init__(self, packages: Mapping[str, Envelope], inside: set[str], facts, settings):
         self.found: list[tuple[str, str, list[str], list[tuple]]] = []  # table id, name, column names, rows
+        self.source_of = {table_id: package.source_id for table_id, package in packages.items()}
         for table_id, package in sorted(packages.items(), key=lambda item: (item[1].payload.table.name, item[0])):
             columns = [c for c in package.payload.columns if c.privacy == "public"]
             if table_id in inside or len(columns) < 2 or len(columns) > int(settings["list_columns"]):
@@ -186,7 +187,28 @@ def _month_column(rows: list[tuple], width: int) -> int | None:
     return next((i for i in range(width) if all(r[i] is not None and _MONTH.fullmatch(r[i]) for r in rows)), None)
 
 
-def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists):
+def _by_source(seen, periods, lists: _Lists):
+    """Each database explains its own codes: its lists for its tables, when one list for all of them does not fit."""
+    groups: dict[str, list] = {}
+    for table_id in seen:
+        groups.setdefault(lists.source_of[table_id], []).append(table_id)
+    if len(groups) < 2:
+        return None
+    telling, meanings, support, name = 0, {}, {}, None
+    for source, ids in groups.items():
+        own = _Lists.__new__(_Lists)
+        own.found = [item for item in lists.found if lists.source_of[item[0]] == source]
+        own.source_of = lists.source_of
+        found = _from_lists({t: seen[t] for t in ids}, periods, own, False) if own.found else None
+        if found is None or (name is not None and found[3] != name):
+            return None
+        telling, name = telling + found[0], found[3]
+        meanings.update(found[1])
+        support.update(found[2])
+    return telling, meanings, support, name
+
+
+def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists, per_source: bool = True):
     """A list whose rows give every written code of every month exactly one meaning, and two codes two meanings."""
     best = None
     by_name: dict[tuple, list] = {}
@@ -213,7 +235,7 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
                                  for pair, (table_id, row) in matched[1].items()}
                         best = (telling, matched[0], lines, name)
                     break
-    return best
+    return best if best is not None or not per_source else _by_source(seen, periods, lists)
 
 
 def readable(value: str) -> bool:

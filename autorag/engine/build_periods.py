@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 import unicodedata
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import cache
 from importlib.resources import files
@@ -36,6 +37,13 @@ def token(first: dt.date, after: dt.date) -> str:
     if first.day == 1 and after == add_months(first, 1):
         return first.isoformat()[:7]
     return f"{first.isoformat()}/{after.isoformat()}"
+
+
+_TOKEN = re.compile(r"\d{4}-\d{2}(?:-\d{2}/\d{4}-\d{2}-\d{2})?")
+
+
+def is_token(value: str) -> bool:
+    return bool(_TOKEN.fullmatch(value))
 
 
 def is_month(period: str) -> bool:
@@ -220,8 +228,29 @@ class Unsure:
     rows: str | None  # first day/day after the last recorded one
 
 
-def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date]]:
-    """Per list the first and last day of the one date field that fits the names best."""
+_UNITS = (  # the natural periods, the shortest first
+    lambda d: (d, d + _DAY),
+    lambda d: (d - d.weekday() * _DAY, d - d.weekday() * _DAY + 7 * _DAY),
+    lambda d: (d.replace(day=1), add_months(d.replace(day=1), 1)),
+    lambda d: (dt.date(d.year, (d.month - 1) // 3 * 3 + 1, 1), add_months(dt.date(d.year, (d.month - 1) // 3 * 3 + 1, 1), 3)),
+    lambda d: (dt.date(d.year, (d.month - 1) // 6 * 6 + 1, 1), add_months(dt.date(d.year, (d.month - 1) // 6 * 6 + 1, 1), 6)),
+    lambda d: (dt.date(d.year, 1, 1), dt.date(d.year + 1, 1, 1)),
+)
+
+
+def natural(days: Sequence[dt.date], share: float) -> str:
+    """The day, week, month, quarter, half or year that holds nearly all rows of a list (a few late or corrected rows of an
+    earlier period do not stretch it); else from its first to its last day."""
+    for place, unit in enumerate(_UNITS):
+        found = Counter(unit(day) for day in days)
+        best, count = found.most_common(1)[0]
+        if count >= len(days) * (share if place else 1):
+            return token(*best)
+    return token(min(days), max(days) + _DAY)
+
+
+def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date, str]]:
+    """Per list the first and last day, and the field, of the one date field that fits the names best."""
     best: tuple[tuple[int, int, int], dict] | None = None
     for place, canonical in enumerate(canonicals):
         if canonical.private or any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
@@ -231,7 +260,7 @@ def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date]]:
             column = canonical.members.get(member.id)
             days = facts.date_range(member.id, column.resource.id) if column else None
             if days:
-                found[member.id] = days
+                found[member.id] = (*days, column.resource.id)
         inside = 0
         for member in members:
             named, days = name_period(member.name), found.get(member.id)
@@ -244,7 +273,7 @@ def _rows_of(members, canonicals, facts) -> dict[str, tuple[dt.date, dt.date]]:
     return best[1] if best else {}
 
 
-def resolve(groups: Sequence[Any], facts: Any) -> tuple[list[Any], tuple[Unsure, ...]]:
+def resolve(groups: Sequence[Any], facts: Any, share: float) -> tuple[list[Any], tuple[Unsure, ...]]:
     """The groups with each list's proven period (None while it is not), and the lists the admin has to decide."""
     if facts is None or not hasattr(facts, "date_range"):
         return list(groups), ()
@@ -252,11 +281,21 @@ def resolve(groups: Sequence[Any], facts: Any) -> tuple[list[Any], tuple[Unsure,
     for group in groups:
         rows = _rows_of(group.members, group.canonicals, facts)
         members = []
+        written: dict[str, list[dt.date]] = {}  # the same list name (several databases) holds the same period
         for member in group.members:
-            days = rows.get(member.id)
+            found = rows.get(member.id)
+            if found and hasattr(facts, "values"):
+                written.setdefault(member.name.casefold(), []).extend(
+                    dt.date.fromisoformat(value[:10]) for value in facts.values(member.id, found[2]) or () if value)
+        for member in group.members:
+            days = rows.get(member.id) and rows[member.id][:2]
             named = name_period(member.name)
             proven = name_token(member.name, days)
-            held = token(days[0], days[1] + _DAY) if days else None
+            all_days = written.get(member.name.casefold())
+            held = natural(all_days, share) if all_days else token(days[0], days[1] + _DAY) if days else None
+            if named is not None and named.year is None and named.kind == "week" and days and proven is not None \
+                    and not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]) and (held is None or held != proven):
+                proven = None  # a running number of a series, not a week of the calendar
             if named is not None and named.kind == "fiscal":
                 unsure.append(Unsure(member.id, member.name, "fiscal", None, held))
                 proven = None

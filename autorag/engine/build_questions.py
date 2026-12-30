@@ -14,7 +14,7 @@ from autorag.engine.build_contract import (
 )
 from autorag.engine.build_connect import Canonical, ConnectedGroup
 from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, ordered
-from autorag.engine.build_periods import is_month, label, overlaps, span as period_span, year_starts
+from autorag.engine.build_periods import is_month, is_token, label, overlaps, span as period_span, year_starts
 from autorag.engine.build_prompts import texts
 from autorag.engine.group_candidates import cryptic, not_english, stem
 from autorag.engine.package_render import column_line
@@ -27,6 +27,8 @@ _SHOWN = 12  # periods named one by one in a question; more are counted
 def _month(period: str | None, fallback: str) -> str:
     if not period:
         return fallback  # a list without a period is called by its name
+    if not is_token(period):
+        return period  # already a name
     return label(period, _MONTHS)
 
 
@@ -353,7 +355,8 @@ def _periods(build, findings: Findings, topic: ConnectedGroup, base) -> None:
         for item in found[:_SHOWN]:
             said.append(_t(f"BUILD-L-PERIOD-{item.why}", name=item.name, named=_month(item.named, ""),
                            rows=_month(item.rows, "")) if item.rows else _t("BUILD-L-PERIOD-empty", name=item.name))
-        return "\n".join(said if len(found) <= _SHOWN else [*said, _t("BUILD-M-MORE-LISTS", count=len(found) - _SHOWN)])
+        more = [_t("BUILD-M-MORE-LISTS", count=len(found) - _SHOWN)] if len(found) > _SHOWN else []
+        return "\n".join([*dict.fromkeys(said), *more])
 
     fiscal = [item for item in unsure if item.why == "fiscal"]
     starts = year_starts(fiscal)

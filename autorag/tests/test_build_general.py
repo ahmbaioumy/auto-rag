@@ -112,3 +112,15 @@ def test_a_name_that_says_nothing_gets_no_meaning_without_evidence():
     assert [(c.subject_ids[0], c.field, c.value is None) for c in found] == [
         ("a", "meaning", True), ("b", "meaning", False), ("c", "meaning", False), ("d", "meaning", False),
         ("a", "unit", False)]
+
+
+def test_each_database_explains_its_own_codes():
+    from autorag.engine.build_findings import _Lists, _from_lists
+
+    lists = _Lists.__new__(_Lists)
+    lists.found = [(f"list-{s}", "sites", ["code", "town"], [("D1", town), ("D2", f"{town} port")])
+                   for s, town in (("east", "Elmford"), ("north", "Northam"))]
+    lists.source_of = {"a": "east", "b": "north", "list-east": "east", "list-north": "north"}
+    found = _from_lists({"a": {"D1", "D2"}, "b": {"D1", "D2"}}, {"a": None, "b": None}, lists)
+    assert found[1] == {"a": {"D1": "Elmford", "D2": "Elmford port"}, "b": {"D1": "Northam", "D2": "Northam port"}}
+    assert found[2][("D1", "Northam")].resource_id == "list-north"

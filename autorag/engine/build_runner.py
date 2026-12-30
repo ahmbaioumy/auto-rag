@@ -370,7 +370,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             group = replace(group, text_links=links)
         groups.append(group)
 
-    groups, unsure_periods = resolve(groups, facts)
+    groups, unsure_periods = resolve(groups, facts, float(work.settings["period_share"]))
     claims = checked_units(claims, groups, facts, work.settings)
     claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)

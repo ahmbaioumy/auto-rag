@@ -2717,6 +2717,13 @@ build:
     range: "0..15"
     help: "Days missing at the end of a month before the app asks whether it is recorded in full."
     topic: "build"
+  period_share:
+    name: "Share of rows that fixes the period of a list"
+    default: 0.8
+    recommended: 0.8
+    range: "0.5..1"
+    help: "A list holds the day, week, month, quarter, half or year in which at least this share of its rows is dated; the admin confirms it."
+    topic: "build"
   period_words:
     name: "Words in table names that say a period"
     default: {"months": [["january", "jan", "januar", "janvier", "يناير", "كانون الثاني"], ["february", "feb", "februar", "février", "فبراير", "شباط"], ["march", "mar", "märz", "mars", "مارس", "آذار", "اذار"], ["april", "apr", "avril", "أبريل", "ابريل", "إبريل", "نيسان"], ["may", "mai", "مايو", "أيار", "ايار"], ["june", "jun", "juni", "juin", "يونيو", "يونية", "حزيران"], ["july", "jul", "juli", "juillet", "يوليو", "يولية", "تموز"], ["august", "aug", "août", "أغسطس", "اغسطس", "آب"], ["september", "sep", "sept", "septembre", "سبتمبر", "أيلول", "ايلول"], ["october", "oct", "oktober", "octobre", "أكتوبر", "اكتوبر", "تشرين الأول"], ["november", "nov", "novembre", "نوفمبر", "تشرين الثاني"], ["december", "dec", "dezember", "décembre", "ديسمبر", "كانون الأول"]], "week": ["week", "wk", "kw", "w", "أسبوع", "الأسبوع", "اسبوع"], "quarter": ["quarter", "qtr", "q", "الربع", "ربع"], "half": ["half", "h", "النصف"], "fiscal": ["fy", "fiscal", "gj"], "to_date": ["ytd", "year to date"]}
