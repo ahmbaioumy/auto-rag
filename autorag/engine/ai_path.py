@@ -196,7 +196,9 @@ class AiRunner:
         self._pending_lock = threading.Lock()
         self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
         self._closing = False  # the app is closing: nothing more is read in advance
-        self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
+        # the advance reading of a list: a question that starts with the same text waits for it, any other stops it
+        self._warm: CancelToken | None = None
+        self._warm_text = ""
         self._warm_ticket: object | None = None
         self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
@@ -462,7 +464,12 @@ class AiRunner:
             if not answering and self.learn_wait():  # somebody came between the learner's look and this call
                 self.gave_way += 1
                 return None
-            self._stop_warm()
+            # its own beginning is being read: stopping it would leave the server busy and the question short of time
+            waits_for_reading = answering and self._warm is not None and self._warm_text == system_prompt
+            if waits_for_reading:
+                self._stop_learning()
+            else:
+                self._stop_warm()
             if not answering:
                 self._learning = token
             self._line.append(ticket)
@@ -479,6 +486,8 @@ class AiRunner:
         began = time.monotonic()
         try:
             self._wait_turn(ticket, token)
+            if deadline is not None and waits_for_reading:  # the question keeps its full time
+                deadline += time.monotonic() - began
             if deadline is not None:  # dialog31: the wait in the line counts against the question's own deadline
                 seconds = min(seconds, deadline - time.monotonic())
                 if seconds <= 0:
@@ -593,7 +602,7 @@ class AiRunner:
             if self._line or self._closing:
                 return False
             self._line.append(ticket)
-            self._warm, self._warm_ticket = token, ticket
+            self._warm, self._warm_ticket, self._warm_text = token, ticket, system_prompt
         began, trace = time.monotonic(), []
         try:
             adapter.complete_json(".", set(), system_prompt=system_prompt, schema_name="warm",

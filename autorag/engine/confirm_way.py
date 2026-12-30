@@ -1112,6 +1112,27 @@ class ConfirmWay:
         self._periods[key] = found
         return found
 
+    def beginnings(self, principal_id: str, ai: Any) -> list[str]:
+        """The system text this person's next questions start with (the whole layer fits), for the advance reading."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        try:
+            catalogue = e.catalogue_now()
+            if not catalogue.entries:
+                return []
+            e._tls.catalogue, e._tls.ask_members = catalogue, None  # noqa: SLF001
+            entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
+            members = e._ask_back._members(principal_id)  # noqa: SLF001
+            layer = Layer(catalogue, entries, "", members)
+            if not layer.tables:
+                return []
+            periods = self._periods_of(catalogue, entries, principal_id)
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            cards = layer.cards(ai.count_tokens, self._set("confirm_card_tokens"), periods)
+            return [e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + cards]  # noqa: SLF001
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+
     def answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                closed: Sequence[str] = ()) -> Any:
         """None: this way has nothing to say (no layer); the app's other way answers. `closed`: words of the question that

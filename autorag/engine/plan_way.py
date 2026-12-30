@@ -1370,6 +1370,9 @@ class PlanWay:
         e = self.engine
         if not self._stable():
             return []
+        confirm = getattr(e, "_confirm_way", None)
+        if confirm is not None and confirm.on():  # its questions start with its own text
+            return confirm.beginnings(principal_id, planner)
         e._tls.catalogue = None  # noqa: SLF001
         try:
             catalogue = e.catalogue_now()
