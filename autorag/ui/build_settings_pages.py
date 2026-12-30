@@ -34,13 +34,13 @@ GROUPS = {  # page -> (title, sections)
     "reading": ("CORE-GROUP-READING", ("build", "build_route")),
     "joining": ("CORE-GROUP-JOINING", ("topic_table",)),
     "checks": ("CORE-GROUP-CHECKS", ("generated_measures",)),
-    "chat": ("CORE-GROUP-CHAT", ("answer",)),
+    "chat": ("CORE-GROUP-CHAT", ("answer", "chat_history")),
     "copy": ("CORE-GROUP-COPY", ("copy_writer", "update")),
     "pages": ("CORE-GROUP-PAGES", ("doc_ingest", "doc_retrieval")),
 }
 _PROMPT_NAMES = {key: "CORE-PROMPT-" + key.removeprefix("build_").removesuffix("_prompt").replace("_", "-").upper()
                  for key in core_options.PROMPTS}
-_WHEN = {"answer": "CORE-WHEN-RESTART", "update": "CORE-WHEN-RESTART", "doc_retrieval": "CORE-WHEN-NOW"}
+_WHEN = {"chat_history": "CORE-WHEN-PAGE", "answer": "CORE-WHEN-RESTART", "update": "CORE-WHEN-RESTART", "doc_retrieval": "CORE-WHEN-NOW"}
 _BLOCKED_NAMES = ("password", "secret", "api_key", "credential", "company_address", "hostname", "email",
                   "server_address", "server", "host", "url", "key", "token")
 _PRIVATE_VALUE = re.compile(  # an address, a sign-in or a key written inside a value

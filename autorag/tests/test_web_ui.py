@@ -7,6 +7,7 @@ import asyncio
 import json
 import re
 import threading
+import tempfile
 import time
 import unittest
 from dataclasses import dataclass
@@ -76,6 +77,18 @@ class AnswerWordingRenderingTests(unittest.TestCase):
         self.assertIn('aria-label="Copy answer"', shown)
         self.assertIn('title="Copy answer"', shown)
         self.assertIn('data-copy-answer="plain result"', shown)
+
+    def test_saved_answer_actions_keep_date_retry_input_and_local_feedback_notice(self) -> None:
+        shown = _answer_html("choice label", {"text": "plain result"}, Config(), "chat-id", "csrf",
+                             ordinal=4, created_at="2026-12-29T12:00:00+00:00", retry_question="original choice",
+                             feedback_enabled=True)
+        self.assertIn('action="/ask"', shown)
+        self.assertIn('value="original choice"', shown)
+        self.assertIn('action="/feedback"', shown)
+        self.assertNotIn('name="note" value="up"', shown)
+        self.assertIn('name="ordinal" value="4"', shown)
+        self.assertIn("administrator viewing is off", shown)
+        self.assertIn("2026", shown)
 
 
 class Sessions:
@@ -849,6 +862,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/password-change"), ("POST", "/password-change"), ("GET", "/logout"), ("POST", "/logout"),
             ("GET", "/chat"), ("POST", "/ask"), ("GET", "/status"), ("POST", "/ai/without"), ("GET", "/help"), ("GET", "/wording"),
             ("GET", "/words"), ("POST", "/words/forget"),
+            ("POST", "/chat/rename"), ("POST", "/chat/delete"), ("POST", "/feedback"),
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
@@ -863,7 +877,7 @@ class WebUiTests(unittest.TestCase):
         admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish",
-                      "/admin/build-review", "/admin/build-review/private")
+                      "/admin/build-review", "/admin/build-review/private", "/admin/chat-feedback")
         admin_gets += tuple(core + tail for tail in ("", "/group/{group}", "/instructions", "/file", "/export"))
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
@@ -877,6 +891,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/chat", None), ("GET", "/status", None), ("GET", "/wording", None),
             ("GET", "/password-change", None), ("GET", "/words", None), ("POST", "/words/forget", {"id": "1"}),
             ("POST", "/ask", {"question": "x"}), ("POST", "/ai/without", {}),
+            ("POST", "/chat/rename", {}), ("POST", "/chat/delete", {}), ("POST", "/feedback", {}),
             ("POST", "/password-change", {"current_password": "old", "password": "new", "confirm": "new"}),
             ("GET", "/logout", None), ("POST", "/logout", {}),
             ("GET", "/", None), *(("GET", path, None) for path in admin_gets), *(("POST", path, {}) for path in admin_posts),
@@ -1139,6 +1154,61 @@ class WebUiTests(unittest.TestCase):
         return self.client.post("/ask", data={"question": question, "csrf_token": self.client.cookies["csrf"]},
                                 headers={**self.headers(), "HX-Request": "true"})
 
+    def test_persistent_chat_reopens_with_active_release_service_and_feedback_is_hidden_by_default(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            auth = Auth()
+            auth.db_path = Path(folder) / "auth.sqlite3"
+            auth._busy_sec = 10
+            answers = Answers()
+            answers.answer = {"text": "Saved answer", "period": "2026-12-29", "release_id": "test-release"}
+            app = create_app(Config(), auth, Sessions(), answers)
+            app.state.bound_port = 8000
+            client = TestClient(app, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                client=("127.0.0.1", 50124))
+            self.login(client)
+            created = client.post("/ask", data={"question": "Persist this question", "csrf_token": client.cookies["csrf"]},
+                                  headers=self.headers())
+            self.assertIn("Saved answer", created.text)
+            ident = re.search(r'id="conversation-id"[^>]*value="([^"]+)"', created.text).group(1)
+            csrf = client.cookies["csrf"]
+            rated = client.post("/feedback", data={"conversation_id": ident, "ordinal": "1", "vote": "up",
+                                                   "note": "Useful", "csrf_token": csrf}, headers=self.headers())
+            self.assertEqual(rated.status_code, 303)
+            app_after_restart = create_app(Config(), auth, Sessions(), answers)
+            app_after_restart.state.bound_port = 8000
+            reopened = TestClient(app_after_restart, base_url="http://127.0.0.1:8000", follow_redirects=False,
+                                  client=("127.0.0.1", 50125))
+            self.login(reopened)
+            page = reopened.get("/chat", params={"conversation_id": ident})
+            self.assertIn("Persist this question", page.text)
+            self.assertIn("Saved answer", page.text)
+            self.assertIn("Useful", page.text)
+            self.assertIn("2026", page.text)
+            self.assertIn('action="/chat/delete"', reopened.get("/chat").text)
+            renamed = reopened.post("/chat/rename", data={"conversation_id": ident, "title": "A named chat",
+                                                           "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
+            self.assertEqual(renamed.status_code, 303)
+            self.assertIn("A named chat", reopened.get("/chat").text)
+            auth.admin = True
+            self.login(reopened)
+            admin = reopened.get("/admin/chat-feedback")
+            self.assertIn("administrator viewing is off", admin.text)
+            self.assertNotIn("Persist this question", admin.text)
+            answers.private_text = str.upper  # stands for the app's privacy filter
+            with mock.patch.dict(_SETTINGS, {"chat_history": {"max_turns": 500, "retention_days": 365,
+                                                              "feedback_admin_visible": True}}):
+                self.assertNotIn("USEFUL", reopened.get("/admin/chat-feedback").text)  # sent while viewing was off
+                self.login(reopened)
+                reopened.post("/feedback", data={"conversation_id": ident, "ordinal": "1", "vote": "down", "note": "Seen now",
+                                                 "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
+                shown = reopened.get("/admin/chat-feedback").text
+                self.assertIn("SEEN NOW", shown)
+                self.assertIn("PERSIST THIS QUESTION", shown)
+            deleted = reopened.post("/chat/delete", data={"conversation_id": ident,
+                                                            "csrf_token": reopened.cookies["csrf"]}, headers=self.headers())
+            self.assertEqual(deleted.status_code, 303)
+            self.assertIsNone(app_after_restart.state.history.owned("alice", ident))
+
     def test_a_question_back_is_not_an_answer_and_has_no_empty_fields(self) -> None:
         self.login()
         self.answers.answer = {"text": "Which one do you mean?", "choices": ["First one", "Second one"], "sources": [],
@@ -1148,7 +1218,7 @@ class WebUiTests(unittest.TestCase):
             self.assertNotIn(absent, page)
         text_at, first_at = page.index("Which one do you mean?"), page.index('value="First one"')
         self.assertLess(text_at, first_at)  # the choices are buttons directly under the question
-        self.assertNotIn("<p", page[page.index('<div class="choices">'):page.index("</article>")])
+        self.assertNotRegex(page[page.index('<div class="choices">'):page.index("</article>")], r"<p[ >]")  # not the icon's <path>
 
     def test_a_refusal_is_not_an_answer_and_has_no_empty_fields(self) -> None:
         self.login()

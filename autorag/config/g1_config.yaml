@@ -175,6 +175,7 @@ topic_table:
     link_not_one: "The list that names {column} has one key twice; it is not used."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
+    scan_number_not_read: "{count} values of {column} from {start} were read from a scan and nobody has confirmed them."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
     conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
     marker_missing: "{count} events from {start} have a delivery without the correction mark."
@@ -633,6 +634,229 @@ sources_admin:
     range: [260, 32768]
     topic: source_admin
 
+  ocr_folder_name:
+    name: "OCR program folder"
+    default: "tesseract"
+    recommended: "tesseract"
+    range: "one folder beside the app"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-FOLDER
+  ocr_manifest_name:
+    name: "OCR checksum manifest file name"
+    default: "manifest.sha256.json"
+    recommended: "manifest.sha256.json"
+    range: "one file name"
+    topic: source_admin
+  ocr_executable_name:
+    name: "OCR program file name"
+    default: "tesseract.exe"
+    recommended: "tesseract.exe"
+    range: "one file name"
+    topic: source_admin
+  ocr_data_folder_name:
+    name: "OCR language files folder name"
+    default: "tessdata"
+    recommended: "tessdata"
+    range: "one folder name"
+    topic: source_admin
+  ocr_english_data_name:
+    name: "English OCR language file name"
+    default: "eng.traineddata"
+    recommended: "eng.traineddata"
+    range: "one file name"
+    topic: source_admin
+  ocr_arabic_data_name:
+    name: "Arabic OCR language file name"
+    default: "ara.traineddata"
+    recommended: "ara.traineddata"
+    range: "one file name"
+    topic: source_admin
+  ocr_languages:
+    name: "OCR languages"
+    default: "eng+ara"
+    recommended: "eng+ara"
+    range: "Tesseract language codes installed in the program folder"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-LANGUAGES
+  ocr_page_segmentation:
+    name: "Tesseract page layout mode"
+    type: int
+    default: 4
+    recommended: 4
+    range: [0, 13]
+    topic: source_admin
+  ocr_first_reading_percent:
+    name: "Picture size of the first reading (percent)"
+    type: int
+    default: 75
+    recommended: 75
+    range: [25, 400]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-FIRST-SIZE
+  ocr_engine_mode:
+    name: "Tesseract OCR engine mode"
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+  ocr_page_timeout_sec:
+    name: "OCR time limit per page (seconds)"
+    type: int
+    default: 60
+    recommended: 60
+    range: [5, 600]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TIMEOUT
+  ocr_resolution_dpi:
+    name: "Scanned page resolution (DPI)"
+    type: int
+    default: 300
+    recommended: 300
+    range: [72, 600]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-RESOLUTION
+  ocr_numeric_confidence:
+    name: "Minimum confidence for numbers read from scans"
+    type: int
+    default: 90
+    recommended: 90
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CONFIDENCE
+  ocr_review_crop_max_pixels:
+    name: "Largest OCR review crop area (pixels)"
+    type: int
+    default: 1000000
+    recommended: 1000000
+    range: [10000, 4000000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-CROP
+  ocr_poll_interval_sec:
+    name: "OCR stop and timeout check interval (seconds)"
+    default: 0.25
+    recommended: 0.25
+    range: [0.05, 2]
+    topic: source_admin
+  ocr_line_tolerance_px:
+    name: "OCR line grouping tolerance (pixels)"
+    default: 3
+    recommended: 3
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-LINE-TOLERANCE
+  ocr_max_image_pixels:
+    name: "Largest picture area for OCR (pixels)"
+    default: 100000000
+    recommended: 100000000
+    range: [1000000, 500000000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-PIXELS
+  ocr_table_minimum_rows:
+    name: "Minimum aligned rows to suggest an OCR table"
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TABLE-ROWS
+  ocr_table_column_tolerance_px:
+    name: "OCR table column alignment tolerance (pixels)"
+    default: 12
+    recommended: 12
+    range: [1, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_extra_readings:
+    name: "Further readings of each scanned page"
+    default: "60:3,50:6"
+    recommended: "60:3,50:6"
+    range: "size in percent:page layout mode, separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-READINGS
+  ocr_split_gap_ratio:
+    name: "Largest gap between two parts of one number (times the letter height)"
+    default: 2.0
+    recommended: 2.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SPLIT-GAP
+  ocr_cell_gap_ratio:
+    name: "Largest gap between two words of one table cell (times the letter height)"
+    default: 1.0
+    recommended: 1.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CELL-GAP
+  ocr_text_confidence:
+    name: "Minimum confidence for names read from a scanned table"
+    default: 60
+    recommended: 60
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TEXT-CONFIDENCE
+  ocr_sum_confirms:
+    name: "A column total that fits confirms its numbers"
+    default: true
+    recommended: true
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SUM-CONFIRMS
+  ocr_straighten_degrees:
+    name: "Largest slant of a scanned page that is straightened (degrees)"
+    default: 3
+    recommended: 3
+    range: [0, 10]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-STRAIGHTEN
+  ocr_ink_reach_ratio:
+    name: "How far beside a number unread marks are looked for (times the letter height)"
+    default: 0.7
+    recommended: 0.7
+    range: [0, 3]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-INK-BESIDE
+  ocr_total_words:
+    name: "Words that name a total line in a scanned table"
+    default: "total,sum,المجموع,الإجمالي,إجمالي"
+    recommended: "total,sum,المجموع,الإجمالي,إجمالي"
+    range: "words separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TOTAL-WORDS
+  ocr_max_picture_pages:
+    name: "Largest number of pages read from one picture file"
+    type: int
+    default: 200
+    recommended: 200
+    range: [1, 5000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-PICTURE-PAGES
+  ocr_review_max_numbers:
+    name: "Largest number of cut-out pictures shown for one page"
+    type: int
+    default: 24
+    recommended: 24
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-MAX
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
 g9_security:
@@ -713,7 +937,7 @@ g9_security:
   recovery_backoff_max_sec: 300.0
   recovery_lock_timeout_sec: 10.0
   recovery_lock_poll_sec: 0.05
-  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
+  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, all stored chats, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
 
 pack_validator:
   formula_error_snippet_len: 25
@@ -2567,6 +2791,7 @@ build_route:
   copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
   packages_file: build_packages.jsonl   # what the Build read about the tables
   run_file: build_run.json
+  scan_file: build_scans.json    # cells of scanned tables not read for certain, with their pictures
   ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
@@ -2841,3 +3066,9 @@ build:
     range: "1..100"
     help: "Members from which a group is a series over time."
     topic: "build"
+
+# Chats that stay after a restart. Changeable on the settings pages (config/core_settings.yaml).
+chat_history:
+  max_turns: 500
+  retention_days: 365
+  feedback_admin_visible: false

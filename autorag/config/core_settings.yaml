@@ -172,6 +172,9 @@ shown:
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, rare: true}
+  chat_history.max_turns: {min: 1, max: 10000, unit: answers}
+  chat_history.retention_days: {min: 1, max: 3650, unit: days}
+  chat_history.feedback_admin_visible: {protects: privacy}
 left_out:
   - reason: "Lists of words that decide which unit of the AI is taken; a wrong word changes which numbers are added up."
     settings:
@@ -184,6 +187,7 @@ left_out:
       - build_route.registry_file
       - copy_writer.private_code_key_slot
       - build_route.copy_file
+      - build_route.scan_file
       - build_route.packages_file
       - build_route.run_file
       - build_route.ready_file
