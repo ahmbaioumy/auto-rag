@@ -45,6 +45,15 @@ def _table_view(table: Any, policy: Any, row_limit: int) -> dict[str, Any]:
             "rows": rows, "row_count": table.row_count}
 
 
+def _cover_page_lines(result: dict[str, Any]) -> None:
+    """A private cell wider than its border spills into the page's words, where no mask knows it: such a page shows none."""
+    private = {table["place"]["page"] for table in result["tables"]
+               if any(column["covered"] for column in table["columns"])}
+    for page in result["pages"]:
+        if page["number"] in private and page["first_lines"]:
+            page["first_lines"], page["lines_covered"] = [], True
+
+
 def preview_sql_tables(tables: Sequence[Mapping[str, Any]], *, page_size: int, page: int = 0,
                        search: str = "") -> dict[str, Any]:
     matching = [dict(row) for row in tables if search.casefold() in str(row.get("name", "")).casefold()]
@@ -116,6 +125,7 @@ def preview_file(path: str | Path | bytes, *, kind: str, privacy_policy: Any,
                                            for block in page.texts[:setting("preview_text_lines")]], "tables": list(page.table_names)}
                            for page in read.pages], "unread_pages": list(read.unread_pages),
                            "tables": [_table_view(table, privacy_policy, setting("preview_rows")) for table in read.tables], "notes": list(read.notes)})
+            _cover_page_lines(result)
             return result
         if kind == "web":
             if web_reader is None:

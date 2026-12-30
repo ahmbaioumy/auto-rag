@@ -246,6 +246,23 @@ class SourcePreviewTests(unittest.TestCase):
         self.assertIn("UI-SOURCE-PREVIEW-NOTE-uncached_formula_has_no_value", page)
         self.assertEqual(page.count("UI-SOURCE-PREVIEW-SHEET-HIDDEN"), 2)
 
+    def test_an_unreadable_file_is_not_said_to_be_used(self):
+        from autorag.ui.preview_pages import render_file
+        page = render_file({"source": "a.pdf", "unreadable": True, "reason": "damaged"},
+                           lambda key, **values: "said " + key, 16, choice="<strong>said UI-SOURCE-PREVIEW-USED</strong>")
+        self.assertIn("said UI-SOURCE-PREVIEW-USED-BROKEN", page)
+        self.assertNotIn("said UI-SOURCE-PREVIEW-USED<", page)
+
+    def test_a_pdf_page_with_a_private_column_shows_no_loose_words(self):
+        from autorag.engine.source_preview import _cover_page_lines
+        result = {"tables": [{"place": {"page": 1}, "columns": [{"covered": True}]},
+                             {"place": {"page": 2}, "columns": [{"covered": False}]}],
+                  "pages": [{"number": 1, "first_lines": ["spilled tail"]}, {"number": 2, "first_lines": ["plain"]}]}
+        _cover_page_lines(result)
+        self.assertEqual(result["pages"][0]["first_lines"], [])
+        self.assertTrue(result["pages"][0]["lines_covered"])
+        self.assertEqual(result["pages"][1]["first_lines"], ["plain"])
+
     def test_display_choices_are_not_persisted_in_preview_result(self):
         result = preview_sql_tables([], page_size=10)
         self.assertNotIn("selected", result)

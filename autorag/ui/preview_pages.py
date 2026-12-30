@@ -124,6 +124,8 @@ def render_file(result: Mapping[str, Any], t: Say, min_font_px: int, choice: str
     """A workbook, delimited file, PDF file or web address."""
     body = "<h2>{}</h2>".format(esc(result.get("source") or ""))
     if result.get("unreadable"):
+        # a chosen file nobody can read is never said to be used
+        choice = choice.replace(t("UI-SOURCE-PREVIEW-USED"), t("UI-SOURCE-PREVIEW-USED-BROKEN"), 1)
         return _frame(t, min_font_px, body + _unreadable(t, result) + choice, back=PAGE)
     body += choice
     kind = result.get("kind")
@@ -161,6 +163,8 @@ def render_file(result: Mapping[str, Any], t: Say, min_font_px: int, choice: str
                 body += "<p><strong>{}</strong></p>".format(t("UI-SOURCE-PREVIEW-SCANNED"))
             elif page["state"] == "blank":
                 body += "<p>{}</p>".format(t("UI-SOURCE-PREVIEW-BLANK"))
+            if page.get("lines_covered"):
+                body += "<p>{}</p>".format(t("UI-SOURCE-PREVIEW-LINES-COVERED"))
         else:
             body += "<h3>{}</h3><p dir=\"ltr\">{}</p><p>{}</p>".format(
                 esc(page["title"] or page["address"]), esc(page["address"]),
