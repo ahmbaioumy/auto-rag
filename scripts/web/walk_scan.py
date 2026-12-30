@@ -13,6 +13,7 @@ import tempfile
 import threading
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +27,7 @@ from playwright.sync_api import sync_playwright  # noqa: E402
 from autorag.engine import build_run  # noqa: E402
 from autorag.engine.build_questions import _Builder, _scan_pages  # noqa: E402
 from autorag.engine.file_package_adapter import ingest_file  # noqa: E402
+from autorag.engine.sensitive import build_policy  # noqa: E402
 from autorag.tests.test_app8_admin_users import AdminWorld, _PASSWORD  # noqa: E402
 from autorag.tests.test_build_review_service import SVC, run_dir  # noqa: E402
 from autorag.tests.test_file_package_adapter import RegistryFixture, _context  # noqa: E402
@@ -74,7 +76,9 @@ def table_page(seed: int, bad: bool):
 def scanned(folder: Path, name: str, image) -> tuple[Path, object]:
     path = folder / f"{name}.pdf"
     image.save(path, "PDF", resolution=300)
-    return path, ingest_file(path, registry=RegistryFixture(), context=_context())
+    context = _context()  # as the Build reads a file: every table taken, the columns judged public or private
+    context = replace(context, select_all=True, judge_values=True, policy=build_policy(context.config, context.svc))
+    return path, ingest_file(path, registry=RegistryFixture(), context=context)
 
 
 def main() -> int:
