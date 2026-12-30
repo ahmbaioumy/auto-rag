@@ -1074,7 +1074,7 @@ class SourcesController:
         """The new Build: it only reads and asks. The layer in use and a pending source change stay as they are."""
         from autorag.engine import build_layer as layer
         from autorag.engine.build_model_lease import LEASE
-        from autorag.engine.build_runner import ModelFailure
+        from autorag.engine.build_runner import ModelFailure, StepTooSlow
         from autorag.engine.copy_writer import CopyWriteError
         from autorag.engine.model_adapter import CancelToken
 
@@ -1121,6 +1121,9 @@ class SourcesController:
             return failed("UI-SOURCE-BUILD-CHANGED" if failure.reason == "source_changed_during_copy"
                           else "UI-SOURCE-BUILD-COPY-FAILED")
         except (ModelFailure, ReadStopped) as failure:
+            if isinstance(failure, StepTooSlow):
+                tell(reason_values={"step": failure.step})
+                return failed("UI-SOURCE-BUILD-SLOW")
             if isinstance(failure, ModelFailure) and failure.reason != "cancelled":
                 return failed("UI-SOURCE-BUILD-FAILED")
             return tell(state="stopped", step="stopped", step_text="UI-SOURCE-BUILD-STOPPED", resumable=True,
