@@ -418,6 +418,12 @@ class Flow:
                     self.wrong_suggestions.append(title[:80])
                 elif title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in page.locator("main article").first.inner_text():
                     pick = "button[name=choice][value=no]"
+                elif title.startswith(rs.text("BUILD-Q-IDENTITY").split("{")[0]) and re.match(r'Can "[a-z_]*(amount|units)"', title):
+                    pick = "button[name=choice][value=no]"  # an amount is no record number
+                elif page.locator("button[name=choice][value=same]").count():  # no unit changed in the invented data
+                    pick = "button[name=choice][value=same]"
+                elif page.locator("button[name=choice][value=both]").count():  # no line replaces another one
+                    pick = "button[name=choice][value=both]"
                 self.press(page, pick, 120_000)
             clicks += 1
             if page.locator("input[name=confirmed]").count():
@@ -441,6 +447,9 @@ class Flow:
         self.published = self.ok("step 3: the figures are published", rs.text("BUILD-REVIEW-PUBLISHED")
                                  in page.locator("main").inner_text(), page.locator("main").inner_text()[:400])
         print(f"CLICKS on question pages: {clicks}, questions {len(seen)}", flush=True)
+        said = page.locator("main").inner_text()
+        self.ok("step 3: nothing of the published figures is held back", rs.text("BUILD-REVIEW-BLOCKED") not in said,
+                " ".join(said.split())[:700])
         body = self.go(page, REVIEW + "/private")
         self.shot(page, "33-private-columns")
         self.ok("the personal column is listed as private", "contact_email" in body, body[:400])
@@ -699,7 +708,8 @@ class Flow:
                 handle.write(b"x")
             try:
                 self.start()
-                self.both_sign_in()
+                self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+                self.sign_in(self.user, rs.PLAIN_USER, self.passwords["chosen"])
                 seen = wait_status("UI-ADMIN-MODEL-STATE-FAILED", 120)
                 body = self.go(self.admin, "/admin/model")
                 self.shot(self.admin, "M3-changed-file")
@@ -767,7 +777,9 @@ class Flow:
         return self.first_row() if self.rows() > before else []
 
     def press_update(self) -> int:
-        self.update_page()
+        said = self.update_page()
+        if not self.admin.locator("form[action='/admin/update/run'] button").count():
+            raise RuntimeError("the update page offers no Update now: " + " ".join(said.split())[-250:])
         before = self.rows()
         self.press(self.admin, "form[action='/admin/update/run'] button", 60_000)
         return before
