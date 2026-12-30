@@ -1371,6 +1371,8 @@ answer:
   # given, because a half-loaded day looks like a collapse of the balance (separate from max_empty_value_share; n11 K4, n12 F4).
   stock_missing_refuse_share: 0.2
   suggested_measure_limit: 5
+  # Topic: answers. Plain name: "Source under each figure". Default on, recommended on. Off hides only the display.
+  show_number_source: true
   # Topic: answers. Plain name: "Names listed in a note". Default 5, recommended 5, range 1-20.
   # A note that lists names (for example groups with entries for only part of the period) names this many, then "and N more".
   note_name_limit: 5

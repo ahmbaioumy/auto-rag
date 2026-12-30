@@ -122,6 +122,7 @@ settings:
   answer.ask_back_max_choices: ["Choices offered in a question back", "How many choices you get when the app asks what you mean.", "More choices to read.", "Fewer choices, the right one may be missing."]
   answer.ask_back_max_in_row: ["Questions back in a row", "How often the app may ask back before it gives up.", "More patience.", "Gives up sooner."]
   answer.ask_back_similarity: ["How close a mistyped word must be", "A typed word this close to a known name is read as that name.", "Only small typing mistakes are corrected.", "More words are corrected, sometimes wrongly."]
+  answer.show_number_source: ["Source under each figure", "Shows under each figure the table or file, the filters, the period, the rows used and the time of the data.", "People can check where a number comes from.", "Only hidden on the page; the record is kept."]
   answer.ask_back_obvious_typo: ["Obvious typing mistakes", "What the app does when a word is clearly mistyped.", "Answer and say which word was read.", "Always ask first."]
   answer.ask_back_typo_min_letters_to_correct: ["Shortest word seen as mistyped", "Shorter words are never changed.", "Fewer words are corrected.", "Short words are corrected too."]
   answer.ask_back_typo_min_letters: ["Letters needed to answer at once", "A mistyped word of this length or more is corrected without asking.", "You are asked more often.", "Short words are corrected without asking."]

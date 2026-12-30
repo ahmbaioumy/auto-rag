@@ -2382,3 +2382,12 @@ UI-SOURCE-PREVIEW-WHY-content_type_not_read: "The address is not a web page of t
 UI-SOURCE-PREVIEW-WHY-encoding_uncertain: "The letters of the page cannot be read with certainty."
 UI-SOURCE-PREVIEW-WHY-page_cut_off: "The page arrived incomplete."
 UI-SOURCE-PREVIEW-WHY-page_unreadable: "The page could not be taken apart."
+
+UI-SOURCE-FIGURE: "Figure"
+UI-SOURCE-FILTERS: "Filters"
+UI-SOURCE-NO-FILTERS: "none"
+UI-SOURCE-FILTER-IS: "{name} is {value}"
+UI-SOURCE-ROWS: "Rows used"
+UI-SOURCE-IN-TABLE: "{source}, table {table}"
+UI-SOURCE-IN-SHEET: "{source}, sheet {table}"
+UI-SOURCE-PAGE-NO: "page {page}"

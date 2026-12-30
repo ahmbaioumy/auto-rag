@@ -115,6 +115,7 @@ shown:
   answer.stock_lookback_days: {min: 1, max: 366, protects: numbers, unit: days}
   answer.stock_missing_refuse_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.suggested_measure_limit: {min: 0, max: 5, unit: figures}
+  answer.show_number_source: {}
   answer.note_name_limit: {min: 1, max: 20, rare: true, unit: names}
   answer.common_day_search_steps: {min: 1, max: 100, rare: true, unit: steps}
   answer.ask_back_max_choices: {min: 1, max: 5, unit: choices}

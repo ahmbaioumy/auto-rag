@@ -349,6 +349,8 @@ class SourceLine:
     period: str
     filters: str
     read_at: str
+    rows: int | None = None  # rows the executed calculation read for this figure (None: not countable)
+    said: str = ""  # the filters in plain words
 
 
 def _source_refresh_notes(connector: Any) -> tuple[AnswerNote, ...]:
@@ -390,6 +392,18 @@ def _excel_source_details(service: ConfigService, source_id: str,
 def _filters_text(out: Answer) -> str:
     said = tuple(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "=")  # "stock > 100", never "stock = > 100"
     return ", ".join(f"{k} {v}" if str(v).startswith(said) else f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
+
+
+def _plain_filters(out: Answer, clean: Callable[[str], str]) -> str:
+    """The applied filters for a person: the column's own words, "is" for equals; "" when the query applied none."""
+    parts = []
+    for key, value in out.filters or ():
+        name = clean(str(key).rpartition(".")[2].replace("_", " "))
+        value = str(value)
+        signs = tuple(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "=")
+        parts.append(f"{name} {clean(value)}" if value.startswith(signs) else
+                     get_message("UI-SOURCE-FILTER-IS", name=name, value=clean(value)))
+    return ", ".join(parts)
 
 
 def _period_text(out: Answer) -> str:
@@ -1835,7 +1849,8 @@ class AnswerEngine:
             out = replace(out, scope=scope)
         if out.source_lines:
             filters, period = _filters_text(out), _period_text(out)
-            lines = tuple(replace(line, filters=filters, period=period) for line in out.source_lines)
+            said = _plain_filters(out, self._clean)
+            lines = tuple(replace(line, filters=filters, period=period, said=said) for line in out.source_lines)
             out = replace(out, source_lines=lines, source_text=_source_text(lines))
         if out.admin_record and _ADMIN_KEY in out.admin_record:
             fields = {k: v for k, v in out.admin_record.items() if k != _ADMIN_KEY}
@@ -2148,7 +2163,8 @@ class AnswerEngine:
             out = replace(out, day_notice=get_message(MSG_OLD_DAY, day=_shown_value(call.latest_day)))
         if builds:
             columns = [d.column for d in self._catalogue.model.dimensions]
-            out = replace(out, source_lines=self._source_lines(builds), checked_at=self._catalogue.proof_checked_at,
+            used = tuple(self._rows_used(route, build, principal_id, period, filters, call) for build in builds)
+            out = replace(out, source_lines=self._source_lines(builds, used), checked_at=self._catalogue.proof_checked_at,
                           amount_labels=tuple(spec.name or spec.metric_id for spec, _ in builds if is_amount(spec.formula, columns)))
         self._recheck(route, handoff)
         if draft is not None:  # a model-worded answer is never stored
@@ -2231,13 +2247,30 @@ class AnswerEngine:
             call.rows.append((labels, row.get(mg.VALUE_COLUMN)))
         return [before for before, _ in pairs], [after for _, after in pairs]
 
-    def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
+    def _rows_used(self, route: ar.Route, build: tuple[mb.MetricSpec, mb.Built], principal_id: str,
+                   period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> int | None:
+        """How many rows the executed calculation read: a count over the same certified rows (period, filters, row rule)."""
+        try:
+            ((_, sources),) = self._probe_groups(route, [build], principal_id, period, filters, call)
+            if not sources:
+                return None
+            counted: dict[str, int] = {}
+            for source in sources:
+                select, columns = source.query([("day_rows", exp.Count(this=exp.Star()))])
+                counted[select.sql()] = _count(self._probe_rows(select, columns).get(columns[0]))
+            return sum(counted.values())
+        except Exception:  # the figure stands; the page then says nothing about rows
+            return None
+
+    def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]],
+                      used: Sequence[int | None] = ()) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
         # a published Build answers from its copy: the time that copy was published, never the time of asking
         read_at = (self._catalogue.topic is not None and self._catalogue.read_at
                    or self._wall().replace(microsecond=0).isoformat())
         lines = []
-        for spec, built in builds:
+        for index, (spec, built) in enumerate(builds):
+            rows = used[index] if index < len(used) else None
             plan = built.decision.plan
             tables = sorted({self._clean(t.name) for t in plan.find_all(exp.Table)}) if plan is not None else []
             source_id = self._catalogue.source_id
@@ -2247,10 +2280,10 @@ class AnswerEngine:
                 source_name = self._clean(file_name)
                 source_tables = tuple(self._clean(sheet) for sheet in sheets) or tuple(tables)
                 lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_name,
-                                        source_tables, "", "", source_read_at or read_at))
+                                        source_tables, "", "", source_read_at or read_at, rows))
             else:
                 lines.append(SourceLine(self._clean(spec.name or spec.metric_id), source_id,
-                                        tuple(tables), "", "", read_at))
+                                        tuple(tables), "", "", read_at, rows))
         return tuple(lines)
 
     def _prepare(self, keyed: str, principal_id: str, sources: tuple[str, ...], tables: tuple[str, ...], kind: str) -> rc.AnswerHandoff:
