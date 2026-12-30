@@ -15,10 +15,12 @@ jobs:
   ask:
     if: ${{ contains(github.event.head_commit.message, '[probe]') }}
     runs-on: windows-latest
-    timeout-minutes: 110
+    timeout-minutes: 190
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
+        model: [8b, 14b, coder7b, granite8b]
         set: [hard, new, topic, third]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -35,6 +37,7 @@ jobs:
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        if: ${{ matrix.model == '8b' }}
         with:
           path: .bench-models
           key: bench-model-b13269-8b
@@ -46,17 +49,17 @@ jobs:
           git show 29f59493b78d2bc43d7e474a6f983ce9bcf3defe:scripts/bench/sentences.json > "$RUNNER_TEMP/new.json"
           cp scripts/bench/sentences.json "$RUNNER_TEMP/hard.json"
       - name: Ask
-        timeout-minutes: 100
+        timeout-minutes: 180
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           [ -f "$RUNNER_TEMP/${{ matrix.set }}.json" ] || echo "[]" > "$RUNNER_TEMP/${{ matrix.set }}.json"
-          python -u scripts/bench/chatmeasure.py --set ${{ matrix.set }} --minutes 90 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out chatprobe-out
+          python -u scripts/bench/chatmeasure.py --set ${{ matrix.set }} --model ${{ matrix.model }} --minutes 165 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out chatprobe-out
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: chatprobe-${{ matrix.set }}
+          name: chatprobe-${{ matrix.model }}-${{ matrix.set }}
           path: chatprobe-out/*.json
           retention-days: 7
           if-no-files-found: ignore
