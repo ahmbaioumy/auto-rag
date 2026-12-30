@@ -522,6 +522,17 @@ def test_a_point_or_minus_sign_that_the_reading_lost_makes_the_number_unsure():
     assert unsure("-8.55") == ""
     assert unsure("-855") == "ink_beside"  # the point is on the page
     assert unsure("8.55") == "ink_beside"  # the minus sign is on the page
+    assert unsure("-.55") == "ink_beside"  # three digits are on the page, two were read
+
+
+def test_a_comma_that_does_not_group_digits_makes_the_number_unsure():
+    def why(text: str) -> str:
+        return ocr_reader.judge_words((_word(text, 0, 0, 99),), (), **JUDGE)[0].unsure
+
+    assert why("444,39") == "number_form"
+    assert why("1,23,45") == "number_form"
+    assert [why(text) for text in ("1,234", "-12,345,678.90", "12,34,567", "444.39", "7,5%")] == [
+        "", "", "", "", "number_form"]
 
 
 def test_the_reading_program_holds_only_permissively_licensed_files(tmp_path):

@@ -70,6 +70,9 @@ _SPLIT_LEFT_RE = re.compile(r"(?:\d[.,\u066b\u066c]?|^[+\-\u2212])$")
 _SPLIT_RIGHT_RE = re.compile(r"^[.,\u066b\u066c]?\d")
 _BROKEN_LEFT_RE = re.compile(r"\d[.,\u066b]$")
 _BROKEN_RIGHT_RE = re.compile(r"\d+%?$")
+# Commas group digits by three (or by two before the last three). "444,39" is a misread point or a decimal comma,
+# and dropping the comma would make it a hundred times too large.
+_GROUPED_RE = re.compile(r"[+-]?(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?%?")
 
 
 def parse_tsv(value: str) -> tuple[OCRWord, ...]:
@@ -248,6 +251,8 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
             continue
         if word.confidence < minimum_confidence:
             unsure[id(word)] = "low_confidence"
+        if any("," in number and not _GROUPED_RE.fullmatch(number) for number in found):
+            unsure[id(word)] = "number_form"
         for reading in others:
             same_place = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
             read = [value for item in same_place for value in _NUMBER_RE.findall(item.text)]
@@ -524,8 +529,9 @@ def _ink_in(pixels, box, others, dark: int) -> bool:
 
 
 def _unread_mark(pixels, box, others, text: str, dark: int) -> bool:
-    """Is there a decimal point, a thousands comma or a minus sign on the page that the read number does not hold?
-    Both are too flat to count as a stroke. A digit never lies only at the foot or only at the middle of a line."""
+    """Is there a decimal point, a thousands comma, a minus sign or a whole digit on the page that the read number
+    does not hold? The small marks are too flat to count as a stroke; a digit never lies only at the foot or only
+    at the middle of a line. More upright shapes than the number has characters means one was not read."""
     left, top, right, bottom, word_left = box
     height = bottom - top
     if right <= left or height < 8:
@@ -534,7 +540,9 @@ def _unread_mark(pixels, box, others, text: str, dark: int) -> bool:
     for x in range(left, right):
         columns.append([y for y in range(top, bottom)
                         if pixels[x, y] < dark and not any(a <= x < c and b <= y < d for a, b, c, d in others)])
-    start, digit_seen = None, False
+    start, digit_seen, shapes = None, False, 0
+    # "%" can fall apart into two shapes; touching digits only make the count smaller
+    expected = sum(2 if c == "%" else 1 for c in text if c not in " .,-\u2212\u066b\u066c")
     for offset, found in enumerate([*columns, []]):
         if found and start is None:
             start = offset
@@ -555,7 +563,9 @@ def _unread_mark(pixels, box, others, text: str, dark: int) -> bool:
                 return True
         elif low - high >= 0.5 * height:
             digit_seen = True
-    return False
+            ruled = top >= 3 and any(pixels[x, top - 3] < dark for x in range(first, first + width))
+            shapes += not ruled
+    return shapes > expected
 
 
 def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int = 128,
