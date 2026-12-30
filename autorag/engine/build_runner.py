@@ -301,6 +301,7 @@ class BuildOutcome:
     statements: list
     unassigned: tuple
     findings: Any = None
+    units: tuple = ()  # several unlike tables: (findings, question ids) of each; empty = the one of `findings`
 
 
 def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, ...]]]:
@@ -390,12 +391,12 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
-    from autorag.engine.build_findings import survey
+    from autorag.engine.build_findings import ordered, survey
     from autorag.engine.build_periods import resolve
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
-    from autorag.engine.group_candidates import candidate_tables_from_packages, left_out, score_candidates
+    from autorag.engine.group_candidates import candidate_tables_from_packages, dated, left_out, score_candidates
     from autorag.engine.package_render import tables_of
     from autorag.engine.build_prompts import texts as words
 
@@ -415,11 +416,15 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     facts = _ClockedFacts(facts or PackageFacts(tuple(tables.values())), clock)
     described = candidate_tables_from_packages(tuple(tables.values()))
     candidates = score_candidates(described)
-    main, doubtful = left_out(described, candidates.groups)
+    # no series of like lists: every list stands for itself, none is pulled into another one
+    main, doubtful = left_out(described, candidates.groups) if candidates.groups else ((), ())
     wanted_groups = [(c.member_ids, ()) for c in candidates.groups if not set(c.member_ids) & set(main)
                      and not set(c.member_ids) & set(doubtful)]
     if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):
         wanted_groups.insert(0, ((*main, *doubtful), doubtful))
+    held = {i for member_ids, _unsure in wanted_groups for i in member_ids}
+    # every other list that records something over time is a group of its own: nothing disappears silently
+    wanted_groups += [((t.id,), ()) for t in described if t.id not in held and dated(t)]
 
     claims: list[Any] = []
     statements: list[Any] = []
@@ -461,13 +466,52 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     claims = checked_units(claims, groups, facts, work.settings)
     claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)
-    findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
-                      passages(texts), [link for group in groups for link in group.text_links])
-    findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
-    findings.periods = unsure_periods
-    findings.taken = sum(len(take.taken) for take in takes.values())
-    step("BUILD-S-ASK")
-    questions = registry.handler("ASK")(groups, meanings, work.settings, findings, scan_cells)
+    over_time = {t.id for t in described if dated(t)}
+    activities = [g for g in ordered(groups) if any(m.period or m.id in over_time for m in g.members)]
+    def surveyed(unit):
+        return survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
+                      passages(texts), [link for group in unit for link in group.text_links])
+
+    # a list that another one points to, or that spells out its codes, explains: it is no activity of its own
+    own: list[tuple[Any, Any]] = []
+    explaining: set[str] = set()
+    # beside a series over time, only a list held once is a topic of its own: further series and the same list of several
+    # databases stay as they were (named on the ready page when they are not used)
+    if any(g.series for g in activities):
+        activities = activities[:1] + [g for g in activities[1:] if len(g.members) == 1]
+    for group in activities if len(activities) > 1 else ():
+        if own and {m.name for m in group.members} <= explaining:
+            continue
+        found = surveyed([group])
+        own.append((group, found))
+        explaining |= set(found.link_targets) | set(found.used_lists)
+    several = len(own) > 1
+    units: list[tuple[Any, list[Any]]] = []
+    questions_by_id: dict[str, Any] = {}
+    for unit, findings in [([g], f) for g, f in own] if several else [(groups, surveyed(groups))]:
+        inside = {m.id for g in unit for m in g.members}
+        findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+        findings.periods = [u for u in unsure_periods if not several or u.table_id in inside]
+        findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
+        step("BUILD-S-ASK")
+        asked = registry.handler("ASK")(unit, meanings, work.settings, findings, scan_cells)
+        renamed: dict[str, str] = {}
+        ids = []
+        for question in asked:
+            # two groups can ask under one id about different columns (depot_id of shipments, of returns): each keeps its own
+            question = question.model_copy(update={"dependencies": tuple(
+                d.model_copy(update={"id": renamed.get(d.id, d.id)}) for d in question.dependencies)})
+            held = questions_by_id.get(question.id)
+            if held is not None and (held.proposal_hash, held.subject_ids, held.dependencies) != \
+                    (question.proposal_hash, question.subject_ids, question.dependencies):
+                renamed[question.id] = question.id + ":" + hashlib.sha256("|".join(sorted(inside)).encode("utf-8")).hexdigest()[:8]
+                question = question.model_copy(update={"id": renamed[question.id]})
+            questions_by_id.setdefault(question.id, question)
+            ids.append(question.id)
+        units.append((findings, ids))
+    questions = tuple(questions_by_id.values())
+    findings = units[0][0]
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
     clock.end()
-    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)
+    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings,
+                        tuple((f, tuple(ids)) for f, ids in units) if several else ())

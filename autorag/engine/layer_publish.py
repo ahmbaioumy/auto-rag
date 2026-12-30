@@ -112,40 +112,47 @@ class LayerSettings:
         return getattr(self._svc, name)
 
 
-def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
+def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
                   audit: Any = None, packages: Sequence[Any] = (),
                   passages: Path | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
+    maps = [approved] if isinstance(approved, ApprovedMap) else list(approved)
+    tables, readiness = [], []
     with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
-        table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
-                                     (approved.map.group.id,)).fetchone()
-        readiness = read_readiness(db)
-    if map_hash != approved.map.hash:
-        raise RuntimeError("layer_of_another_map")
+        for one in maps:
+            table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
+                                         (one.map.group.id,)).fetchone()
+            if map_hash != one.map.hash:
+                raise RuntimeError("layer_of_another_map")
+            tables.append(table)
+            readiness.append(read_readiness(db, one.map.group.id))
     folder = Path(data_root) / STAGING
     shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
     folder.mkdir(parents=True)
     try:
-        topic, facts_file = topic_answers.write_files(ready, folder, table)
+        topic, facts_file = topic_answers.write_files(ready, folder, *tables)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
         kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
-        kept = [*_confirmed(store, ident), *_no_second_product(approved, staging, ident, prepared, actor)]
+        kept = [*_confirmed(store, ident),
+                *(item for one in maps for item in _no_second_product(one, staging, ident, prepared, actor))]
         if kept:
             kb.republish(staging, staging.active_generation(), add_items=kept)
-        cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
+        cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
+                           ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")},
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.combined_hash(maps)}).encode("utf-8")},
                                 streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if svc.settings_file() is not None:  # what the data page says about the table now in use
-        finished_layer.save(svc.settings_file(), finished_layer.facts(approved, readiness, packages))
+        first, *more = [finished_layer.facts(one, ready_of, packages) for one, ready_of in zip(maps, readiness)]
+        finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
 
@@ -208,15 +215,18 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                 audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
     """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
     root = Path(root)
-    outcome, packages, approved = build_run.approve(root, svc)
+    outcome, packages, maps = build_run.approve_all(root, svc)
     ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
-    if ready is None or ready[0] != approved.map.hash:
+    if ready is None or ready[0].startswith(build_run.NOTHING):
+        raise build_run.RunError("build_changed")
+    maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), maps)
+    if not maps or ready[0] != build_run.combined_hash(maps):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
-    served = publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+    served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
                          audit=audit, packages=packages,
                          passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
                          else None)
-    refresh_wire.remember_published(root, svc, approved)  # the daily update compares with this
+    refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this
     return served

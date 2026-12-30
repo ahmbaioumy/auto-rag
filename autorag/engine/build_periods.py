@@ -315,7 +315,10 @@ def resolve(groups: Sequence[Any], facts: Any, share: float,
         for member in group.members:
             days = rows.get(member.id) and rows[member.id][:2]
             all_days = written.get(member.name.casefold())
-            held_by[member.id] = (natural(all_days, share) if all_days
+            alone = len({m.name.casefold() for m in group.members}) == 1 and name_period(member.name) is None
+            # one list on its own is no part of a series: no line of it is a late delivery, its days are all of them
+            held_by[member.id] = (token(min(all_days), max(all_days) + _DAY) if all_days and alone
+                                  else natural(all_days, share) if all_days
                                   else token(days[0], days[1] + _DAY) if days else None)
             if days:
                 last_day[member.id] = max(all_days) if all_days else days[1]
@@ -336,6 +339,8 @@ def resolve(groups: Sequence[Any], facts: Any, share: float,
                 proven = None
             elif days is None:
                 pass  # no date field at all: the name is all there is
+            elif len({m.name.casefold() for m in group.members}) == 1 and named is None:
+                proven = held  # nothing to disagree with: one list, no period in its name, all the days of its lines
             elif proven is None:
                 unsure.append(Unsure(member.id, member.name, "no_name", None, held))
             elif not (span(proven)[0] <= days[0] and days[1] < span(proven)[1]):

@@ -61,6 +61,7 @@ env:
     autorag/tests/test_finished_layer_map.py
     autorag/tests/test_app8_admin_users.py
     autorag/tests/test_build_private.py
+    autorag/tests/test_build_several.py
     autorag/tests/test_build_texts.py
     autorag/tests/test_pdf_source.py
     autorag/tests/test_sheet_source.py

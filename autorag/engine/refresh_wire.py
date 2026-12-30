@@ -78,21 +78,22 @@ def _save(data_root: Path, **values: Any) -> None:
     _write_json(Path(data_root) / STATE, state)
 
 
-def remember_published(data_root: Path, svc: Any, approved: Any) -> None:
+def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> None:
     """Called by every Publish: the copy it was made from is what the next update is compared with."""
     root = Path(data_root)
     copy = build_run.file_of(root, svc, "copy_file")
     shutil.copyfile(copy, root / (BASE + ".part"))
     os.replace(root / (BASE + ".part"), root / BASE)
-    group, date = approved.map.group, approved.map.period_binding.canonical_date_column_id
     found: dict[str, Any] = {"identity": {}, "date": {}}
-    for member in group.members:
-        of = {m.canonical_column_id: m.source_column_id for m in group.mappings if m.table_id == member.table_id}
-        keys = [of.get(key) for key in group.identity.canonical_key_ids]
-        if keys and all(keys) and group.identity.decision.state == "approved":
-            found["identity"][member.table_id] = keys
-        if date in of:
-            found["date"][member.table_id] = of[date]
+    for one in approved:  # one map for each group of like tables
+        group, date = one.map.group, one.map.period_binding.canonical_date_column_id
+        for member in group.members:
+            of = {m.canonical_column_id: m.source_column_id for m in group.mappings if m.table_id == member.table_id}
+            keys = [of.get(key) for key in group.identity.canonical_key_ids]
+            if keys and all(keys) and group.identity.decision.state == "approved":
+                found["identity"][member.table_id] = keys
+            if date in of:
+                found["date"][member.table_id] = of[date]
     _write_json(root / BASE_INFO, found)
     state = read_state(root)
     removed = dict(state.get("removed") or {})
