@@ -179,6 +179,7 @@ left_out:
       - build_route.registry_file
       - copy_writer.private_code_key_slot
       - build_route.copy_file
+      - build_route.scan_file
       - build_route.packages_file
       - build_route.run_file
       - build_route.ready_file

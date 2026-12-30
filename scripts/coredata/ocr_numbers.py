@@ -1,0 +1,239 @@
+"""Invented pages with numbers of different quality: how many wrong numbers pass as sure, with one reading
+(before) and with the app's judging of several readings (after). GitHub only; uses the app's own functions."""
+
+from __future__ import annotations
+
+import io
+import json
+import math
+import random
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
+
+from autorag.engine import ocr_reader  # noqa: E402
+from autorag.engine.config import ConfigService  # noqa: E402
+from scripts.coredata.ocr_compare import shaped  # noqa: E402
+
+# Pages below 12000 were used to choose the settings and limits. What is measured now was not looked at before.
+QUALITIES = (("clean 300 dpi straight", 12000, 200), ("medium", 12500, 100), ("bad", 12800, 100))
+WIDTH, HEIGHT = 1700, 1300
+FONTS = ("arial.ttf", "times.ttf", "cour.ttf", "calibri.ttf", "tahoma.ttf")
+LABELS = ("Calls answered", "Abandoned", "Waiting seconds", "Amount due", "Parcels", "Share", "Balance")
+ARABIC = ("عدد المكالمات", "المبلغ", "الطرود")
+FURTHER = {"60:3": (60, 3), "50:6": (50, 6), "150:4": (150, 4)}
+VARIANTS = (("60:3",), ("60:3", "50:6"), ("60:3", "50:6", "150:4"))
+LIMITS = (0, 40, 60, 70, 80, 90)
+
+
+def number(rng: random.Random) -> str:
+    kind = rng.randrange(8)
+    if kind == 0:
+        return str(rng.randrange(0, 10))
+    if kind == 1:
+        return str(rng.randrange(10, 100000))
+    if kind == 2:
+        return f"{rng.randrange(1000, 9999999):,}"
+    if kind == 3:
+        return f"{rng.randrange(0, 100000) / 100:.2f}"
+    if kind == 4:
+        return f"{rng.randrange(0, 1000) / 10:.1f}%"
+    if kind == 5:
+        return f"-{rng.randrange(1, 5000)}"
+    if kind == 6 and rng.random() < 0.5:
+        return f"{rng.randrange(1, 99)} {rng.randrange(100, 999)}"  # thousands written with a blank
+    return f"{rng.randrange(1000, 999999) / 100:,.2f}"
+
+
+def turn(truth, angle: float):
+    """Where the printed numbers stand after the page was turned by `angle`."""
+    cos, sin = math.cos(math.radians(angle)), math.sin(math.radians(angle))
+    turned = []
+    for text, (left, top, right, bottom) in truth:
+        x, y = (left + right) / 2 - WIDTH / 2, (top + bottom) / 2 - HEIGHT / 2
+        middle_x, middle_y = WIDTH / 2 + x * cos + y * sin, HEIGHT / 2 - x * sin + y * cos
+        half_w, half_h = (right - left) / 2, (bottom - top) / 2
+        turned.append((text, (middle_x - half_w, middle_y - half_h, middle_x + half_w, middle_y + half_h)))
+    return turned
+
+
+def page(index: int, kind: str) -> tuple[Image.Image, list[tuple[str, tuple[float, float, float, float]]]]:
+    rng = random.Random(index)
+    clean = kind.startswith("clean")
+    image = Image.new("L", (WIDTH, HEIGHT), 255)
+    draw = ImageDraw.Draw(image)
+    size = rng.randrange(36, 46) if clean else rng.randrange(26, 44) if kind == "medium" else rng.randrange(22, 36)
+    font = ImageFont.truetype("C:/Windows/Fonts/" + rng.choice(FONTS), size, layout_engine=ImageFont.Layout.BASIC)
+    truth: list[tuple[str, tuple[float, float, float, float]]] = []
+
+    def put(x: float, y: float, text: str, *, right: bool = False, is_number: bool = False) -> None:
+        if right:
+            x -= draw.textlength(text, font=font)
+        draw.text((x, y), text, font=font, fill=0)
+        if is_number:
+            truth.append((text, draw.textbbox((x, y), text, font=font)))
+
+    step = size + rng.randrange(14, 40)
+    if index % 2 == 0:  # a table with a total line
+        columns = (600, 950, 1300)
+        rows = 7
+        values = [[rng.randrange(1, 90000) for _ in columns] for _ in range(rows)]
+        money = rng.random() < 0.5
+        show = (lambda value: f"{value / 100:,.2f}") if money else (lambda value: f"{value:,}")
+        put(100, 80, "Queue")
+        for right, head in zip(columns, ("Calls", "Seconds", "Amount")):
+            put(right, 80, head, right=True)
+        for row in range(rows):
+            put(100, 80 + (row + 1) * step, ("North", "South", "East", "West", "Port", "Hill", "Lake")[row])
+            for right, value in zip(columns, values[row]):
+                put(right, 80 + (row + 1) * step, show(value), right=True, is_number=True)
+        put(100, 80 + (rows + 1) * step, "Total")
+        for column, right in enumerate(columns):
+            put(right, 80 + (rows + 1) * step, show(sum(row[column] for row in values)), right=True, is_number=True)
+    else:  # text lines, some Arabic
+        for row in range(min(12, (HEIGHT - 160) // step)):
+            y = 80 + row * step
+            if rng.random() < 0.2:
+                put(1500, y, shaped(rng.choice(ARABIC)), right=True)
+                put(700, y, number(rng), is_number=True)
+            else:
+                put(100, y, rng.choice(LABELS) + ":")
+                put(600, y, number(rng), is_number=True)
+                put(950, y, rng.choice(("in May", "per day", "total so far")))
+    quality = 0.0 if clean else rng.uniform(0, 0.5) if kind == "medium" else rng.uniform(0.5, 1)
+    shrink = 1 - 0.6 * quality * rng.random()
+    if shrink < 0.98:
+        image = image.resize((int(WIDTH * shrink), int(HEIGHT * shrink))).resize((WIDTH, HEIGHT))
+    image = image.filter(ImageFilter.GaussianBlur(1.3 * quality * rng.random()))
+    pixels = image.load()
+    for _ in range(int(WIDTH * HEIGHT * 0.012 * quality * rng.random())):
+        x, y = rng.randrange(WIDTH), rng.randrange(HEIGHT)
+        pixels[x, y] = max(0, min(255, pixels[x, y] + rng.randint(-160, 90)))
+    angle = rng.uniform(-1.5, 1.5) if not clean and rng.random() < 0.5 else 0.0
+    image = image.rotate(angle, fillcolor=255, resample=Image.Resampling.BICUBIC)
+    if not clean and rng.random() < 0.5:
+        buffer = io.BytesIO()
+        image.save(buffer, format="JPEG", quality=int(90 - 60 * quality * rng.random()))
+        image = Image.open(buffer).convert("L")
+    return image.convert("RGB"), turn(truth, angle)
+
+
+def score(words, truth, limit: float) -> tuple[list[tuple[str, str]], set[int]]:
+    """(wrong numbers that pass as sure, numbers of the page that are usable and right)."""
+    wrong: list[tuple[str, str]] = []
+    right: set[int] = set()
+    for proposal in ocr_reader.numeric_proposals(words, minimum_confidence=limit):
+        if not proposal.usable:
+            continue
+        here = [index for index, (_text, (left, top, r, bottom)) in enumerate(truth)
+                if min(r, proposal.left + proposal.width) - max(left, proposal.left) > 0
+                and min(bottom, proposal.top + proposal.height) - max(top, proposal.top) > (bottom - top) / 3]
+        match = next((index for index in here if truth[index][0].replace(" ", "") == proposal.text),
+                     None)  # "12 345" read as one number 12345 has the right value
+        if match is None:
+            wrong.append((", ".join(truth[index][0] for index in here) or "(no number there)", proposal.text))
+        else:
+            right.add(match)
+    return wrong, right
+
+
+DEV = (("clean 300 dpi straight", 8000, 150), ("medium", 8200, 60), ("bad", 8300, 60))  # pages to choose on
+CANDIDATES = {"75:6": (75, 6), "150:4": (150, 4), "60:3": (60, 3), "50:6": (50, 6), "100:4": (100, 4), "75:4": (75, 4),
+              "50:3": (50, 3)}
+
+
+def dump(output: Path) -> None:
+    """Every reading of the development pages as it came, for choosing the judging rules."""
+    svc = ConfigService()
+    mode = 3
+    slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    pages = []
+    for kind, first_page, count in DEV:
+        for index in range(first_page, first_page + count):
+            image, truth = page(index, kind)
+            image, angle = ocr_reader.straightened(image, slant)
+            truth = turn(truth, angle) if angle else truth
+            readings = {"first": ocr_reader.read_once(image, svc=svc, page_mode=mode)}
+            for name, (percent, page_mode) in CANDIDATES.items():
+                readings[name] = ocr_reader.read_scaled(image, svc=svc, percent=percent, page_mode=page_mode)
+            beside = {name: [bool(word.unsure) for word in ocr_reader.mark_ink_beside(image, words, reach=reach)]
+                      for name, words in readings.items() if name == "first"}
+            pages.append({"kind": kind, "index": index, "truth": truth, "ink": beside["first"],
+                          "readings": {name: [[w.text, w.left, w.top, w.width, w.height, w.confidence] for w in words]
+                                       for name, words in readings.items()}})
+            if index % 25 == 0:
+                print(f"page {index}", flush=True)
+    (output / "ocr_readings.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+
+
+def run() -> None:
+    output = Path(sys.argv[1])
+    if sys.argv[2:] == ["dump"]:
+        output.mkdir(exist_ok=True)
+        return dump(output)
+    svc = ConfigService()
+    settings = ocr_reader.judge_settings(svc)
+    mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    percent_first = int(svc.engine_setting("sources_admin", "ocr_first_reading_percent"))
+    slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
+    chosen_names = tuple(str(svc.engine_setting("sources_admin", "ocr_extra_readings")).split(","))
+    chosen_limit = int(settings["minimum_confidence"])
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    report, wrong_lines, seconds, pages_done = {}, [], 0.0, 0
+    for kind, first_page, count in QUALITIES:
+        totals: dict[str, dict[str, int]] = {}
+        numbers = 0
+        reasons: dict[str, int] = {}
+        for index in range(first_page, first_page + count):
+            image, truth = page(index, kind)
+            numbers += len(truth)
+            started = time.perf_counter()
+            image, angle = ocr_reader.straightened(image, slant)
+            truth = turn(truth, angle) if angle else truth
+            readings = {"first": ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)}
+            for name, (percent, page_mode) in FURTHER.items():
+                readings[name] = ocr_reader.read_scaled(image, svc=svc, percent=percent, page_mode=page_mode)
+            seconds += time.perf_counter() - started
+            pages_done += 1
+            for names in VARIANTS:
+                for limit in LIMITS:
+                    for sums in (True, False):
+                        judged = ocr_reader.judge_words(
+                            readings["first"], [readings[name] for name in names],
+                            **{**settings, "minimum_confidence": limit, "sum_confirms": sums})
+                        judged = ocr_reader.mark_ink_beside(image, judged, reach=reach)
+                        label = f"{'+'.join(names)}, limit {limit}{', total confirms' if sums else ''}"
+                        wrong, right = score(judged, truth, limit)
+                        asked = [item for item in judged if ocr_reader._is_unsure(item, limit)
+                                 and ocr_reader._NUMBER_RE.search(item.text)]
+                        total = totals.setdefault(label, {"wrong": 0, "right": 0, "asked": 0})
+                        total["wrong"] += len(wrong)
+                        total["right"] += len(right)
+                        total["asked"] += bool(asked)
+                        if names == chosen_names and limit == chosen_limit and sums == settings["sum_confirms"]:
+                            wrong_lines += [(kind, index, expected, got) for expected, got in wrong]
+                            for item in asked:
+                                key = item.unsure or "low_confidence"
+                                reasons[key] = reasons.get(key, 0) + 1
+            if pages_done % 50 == 0:
+                print(f"page {pages_done}", flush=True)
+        print(f"NUMBERS [{kind}] pages={count} numbers_on_pages={numbers}")
+        for label, total in totals.items():
+            print(f"NUMBERS [{kind}] {label}: wrong_sure={total['wrong']} right_sure={total['right']} "
+                  f"({100 * total['right'] / numbers:.1f}%) pages_asked={total['asked']} of {count}")
+        print(f"NUMBERS [{kind}] why the chosen setting asks: {reasons}")
+        report[kind] = {"pages": count, "numbers": numbers, "totals": totals, "reasons": reasons}
+    print(f"SECONDS per page {seconds / pages_done:.2f}")
+    print(f"NUMBERS chosen = {'+'.join(chosen_names)}, limit {chosen_limit}, total confirms {settings['sum_confirms']}")
+    for kind, index, expected, got in wrong_lines:
+        print(f"WRONG [{kind}] page {index}: printed {expected!r} read {got!r}")
+    (output / "ocr_numbers.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
+
+
+if __name__ == "__main__":
+    run()
