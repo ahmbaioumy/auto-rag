@@ -10,13 +10,33 @@ from unittest.mock import patch
 
 from autorag.engine.config import ConfigService
 from autorag.engine.sql_connector import ReadOnlySqlConnector
-from autorag.engine.source_preview import configured_web_reader, preview_file, preview_sql_tables, read_sql_table
+from autorag.engine.source_preview import preview_file, preview_sql_tables, read_sql_table
 from autorag.ui.sources_view import build_page
 
 
 PREVIEW_LIMITS = {"preview_max_bytes": 25000000, "preview_max_unpacked_bytes": 100000000, "preview_max_rows": 1000000,
                   "preview_max_columns": 2000, "preview_max_pages": 10000, "preview_rows": 10,
                   "preview_text_lines": 8, "preview_pdf_margin_share": 0.05}
+
+
+def say(key, **values):
+    return key
+
+
+def controller_for(source):
+    service = ConfigService()
+
+    class Controller:
+        svc = service
+        audit = None
+
+        def _connections(self):
+            return [{"id": "invented", "dialect": "sqlite", "database": str(source)}]
+
+        def _connector(self, entry, password=None, allowed_tables=None):
+            return ReadOnlySqlConnector.for_sqlite(source, allowed_tables=allowed_tables or (), config_service=service)
+
+    return Controller()
 
 
 class TestPrivacyPolicy:
@@ -58,8 +78,8 @@ class SourcePreviewTests(unittest.TestCase):
             result = preview_file(source, kind="csv", privacy_policy=TestPrivacyPolicy(), limits=PREVIEW_LIMITS)
             self.assertEqual(result["tables"][0]["rows"][0][1], "covered")
             self.assertNotIn("ada@example.invalid", str(result))
-            from autorag.ui.preview_pages import render_preview
-            html = render_preview(result, "Preview", "Read only", "Back", 16)
+            from autorag.ui.preview_pages import render_file
+            html = render_file(result, say, 16)
             self.assertNotIn("ada@example.invalid", html)
             self.assertEqual(result["delimiter"], ",")
 
@@ -94,30 +114,9 @@ class SourcePreviewTests(unittest.TestCase):
             self.assertEqual(result["page_count"], 1)
             self.assertEqual(result["unread_pages"], [1])
 
-    def test_configured_web_reader_uses_only_the_approved_url_setting(self):
-        class Settings:
-            values = {"web_approved_urls": ["https://docs.example.invalid/handbook/"],
-                      "web_enabled": True, "web_max_bytes": 8192, "web_timeout_sec": 7,
-                      "web_max_pages": 4, "web_max_redirects": 2}
-
-            def engine_setting(self, section, name):
-                self.assert_sources(section)
-                return self.values[name]
-
-            @staticmethod
-            def assert_sources(section):
-                if section != "sources_admin":
-                    raise AssertionError(section)
-
-        reader = configured_web_reader(Settings(), guard=None)
-        self.assertEqual(reader.rules.approved, ("https://docs.example.invalid/handbook/",))
-        self.assertTrue(reader.rules.enabled)
-        self.assertEqual(reader.rules.private_hosts, ("docs.example.invalid",))
-        self.assertEqual(reader.rules.max_pages, 4)
-
     def test_web_preview_calls_only_the_supplied_approved_reader(self):
         page = SimpleNamespace(url="https://approved.invalid/", title="Guide", read_at=__import__("datetime").datetime.now(),
-                               texts=(SimpleNamespace(text="First line"),), state="read")
+                               texts=(SimpleNamespace(text="First line"),), tables=(), state="read", reason="")
         reader = SimpleNamespace(read=lambda address: SimpleNamespace(pages=(page,), complete=True))
         result = preview_file("https://approved.invalid/", kind="web", privacy_policy=TestPrivacyPolicy(),
                               limits=PREVIEW_LIMITS, web_reader=reader)
@@ -139,21 +138,10 @@ class SourcePreviewTests(unittest.TestCase):
                 writable.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, email TEXT, amount INTEGER)")
                 writable.execute("INSERT INTO orders VALUES (?, ?, ?)", (1, "private@example.invalid", 42))
                 writable.execute("CREATE TABLE empty_orders (order_id INTEGER PRIMARY KEY, amount INTEGER)")
-            service = ConfigService()
-
-            class Controller:
-                svc = service
-                audit = None
-
-                def _connections(self):
-                    return [{"id": "invented", "dialect": "sqlite", "database": str(source)}]
-
-                def _connector(self, entry, password=None, allowed_tables=None):
-                    return ReadOnlySqlConnector.for_sqlite(
-                        source, allowed_tables=allowed_tables or (), config_service=service)
+            controller = controller_for(source)
 
             before = source.read_bytes()
-            result = read_sql_table(Controller(), "invented", "main.orders", 10)
+            result = read_sql_table(controller, "invented", "main.orders", 10)
             self.assertEqual(source.read_bytes(), before)
             self.assertFalse(result["unreadable"])
             self.assertEqual(result["columns"][1]["name"], "email")
@@ -162,11 +150,9 @@ class SourcePreviewTests(unittest.TestCase):
             self.assertEqual(result["row_count"], {"value": 1})
             self.assertEqual(result["rows"][0], [1, "covered", 42])
             self.assertNotIn("private@example.invalid", str(result))
-            from autorag.ui.preview_pages import render_table_preview
-            labels = {"readonly": "Read only", "rows": "Rows", "count_about": "About",
-                      "unreadable": "Could not read", "return": "Return"}
-            self.assertNotIn("private@example.invalid", render_table_preview(result, "Preview", labels, 16))
-            empty = read_sql_table(Controller(), "invented", "main.empty_orders", 10)
+            from autorag.ui.preview_pages import render_table
+            self.assertNotIn("private@example.invalid", render_table(result, say, 16))
+            empty = read_sql_table(controller, "invented", "main.empty_orders", 10)
             self.assertEqual(empty["row_count"], {"value": 0})
             self.assertEqual(empty["rows"], [])
 
@@ -178,39 +164,63 @@ class SourcePreviewTests(unittest.TestCase):
         self.assertEqual(len(result["tables"]), 25)
         self.assertEqual(result["page_count"], 8)
 
-    def test_preview_html_escapes_file_text_and_hides_no_extra_markup(self):
-        from autorag.ui.preview_pages import render_preview
-        html = render_preview({"first_lines": ["<script>bad</script>"]}, "Title", "Read only", "Back", 16)
-        self.assertNotIn("<script>bad</script>", html)
-        self.assertIn("&lt;script&gt;", html)
-        self.assertIn("font-size:16px", html)
+    def test_preview_html_escapes_file_text(self):
+        from autorag.ui.preview_pages import render_file
+        page = render_file({"kind": "text", "source": "a<b>.txt", "first_lines": ["<script>bad</script>"]}, say, 16)
+        self.assertNotIn("<script>bad</script>", page)
+        self.assertIn("&lt;script&gt;", page)
+        self.assertNotIn("a<b>", page)
+        self.assertIn("16px", page)
 
-    def test_catalog_preview_escapes_names_and_shows_choice_and_paging(self):
+    def test_catalog_escapes_names_and_shows_choice_and_paging(self):
         from autorag.ui.preview_pages import render_catalog
-        result = {"tables": [{"name": "<orders>", "columns": 3, "use_this": False}],
-                  "total": 201, "page": 1, "page_count": 9}
-        labels = {key: key for key in ("readonly", "use", "leave", "inspect", "previous", "next",
-                 "search", "search_button", "total", "table", "columns", "choice", "action", "pdfs", "web", "text_files")}
-        html = render_catalog(result, connection="db", search="order", title="Preview", labels=labels, min_font_px=16, text_files=("notes.txt",),
-                              web_urls=("https://docs.example.invalid/",), web_enabled=True)
-        self.assertIn("&lt;orders&gt;", html)
-        self.assertIn("docs.example.invalid", html)
-        self.assertIn("use", html)
-        self.assertIn("notes.txt", html)
-        self.assertIn("leave", html)
-        self.assertIn("page=2", html)
-        self.assertIn("page=0", html)
+        tables = {"tables": [{"name": "<orders>", "columns": 3}], "total": 201, "page": 1, "page_count": 9}
+        page = render_catalog(say, "", 16, tables=tables, chosen=set(), connection="db", search="order",
+                              folder_files=("notes.pdf",), chosen_files=("notes.pdf",))
+        self.assertIn("&lt;orders&gt;", page)
+        for part in ("UI-SOURCE-PREVIEW-USE", "UI-SOURCE-PREVIEW-LEAVE", "notes.pdf", "page=2", "page=0"):
+            self.assertIn(part, page)
 
-    def test_table_preview_escapes_values_and_marks_count_state(self):
-        from autorag.ui.preview_pages import render_table_preview
-        labels = {"readonly": "Read only", "rows": "Rows", "count_about": "About count",
-                  "unreadable": "Could not read", "return": "Return"}
-        result = {"name": "Orders", "columns": [{"name": "Memo", "type": "text"}],
-                  "rows": [["<script>"]], "row_count": {"about": True}}
-        html = render_table_preview(result, "Preview", labels, 16)
-        self.assertIn("&lt;script&gt;", html)
-        self.assertIn("About count", html)
-        self.assertIn("font-size:16px", html)
+    def test_table_preview_escapes_values_and_says_an_unknown_count(self):
+        from autorag.ui.preview_pages import render_table
+        result = {"name": "Orders", "columns": [{"name": "Memo", "type": "text"}, {"name": "email", "type": "text",
+                                                                                  "covered": True}],
+                  "rows": [["<script>", None]], "row_count": {"about": True}}
+        page = render_table(result, say, 16)
+        self.assertIn("&lt;script&gt;", page)
+        for part in ("UI-SOURCE-PREVIEW-ROWS-UNKNOWN", "UI-SOURCE-PREVIEW-HIDDEN", "UI-SOURCE-PREVIEW-COVERED"):
+            self.assertIn(part, page)
+
+    def test_password_and_damaged_files_are_told_apart(self):
+        locked = preview_file(b"%PDF-1.7 /Encrypt nothing", kind="pdf", privacy_policy=TestPrivacyPolicy(),
+                              limits=PREVIEW_LIMITS)
+        self.assertEqual(locked["reason"], "file_password")
+        broken = preview_file(b"not a workbook", kind="excel", privacy_policy=TestPrivacyPolicy(), limits=PREVIEW_LIMITS)
+        self.assertTrue(broken["unreadable"])
+        self.assertNotEqual(broken["reason"], "file_password")
+
+    def test_table_without_a_key_still_shows_rows_and_covers_the_private_column(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "nokey.sqlite"
+            with sqlite3.connect(source) as writable:
+                writable.execute("CREATE TABLE visits (place TEXT, email TEXT)")
+                writable.executemany("INSERT INTO visits VALUES (?, ?)",
+                                     [("north", "a{}@example.invalid".format(i)) for i in range(30)])
+            result = read_sql_table(controller_for(source), "invented", "visits", 5)
+            self.assertEqual(len(result["rows"]), 5, result)
+            self.assertNotIn("@example.invalid", str(result))
+
+    def test_a_private_value_late_in_a_column_covers_the_whole_column(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "notes.csv"
+            source.write_text("note,qty\nsecret-word,1\nb@example.invalid,2\n", encoding="utf-8")
+
+            class Policy(TestPrivacyPolicy):
+                def value_class(self, value):
+                    return "email" if "@" in str(value) else None
+
+            result = preview_file(source, kind="csv", privacy_policy=Policy(), limits=PREVIEW_LIMITS)
+            self.assertNotIn("secret-word", str(result))
 
     def test_display_choices_are_not_persisted_in_preview_result(self):
         result = preview_sql_tables([], page_size=10)

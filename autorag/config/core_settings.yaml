@@ -3,6 +3,13 @@
 # second confirmation; rare = closed under "more"; scale = the page shows value / scale; unit = a word of the page.
 # left_out: not on any page, with the reason. A test fails when a new setting stands in neither.
 shown:
+  web_read.enabled: {protects: numbers}
+  web_read.allow_internet: {protects: numbers, rare: true}
+  web_read.max_page_bytes: {min: 100000, max: 50000000, rare: true, unit: bytes}
+  web_read.timeout_seconds: {min: 5, max: 300, rare: true, unit: seconds}
+  web_read.max_pages: {min: 1, max: 200, rare: true, unit: pages}
+  web_read.respect_robots: {protects: numbers}
+  web_read.host_pause_seconds: {min: 0, max: 30, decimal: true, unit: seconds, protects: numbers}
   build.read_columns: {min: 1, max: 16, unit: columns}
   build.read_fields: {choices: [meaning, unit, alias], protects: numbers}
   build.read_max_items: {min: 1, max: 8, rare: true, unit: items}
@@ -24,8 +31,15 @@ shown:
   build.rename_gap: {min: 1, max: 12, unit: months}
   build.code_length: {min: 1, max: 10, rare: true, unit: letters}
   build.list_rows: {min: 10, max: 100000, rare: true, unit: rows}
+  build.link_min_share: {min: 50, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
+  build.step_seconds: {min: 60, max: 86400, rare: true, unit: seconds}
+  build.link_rows: {min: 100, max: 5000000, rare: true, unit: rows}
+  build.link_candidates: {min: 0, max: 1000, rare: true}
+  build.amount_questions: {min: 0, max: 10, rare: true}
   build.list_columns: {min: 2, max: 40, rare: true, unit: columns}
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
+  build.same_data_share: {min: 20, max: 100, protects: numbers, decimal: true, rare: true, unit: share, scale: 0.01}
+  build.period_share: {min: 50, max: 100, protects: numbers, decimal: true, rare: true, unit: share, scale: 0.01}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
   build.text_change_share: {min: 0, max: 45, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
@@ -111,12 +125,6 @@ shown:
   answer.ask_back_typo_min_letters: {min: 3, max: 10, rare: true, unit: letters}
   answer.ask_back_typo_min_letters_single_word: {min: 4, max: 12, rare: true, unit: letters}
   answer.missing_right_reason: {protects: privacy}
-  answer.confirm_way: {choices: ['on', 'off'], protects: numbers}
-  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
-  answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
-  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
-  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
-  answer.confirm_choices: {min: 1, max: 5, unit: choices}
   answer.question_plan_ai: {choices: [plan, 'off']}
   answer.question_plan_choices: {min: 1, max: 3, unit: choices}
   answer.question_plan_thinking: {choices: [automatic, always, 'off'], rare: true}
@@ -130,6 +138,12 @@ shown:
   answer.dialog_friendly_replies: {choices: ['on', 'off']}
   answer.dialog_rounds: {min: 1, max: 5, rare: true, unit: questions}
   answer.dialog_list_tokens: {min: 600, max: 20000, rare: true, unit: pieces}
+  answer.confirm_way: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
+  answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
+  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
+  answer.confirm_choices: {min: 1, max: 5, unit: choices}
   answer.w2_chat_examples: {min: 1, max: 6, rare: true, unit: examples}
   answer.w2_chat_sentences: {min: 1, max: 4, rare: true, unit: sentences}
   answer.chars_per_token: {min: 1, max: 8, rare: true, unit: letters}
@@ -160,6 +174,12 @@ shown:
   answer.meanings_most_per_person: {min: 1, max: 10000, unit: words}
   answer.meanings_pairs_shown: {min: 0, max: 50, unit: questions}
   answer.meanings_wording_letters: {min: 20, max: 500, rare: true, unit: letters}
+  update.publish_by_itself: {choices: ['on', 'off'], protects: numbers}
+  update.missing_rows: {choices: [mirror_source, retain_history], protects: numbers}
+  update.missing_rows_keeps_days: {min: 0, max: 36500, protects: numbers, unit: days}
+  update.removed_percent_once: {min: 0, max: 100, protects: numbers, unit: percent}
+  update.removed_percent_total: {min: 0, max: 100, protects: numbers, unit: percent}
+  update.rolling_window_days: {min: 14, max: 3660, rare: true, unit: days}
   update.history_limit: {min: 1, max: 500, rare: true, unit: runs}
   update.poll_wait_seconds: {min: 1, max: 300, rare: true, unit: seconds}
   update.retry_max_tries_per_day: {min: 1, max: 10, unit: tries}
@@ -171,13 +191,19 @@ shown:
   chat_history.retention_days: {min: 1, max: 3650, unit: days}
   chat_history.feedback_admin_visible: {protects: privacy}
 left_out:
+  - reason: "Said per table; the page for it comes later, until then the question on the update page covers it."
+    settings:
+      - update.missing_rows_by_table
   - reason: "Lists of words that decide which unit of the AI is taken; a wrong word changes which numbers are added up."
     settings:
       - build.not_units
       - build.vague_units
       - build.money_units
+      - build.period_words
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
+      - web_read.state_file
+      - web_read.passages_file
       - build_route.journal_file
       - build_route.registry_file
       - copy_writer.private_code_key_slot

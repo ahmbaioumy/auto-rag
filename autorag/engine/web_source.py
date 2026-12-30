@@ -38,6 +38,9 @@ class WebRules:
     max_pages: int = 20
     max_redirects: int = 5
     total_words: tuple[str, ...] = ("total", "totals", "subtotal")
+    respect_robots: bool | None = None
+    host_pause_sec: float | None = None
+    local_only: bool = False  # only addresses of the company network or this PC: never the internet
 
 
 @dataclass(frozen=True)
@@ -50,6 +53,12 @@ class WebPage:
     texts: tuple[TextBlock, ...] = ()
     tables: tuple[Table, ...] = ()
     fingerprint: str = ""
+    heading_paths: tuple[tuple[str, ...], ...] = ()
+    table_count: int = 0
+    text_piece_count: int = 0
+    unreadable_table_count: int = 0
+    table_context: tuple[tuple[tuple[str, ...], str], ...] = ()  # (heading path, caption) of each table
+    table_raw: tuple[tuple[tuple[Any, ...], ...], ...] = ()  # the cells of each table as written (Broken: merged, damaged)
 
 
 @dataclass(frozen=True)
@@ -117,6 +126,10 @@ class WebReader:
         self.guard = guard
         self.resolve = resolve or socket.getaddrinfo
         self._robots: dict[tuple[str, str, int], urllib.robotparser.RobotFileParser] = {}
+        self._last_host_call: dict[tuple[str, str, int], float] = {}
+        from autorag.engine.config import get_engine_setting
+        self.respect_robots = rules.respect_robots if rules.respect_robots is not None else get_engine_setting("web_read", "respect_robots")
+        self.host_pause_sec = rules.host_pause_sec if rules.host_pause_sec is not None else get_engine_setting("web_read", "host_pause_seconds")
 
     def _address(self, host: str, port: int) -> str:
         try:
@@ -129,6 +142,8 @@ class WebReader:
         allowed_private = host in {name.lower() for name in self.rules.private_hosts}
         for text in addresses:
             address = ipaddress.ip_address(text)
+            if address.is_global and self.rules.local_only:
+                raise ReadError("internet_address_not_allowed")
             if address.is_link_local or address.is_multicast or address.is_unspecified or address.is_reserved:
                 raise ReadError("address_not_allowed")
             if not address.is_global and not allowed_private:
@@ -149,6 +164,10 @@ class WebReader:
     def _request(self, url: str, deadline: float) -> tuple[int, dict[str, str], bytes]:
         """One request to the checked address itself (a second name lookup cannot change the target)."""
         scheme, host, port, path, query = _parts(url)
+        host_key = (scheme, host, port)
+        pause = self.host_pause_sec - (time.monotonic() - self._last_host_call.get(host_key, 0.0))
+        if pause > 0:
+            time.sleep(min(pause, max(0.0, deadline - time.monotonic())))
         address = self._address(host, port)
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -186,9 +205,12 @@ class WebReader:
         except (OSError, http.client.HTTPException) as exc:
             raise ReadError("address_not_reachable") from exc
         finally:
+            self._last_host_call[host_key] = time.monotonic()
             connection.close()
 
     def _allowed_by_robots(self, url: str) -> bool:
+        if not self.respect_robots:
+            return True
         scheme, host, port, _path, _query = _parts(url)
         key = (scheme, host, port)
         if key not in self._robots:
@@ -202,7 +224,7 @@ class WebReader:
             elif 400 <= status < 500:
                 parser.parse([])
             else:
-                raise ReadError("robots_rules_unreadable")
+                raise ReadError(f"server_status_{status}" if status >= 500 else "robots_rules_unreadable")
             self._robots[key] = parser
         return self._robots[key].can_fetch(CLIENT_NAME, url)
 
@@ -282,7 +304,6 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         return WebPage(url, now, "read", texts=(TextBlock(text, Place(url=url)),), fingerprint=fingerprint), None
 
     import lxml.html
-    import trafilatura
 
     try:
         parser = lxml.html.HTMLParser(encoding=declared or None)
@@ -303,23 +324,66 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
         if "next" in (link.get("rel") or "").lower().split():
             following = urllib.parse.urljoin(url, link.get("href").strip())
             break
-    tables = []
-    for element in root.xpath("//table[not(.//table)]"):
+    tables, contexts, written = [], [], []
+    outside = "ancestor::nav | ancestor::footer | ancestor::aside | ancestor::noscript"
+    table_elements = [e for e in root.xpath("//table[not(.//table)]") if not e.xpath(outside)]
+    stack: list[tuple[int, str]] = []
+    heading_of = {}
+    for element in root.iter("h1", "h2", "h3", "h4", "h5", "h6", "table"):
+        if element.tag == "table":
+            heading_of[element] = tuple(text for _level, text in stack)
+        elif not element.xpath(outside + " | ancestor::header | ancestor::table"):
+            _under(stack, int(element.tag[1]), " ".join(element.text_content().split()))
+    for element in table_elements:
         name = f"page{number}_table{len(tables) + 1}"
-        table = _table(element, name, url, choices.get(name) or {}, words)
-        if table is not None:
-            tables.append(table)
+        caption = element.find("caption")
+        caption = " ".join(caption.text_content().split()) if caption is not None else ""
+        made = _table(element, name, url, choices.get(name) or {}, words)
+        if made is not None:
+            tables.append(made[0])
+            written.append(made[1])
+            contexts.append((heading_of.get(element, ()), caption))
             element.drop_tree()  # its cells are kept as a table, not repeated in the text
     had_script = bool(root.xpath("//script"))
-    text = trafilatura.extract(root, url=url, include_comments=False, include_tables=True, favor_recall=True,
-                               deduplicate=False) or ""
-    if not text.strip() and not tables:
+    blocks: list[TextBlock] = []
+    heading_paths: list[tuple[str, ...]] = []
+    heading_stack: list[tuple[int, str]] = []
+    for element in root.xpath(
+            "//h1 | //h2 | //h3 | //h4 | //h5 | //h6 | //p | //li | //blockquote | //pre"
+            " | //div[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //article[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //section[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"
+            " | //main[not(.//h1 | .//h2 | .//h3 | .//h4 | .//h5 | .//h6 | .//p | .//li | .//blockquote | .//pre | .//div)]"):
+        if element.xpath("ancestor::nav | ancestor::footer | ancestor::header | ancestor::aside | ancestor::script | ancestor::style | ancestor::noscript"):
+            continue
+        text = " ".join(element.text_content().split())
+        if not text:
+            continue
+        if element.tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            _under(heading_stack, int(element.tag[1]), text)
+        else:
+            blocks.append(TextBlock(text, Place(url=url)))
+            heading_paths.append(tuple(title for _level, title in heading_stack))
+    if not blocks and not tables:
         return refused("page_needs_scripts_to_show_its_text" if had_script else "page_has_no_readable_text")
-    texts = (TextBlock(text, Place(url=url)),) if text.strip() else ()
-    return WebPage(url, now, "read", title=title, texts=texts, tables=tuple(tables), fingerprint=fingerprint), following
+    return WebPage(url, now, "read", title=title, texts=tuple(blocks), tables=tuple(tables),
+                   fingerprint=fingerprint, heading_paths=tuple(heading_paths), table_count=len(table_elements),
+                   text_piece_count=len(blocks), unreadable_table_count=len(table_elements) - len(tables),
+                   table_context=tuple(contexts), table_raw=tuple(written)), following
 
 
-def _table(element: Any, name: str, url: str, choices: Mapping[str, Any], words: Sequence[str]) -> Table | None:
+_PERCENT = ("%", "\u066a")
+
+
+def _under(stack: list[tuple[int, str]], level: int, text: str) -> None:
+    """A heading ends the earlier ones of its own level and deeper."""
+    while stack and stack[-1][0] >= level:
+        stack.pop()
+    stack.append((level, text))
+
+
+def _table(element: Any, name: str, url: str, choices: Mapping[str, Any],
+           words: Sequence[str]) -> tuple[Table, tuple[tuple[Any, ...], ...]] | None:
     """A table of values. Spanned data cells are named, never repeated (a repeated figure would be counted twice)."""
     grid: dict[tuple[int, int], Any] = {}
     header_flags: list[bool] = []
@@ -368,5 +432,16 @@ def _table(element: Any, name: str, url: str, choices: Mapping[str, Any], words:
             text, anchor, _first = grid[(row, column)]
             values.append(text if anchor else Broken("merged_cell"))
         data.append((Place(row=row + 1, url=url), values))
-    return finish_table(name=name, header=names, data=data, positions=list(range(1, width + 1)),
-                        place=Place(row=1, url=url), region=name, choices=choices, words=words)
+    written = tuple(tuple(values) for _place, values in data)
+    for column in range(width):
+        # a column of percentages only: the figure is read without the sign, the name says that it is a percentage
+        cells = [values[column] for _place, values in data if isinstance(values[column], str) and values[column].strip()]
+        if cells and all(cell.strip().endswith(_PERCENT) for cell in cells):
+            for _place, values in data:
+                if isinstance(values[column], str):
+                    values[column] = values[column].strip().rstrip("".join(_PERCENT)).strip()
+            if not any(sign in names[column].lower() for sign in (*_PERCENT, "percent")):
+                names[column] += " (%)"
+    table = finish_table(name=name, header=names, data=data, positions=list(range(1, width + 1)),
+                         place=Place(row=1, url=url), region=name, choices=choices, words=words)
+    return table, written

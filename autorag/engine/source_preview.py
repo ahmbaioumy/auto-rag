@@ -20,20 +20,29 @@ def _plain(value: Any) -> Any:
 
 def _table_view(table: Any, policy: Any, row_limit: int) -> dict[str, Any]:
     names = [column.name for column in table.columns]
+    found = table.preview(row_limit)
     covered = {index for index, name in enumerate(names) if policy.name_match(name)}
+    for row in found:
+        covered.update(index for index, cell in enumerate(row.cells)
+                       if cell.state == "value" and policy.value_class(cell.value))
     rows = []
-    for row in table.preview(row_limit):
+    for row in found:
         cells = []
         for index, cell in enumerate(row.cells):
-            secret = cell.state == "value" and policy.value_class(cell.value)
-            if secret:
-                covered.add(index)
-            cells.append("covered" if index in covered else _plain(cell.value if cell.state == "value" else None))
+            if index in covered:
+                cells.append(None)
+            elif cell.state == "error":
+                cells.append({"broken": cell.reason})
+            else:
+                value = _plain(cell.value) if cell.state == "value" else None
+                cells.append(policy.mask_text(value) if isinstance(value, str) else value)
         rows.append(cells)
     place = table.place
-    return {"name": table.name, "columns": [{"name": col.name, "type": col.kind} for col in table.columns],
+    return {"name": policy.mask_text(table.name),
+            "columns": [{"name": policy.mask_text(col.name), "type": col.kind, "covered": i in covered}
+                        for i, col in enumerate(table.columns)],
             "place": {"sheet": place.sheet, "page": place.page, "row": place.row, "region": table.region},
-            "rows": rows, "row_count": table.row_count, "covered_columns": sorted(names[i] for i in covered)}
+            "rows": rows, "row_count": table.row_count}
 
 
 def preview_sql_tables(tables: Sequence[Mapping[str, Any]], *, page_size: int, page: int = 0,
@@ -113,17 +122,36 @@ def preview_file(path: str | Path | bytes, *, kind: str, privacy_policy: Any,
                 raise ReadError("approved_web_reader_required")
             read = web_reader.read(str(content_source))
             pages = read.pages
-            result.update({"pages": [{"address": page.url, "title": privacy_policy.mask_text(page.title), "read_at": page.read_at.isoformat(),
-                           "first_lines": [privacy_policy.mask_text(block.text)
-                                           for block in page.texts[:setting("preview_text_lines")]],
-                           "length": sum(len(block.text) for block in page.texts), "state": page.state}
-                           for page in pages], "complete": read.complete})
+            from autorag.engine.web_package_adapter import shown_address
+            result.update({"pages": [{
+                "address": shown_address(page.url, privacy_policy), "title": privacy_policy.mask_text(page.title),
+                "read_at": page.read_at.strftime("%Y-%m-%d %H:%M"), "state": page.state, "reason": page.reason,
+                "first_lines": [privacy_policy.mask_text(block.text)
+                                for block in page.texts[:setting("preview_text_lines")]],
+                "length": sum(len(block.text) for block in page.texts),
+                "tables": [_table_view(table, privacy_policy, setting("preview_rows")) for table in page.tables]}
+                for page in read.pages], "complete": read.complete})
             return result
         raise ReadError("unsupported_source_type")
     except Exception as exc:
         result["unreadable"] = True
         result["reason"] = getattr(exc, "reason", type(exc).__name__)
+        if _locked_with_password(content_source, kind):
+            result["reason"] = "file_password"
         return result
+
+
+def _locked_with_password(source: Any, kind: str) -> bool:
+    """A password file, told apart from a damaged one by its own marks (no password is tried)."""
+    if kind not in ("pdf", "excel"):
+        return False
+    try:
+        content = source if isinstance(source, bytes) else Path(source).read_bytes()
+    except OSError:
+        return False
+    if kind == "pdf":
+        return content.startswith(b"%PDF") and b"/Encrypt" in content
+    return content.startswith(bytes.fromhex("d0cf11e0"))  # an encrypted or old-format workbook
 
 
 def configured_privacy_policy(config_service: Any) -> Any:
@@ -163,11 +191,31 @@ def read_sql_table(controller: Any, connection_id: str, table_name: str, row_lim
             return {"unreadable": True, "reason": reasons or ["table_not_read"], "columns": [], "rows": []}
         columns = [{"name": column.name, "type": column.type_name, "covered": bool(column.sensitive or column.coded),
                     "unreadable": column.unreadable} for column in found.columns]
+        open_names = [column["name"] for column in columns if not column["covered"] and not column["unreadable"]]
+        samples = list(found.samples[:row_limit])
+        if not samples and open_names and found.row_count != 0:
+            # a table without a key has no sample in discovery: the same open columns, read without an order
+            quote = (lambda n: "[" + n.replace("]", "]]") + "]") if catalog.dialect == "tsql" else (
+                lambda n: '"' + n.replace('"', '""') + '"')
+            ref = quote(found.name) if catalog.dialect == "sqlite" and found.schema_name == "main" else (
+                quote(found.schema_name) + "." + quote(found.name))
+            picked = ", ".join(quote(name) for name in open_names)
+            sql = ("SELECT TOP {0} {1} FROM {2}" if catalog.dialect == "tsql" else "SELECT {1} FROM {2} LIMIT {0}").format(
+                int(row_limit), picked, ref)
+            samples = [dict(row) for row in data_factory((table_name,)).execute_query(sql)]
+        policy = configured_privacy_policy(controller.svc)
+        for column in columns:
+            if not column["covered"] and any(policy.value_class(sample.get(column["name"])) for sample in samples):
+                column["covered"] = True
         rows = []
-        for sample in found.samples[:row_limit]:
-            rows.append(["covered" if column["covered"] else sample.get(column["name"]) for column in columns])
+        for sample in samples:
+            cells = []
+            for column in columns:
+                value = None if column["covered"] else _plain(sample.get(column["name"]))
+                cells.append(policy.mask_text(value) if isinstance(value, str) else value)
+            rows.append(cells)
         count = found.row_count
-        row_count = {"value": count} if count is not None else {"about": True, "reason": "connector_count_unavailable"}
+        row_count = {"value": count} if count is not None else {"about": True}
         reasons = [spot.message for spot in snapshot.blind_spots if spot.table == found.name]
         return {"name": table_name, "columns": columns, "rows": rows, "row_count": row_count,
                 "unreadable": False, "reasons": reasons}
@@ -192,17 +240,16 @@ def configured_preview_limits(config_service: Any) -> dict[str, Any]:
             "preview_pdf_margin_share": config_service.engine_setting("sources_admin", "preview_pdf_margin_share")}
 
 
-def configured_web_reader(config_service: Any, guard: Any) -> Any:
-    """Use only configured approved URL borders and the app's guarded web adapter."""
-    from urllib.parse import urlsplit
-    from autorag.engine.web_source import WebReader, WebRules
+def preview_web(controller: Any, key: str, privacy_policy: Any, limits: Mapping[str, Any]) -> dict[str, Any]:
+    """One added address (its key), read with the reader a Build uses. Nothing is kept."""
+    from autorag.engine import web_package_adapter as web
 
-    approved = tuple(str(url) for url in config_service.engine_setting("sources_admin", "web_approved_urls"))
-    private_hosts = tuple(dict.fromkeys(host for host in (urlsplit(url).hostname for url in approved) if host))
-    rules = WebRules(approved=approved, private_hosts=private_hosts,
-                     enabled=bool(config_service.engine_setting("sources_admin", "web_enabled")),
-                     max_bytes=int(config_service.engine_setting("sources_admin", "web_max_bytes")),
-                     timeout_sec=float(config_service.engine_setting("sources_admin", "web_timeout_sec")),
-                     max_pages=int(config_service.engine_setting("sources_admin", "web_max_pages")),
-                     max_redirects=int(config_service.engine_setting("sources_admin", "web_max_redirects")))
-    return WebReader(rules, guard=guard)
+    address = next((a for a in controller.web_addresses() if web.address_key(a) == key), "")
+    if not address:
+        return {"source": "", "unreadable": True, "reason": "source_missing"}
+    shown = web.shown_address(address, privacy_policy)
+    if not controller.web_enabled():
+        return {"source": shown, "unreadable": True, "reason": "web_reading_is_off"}
+    reader = web.reader_for(controller.svc, controller.web_addresses(), controller.egress)
+    return preview_file(address, kind="web", source_name="web", web_reader=reader,
+                        privacy_policy=privacy_policy, limits=limits) | {"source": shown}

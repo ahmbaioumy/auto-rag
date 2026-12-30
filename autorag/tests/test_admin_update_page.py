@@ -46,7 +46,8 @@ class UpdatePageTests(unittest.TestCase):
         self.sign_in("ada")
         page = self.client.get("/admin/update", headers=_HOST)
         self.assertEqual(page.status_code, 200)
-        for text in ("02:00", "next run", "did not finish", "last good data", "sales", "tables"):
+        for text in ("02:00", "next run", "did not finish", "data read at", "next try", "sales", "tables",
+                     "last published at"):
             self.assertIn(text, page.text.lower())
         self.assertNotIn("stack trace", page.text.lower())
         self.assertNotIn("generation 1", page.text.lower())
@@ -57,7 +58,7 @@ class UpdatePageTests(unittest.TestCase):
     def test_failed_update_is_visible_on_admin_home_and_schedule_change_is_audited(self) -> None:
         self.sign_in("ada")
         home = self.client.get("/admin", headers=_HOST)
-        self.assertIn("last good data is still in use", home.text.lower())
+        self.assertIn("answers still use data read at", home.text.lower())
         response = self.client.post("/admin/update/schedule", data={"daily_time": "03:15", "csrf_token": self.client.cookies["csrf"]},
                                     headers=_POST)
         self.assertEqual(response.status_code, 303)
@@ -95,7 +96,8 @@ class _UpdateService:
                               trigger="daily", source_id="sales", result="failed", message_id="MSG-REF-04",
                               tables_read=("sales",), tables_changed=("sales",),
                               failure_kind="database_unreachable", retryable=True, changed_items=())  # the RefreshRun fields
-        return {"daily_time": "02:00", "schedule": Schedule("daily", "02:00", 4, "08:00", "18:00"), "next_run": "next run", "runs": (run,), "failed": run,
+        return {"daily_time": "02:00", "schedule": Schedule("daily", "02:00", 4, "08:00", "18:00"), "next_run": "next run",
+                "published_at": "2026-12-23T02:00:02+04:00", "runs": (run,), "failed": run,
                 "active_data": {"generation": 1, "read_at": "2026-12-24T02:00:00+04:00", "tables": ("sales",)},
                 "daily_time_default": "02:00", "running_since": "2026-12-24T02:00:00+04:00"}
 

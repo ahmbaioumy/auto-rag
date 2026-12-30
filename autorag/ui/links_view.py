@@ -225,14 +225,20 @@ def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> st
         out.append('<div class="layer-search-box" hidden><label class="layer-search-label" for="finished-layer-search">'
                    '{}</label><input id="finished-layer-search" class="layer-search" type="search" autocomplete="off">'
                    '</div>'.format(say("BUILD-M-SEARCH")))
+    if data.get("state_cases"):  # a list of states that is not proven: the question to the administrator
+        out.append("<p class=\"notice\">{}</p>".format(
+            say("BUILD-M-STATE-TWICE", table=data.get("title", ""), count=data["state_cases"]) if data["state_cases"] > 0
+            else say("BUILD-M-STATE-NO-THING", table=data.get("title", ""))))
     if waiting:  # never inside a closed list; the first one shows at once what is to do
-        out.append("<h2>{} ({})</h2>".format(say("BUILD-M-ATTENTION"), len(waiting)))
+        out.append('<h2 class="layer-attention">{} ({})</h2>'.format(say("BUILD-M-ATTENTION"), len(waiting)))
         out.extend(column(entry, place == 0) for place, entry in enumerate(waiting))
     if ready:
         out.append('<details class="layer-table" data-table="{}" open data-close><summary>{}</summary>'.format(
             safe(data.get("title", "")), say("BUILD-M-TABLE-COLUMNS", name=data.get("title", ""), count=len(ready))))
         out.extend(column(entry) for entry in ready)
         out.append("</details>")
+    for table, lists in data.get("many_to_many", ()):
+        out.append("<p class=\"notice\">{}</p>".format(say("BUILD-M-MANY", table=table, lists=", ".join(lists))))
     if private:
         out.append("<h2>{}</h2><p>{}</p><ul>{}</ul>".format(say("BUILD-M-PRIVATE-TITLE"), say("BUILD-M-PRIVATE"),
                                                            "".join("<li>{}</li>".format(safe(name)) for name in private)))

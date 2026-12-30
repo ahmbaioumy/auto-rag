@@ -92,6 +92,7 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
         if blocked:
             body += '<section class="notice"><h2>{}</h2><ul>{}</ul></section>'.format(
                 _say(t, "BUILD-REVIEW-BLOCKED"), blocked)
+        body += _tables(data.get("tables"), t)
         if data.get("published"):
             body += '<p class="works">{}</p>{}'.format(_say(t, "BUILD-REVIEW-PUBLISHED"),
                                                       _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
@@ -100,6 +101,19 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
         body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
+
+
+def _tables(found: Mapping[str, Any] | None, t: Callable[..., str]) -> str:
+    """Every chosen table is used or named here with its reason: none disappears silently."""
+    if not found:
+        return ""
+    body = '<p><strong>{}</strong></p>'.format(_say(t, "BUILD-REVIEW-TABLES", used=found["used"], of=found["of"]))
+    if found["explains"]:
+        body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-TABLES-EXPLAIN", names=", ".join(found["explains"])))
+    rows = "".join('<li><strong>{}</strong>: {}{}</li>'.format(
+        _e(row["name"]), _e(row["reason"]), "" if row["at"] is None else
+        " " + _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-TAKE-IN"))) for row in found["left"])
+    return body + ('<ul>{}</ul>'.format(rows) if rows else "")
 
 
 def _answered(data: Mapping[str, Any], t: Callable[..., str]) -> str:

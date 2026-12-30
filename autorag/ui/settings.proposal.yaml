@@ -618,22 +618,6 @@ sources_admin:
     topic: source_admin
     screen: Sources > Preview
     help: UI-SOURCE-PREVIEW-PDF-MARGIN-HELP
-  web_approved_urls:
-    name: "Approved web address borders for source preview"
-    default: []
-    recommended: []
-    range: "approved scheme, host, port, and path prefixes"
-    topic: source_admin
-    screen: Sources > Preview > Web pages
-    help: UI-SOURCE-PREVIEW-WEB-APPROVED-HELP
-  preview_text_files:
-    name: "Text files included in source preview"
-    default: []
-    recommended: []
-    range: "local text file paths under the application data root"
-    topic: source_admin
-    screen: Sources > Preview > Text files
-    help: UI-SOURCE-PREVIEW-TEXT-FILES-HELP
 
 doc_retrieval:
   pdf_search_min_word_share:

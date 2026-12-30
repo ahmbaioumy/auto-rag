@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 from unittest import mock
 
+from autorag import app_main
 from autorag.engine import core_options
 from autorag.engine import policy_gate as pg
 from autorag.tests import test_app6_integrated as six
@@ -204,6 +205,79 @@ class AfterARestart(unittest.TestCase):
         page = self.open()
         self.assertNotIn(self.total, _numbers(_last_answer(page)), page)
         self.assertIn(self.said("UI-CHAT-HIDDEN-RIGHTS"), page)
+
+    def shown_after_restart(self) -> None:
+        self.restart()
+        page = self.open()
+        self.assertIn(self.total, _numbers(_last_answer(page)), page)
+        self.assertNotIn(self.gone, page)
+
+    def hidden_for_rights_after_restart(self) -> None:
+        self.restart()
+        page = self.open()
+        self.assertNotIn(self.total, _numbers(_last_answer(page)), page)
+        self.assertIn(self.said("UI-CHAT-HIDDEN-RIGHTS"), page)
+
+    def test_another_new_person_leaves_the_old_answer_shown(self) -> None:
+        before = self.app.auth.acl_epoch()
+        self.app.auth.create_user("bea", six._PASSWORD, roles=("clerk",), must_change=False)
+        self.app.auth.grant_resource("clerk", [f"{SRC}/refund"])
+        self.assertNotEqual(before, self.app.auth.acl_epoch())
+        self.shown_after_restart()
+
+    def test_it_stays_shown_without_a_restart_when_the_rights_version_moved(self) -> None:
+        self.app.auth.grant_resource("clerk", [f"{SRC}/refund"])
+        self.assertIn(self.total, _numbers(_last_answer(self.open())))
+
+    def test_a_column_of_the_used_table_closed_to_the_person_hides_it(self) -> None:
+        self.app.auth.grant_resource("analyst", [f"{SRC}/sale/amount"], deny_rule=True)
+        self.hidden_for_rights_after_restart()
+
+    def test_any_narrower_right_on_the_used_table_hides_it(self) -> None:
+        # the table itself stays allowed: only the comparison of what was and is allowed sees this
+        self.app.auth.grant_resource("analyst", [f"{SRC}/sale/zone"], deny_rule=True)
+        self.hidden_for_rights_after_restart()
+
+    def test_a_column_of_another_table_closed_leaves_it_shown(self) -> None:
+        self.app.auth.grant_resource("analyst", [f"{SRC}/refund/amount"], deny_rule=True)
+        self.shown_after_restart()
+
+    def test_a_column_opened_to_the_person_leaves_it_shown(self) -> None:
+        self.app.auth.grant_resource("analyst", [f"{SRC}/sale/zone"], deny_rule=True)
+        first = _ask(self, self.client, _AMOUNT_Q)
+        self.assertIn(self.total, _numbers(_last_answer(first)), first)
+        self.conversation = _conversation(first)
+        self.app.auth.revoke_resource("analyst", [f"{SRC}/sale/zone"])
+        self.shown_after_restart()
+
+    def test_a_move_to_another_group_with_the_same_rights_leaves_it_shown(self) -> None:
+        self.app.auth.ensure_role("controller")
+        self.app.auth.grant_resource("controller", [SRC])
+        _sql(Path(self.chats()), "UPDATE user_roles SET role_name = 'controller' WHERE principal_id = 'ann'")
+        self.app.auth.grant_resource("clerk", [f"{SRC}/refund"])  # the rights version moves as with any real change
+        self.shown_after_restart()
+
+    def test_a_row_rule_of_the_person_changed_hides_it_after_the_version_moved(self) -> None:
+        self.app.auth.create_user("bea", six._PASSWORD, roles=("clerk",), must_change=False)
+        rule = pg.RowRule("analyst", f"{SRC}/sale", pg.Effect.DENY, (pg.Condition("zone", ("West",)),))
+        source = six.AuthPolicySource
+        with mock.patch.object(six, "AuthPolicySource", lambda auth: source(auth, row_rules=(rule,))):
+            self.hidden_for_rights_after_restart()
+
+    def test_a_record_without_what_was_allowed_is_hidden_once_the_version_moved(self) -> None:
+        real = app_main.Answers.export_release
+
+        def damaged(answers: Any, principal: str, release: str) -> Any:
+            data = real(answers, principal, release)
+            data.pop("reach")
+            return data
+
+        with mock.patch.object(app_main.Answers, "export_release", damaged):
+            first = _ask(self, self.client, _AMOUNT_Q)
+        self.conversation = _conversation(first)
+        self.shown_after_restart()  # nothing moved: nothing to compare
+        self.app.auth.grant_resource("clerk", [f"{SRC}/refund"])
+        self.hidden_for_rights_after_restart()
 
     def test_a_changed_stored_answer_is_not_shown(self) -> None:
         ident, answer = _sql(Path(self.chats()), "SELECT conversation_id, answer FROM chat_turns")[0]

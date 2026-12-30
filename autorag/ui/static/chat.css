@@ -70,7 +70,8 @@ details ul { padding-left: 1.25rem; }
 
 @media (max-width: 44rem) {
   #history-list { max-height: 10rem; overflow-y: auto; flex-wrap: wrap; }
-  #history-list a { max-width: 100%; background: var(--surface); }
+  #history-list a { max-width: 100%; background: var(--surface); white-space: normal; overflow-wrap: anywhere; }
+  #history-list time { display: block; }
   .turn-question p { max-width: 90%; }
 }
 #history-list:has(.chat-menu[open]) { max-height: none; }

@@ -8,7 +8,9 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
-from autorag.engine import build_texts
+from autorag.engine import build_links, build_texts
+from autorag.engine.build_periods import gaps, name_token, span as month_span
+from autorag.engine.build_copies import same_data
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
@@ -61,6 +63,14 @@ class Brought:
     target: str  # list name
     columns: tuple[str, ...]  # column names in that list
     names: tuple[str, ...]  # the names they get in the one table
+    more_via: tuple[str, ...] = ()  # the other columns of a key of several
+    keys: tuple[str, ...] = ()  # the column names of the key in that list
+    rows: int | None = None  # lines with the key filled; None = not counted
+    matched: int = 0  # of those, with an entry in the list
+
+    @property
+    def vias(self) -> tuple[str, ...]:
+        return (self.via, *self.more_via)
 
 
 @dataclass
@@ -69,16 +79,36 @@ class Findings:
     date_columns: tuple[str, ...] = ()  # canonical ids that can say when an event was
     code_pages: dict[str, CodePage] = field(default_factory=dict)
     partial: tuple[Partial, ...] = ()
-    missing_months: tuple[str, ...] = ()
+    missing_months: tuple[str, ...] = ()  # days no list covers: months, or first/after (build_periods)
+    periods: tuple = ()  # lists whose period is not proven (`build_periods.Unsure`)
     overlaps: tuple[Overlap, ...] = ()
     brought: tuple[Brought, ...] = ()
+    amounts: tuple = ()  # `build_links.Amount`: price columns whose meaning for a sale is asked
+    links_not_examined: int = 0
+    refused_links: tuple = ()  # (canonical ids, list name): the key stands twice in the list, never joined over
     taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
     used_lists: set[str] = field(default_factory=set)  # names of lists whose content stands on a page
     support: dict[str, list] = field(default_factory=dict)  # canonical id -> passages of documents that name it
     dated: list = field(default_factory=list)  # changes a document dates (`build_texts.DatedChange`)
     disagreements: list = field(default_factory=list)  # a document says something else than the lists
     missing_lists: tuple[tuple[str, str], ...] = ()  # (source, numbered lists that are not there)
+    unproven: dict = field(default_factory=dict)  # column id -> (name, meaning, unit) read without evidence
+    copies: tuple = ()  # lists that hold the same lines twice (`build_copies.Copy`)
+    link_targets: frozenset = frozenset()  # names of the lists these lines point to
     vague: tuple[str, ...] = ()  # column ids whose unit the AI could only call by a general word
+
+
+_PADDED = re.compile(r"0\d+")
+
+
+def padded_codes(members: Mapping[str, Any], facts: Any) -> bool:
+    """One field that is a number in one source and text with leading zeros in another: it is a code, "01" is never 1."""
+    kinds = {table_id: column.type.kind for table_id, column in members.items()}
+    if not hasattr(facts, "values") or "text" not in kinds.values() or not set(kinds.values()) & {"int", "decimal", "float64"}:
+        return False
+    return any(value is not None and _PADDED.fullmatch(value)
+               for table_id, column in members.items() if kinds[table_id] == "text"
+               for value in facts.values(table_id, column.resource.id) or ())
 
 
 def ordered(groups: Sequence[ConnectedGroup]) -> tuple[ConnectedGroup, ...]:
@@ -96,11 +126,6 @@ def identity_of(group: ConnectedGroup):
     return canonicals[best], repeats
 
 
-def month_span(period: str) -> tuple[dt.date, dt.date]:
-    first = dt.date(int(period[:4]), int(period[5:]), 1)
-    return first, dt.date(first.year + first.month // 12, first.month % 12 + 1, 1)
-
-
 def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]], packages: Mapping[str, Envelope],
            facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = (),
            passages: Sequence[Any] = (), links: Sequence[Mapping[str, Any]] = ()) -> Findings:
@@ -114,30 +139,84 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     markers = {column for _c, r in ([identity] if identity else []) for column, _v in r.markers}
     lists = _Lists(packages, inside, facts, settings)
     found.date_columns = _dates(topic, facts, markers)
+    proposed, found.links_not_examined = build_links.undeclared(topic, packages, facts, settings) \
+        if hasattr(facts, "tuples") else ([], 0)
+    keyed_links = [build_links.Link(vias, target, keys, build_links.measure(topic, vias, target, keys, packages, facts,
+                                                                      int(settings["link_rows"])))
+             for vias, target, keys in topic.links] + proposed
+    # a key that stands twice in its list is many-to-many: refused, however the source declared it
+    found.refused_links = tuple((link.vias, link.target) for link in keyed_links if link.measure and not link.measure.unique)
+    keyed_links = [link for link in keyed_links if (link.vias, link.target) not in found.refused_links]
+    found.link_targets = frozenset(link.target for link in keyed_links)
+    keyed = {via for link in keyed_links for via in link.vias}  # a part of a key is a key, not a code to be spelled out
     for canonical in topic.canonicals:
         ids = {c.resource.id for c in canonical.members.values()}
-        if ids & markers or canonical.id in found.date_columns:
+        if ids & markers or canonical.id in found.date_columns or canonical.id in keyed:
             continue
         page = _code_page(topic, canonical, facts, lists, settings, statements, passages, found.date_columns)
         if page is not None:
             found.code_pages[canonical.id] = page
             if page.list_name:
                 found.used_lists.add(page.list_name)
-    periods = sorted({m.period for m in topic.members if m.period})
-    if periods:
-        all_months, day = [], month_span(periods[0])[0]
-        while day <= month_span(periods[-1])[0]:
-            all_months.append(day.isoformat()[:7])
-            day = month_span(all_months[-1])[1]
-        found.missing_months = tuple(m for m in all_months if m not in periods)
+    # a list not yet decided counts with its rows' days and with its name's: no gap is claimed where it may stand
+    said = lambda m: [p for p in ((m.period,) if m.period else (m.held, m.held and name_token(m.name))) if p]
+    covered = [p for m in topic.members if m.id not in topic.doubtful for p in said(m)]
+    days = lambda p: (month_span(p)[1] - month_span(p)[0]).days
+    longest = max(map(days, covered), default=0)  # a year beside months is another kind of list, it widens nothing
+    outer = [p for m in topic.members if m.id in topic.doubtful for p in said(m) if days(p) <= longest]
+    found.missing_months = tuple(gaps(covered, outer))
     if len(found.date_columns) == 1:
         found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
     if identity:
         found.overlaps = _overlaps(identity[0], topic, others, facts)
-    found.brought = _brought(topic, packages)
+    found.brought = _brought(topic, packages, keyed_links)
+    found.amounts = tuple(build_links.amounts(topic, packages, facts, keyed_links, settings))
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
+    found.unproven = _unproven(topic, claims, passages)
+    found.copies = same_data(topic, facts, float(settings["same_data_share"]))
     return found
+
+
+_DATE_WORDS = frozenset({"date", "day", "time", "week", "month", "year", "when", "timestamp"})
+
+
+def _words_of(text: str) -> list[str]:
+    return [w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[^\W\d_A-Z]+|[A-Z][a-z]+", text)]
+
+
+def _names_it(name: str, reading: str) -> bool:
+    """A word of the name stands in the reading, in full, by its stem or shortened (hrs in hours, prj in project)."""
+    said = _words_of(reading)
+    for part in _words_of(name):
+        for word in said:
+            letters = iter(word)
+            if len(part) > 1 and word[:1] == part[:1] and (word[:4] == part[:4] or all(c in letters for c in part)):
+                return True
+    return False
+
+
+def _unproven(topic, claims: Mapping[str, Mapping[str, str]], passages: Sequence[Any]) -> dict[str, tuple[str, str, str]]:
+    """Meanings and units that neither a document or comment nor the name together with the values shows."""
+    result = {}
+    for canonical in topic.canonicals:
+        if canonical.private or any(c.comment for c in canonical.members.values()) or any(
+                build_texts.mention(name, passage.text) is not None for name in canonical.names for passage in passages):
+            continue
+        dates = all(c.type.kind in ("date", "datetime") for c in canonical.members.values())
+        for column in canonical.members.values():
+            found = claims.get(column.resource.id, {})
+            meaning, unit = found.get("meaning", ""), found.get("unit", "")
+            if meaning and (not any(_names_it(n, meaning) for n in canonical.names)
+                            or dates and not _DATE_WORDS & set(_words_of(meaning))):
+                pass
+            else:
+                meaning = ""
+            if unit and any(_names_it(n, unit) for n in canonical.names):
+                unit = ""
+            if meaning or unit:
+                result[column.resource.id] = (canonical.name, meaning, unit)
+    return result
 
 
 def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
@@ -151,14 +230,20 @@ def _dates(topic: ConnectedGroup, facts, markers) -> tuple[str, ...]:
             continue
         if any(c.type.kind not in ("date", "datetime", "text") for c in canonical.members.values()):
             continue
+        with_days = False
         for member in dated or sure:
-            span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+            column = canonical.members[member.id].resource.id
+            span = facts.date_range(member.id, column)
             if span is None:
+                if facts.rows(member.id, (column,), 0) == []:  # an emptied month says nothing about the column
+                    continue
                 break
-            if member.period and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
+            if member.period and member.held is None and not (month_span(member.period)[0] <= span[0] and span[1] < month_span(member.period)[1]):
                 break
+            with_days = True
         else:
-            result.append(canonical.id)
+            if with_days:
+                result.append(canonical.id)
     return tuple(result)
 
 
@@ -167,6 +252,7 @@ class _Lists:
 
     def __init__(self, packages: Mapping[str, Envelope], inside: set[str], facts, settings):
         self.found: list[tuple[str, str, list[str], list[tuple]]] = []  # table id, name, column names, rows
+        self.source_of = {table_id: package.source_id for table_id, package in packages.items()}
         for table_id, package in sorted(packages.items(), key=lambda item: (item[1].payload.table.name, item[0])):
             columns = [c for c in package.payload.columns if c.privacy == "public"]
             if table_id in inside or len(columns) < 2 or len(columns) > int(settings["list_columns"]):
@@ -180,7 +266,28 @@ def _month_column(rows: list[tuple], width: int) -> int | None:
     return next((i for i in range(width) if all(r[i] is not None and _MONTH.fullmatch(r[i]) for r in rows)), None)
 
 
-def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists):
+def _by_source(seen, periods, lists: _Lists):
+    """Each database explains its own codes: its lists for its tables, when one list for all of them does not fit."""
+    groups: dict[str, list] = {}
+    for table_id in seen:
+        groups.setdefault(lists.source_of[table_id], []).append(table_id)
+    if len(groups) < 2:
+        return None
+    telling, meanings, support, name = 0, {}, {}, None
+    for source, ids in groups.items():
+        own = _Lists.__new__(_Lists)
+        own.found = [item for item in lists.found if lists.source_of[item[0]] == source]
+        own.source_of = lists.source_of
+        found = _from_lists({t: seen[t] for t in ids}, periods, own, False) if own.found else None
+        if found is None or (name is not None and found[3] != name):
+            return None
+        telling, name = telling + found[0], found[3]
+        meanings.update(found[1])
+        support.update(found[2])
+    return telling, meanings, support, name
+
+
+def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists, per_source: bool = True):
     """A list whose rows give every written code of every month exactly one meaning, and two codes two meanings."""
     best = None
     by_name: dict[tuple, list] = {}
@@ -207,7 +314,7 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
                                  for pair, (table_id, row) in matched[1].items()}
                         best = (telling, matched[0], lines, name)
                     break
-    return best
+    return best if best is not None or not per_source else _by_source(seen, periods, lists)
 
 
 def readable(value: str) -> bool:
@@ -262,7 +369,10 @@ def _said_in_documents(topic, canonical: Canonical, passages, code: str) -> list
 
 def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, passages=(),
                date_ids=()) -> CodePage | None:
-    if canonical.private or any(c.type.kind != "text" or c.privacy != "public" for c in canonical.members.values()):
+    if canonical.private or any(c.privacy != "public" for c in canonical.members.values()):
+        return None
+    mixed = padded_codes(canonical.members, facts)
+    if not mixed and any(c.type.kind != "text" for c in canonical.members.values()):
         return None
     limit = int(settings["max_codes"])
     keys = {c for m in topic.members for key in m.package.payload.keys for c in key.columns}
@@ -293,7 +403,14 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
                 held[code] = held.get(code, 0) + count
     shifted = build_texts.shifted_codes(together, list(together), float(settings["code_share_points"]),
                                         float(settings["code_share_times"]))
-    listed = _from_lists(seen, periods, lists)
+    written: dict[str, dict[str, str]] = {table_id: {code: code for code in codes} for table_id, codes in seen.items()}
+    if mixed:  # a number is read as the padded code only where a list explains the padded form
+        pads = {int(code): code for table_id, codes in seen.items() if canonical.members[table_id].type.kind == "text"
+                for code in codes if _PADDED.fullmatch(code)}
+        written = {table_id: {code: pads.get(int(code), code) if canonical.members[table_id].type.kind != "text"
+                              and code.isdigit() else code for code in codes} for table_id, codes in seen.items()}
+        changed = True
+    listed = _from_lists({table_id: set(found.values()) for table_id, found in written.items()}, periods, lists)
     telling = listed is not None and listed[0] > 0
     if not (changed or short or telling or shifted):
         return None
@@ -302,7 +419,7 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
     name = None
     if listed is not None:
         _telling, found, support, name = listed
-        meanings = {t: dict(found[t]) for t in seen}
+        meanings = {t: {code: found[t].get(written[t][code]) for code in seen[t]} for t in seen}
     else:
         texts = [(c.resource.id, c.comment) for c in canonical.members.values() if c.comment]
         # a statement of the AI counts only where its passage names this column
@@ -340,8 +457,16 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
 
 
 def _example_rows(topic, canonical: Canonical, facts) -> dict[tuple[str, str], Support]:
-    """Three lines of the data, so that an open code can be recognised."""
-    table_id, column = next(iter(canonical.members.items()))
+    """Three lines of the data, so that an open code can be recognised; one field written two ways shows both."""
+    firsts = {column.type.kind: (table_id, column) for table_id, column in reversed(canonical.members.items())}
+    found: dict[tuple[str, str], Support] = {}
+    for table_id, column in (firsts.values() if "text" in firsts and len(firsts) > 1
+                             else (next(iter(canonical.members.items())),)):
+        found.update(_rows_of(topic, table_id, column, facts))
+    return found
+
+
+def _rows_of(topic, table_id, column, facts) -> dict[tuple[str, str], Support]:
     package = next(m.package for m in topic.members if m.id == table_id)
     others = [c for c in package.payload.columns if c.privacy == "public" and c.resource.id != column.resource.id]
     shown = [column, *others][:6]
@@ -366,7 +491,8 @@ def _partial(topic, date_id, facts, lists, settings, used: set[str]) -> tuple[Pa
         if not member.period:
             continue
         first, after = month_span(member.period)
-        span = facts.date_range(member.id, canonical.members[member.id].resource.id)
+        column = canonical.members.get(member.id)  # a list not confirmed as belonging may lack the date field
+        span = None if column is None else facts.date_range(member.id, column.resource.id)
         if span is None:
             continue
         declared = None
@@ -410,21 +536,25 @@ def _overlaps(canonical: Canonical, topic, others, facts) -> tuple[Overlap, ...]
     return tuple(result)
 
 
-def _brought(topic, packages) -> tuple[Brought, ...]:
+def _brought(topic, packages, links) -> tuple[Brought, ...]:
     taken = {c.name.casefold() for c in topic.canonicals}
     result = []
-    for canonical_id, target in topic.links:
+    for link in links:
+        target = link.target
         lists = [p for p in packages.values() if p.payload.table.name == target]
-        if not lists or any(b.via == canonical_id and b.target == target for b in result):
+        if not lists or any(b.vias == link.vias and b.target == target for b in result):
             continue
         payload = lists[0].payload
-        canonical = next(c for c in topic.canonicals if c.id == canonical_id)
+        own = {n.casefold() for c in topic.canonicals if c.id in link.vias for n in c.names}
+        own |= {k.casefold() for k in link.keys}
         keys = {c for key in payload.keys for c in key.columns}
-        keys |= {c.resource.id for c in payload.columns if c.resource.name.casefold() in {n.casefold() for n in canonical.names}}
+        keys |= {c.resource.id for c in payload.columns if c.resource.name.casefold() in own}
         columns = tuple(c.resource.name for c in payload.columns if c.privacy == "public" and c.resource.id not in keys)
         if not columns:
             continue
         names = tuple(n if n.casefold() not in taken else f"{target}_{n}" for n in columns)
         taken.update(n.casefold() for n in names)
-        result.append(Brought(canonical_id, target, columns, names))
+        counted = link.measure
+        result.append(Brought(link.vias[0], target, columns, names, link.vias[1:], link.keys,
+                              counted.rows if counted else None, counted.matched if counted else 0))
     return tuple(result)

@@ -119,7 +119,7 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
     running = state.get("state") == "running"
     reason = str(state.get("reason") or "")
-    failure = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
+    failure = '<p role="alert">{}</p>'.format(t(reason, **(state.get("reason_values") or {}))) if reason and reason != state.get("step_text") else ""
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))
@@ -158,10 +158,56 @@ def connection_result(result: Mapping[str, Any]) -> str:
     return "UI-SOURCE-TEST-UNREACHABLE"
 
 
+def web_reason(messages: Callable[..., str], reason: str) -> str:
+    if reason.startswith("server_status_"):
+        reason = "server_error"
+    key = "UI-WEB-REASON-" + reason
+    said = messages(key)
+    return messages("UI-WEB-REASON-other") if said in ("", key) or said.startswith("[") else said
+
+
+def web_section(web: Mapping[str, Any], messages: Callable[..., str], csrf: str, form_error: str = "") -> str:
+    """The added web addresses: add, test, remove, and what the last reading left, in plain words."""
+    t = lambda key, **values: escape(messages(key, **values))
+    rows = []
+    for row in web.get("rows", ()):
+        lines = []
+        state, read = str(row.get("state") or ""), str(row.get("read") or "")
+        why = web_reason(messages, str(row.get("reason") or ""))
+        if state == "read":
+            lines.append(t("UI-WEB-READ-OK", read=read, tables=row.get("tables", 0), pieces=row.get("pieces", 0)))
+        elif state == "missing" and read:
+            lines.append(t("UI-WEB-MISSING", read=read))
+        elif state:
+            lines.append(t("UI-WEB-FAILED-KEPT", why=why, read=read) if read else t("UI-WEB-FAILED", why=why))
+        else:
+            lines.append(t("UI-WEB-NEVER-READ"))
+        lines += [t("UI-WEB-READ-ASK" if reason == "tables_with_the_same_heading_and_titles" else "UI-WEB-READ-PART",
+                    what=what, why=web_reason(messages, reason)) for what, reason in row.get("notes", ())]
+        test = row.get("test")
+        if test is not None:
+            lines.append(t("UI-WEB-TEST-FAILED", why=web_reason(messages, test["reason"])) if test["reason"]
+                         else t("UI-WEB-TEST-OK", tables=test["tables"], pieces=test["pieces"]))
+        address = escape(str(row["address"]))
+        forms = "".join('<form method="post" action="/admin/sources/web/{}">{}<input type="hidden" name="key" value="{}">'
+                        '<button class="secondary">{}</button></form>'.format(action, csrf, escape(str(row["key"])), t(label))
+                        for action, label in (("test", "UI-WEB-TEST"), ("remove", "UI-WEB-REMOVE")))
+        rows.append('<article><h3 dir="ltr">{}</h3>{}{}</article>'.format(
+            address, "".join("<p>{}</p>".format(line) for line in lines), forms))
+    refused = str(web.get("refused") or "")
+    return ('<section id="web"><h2>{}</h2><p>{}</p>{}{}<form method="post" action="/admin/sources/web/add">{}'
+            '<label for="web-address">{}</label><input id="web-address" name="address" type="text" dir="ltr" value="">'
+            '<button>{}</button></form>{}</section>').format(
+        t("UI-WEB-HEADING"), t("UI-WEB-HELP"), "" if web.get("enabled") else '<p role="status">{}</p>'.format(t("UI-WEB-OFF")),
+        '<p role="alert">{}</p>'.format(escape(web_reason(messages, refused))) if refused else "", csrf,
+        t("UI-WEB-ADDRESS"), t("UI-WEB-ADD"), "".join(rows) or "<p>{}</p>".format(t("UI-WEB-NONE")))
+
+
 def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mapping[str, Any]], selected: Sequence[str],
                state: Mapping[str, Any], messages: Callable[..., str], csrf_token: str = "", *, active_id: str = "",
                chosen_count: int | None = None, total_count: int | None = None, form_values: Mapping[str, Any] | None = None,
                form_error: str = "", page: int = 0, page_count: int = 1, search: str = "", edit_id: str = "",
+               web: Mapping[str, Any] | None = None,
                view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False,
                pdf_folder: str = "", pdf_files: Sequence[Mapping[str, Any]] = (),
                 pdf_selected: Sequence[str] = (), pdf_error: str = "", edit_tables: bool = False) -> str:
@@ -350,13 +396,15 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         tables_step = ""
     add_link = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD")) if connections else ""
     preview_link = ('<p><a class="button-link secondary" href="/admin/sources/preview">{}</a></p>'.format(
-        t("UI-SOURCE-PREVIEW-OPEN")) if connections else "")
-    extras = preview_link + add_link + "".join(pack_forms) + pdf_controls + removal
+        t("UI-SOURCE-PREVIEW-OPEN")) if connections or pdf_files or state.get("excel_preview")
+        or (web or {}).get("rows") else "")
+    extras = add_link + "".join(pack_forms) + pdf_controls + removal
+    web_part = web_section(web, messages, csrf, form_error) if web is not None else ""
     return ('<div class="admin-forms source-workflow"><h1>{}</h1>{}'
-            '<section><h2>{}</h2><p>{}</p>{}</section>{}'
+            '<section><h2>{}</h2><p>{}</p>{}</section>{}{}{}'
             '<details class="source-options"><summary>{}</summary>{}</details></div>').format(
         t("UI-SOURCES-PAGE"), str(state.get("notice") or "") + step_messages,
-        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), connection_step, tables_step,
+        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), connection_step, tables_step, web_part, preview_link,
         t("UI-SOURCE-EXCEL-MORE-OPTIONS"), extras)
 
 
@@ -381,10 +429,11 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
     # the new Build says its own result (questions); it counts no tables and rows here, so no line says "0"
-    if state.get("state") in ("ready", "failed", "stopped") and state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
-        lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
-        lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state.get("last_reading") or
-                       messages("UI-SOURCE-BUILD-LATEST-UNKNOWN")))
+    if state.get("state") in ("ready", "failed", "stopped"):
+        if state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
+            lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
+        if state.get("last_reading"):  # no time is known: no line, never "not recorded"
+            lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state["last_reading"]))
     indexed = [str(name) for name in state.get("pdf_indexed", ())]
     if indexed:
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))

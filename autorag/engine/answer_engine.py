@@ -102,6 +102,7 @@ MSG_PERIOD_OPEN = "MSG-SEM-50"  # {start} {end} {last_day}: the period is not ov
 MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no number
 MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer belong to
+MSG_STATE_DAY = "MSG-SEM-132"  # {day}: the date of a list of states whose rows the number reads
 MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
@@ -140,7 +141,7 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "persons_too_few": "CAT-NOTE-TOO-FEW", "tie": "CAT-NOTE-TIE",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
-    "stock_day": MSG_STOCK_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "stock_day": MSG_STOCK_DAY, "state_day": MSG_STATE_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
     mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
@@ -700,6 +701,8 @@ def _places(formula: str, dialect: str, column_types: Sequence[str], settings: a
     """The decimals a figure of these columns is written with; None: the general setting. An average or a ratio may need more
     places than its column, never fewer than the general setting. `outer`: the second step of a two-step figure, which is the
     figure shown: it is calculated whatever the inner sum is."""
+    if outer == "count":
+        return 0  # a number of things
     scales = [int(found[1]) for found in (_SCALE.search(str(kind or "")) for kind in column_types) if found]
     if not scales:
         return None
@@ -1285,7 +1288,7 @@ class AnswerEngine:
                 or any(not _is_number(value) or value == 0 for _, value in rows)):
             return None
         addable = _may_total(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
-                             operation=plan.operation, outer=plan.operation if plan.per else "", overlap=prepared.overlap)
+                             operation=plan.operation, outer=plan.second, overlap=prepared.overlap)
         keys = {gm.ROWS: "ROWS", gm.DIFFERENT: "DIFFERENT", gm.OP_SUM: "SUM", gm.OP_AVG: "AVG", gm.OP_MIN: "MIN",
                 gm.OP_MAX: "MAX", gm.OP_LAST: "LAST"}
         # a two-step figure carries its own full name; any other is named with its operation
@@ -1583,7 +1586,7 @@ class AnswerEngine:
         marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
-                         av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
+                         av.VerifierSettings.from_config(self._config), outer=plan.second)
         return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
@@ -2012,7 +2015,16 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
-        if builds and period is None and (call.latest_forced or language.load().asks_for_latest(question)):
+        on_state = False
+        if builds and (held := self._state_of(builds)) is not None and not (call.plan is not None and call.plan.range_only):
+            day = self._state_day(route, builds, principal_id, held, period, filters, call)
+            if day is not None:  # one date of the list: states are never added over days
+                on_state = True
+                period = (day, day + _dt.timedelta(days=1))
+                call.latest_day = day.isoformat()
+                span = (period[0].isoformat(), period[1].isoformat())
+                builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if not on_state and builds and period is None and (call.latest_forced or language.load().asks_for_latest(question)):
             groups = self._probe_groups(route, builds, principal_id, None, filters)
             newest = self._newest_day(groups)
             call.probe_notes.extend(newest.notes)
@@ -2221,7 +2233,9 @@ class AnswerEngine:
 
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
-        read_at = self._wall().replace(microsecond=0).isoformat()
+        # a published Build answers from its copy: the time that copy was published, never the time of asking
+        read_at = (self._catalogue.topic is not None and self._catalogue.read_at
+                   or self._wall().replace(microsecond=0).isoformat())
         lines = []
         for spec, built in builds:
             plan = built.decision.plan
@@ -2907,6 +2921,65 @@ class AnswerEngine:
                     newest.append(found)
             day = min(newest)
         return _Newest(_FOUND, day, notes)
+
+    def _state_of(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[str, tuple[str, ...]] | None:
+        """(date column, thing columns) of the list of states these figures read, or None."""
+        topic = getattr(self._catalogue, "topic", None)
+        if topic is None:
+            return None
+        for resource in (r for _, built in builds for r in built.resources):
+            parts = resource.split("/")
+            facts = topic.of(parts[1]) if len(parts) > 1 else None
+            if facts is not None and facts.table == parts[1] and facts.state is not None and facts.state[1]:
+                return facts.state[0], facts.state[1]
+        return None
+
+    def _state_day(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                   held: tuple[str, tuple[str, ...]], period: tuple[_dt.date, _dt.date] | None,
+                   filters: Sequence[mg.Filter], call: _Call) -> _dt.date | None:
+        """The last date of the list (inside the asked days, up to today), whatever is asked about: a thing without a row on it
+        is counted and said, never filled from an older day. None: a split by the date itself, or no day to read."""
+        date, things = held
+        if any(d.id in call.group_by and d.column == date for d in self._catalogue.model.dimensions):
+            return None
+        limit = self._today_limit()
+
+        def inside(source: mg.ProbeSource) -> list[exp.Expression]:
+            found = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
+            return found + ([exp.GTE(this=source.time.copy(), expression=mg._day(period[0]))] if period else [])
+
+        days = []
+        for _, sources in self._probe_groups(route, builds, principal_id, period, []):
+            for source in sources or ():
+                if source.time is not None:
+                    row, columns = self._probe(source, [("state_day", exp.Max(this=source.time.copy()))], where=inside(source))
+                    days.append(_as_day(row.get(columns[0])))
+        day = max((d for d in days if d is not None), default=None)
+        if day is None:
+            return None
+        call.probe_notes.append(AnswerNote("state_day", (("day", day.isoformat()),), MSG_STATE_DAY))
+        start = day - _dt.timedelta(days=int(self._service.engine_setting("answer", "stock_lookback_days")))
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            for source in sources or ():
+                if not isinstance(source.time, exp.Column):
+                    continue
+                keys = [exp.column(name, table=source.time.table, quoted=True) for name in things]
+                on_day = exp.and_(*_on_day(source.time, day))
+                inner, (now,) = source.query([("on_day", exp.Max(this=_flag(on_day)))], group=keys, where=[
+                    exp.GTE(this=source.time.copy(), expression=mg._day(start)),
+                    exp.LT(this=source.time.copy(), expression=mg._day(day + _dt.timedelta(days=1)))])
+                alias, counted, missed = source.take("things"), source.take("thing_rows"), source.take("missing_rows")
+                gone = exp.EQ(this=exp.column(now, table=alias), expression=exp.Literal.number(0))
+                found = self._probe_rows(exp.select(exp.alias_(exp.Count(this=exp.Star()), counted),
+                                                    exp.alias_(exp.Sum(this=_flag(gone)), missed)
+                                                    ).from_(inner.subquery(alias)), (counted, missed))
+                missing = _count(found.get(missed))
+                if missing:
+                    call.probe_notes.append(AnswerNote("stock_entities_missing", (
+                        ("missing", missing), ("entities", _count(found.get(counted))), ("day", day.isoformat())),
+                        MSG_STOCK_MISSING))
+                return day
+        return day
 
     def _stock_coverage(self, route: ar.Route, groups: Sequence[tuple[mb.MetricSpec, tuple[mg.ProbeSource, ...] | None]],
                         day: _dt.date | Mapping[str, _dt.date], call: _Call) -> None:
@@ -3625,7 +3698,7 @@ class AnswerEngine:
                     if c.name in known]
             two_steps = call.plan.plan if call.plan is not None and call.plan.plan.per else None
             if _may_total(spec.formula, self._connector.dialect, [m.additivity for m in used],
-                          outer=two_steps.operation if two_steps else "",
+                          outer=two_steps.second if two_steps else "",
                           overlap=bool(call.plan is not None and call.plan.overlap), measures=len(builds)):
                 call.additive.add(spec.metric_id)
                 call.summable.add(spec.metric_id)
@@ -3660,7 +3733,7 @@ class AnswerEngine:
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
             places = _places(spec.formula, self._connector.dialect, [m.column_type for m in used],
-                             av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
+                             av.VerifierSettings.from_config(self._config), outer=two_steps.second if two_steps else "")
             bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order

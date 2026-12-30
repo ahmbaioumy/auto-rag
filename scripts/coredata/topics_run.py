@@ -91,6 +91,8 @@ def parcels(folder: Path):
             topic.tables.append(topics.Table("sql", database, name, [(c, named.get(c, c)) for c in columns], [], week - 1))
             codes = data.NEW_STATUS if week >= data.NEW_STATUS_FROM else data.OLD_STATUS
             topic.codes[(name, "status")] = codes
+            # the depot lists say what D1 and D2 are, another town in each database
+            topic.codes[(f"{database}:{name}", "depot")] = dict(zip(("D1", "D2"), data.CITIES[database]))
             if week >= data.NEW_CURRENCY_FROM:
                 topic.factors[(name, "charge")] = topic.factors[(name, "insured")] = data.RATE
     later = lambda first: tuple(data.table_of(w) for w in range(first, data.WEEKS + 1))
@@ -203,7 +205,8 @@ def score(topic: topics.Topic, outcome, packages, where: dict[str, tuple[str, st
                 continue
             _t, table, name, concept = columns[column]
             for code, meaning in codes.items():
-                truth = topic.codes.get((table, concept), {}).get(code)
+                truth = (topic.codes.get((f"{where[table_id][0]}:{table}", concept))
+                         or topic.codes.get((table, concept), {})).get(code)
                 state = ("missing" if meaning is None else
                          "right" if truth and meaning.casefold().startswith(truth.casefold()) else "wrong")
                 result["codes"][state] += 1
@@ -329,7 +332,7 @@ def main() -> int:
             model_server.stop()
     spent = real.call_figures([out]) if (out / "calls.jsonl").is_file() else {}
     report = {"topic": topic.name, "seconds": round(time.monotonic() - began), "calls": work.stats.calls, "time_by_kind": spent,
-              "failed_units": work.stats.failed_units, "not_read": held.problems,
+              "failed_units": work.stats.failed_units, "not_read": held.problems, "steps": work.stats.steps,
               "documents": sum(p.payload_kind == "TEXT" for p in held.packages),
               "statements": [f"{s.kind}: {s.text} [{s.period}] {s.validation}" for s in outcome.statements][:40],
               **score(topic, outcome, held.packages, where)}
