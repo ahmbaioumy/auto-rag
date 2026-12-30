@@ -15,12 +15,14 @@ from sqlglot import exp
 from autorag.engine import sql_notation
 
 ONE, COMPARE, SHARE, PARTS = "one", "compare", "share", "parts"
+WITHOUT, LOOKUP = "without", "lookup"
 
 
 @dataclass(frozen=True)
 class Taken:
     kind: str
-    statements: tuple[str, ...]  # compare: the two periods; share: (the part, the whole); parts: one statement per table
+    statements: tuple[str, ...]  # compare: the two periods; share: (the part, the whole); parts: one statement per table;
+    # without: (all things, those that have a row); lookup: (how many rows are meant, the value of the one)
 
 
 def _parse(text: str) -> exp.Expression | None:
@@ -96,6 +98,9 @@ def take(sql: str, groups: Mapping[str, Sequence[str]], flags: Collection[str] =
             return Taken(COMPARE, (_written(leaves[0]), _written(leaves[1])))
         return same
     select = leaves[0]
+    found = _having_one(select) or _lookup(select)
+    if found is not None:
+        return found
     share = _share(select, {f.casefold() for f in flags})
     if share is not None:
         return share
@@ -262,6 +267,106 @@ def _all_rows(node: exp.Expression) -> bool:
     """COUNT(*) as it stands: a factor on it (COUNT(*) * 100 below the line) would change the figure."""
     node = _unwrapped(node.this if isinstance(node, exp.Alias) else node)
     return isinstance(node, exp.Count) and isinstance(_unwrapped(node.this), exp.Star)
+
+
+def _said(node: exp.Expression) -> set[str]:
+    return {key for key, value in node.args.items() if value not in (None, False, "", [])}
+
+
+def _lookup(select: exp.Select) -> Taken | None:
+    """SELECT column FROM ... WHERE ...: one value of one thing. Two statements: how many rows the condition means (it must
+    be one) and the value (of one row, its largest is itself)."""
+    if _said(select) - {"expressions", "from_", "joins", "where"} or len(select.expressions) != 1 \
+            or select.args.get("where") is None:
+        return None
+    column = select.expressions[0]
+    column = column.this if isinstance(column, exp.Alias) else column
+    if not isinstance(column, exp.Column) or isinstance(column.this, exp.Star):
+        return None
+    counted, value = select.copy(), select.copy()
+    counted.set("expressions", [exp.Count(this=exp.Star())])
+    value.set("expressions", [exp.Max(this=column.copy())])
+    return Taken(LOOKUP, (_written(counted), _written(value)))
+
+
+def _qualified(node: exp.Expression, name: str) -> exp.Expression:
+    made = node.copy()
+    for column in [made] if isinstance(made, exp.Column) else list(made.find_all(exp.Column)):
+        if not column.table:
+            column.set("table", exp.to_identifier(name, quoted=True))
+    return made
+
+
+def _having_one(select: exp.Select) -> Taken | None:
+    """How many things of one table have at least one row in another one (EXISTS, IN), or none (NOT EXISTS, NOT IN). "At
+    least one" counts each thing once however many rows it has; "none" is all things less those."""
+    if _said(select) - {"expressions", "from_", "where"} or len(select.expressions) != 1 or select.args.get("where") is None:
+        return None
+    figure = select.expressions[0]
+    figure = figure.this if isinstance(figure, exp.Alias) else figure
+    parent = select.args["from_"].this
+    if not isinstance(figure, exp.Count) or not isinstance(parent, exp.Table):
+        return None
+    tests, others = [], []
+    for condition in _conditions(select.args["where"]):
+        inner = condition.this if isinstance(condition, exp.Not) else condition
+        while isinstance(inner, exp.Paren):
+            inner = inner.this
+        (tests if isinstance(inner, exp.Exists) or isinstance(inner, exp.In) and inner.args.get("query") is not None
+         else others).append((isinstance(condition, exp.Not), inner) if isinstance(inner, (exp.Exists, exp.In)) else condition)
+    if len(tests) != 1:
+        return None
+    negated, test = tests[0]
+    sub = test.this if isinstance(test, exp.Exists) else test.args["query"]
+    while isinstance(sub, (exp.Subquery, exp.Paren)):
+        sub = sub.this
+    if not isinstance(sub, exp.Select) or _said(sub) - {"expressions", "from_", "where", "distinct"} \
+            or not isinstance(sub.args["from_"].this, exp.Table):
+        return None
+    child = sub.args["from_"].this
+    outer, mine = parent.alias_or_name, child.alias_or_name
+    if outer.casefold() == mine.casefold():
+        return None
+    inside = _conditions(sub.args.get("where"))
+    if isinstance(test, exp.Exists):
+        links = []
+        for condition in inside:
+            if isinstance(condition, exp.EQ) and isinstance(condition.this, exp.Column) \
+                    and isinstance(condition.expression, exp.Column):
+                ends = (condition.this, condition.expression)
+                for one, two in (ends, ends[::-1]):
+                    if two.table.casefold() == outer.casefold() and one.table.casefold() in (mine.casefold(), ""):
+                        links.append((condition, one, two))
+                        break
+        if len(links) != 1:
+            return None
+        link, key, parent_key = links[0]
+        inside = [c for c in inside if c is not link]
+    else:
+        if len(sub.expressions) != 1 or not isinstance(sub.expressions[0], exp.Column) \
+                or not isinstance(test.this, exp.Column) or _said(test) - {"this", "query"}:
+            return None
+        key, parent_key = sub.expressions[0], test.this
+    counted = figure.this
+    if not isinstance(counted, exp.Star) \
+            and not (isinstance(counted, exp.Column) and counted.name.casefold() == parent_key.name.casefold()):
+        return None
+    if any(c.table.casefold() == outer.casefold() for part in inside for c in part.find_all(exp.Column)) \
+            or any(part.find(exp.Select) for part in (*inside, *others)):
+        return None
+    conditions = [*(_qualified(c, mine) for c in inside), *(_qualified(c, outer) for c in others)]
+    key, parent_key = _qualified(key, mine), _qualified(parent_key, outer)
+    rows = exp.select(key).from_(child.copy()).join(parent.copy(), on=exp.EQ(this=key.copy(), expression=parent_key))
+    rows.set("distinct", exp.Distinct())
+    if conditions:
+        rows.set("where", exp.Where(this=exp.and_(*conditions)))
+    part = exp.select(exp.Count(this=exp.Star())).from_(rows.subquery("_things"))
+    if not negated:
+        return Taken(ONE, (_written(part),))
+    whole = exp.select(exp.Count(this=exp.Star())).from_(parent.copy())
+    if others:
+        whole.set("where", exp.Where(this=exp.and_(*(_qualified(c, outer) for c in others))))
+    return Taken(WITHOUT, (_written(whole), _written(part)))
 
 
 def reseated(sql: str, columns: Mapping[str, set[str]], links: Sequence[tuple[str, str, str, str]]) -> str:

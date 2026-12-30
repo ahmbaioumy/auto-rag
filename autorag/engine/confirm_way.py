@@ -23,6 +23,7 @@ from autorag.engine import answer_verifier as av
 from autorag.engine import ask_back, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
+from autorag.engine import policy_gate as pg
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
@@ -890,6 +891,8 @@ class ConfirmWay:
         access = e._ask_back._access(principal_id)  # noqa: SLF001
         before = e._store.active_generation()  # noqa: SLF001
         parts = list(reading.parts)
+        if reading.kind == compound.WITHOUT and not self._all_seen(principal_id, parts):
+            return self._refuse(principal_id, "CONFIRM-NOT-ALL-SEEN"), ()
         if reading.kind == compound.PARTS and reading.form["operation"] == gm.OP_AVG:  # each average is weighed by its rows
             tables = {entry.id: entry.table for entry in e.catalogue_now().entries}
             parts += [({**form, "operation": gm.ROWS, "column": tables[form["column"]]}, joins) for form, joins in reading.parts]
@@ -924,6 +927,16 @@ class ConfirmWay:
                 note = ae.AnswerNote("share_of", (("part", av.number_text(part.get(labels, Decimal(0)), settings, None)),
                                                   ("whole", av.number_text(whole[labels], settings, None))),
                                      "CONFIRM-NOTE-SHARE")
+        elif reading.kind == compound.WITHOUT:  # all things less those that have a row
+            whole, part = exact
+            rows = [((), whole.get((), Decimal(0)) - part.get((), Decimal(0)))]
+            shown = e._combined(good[-1].answer, rows, 0)  # noqa: SLF001
+        elif reading.kind == compound.LOOKUP:
+            count, value = exact
+            if count.get(()) != 1:
+                return self._refuse(principal_id, "CONFIRM-NOT-ONE-ROW"), ()
+            rows = list(value.items())
+            shown = good[-1].answer
         elif reading.kind == compound.COMPARE:
             one, two = (f for f, _ in reading.parts)
             names = differences(one, two)
@@ -960,6 +973,22 @@ class ConfirmWay:
         if note is not None:
             shown = ae._noted(shown, note)  # noqa: SLF001
         return shown, tuple(rows)
+
+    def _all_seen(self, principal_id: str, parts: Sequence[tuple[Mapping[str, Any], Any]]) -> bool:
+        """"Without any" is only true when the person sees every row: no row rule on a table of the calculation, and no
+        published layer whose periods may be incomplete."""
+        e = self.engine
+        catalogue = e.catalogue_now()
+        if catalogue.topic is not None:
+            return False
+        entries = {entry.id: entry.table for entry in catalogue.entries}
+        tables = {entries.get(i, i) for form, _ in parts
+                  for i in (form["column"], form.get("per", ""), *(f["column"] for f in form["filters"])) if i}
+        for table in tables:
+            rule = e._gate.row_filter(principal_id, f"{catalogue.source_id}/{table.replace('.', '/')}")  # noqa: SLF001
+            if rule is not None and not pg.lets_every_row(rule):
+                return False
+        return True
 
     def _refuse(self, principal_id: str, message_id: str, **fields: str) -> Any:
         from autorag.engine.answer_engine import Answer, _Call
@@ -1115,7 +1144,7 @@ class ConfirmWay:
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
-        if taken.kind != compound.ONE and any(form.get("per") for form, _ in found):
+        if taken.kind not in (compound.ONE, compound.WITHOUT) and any(form.get("per") for form, _ in found):
             return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
             return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
@@ -1203,7 +1232,7 @@ class ConfirmWay:
             except cg.Refused:
                 e._tls.catalogue = None  # noqa: SLF001
                 return e.calculate(form, principal_id, joins).answer  # the true reason
-        checked = forms[:1] if kind != compound.COMPARE else forms
+        checked = forms if kind in (compound.COMPARE, compound.WITHOUT) else forms[:1]
         marks = [m for form in checked for m in assumed(layer, form, confirmed, left_out=False)]
         lost = [{(word, what) for word, _kind, what in unused(layer, form)} for form in checked]
         same = lost[0].intersection(*lost[1:])
@@ -1216,6 +1245,10 @@ class ConfirmWay:
             sentence = get_message("CONFIRM-COMPARE", first=said[0], second=said[1])
         elif kind == compound.SHARE:
             sentence = get_message("CONFIRM-SHARE", part=said[0], whole=said[1])
+        elif kind == compound.WITHOUT:
+            sentence = get_message("CONFIRM-WITHOUT", whole=said[0], part=said[1])
+        elif kind == compound.LOOKUP:  # the value of the one row: said as the value, not as "the largest"
+            sentence = get_message("CONFIRM-LOOKUP", value=said[1], count=said[0])
         else:
             table = layer.table_of(forms[0]["column"])
             names = ", ".join(layer.title(m) for m in members or [layer.table_of(f["column"]) for f in forms])
@@ -1282,7 +1315,8 @@ class ConfirmWay:
         buttons = tuple(ask_back.Choice(s, s) for s in pending.shown) + (ask_back.Choice(none, none),)
         resources = []
         for reading in found:
-            names = cg.named_columns(catalogue, cg.read_plan(reading.form))
+            forms = [reading.form, *(form for form, _ in reading.parts)]
+            names = tuple(dict.fromkeys(n for form in forms for n in cg.named_columns(catalogue, cg.read_plan(form))))
             resources += [p + (f"/{c}" if c else "") for t, c in names for p in mb.table_paths((t,), catalogue.source_id)]
         out = Answer(ar.METRIC, message_id=plan_way.ASK, message=text, choices=buttons,
                      resources=tuple(dict.fromkeys(resources)))

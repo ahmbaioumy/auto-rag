@@ -73,6 +73,11 @@ def club(tmp_path_factory):
 
 
 def _ran(club, statement: str):
+    """(figure, "") of the statement, or (None, why not)."""
+    return _figure(club, statement)
+
+
+def _figure(club, statement: str):
     """The figure the app gives for the statement, or None when it gives none."""
     _path, engine, user = club
     way = engine._confirm_way  # noqa: SLF001
@@ -82,8 +87,9 @@ def _ran(club, statement: str):
     made = way._read(layer, statement)  # noqa: SLF001
     if made[0] != "plan":
         return None, made[1]
-    form, joins = made[2][0]
-    reading = confirm_way.Reading(form, tuple(joins), "", ())
+    kind, statements = made[1], made[2]
+    form, joins = statements[0]
+    reading = confirm_way.Reading(form, tuple(joins), "", (), kind, tuple((f, tuple(j)) for f, j in statements))
     out, rows = way.figures(reading, user)
     if out.message_id:
         return None, out.message_id
@@ -206,3 +212,46 @@ def test_the_whole_turn_says_both_steps(club):
     assert "how many different" in said and "> 2" in said, said
     out = way.answer("How many members have many visits?", user, "turn-2", _Says(statement))
     assert out.choices and "I assumed" in out.choices[0].label, out
+    never = WITHOUT[0].format(inner="")
+    out = way.answer("How many members have no visits?", user, "turn-3", _Says(never))
+    said = f"{out.read_note} {out.message} {' '.join(c.label for c in out.choices or ())}"
+    assert "without any" in said and "at least one" in said, said
+
+
+WITHOUT = ("SELECT COUNT(*) FROM members m WHERE NOT EXISTS (SELECT 1 FROM visits v WHERE v.member_id = m.member_id{inner})",
+           "SELECT COUNT(*) FROM members WHERE member_id NOT IN (SELECT member_id FROM visits{where})")
+WITH_ONE = ("SELECT COUNT(*) FROM members m WHERE EXISTS (SELECT 1 FROM visits v WHERE v.member_id = m.member_id{inner})",
+            "SELECT COUNT(*) FROM visits v WHERE EXISTS (SELECT 1 FROM uses u WHERE u.visit_id = v.visit_id AND u.item = 'net')")
+
+
+def test_none_and_at_least_one_are_counted_once_each(club):
+    path, _engine, _user = club
+    seen = collections.Counter()
+    wrong: list[str] = []
+    for at in range(SEED, SEED + DATABASES):
+        rng = random.Random(5000 + at)
+        data = _rows(rng)
+        _write(path, data)
+        year = rng.choice((0, 2021))
+        inner = f" AND YEAR(v.visit_date) = {year}" if year else ""
+        visited = {m for _v, m, day in data["visits"] if not year or day.startswith(str(year))}
+        where = f" WHERE YEAR(visit_date) = {year}" if year else ""
+        with_net = {v for _i, v, item, _x in data["uses"] if item == "net"}
+        cases = [(WITHOUT[0].format(inner=inner), len(data["members"]) - len(visited) if visited else None),
+                 (WITHOUT[1].format(where=where), len(data["members"]) - len(visited) if visited else None),
+                 (WITH_ONE[0].format(inner=inner), len(visited) if visited else None),
+                 (WITH_ONE[1], len(with_net) if with_net else None)]
+        member = rng.choice(data["members"])
+        cases.append((f"SELECT member_id FROM members WHERE member_name = '{member[1]}'", member[0]))
+        cases.append(("SELECT member_id FROM members WHERE member_id > 1", None))  # none or several: never one of them
+        if len(data["members"]) == 2:
+            cases.pop()
+        for at_case, (statement, yard) in enumerate(cases):
+            figure, why = _ran(club, statement)
+            if figure is None:
+                continue
+            seen[at_case] += 1
+            if yard is None or figure != yard:
+                wrong.append(f"db {at}: {statement}: app {figure}, rows {yard}")
+    assert not wrong, "\n".join(wrong[:20])
+    assert all(seen[case] for case in range(4)), dict(seen)

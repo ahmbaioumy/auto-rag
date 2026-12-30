@@ -27,7 +27,11 @@ THE STATEMENT
 - How many different things have rows, or have more than n of them: SELECT COUNT(*) FROM (SELECT key FROM ...
   GROUP BY key HAVING COUNT(*) > 3) q; without the HAVING when no number is said. HAVING compares COUNT(*),
   COUNT(DISTINCT column) or SUM(column) with one number. Use this to count things that are reached over two LINKS.
-- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING anywhere else, a UNION for anything else, CASE anywhere else, CAST,
+- Things that have none, or at least one, of another table: SELECT COUNT(*) FROM things t WHERE NOT EXISTS (SELECT 1
+  FROM rows r WHERE r.key = t.key) (at least one: EXISTS). Further conditions join with AND, inside for the rows,
+  outside for the things.
+- One stored number of one named thing (not a total): SELECT column FROM ... WHERE name_column = 'value'.
+- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING anywhere else (but the forms above), a UNION for anything else, CASE anywhere else, CAST,
   ROUND or a calculation other than the ones above. Nothing after the statement; end it with ;
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 
@@ -47,6 +51,8 @@ QUESTION: What is the average number of minutes a member spent in visits in 2019
 SELECT AVG(t) FROM (SELECT member_id, SUM(minutes) AS t FROM visits WHERE YEAR(visit_date) = 2019 GROUP BY member_id) q
 QUESTION: How many members visited more than 10 times?
 SELECT COUNT(*) FROM (SELECT member_id FROM visits GROUP BY member_id HAVING COUNT(*) > 10) q
+QUESTION: How many members never visited in 2019?
+SELECT COUNT(*) FROM members m WHERE NOT EXISTS (SELECT 1 FROM visits v WHERE v.member_id = m.member_id AND YEAR(v.visit_date) = 2019)
 QUESTION: What percentage of the visits in 2018 were short, under 30 minutes?
 SELECT COUNT(CASE WHEN minutes < 30 THEN 1 END) * 100.0 / COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018;
 QUESTION: Were there more visits in May 2019 than in May 2018?
