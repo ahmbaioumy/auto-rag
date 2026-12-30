@@ -115,6 +115,16 @@ Name the figure and the period. Example: the total sales in March 2026. Use the 
 
 What you say Yes to is saved for you only. The next time you are asked again with a button before a number is shown. Open “Your saved words” to see them, and select “Forget” to remove one. A saved word never gives you a right you do not have. After your rights change, what you saved is not shown and not used until you ask and confirm again. The page then shows only how many entries you can no longer see, and lets you forget them.
 
+### Read live or from the knowledge layer
+
+Under each figure the app says where it comes from: “Read live from the source at 14:32” or “From the knowledge layer of 30 Dec 07:00”.
+
+An administrator decides this with one switch: Settings, chat, “Read every figure live from the source”. It asks for a second yes, and the page shows who changed it last. It works from the next question; no restart and no new Build.
+
+- Only an SQL Server database can be read live. For files and documents the knowledge layer is used, and the answer says so.
+- If the source cannot be reached or is too slow, you get a message and no number. The app never shows the older copy in its place.
+- Some questions cannot be read live yet, for example the latest value or a stock on one date. They give no number while the switch is on.
+
 Select “New conversation” to start again. Select “Sign out” when you finish.
 
 ## Glossary
@@ -128,6 +138,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 - Data source: the database the app reads.
 - Figure: a named number you can ask about.
 - Knowledge layer: what the app learned from your tables during the Build.
+- Read live: a figure calculated in your database at the moment you ask.
 - Link: how rows in one table belong to rows in another.
 - Period: the dates a number covers.
 - Proposal: what the app suggests and you must check.
