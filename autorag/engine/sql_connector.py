@@ -1,13 +1,16 @@
-"""Synthetic read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
+"""Read-only SQL connector & least-privilege identity (CORE-DB-01/02, OI-13)."""
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
 import secrets
 import sqlite3
+import threading
 import time
 import uuid
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,7 +29,8 @@ from autorag.engine.config import (
     is_loopback_server,
     is_owner_sql_02_verified,
 )
-from autorag.engine.egress_guard import EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.egress_guard import RELEASE_LOCK, EgressBlockedError, EgressGuard, LoopbackForwarder
+from autorag.engine.stop_errors import ModelDeadlineError
 from autorag.engine.sql_guard import validate_and_bound_sql
 from autorag.engine.tds_tls import connect_tds_tls, get_tds_tls_protocol_version
 
@@ -45,12 +49,55 @@ EXECUTE_PERM_SQL = (
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
+class ReadStopped(RuntimeError):
+    """The admin's Stop ended a running read."""
+
+
+_RUNNING: set[Callable[[], None]] = set()  # one way to end each table read that is running now
+_RUNNING_LOCK = threading.Lock()
+
+
+def cancel_running_reads() -> int:
+    """Stop: every table read of the copy that is running now is ended, also one that waits for the server."""
+    with _RUNNING_LOCK:
+        running = tuple(_RUNNING)
+    for end in running:
+        end()
+    return len(running)
+
+
+class Unreadable(str):
+    """A stored text that is no UTF-8: it stands here with marks for the unreadable bytes, and is counted, never stopping."""
+
+
+def _text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return Unreadable(raw.decode("utf-8", errors="replace"))
+
+
 class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
 
 
 class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
+
+
+_FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FAILED": "certificate"}
+
+
+def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
+    """Return a safe category for the admin source test; never return a driver message."""
+    cause = getattr(exc, "orig", None)
+    text_value = (str(exc) + " " + str(cause or "")).casefold()
+    svc = config_service or ConfigService()
+    if any(str(term) in text_value for term in svc.engine_setting("connection_errors", "login_markers")):
+        return "AUTHENTICATION_FAILED"
+    if any(str(word) in text_value for word in svc.engine_setting("connection_errors", "certificate_markers")):
+        return "CERTIFICATE_VERIFY_FAILED"
+    return "CONNECTION_FAILED"
 
 
 @dataclass(frozen=True)
@@ -63,6 +110,7 @@ class ConnectionStatus:
     principal_checked: bool
     message: str
     error_code: str | None = None
+    failure_kind: str | None = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +200,7 @@ def _verify_sqlite_read_only_conn(conn: Any, config_service: ConfigService) -> b
 
 
 class SqliteSqlAlchemyExecutor:
-    """Internal executor backed by SQLAlchemy (SQLite mode=ro and synthetic SQLAlchemy mocks)."""
+    """Internal executor backed by SQLAlchemy (SQLite mode=ro and SQLAlchemy mocks)."""
 
     def __init__(
         self,
@@ -268,6 +316,81 @@ class SqliteSqlAlchemyExecutor:
         self._engine.dispose()
 
 
+def bind_named_params(sql: str, names: Collection[str]) -> str:
+    """Rewrite `:name` to pytds `%(name)s` ONLY in code text.
+
+    Quoted string literals ('..'), quoted identifiers (".." and [..]), `--` and `/* */` comments are copied
+    byte for byte, so a placeholder-looking text inside them is never bound. Values are never put into the text.
+    """
+    out: list[str] = []
+    i, n = 0, len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch in ("'", '"', "["):
+            close = "]" if ch == "[" else ch
+            j = i + 1
+            while j < n:
+                if sql[j] == close:
+                    if j + 1 < n and sql[j + 1] == close:
+                        j += 2
+                        continue
+                    break
+                j += 1
+            end = min(j + 1, n)
+        elif ch == "-" and sql.startswith("--", i):
+            nl_at = sql.find("\n", i)
+            end = n if nl_at < 0 else nl_at
+        elif ch == "/" and sql.startswith("/*", i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if sql.startswith("/*", j):
+                    depth, j = depth + 1, j + 2
+                elif sql.startswith("*/", j):
+                    depth, j = depth - 1, j + 2
+                else:
+                    j += 1
+            end = j
+        elif ch == ":" and (i == 0 or sql[i - 1] != ":") and not sql.startswith("::", i):
+            m = re.match(r"[A-Za-z_][A-Za-z0-9_]*\b", sql[i + 1 :])
+            if m and m.group(0) in names:
+                out.append(f"%({m.group(0)})s")
+                i += 1 + m.end()
+                continue
+            end = i + 1
+        else:
+            end = i + 1
+        out.append(sql[i:end].replace("%", "%%"))
+        i = end
+    return "".join(out)
+
+
+# Catalogue facts of one table (engine-built, parameters bound). The base type decides how a value is read; a user-defined
+# alias type is read as its base type.
+_COPY_CATALOGUE_SQL = (
+    "SELECT o.object_id AS object_id, CONVERT(nvarchar(40),o.create_date,127) AS create_date, "
+    "c.column_id AS column_id,c.name AS column_name,ISNULL(b.name,t.name) AS native_type_name,c.precision AS precision, "
+    "c.scale AS scale,c.max_length AS declared_length,c.collation_name AS collation "
+    "FROM sys.objects o JOIN sys.schemas s ON s.schema_id=o.schema_id "
+    "JOIN sys.columns c ON c.object_id=o.object_id JOIN sys.types t ON t.user_type_id=c.user_type_id "
+    "LEFT JOIN sys.types b ON b.user_type_id=c.system_type_id "
+    "WHERE s.name=:schema AND o.name=:table AND o.type='U' ORDER BY c.column_id"
+)
+
+# Types that Python cannot hold exactly are turned into text by the server, with every digit (time has 7 places,
+# Python has 6).
+_COPY_AS_TEXT = {
+    "date": "CONVERT(char(10),{0},23)", "datetime": "CONVERT(varchar(33),{0},126)",
+    "smalldatetime": "CONVERT(varchar(33),{0},126)", "datetime2": "CONVERT(varchar(33),{0},126)",
+    "datetimeoffset": "CONVERT(varchar(40),{0},121)", "time": "CONVERT(varchar(16),{0})",
+    "uniqueidentifier": "CONVERT(char(36),{0})", "xml": "CONVERT(nvarchar(max),{0})",
+}
+
+
+def _copy_expression(quoted: str, native_type: str) -> str:
+    form = _COPY_AS_TEXT.get(native_type)
+    return quoted if form is None else form.format(quoted) + " AS " + quoted
+
+
 class TdsReadOnlyExecutor:
     """Internal read-only SQL Server executor using python-tds over connect_tds_tls + LoopbackForwarder."""
 
@@ -301,18 +424,23 @@ class TdsReadOnlyExecutor:
         self.last_client_bytes_after_handshake: int = 0
 
     @contextmanager
-    def _open_connection(self, timeout: float) -> Iterator[Any]:
+    def _open_connection(self, timeout: float, login_timeout: float | None = None) -> Iterator[Any]:
+        login_timeout = timeout if login_timeout is None else login_timeout
         self._egress_guard.ensure_healthy()
         engine_host = str(self._config.get("network.engine_host"))
-        pinned_ip = (
-            self._host
-            if self._host == engine_host
-            else self._egress_guard.resolve_host_ipv4(self._host, self._port)
-        )
+        if self._host == engine_host:
+            try:
+                ipaddress.IPv4Address(self._host)
+            except ipaddress.AddressValueError:
+                pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+            else:
+                pinned_ip = self._host
+        else:
+            pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
         with LoopbackForwarder(
             pinned_ip,
             self._port,
-            connect_timeout_sec=timeout,
+            connect_timeout_sec=login_timeout,
             config_service=self._config_service,
             egress_guard=self._egress_guard,
         ) as fwd:
@@ -327,7 +455,7 @@ class TdsReadOnlyExecutor:
                 user=self._username,
                 password=self._password,
                 database=self._database,
-                login_timeout=timeout,
+                login_timeout=login_timeout,
                 timeout=timeout,
                 config_service=self._config_service,
                 egress_guard=self._egress_guard,
@@ -397,7 +525,9 @@ class TdsReadOnlyExecutor:
             cur = conn.cursor()
             try:
                 if params:
-                    cur.execute(sql, dict(params))
+                    param_dict = dict(params)
+                    bound_sql = bind_named_params(sql, param_dict)
+                    cur.execute(bound_sql, param_dict)
                 else:
                     cur.execute(sql)
                 fetched = cur.fetchmany(max_rows) if max_rows is not None else cur.fetchall()
@@ -462,6 +592,9 @@ class ReadOnlySqlConnector:
         self._principal_checked = False
         self._connection_verified = False
         self._egress_guard = egress_guard
+        self.statement_timeout_sec: float | None = None  # lowers the query timeout for one statement
+        self._hold_snapshot = False  # the tables of a copy are read in one transaction
+        self._held: tuple[Any, ...] | None = None  # (what to leave, connection, cursor, the source has a snapshot)
         if executor is not None:
             self._executor: _SqlExecutor = executor
         else:
@@ -489,8 +622,11 @@ class ReadOnlySqlConnector:
         kind: str,
         rule_id: str,
         details: dict[str, Any] | None = None,
+        before_commit: Callable[[], None] | None = None,
     ) -> None:
         if self._audit_store is None:
+            if before_commit is not None:
+                before_commit()
             return
         protocol = "SQLITE" if self._dialect == "sqlite" else "TDS"
         self._audit_store.record_event(
@@ -501,6 +637,7 @@ class ReadOnlySqlConnector:
             remote_ip=str(self._config.get("network.engine_host")),
             remote_port=int(self._config_service.engine_setting("audit", "sentinel_no_port")),
             details=details or {},
+            before_commit=before_commit,
         )
 
     @classmethod
@@ -519,12 +656,16 @@ class ReadOnlySqlConnector:
         timeout_sec = float(cfg.get("sources.query_timeout_sec"))
         resolved = Path(db_path).resolve()
         if not resolved.is_file():
-            raise FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing = FileNotFoundError(svc.get_message("MSG-SQL-03", db_path=resolved))
+            missing.failure_kind = "database_unreachable"  # the daily update names this reason and tries again
+            raise missing
 
         ro_uri = f"{resolved.as_uri()}?mode=ro"
 
         def _connect_ro() -> sqlite3.Connection:
-            return sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn = sqlite3.connect(ro_uri, uri=True, timeout=timeout_sec)
+            conn.text_factory = _text  # one value that is no UTF-8 never stops a reading
+            return conn
 
         engine = create_engine("sqlite://", creator=_connect_ro, poolclass=NullPool)
 
@@ -777,16 +918,34 @@ class ReadOnlySqlConnector:
                 read_only_enforced=False,
                 principal_checked=False,
                 message=self._config_service.get_message("MSG-SQL-07", error_type=type(exc).__name__),
-                error_code="CONNECTION_FAILED",
+                error_code=_connection_error_code(exc, self._config_service),
+                failure_kind=_FAILURE_KINDS.get(_connection_error_code(exc, self._config_service), "database_unreachable"),
             )
+
+    def database_unreachable(self) -> bool:
+        """True when the database can not be reached now (file gone, server off). Read-only probe; unlike `test_connection`
+        it leaves the verified state as it is, so the next question works as soon as the database is back."""
+        self._egress_guard.ensure_healthy()
+        try:
+            self._executor._probe()  # noqa: SLF001
+        except EgressBlockedError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - classified like the connection test
+            code = _connection_error_code(exc, self._config_service)
+            return _FAILURE_KINDS.get(code, "database_unreachable") == "database_unreachable"
+        return False
 
     def execute_query(
         self,
         sql: str,
         params: Mapping[str, Any] | None = None,
+        *,
+        deadline: float | None = None,
     ) -> list[dict[str, Any]]:
         """Validate SQL unconditionally via Step 6 sql_guard and execute read-only via one gate path."""
         self._egress_guard.ensure_healthy()
+        if deadline is not None and time.monotonic() >= deadline:
+            raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
         if not self._connection_verified:
             raise ConnectorSecurityError(
                 self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
@@ -801,11 +960,14 @@ class ReadOnlySqlConnector:
             config_service=self._config_service,
         )
         correlation_id = uuid.uuid4().hex
+        timeout = float(guarded.timeout_sec)
+        if self.statement_timeout_sec is not None:
+            timeout = min(timeout, self.statement_timeout_sec)  # a caller's time budget can only shorten the limit
         try:
             rows = self._executor._execute(  # noqa: SLF001
                 guarded.sql,
                 params,
-                float(guarded.timeout_sec),
+                timeout,
                 max_rows=guarded.max_rows,
             )
         except EgressBlockedError:
@@ -815,30 +977,280 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
-        self._audit(
-            kind="sql_query_executed",
-            rule_id="CORE-DB-02",
-            details={
-                "dialect": self._dialect,
-                "tables": list(guarded.referenced_tables),
-                "row_count": len(rows),
-                "correlation_id": correlation_id,
-            },
-        )
-        try:
-            self._egress_guard.ensure_healthy()
-        except EgressBlockedError:
-            rows.clear()
+        # The engine works on the real, typed rows. Masking happens where rows are SHOWN/EXPORTED/LOGGED/sent to a
+        # model: audit.release_rows (by column class), never inside the connector.
+        halted: EgressBlockedError | None = None
+        deadline_hit = False
+        with RELEASE_LOCK:  # ONE lock: checks -> audit (pre-commit deadline check) -> post-audit check -> return
+            if deadline is not None and time.monotonic() >= deadline:
+                deadline_hit = True
+            else:
+                try:
+                    self._egress_guard.ensure_healthy()
+                except EgressBlockedError as exc:
+                    halted = exc
+            if halted is None and not deadline_hit:
+                def _check_deadline_before_commit() -> None:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+                try:
+                    self._audit(
+                        kind="sql_query_executed",
+                        rule_id="CORE-DB-02",
+                        details={
+                            "dialect": self._dialect,
+                            "tables": list(guarded.referenced_tables),
+                            "row_count": len(rows),
+                            "correlation_id": correlation_id,
+                        },
+                        before_commit=_check_deadline_before_commit,
+                    )
+                except ModelDeadlineError:
+                    deadline_hit = True
+                else:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        deadline_hit = True
+                    else:
+                        try:  # post-audit check: a halt that landed during the audit write discards the rows
+                            self._egress_guard.ensure_healthy()
+                        except EgressBlockedError as exc:
+                            halted = exc
+                        else:
+                            return rows
+        rows.clear()
+        if halted is not None:
             self._audit(
                 kind="result_discarded_on_halt",
                 rule_id="CORE-DB-02",
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
+            raise halted
+        self._audit(
+            kind="result_discarded_on_stop",
+            rule_id="CORE-DB-02",
+            details={"correlation_id": correlation_id, "reason": "deadline_exceeded"},
+        )
+        raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+    def _copy_guard(self, schema: str, table: str) -> None:
+        """The same gate for reading a table's catalogue and for copying its rows."""
+        self._egress_guard.ensure_healthy()
+        if not self._connection_verified:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-07", error_type="verification_required"))
+        if not schema or not table:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+        allowed = {str(value).casefold() for value in self._allowed_tables}
+        if f"{schema}.{table}".casefold() not in allowed and table.casefold() not in allowed:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-24"))
+        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+
+    @staticmethod
+    def _catalogue_rows(cursor: Any, schema: str, table: str) -> list[dict[str, Any]]:
+        cursor.execute(bind_named_params(_COPY_CATALOGUE_SQL, ("schema", "table")), {"schema": schema, "table": table})
+        names = tuple(str(item[0]) for item in (cursor.description or ()))
+        return [dict(zip(names, row)) for row in cursor.fetchall()]
+
+    def read_table_catalogue(self, *, schema: str, table: str) -> dict[str, Any]:
+        """Column facts and native identities of one allowlisted table. Catalogue only, never a row."""
+        self._copy_guard(schema, table)
+        timeout = float(self._config.get("sources.query_timeout_sec"))
+        try:
+            if isinstance(self._executor, TdsReadOnlyExecutor):
+                with self._executor._open_connection(timeout) as connection:
+                    self._executor._verify_connection(connection)
+                    self._egress_guard.ensure_healthy()
+                    cursor = connection.cursor()
+                    try:
+                        result = self._catalogue_rows(cursor, schema, table)
+                    finally:
+                        cursor.close()
+            elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                with self._executor._engine.connect() as connection:
+                    quoted = '"' + table.replace('"', '""') + '"'
+                    result = [{"object_id": None, "create_date": None, "column_id": row[0], "column_name": row[1],
+                               "native_type_name": row[2], "precision": None, "scale": None, "declared_length": None,
+                               "collation": None}
+                              for row in connection.exec_driver_sql("PRAGMA table_xinfo(" + quoted + ")").fetchall()]
+            else:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            self._egress_guard.ensure_healthy()
+        except (EgressBlockedError, ConnectorSecurityError):
             raise
-        return rows
+        except Exception as exc:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        table_native = None
+        if result and result[0].get("object_id") is not None:
+            table_native = f"object:{result[0]['object_id']};create:{result[0]['create_date']}"
+        catalogue = tuple({**row, "table_native_key": table_native, "native_key": (
+            f"object:{row['object_id']};create:{row['create_date']};column:{row['column_id']}"
+            if row.get("object_id") is not None else None)} for row in result)
+        self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"table": table})
+        return {"catalogue": catalogue, "table_native_key": table_native}
+
+    def stream_table(
+        self,
+        *,
+        schema: str,
+        table: str,
+        columns: Sequence[str],
+        batch_size: int,
+        timeout_sec: float,
+        on_rows: Callable[[Sequence[Sequence[Any]]], None],
+    ) -> dict[str, Any]:
+        """Count and stream one allowlisted table over one read-only connection, inside one transaction.
+
+        `on_rows` gets batches of rows, each in the order of `columns`. `timeout_sec` is the limit of the COPY of this
+        table (its own setting), not the limit of a question's query. The server's and database's settings are only
+        read: snapshot isolation is used when the database already allows it, else read committed and the basis says so.
+        """
+        self._copy_guard(schema, table)
+        if not callable(on_rows) or batch_size < 1 or timeout_sec <= 0:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+        timeout = float(timeout_sec)
+        deadline = time.monotonic() + timeout
+        tsql = self._dialect != "sqlite"
+        quote = (lambda value: "[" + value.replace("]", "]]") + "]") if tsql else (
+            lambda value: '"' + value.replace('"', '""') + '"')
+        relation = quote(schema) + "." + quote(table)
+        count_sql = f"SELECT {'COUNT_BIG' if tsql else 'COUNT'}(1) FROM {relation}"
+        correlation_id = uuid.uuid4().hex
+        basis = "unestablished"
+        expected = rows_read = 0
+        callback_error: BaseException | None = None
+
+        stop = threading.Event()
+        ending: list[Callable[[], None]] = []
+
+        def end() -> None:
+            stop.set()
+            for close in ending:
+                try:
+                    close()
+                except Exception:  # noqa: BLE001 - it is being ended
+                    pass
+
+        def check() -> None:
+            if stop.is_set():
+                raise ReadStopped("read_stopped")
+            self._egress_guard.ensure_healthy()
+            if time.monotonic() >= deadline:
+                raise ModelDeadlineError(self._config_service.get_message("MSG-OFF-05"))
+
+        def consume(cursor: Any, projection: list[str]) -> None:
+            nonlocal expected, rows_read, callback_error
+            check()
+            cursor.execute(count_sql)
+            expected = int(cursor.fetchone()[0])
+            check()
+            cursor.execute("SELECT " + (",".join(projection) or "1") + " FROM " + relation)
+            while True:
+                check()
+                batch = cursor.fetchmany(batch_size)
+                if not batch:
+                    return
+                try:
+                    on_rows(batch if projection else [()] * len(batch))
+                except BaseException as exc:
+                    callback_error = exc
+                    raise
+                rows_read += len(batch)
+
+        with _RUNNING_LOCK:
+            _RUNNING.add(end)
+        try:
+            if isinstance(self._executor, TdsReadOnlyExecutor):
+                if self._held is None:
+                    login = float(self._config.get("sources.query_timeout_sec"))
+                    leave = self._executor._open_connection(timeout, login_timeout=login)
+                    connection = leave.__enter__()
+                    try:
+                        self._executor._verify_connection(connection)
+                        cursor = connection.cursor()
+                        # Asked first: SET ... SNAPSHOT succeeds even where it is not allowed; the first read then fails.
+                        cursor.execute("SELECT snapshot_isolation_state FROM sys.databases WHERE database_id = DB_ID()")
+                        state = cursor.fetchone()
+                        snapshot = state is not None and int(state[0]) == 1
+                        cursor.execute("SET TRANSACTION ISOLATION LEVEL " + ("SNAPSHOT" if snapshot else "READ COMMITTED"))
+                        cursor.execute("BEGIN TRANSACTION")
+                    except BaseException:
+                        leave.__exit__(None, None, None)
+                        raise
+                    self._held = (leave, connection, cursor, snapshot)
+                _leave, connection, cursor, snapshot = self._held
+                ending.append(connection.close)  # ends a read that waits for the server
+                check()
+                types = {str(row["column_name"]): str(row["native_type_name"]).casefold()
+                         for row in self._catalogue_rows(cursor, schema, table)}
+                consume(cursor, [_copy_expression(quote(name), types.get(name, "")) for name in columns])
+                basis = "transaction_snapshot" if snapshot else "unestablished"
+            elif isinstance(self._executor, SqliteSqlAlchemyExecutor):
+                if self._held is None:
+                    leave = self._executor._engine.connect()
+                    raw = leave.__enter__().connection.driver_connection
+                    cursor = raw.cursor()
+                    cursor.execute("BEGIN")
+                    self._held = (leave, raw, cursor, True)
+                _leave, raw, cursor, _snapshot = self._held
+                ending.append(raw.interrupt)
+                steps = int(self._config_service.engine_setting("sql_connector", "sqlite_progress_handler_steps"))
+                raw.set_progress_handler(
+                    lambda: 1 if stop.is_set() or time.monotonic() >= deadline
+                    or not self._egress_guard.is_healthy() else 0, steps)
+                try:
+                    consume(cursor, [quote(name) for name in columns])
+                finally:
+                    raw.set_progress_handler(None, 0)
+                basis = "transaction_snapshot"  # one read transaction of the file
+            else:
+                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-27"))
+            if not self._hold_snapshot:
+                self._end_snapshot()
+            self._egress_guard.ensure_healthy()
+        except (EgressBlockedError, ConnectorSecurityError):
+            self._end_snapshot()
+            raise
+        except BaseException as exc:
+            self._end_snapshot()
+            if stop.is_set():
+                raise ReadStopped("read_stopped") from exc
+            if callback_error is not None:
+                raise callback_error
+            if not isinstance(exc, Exception):
+                raise
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-31")) from exc
+        finally:
+            with _RUNNING_LOCK:
+                _RUNNING.discard(end)
+        self._audit(kind="sql_table_streamed", rule_id="CORE-DB-02", details={
+            "correlation_id": correlation_id, "dialect": self._dialect, "table": table,
+            "rows_read": rows_read, "count_match": rows_read == expected,
+        })
+        return {"count": rows_read, "catalog_count": expected, "basis": basis, "consistency_token": None}
+
+    def hold_snapshot(self) -> None:
+        """Every table streamed from now until `close` is read in one transaction: one moment where the source has a
+        snapshot."""
+        self._hold_snapshot = True
+
+    def _end_snapshot(self) -> None:
+        held, self._held = self._held, None
+        if held is None:
+            return
+        leave, raw, cursor, _snapshot = held
+        for end in (cursor.close, getattr(raw, "rollback", None), lambda: leave.__exit__(None, None, None)):
+            if end is None:
+                continue
+            try:
+                end()
+            except Exception:  # noqa: BLE001 - the connection is given up either way
+                pass
 
     def close(self) -> None:
         """Close the underlying executor."""
+        self._hold_snapshot = False
+        self._end_snapshot()
         self._executor.close()
 
 

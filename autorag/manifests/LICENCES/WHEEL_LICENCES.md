@@ -37,3 +37,26 @@
 - pydantic-2.14.4-py3-none-any.whl: MIT
 - pydantic_core-2.50.5-cp312-cp312-win_amd64.whl: MIT
 - pyopenssl-26.5.1-py3-none-any.whl: Apache-2.0
+- annotated_doc-0.0.4-py3-none-any.whl: MIT
+- click-8.3.1-py3-none-any.whl: BSD-3-Clause
+- fastapi-0.168.0-py3-none-any.whl: MIT
+- jinja2-3.1.6-py3-none-any.whl: BSD-3-Clause
+- markupsafe-3.0.3-cp312-cp312-win_amd64.whl: BSD-3-Clause
+- opentelemetry_api-1.46.2-py3-none-any.whl: Apache-2.0
+- sniffio-1.3.1-py3-none-any.whl: MIT / Apache-2.0
+- starlette-1.6.0-py3-none-any.whl: BSD-3-Clause
+- uvicorn-0.30.3-py3-none-any.whl: BSD-3-Clause
+- pdfplumber-0.11.11-py3-none-any.whl: MIT
+- pdfminer_six-20260107-py3-none-any.whl: MIT
+- pillow-13.0.0-cp312-cp312-win_amd64.whl: MIT-CMU
+- charset_normalizer-3.5.3-cp312-cp312-win_amd64.whl: MIT
+- trafilatura-2.4.0-py3-none-any.whl: Apache-2.0
+- courlan-1.5.0-py3-none-any.whl: Apache-2.0
+- htmldate-1.11.0-py3-none-any.whl: Apache-2.0
+- dateparser-1.5.1-py3-none-any.whl: BSD-3-Clause
+- python_dateutil-4.0.0-py3-none-any.whl: BSD-3-Clause
+- pytz-2026.6-py2.py3-none-any.whl: MIT
+- regex-2026.12.31-cp312-cp312-win_amd64.whl: Apache-2.0 AND CNRI-Python
+- tzlocal-5.4.5-py3-none-any.whl: MIT
+- tzdata-2026.6-py2.py3-none-any.whl: Apache-2.0
+- urllib3-2.8.1-py3-none-any.whl: MIT
