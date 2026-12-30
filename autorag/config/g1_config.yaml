@@ -1244,6 +1244,18 @@ answer:
   # Topic: answers. Plain name: "Read the question a second time when a click would be needed". Default on, recommended on,
   # range on | off. The same reading twice stands first; two different ones are both asked about.
   confirm_two_readings: "on"
+  # Topic: answers. Plain name: "Show the AI examples made from your data". The app makes example questions with their
+  # calculation from the confirmed layer and gives the nearest ones with each question. Default off, range on | off.
+  confirm_examples: "off"
+  # Topic: answers. Plain name: "Examples given with one question". Default 4, recommended 4, range 3-5.
+  confirm_examples_count: 4
+  # Topic: answers. Plain name: "Most examples made for one layer". Default 600, recommended 600, range 50-5000.
+  confirm_examples_max: 600
+  # Topic: answers. Plain name: "Longest time for making the examples". Default 20, recommended 20, range 1-120 seconds.
+  confirm_examples_seconds: 20
+  # Topic: answers. Plain name: "Hold the AI to the calculations the app can do". The reply can only be written in the forms
+  # the app reads, with the names open to the person. Default off, range on | off.
+  confirm_grammar: "off"
   # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
   dialog_friendly_replies: "on"
   # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the
@@ -2640,41 +2652,6 @@ build:
     recommended: 3
     range: "0..3"
     help: "Example values shown for one column."
-    topic: "build"
-  example_max_per_layer:
-    name: "Most examples made for one confirmed layer"
-    default: 160
-    recommended: 160
-    range: "1..5000"
-    help: "Bounds the saved example count and work in one Build."
-    topic: "build"
-  example_time_seconds:
-    name: "Time spent making examples"
-    default: 8
-    recommended: 8
-    range: "1..120"
-    help: "Bounds the time spent making examples in one Build."
-    topic: "build"
-  example_notation_chars:
-    name: "Longest example calculation"
-    default: 2000
-    recommended: 2000
-    range: "64..20000"
-    help: "Bounds checker work by limiting notation length."
-    topic: "build"
-  example_retrieval_limit:
-    name: "Examples supplied with a question"
-    default: 4
-    recommended: 4
-    range: "3..5"
-    help: "Keeps supplied context small while limiting the number of examples."
-    topic: "build"
-  example_retrieval_minimum:
-    name: "Fewest examples needed for a match"
-    default: 3
-    recommended: 3
-    range: "3..5"
-    help: "Avoids supplying too few examples to provide a useful comparison."
     topic: "build"
   instruction_tokens:
     name: "Room for instructions"

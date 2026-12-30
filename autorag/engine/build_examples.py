@@ -1,424 +1,311 @@
-﻿"""Build deterministic, permission-aware examples from an approved SQL notation relation.
+﻿"""Example questions made from the confirmed layer, and the grammar of the notation the local model may write.
 
-Wording forms and numeric budgets are supplied by the caller from the versioned settings/strings
-layer. This module has no model, database, publication, or approval side effects.
-"""
+Code writes every statement, never a model. A statement is kept only when the app's own reader and checks accept it for this
+person (`accepts`), so an example can name nothing that person may not see and nothing the admin has not opened. The wording
+comes from sentence forms of the strings file with the layer's own names; there is no word of any topic here."""
 from __future__ import annotations
 
-from dataclasses import dataclass
-import json
-from pathlib import Path
+import collections
+import math
 import re
 import time
-from typing import Any, Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
-from autorag.engine import sql_notation
-from autorag.engine.config import SETTINGS_FILE
-from autorag.tools.config_loader import shared_proof_config, shared_yaml
+from autorag.engine import generated_measures as gm
 
-_WORD = re.compile(r"[^\W_]+", re.UNICODE)
-_ALLOWED_OPS = {
-    "rows": "COUNT(*)",
-    "different": "COUNT(DISTINCT {measure})",
-    "sum": "SUM({measure})",
-    "average": "AVG({measure})",
-    "smallest": "MIN({measure})",
-    "largest": "MAX({measure})",
-}
-_REQUIRED_SETTINGS = frozenset({"max_examples_per_build", "time_limit_seconds", "max_notation_chars",
-                                "retrieval_minimum", "retrieval_limit"})
-_TEXTS_FILE = Path(__file__).resolve().parents[1] / "ui" / "core_settings_texts.yaml"
-
-
-def configured_inputs() -> tuple["ExampleSettings", Mapping[str, Sequence[str]]]:
-    """Read recommended budgets and the shipped sentence forms from app-owned files."""
-    defaults = shared_proof_config(SETTINGS_FILE)["build"]
-    texts = shared_yaml(_TEXTS_FILE)["example_sentence_forms"]
-    settings = ExampleSettings(defaults["example_max_per_layer"], defaults["example_time_seconds"],
-                               defaults["example_notation_chars"], defaults["example_retrieval_minimum"],
-                               defaults["example_retrieval_limit"])
-    return settings, texts
-
-
-def confirmed_metadata(relation: sql_notation.Relation, cards: Sequence[Mapping[str, Any]]) -> tuple[
-        dict[str, str], dict[str, str], dict[str, tuple[str, ...]]]:
-    """Project confirmed card text and units onto unambiguous relation columns.
-
-    Resource ids are the relation's own table and column ids, which the live ACL checks directly.
-    """
-    named_cards: dict[str, list[Mapping[str, Any]]] = {}
-    for card in cards:
-        if card.get("kind") == "column" and isinstance(card.get("name"), str):
-            named_cards.setdefault(card["name"], []).append(card)
-    meanings: dict[str, str] = {}
-    units: dict[str, str] = {}
-    needed_rights: dict[str, tuple[str, ...]] = {}
-    table = relation.table_id or relation.name
-    needed_rights[table] = (table,)
-    for column in relation.columns:
-        matches = named_cards.get(column.name, ())
-        if len(matches) == 1:
-            card = matches[0]
-            if isinstance(card.get("text"), str):
-                meanings[column.id] = card["text"]
-            if isinstance(card.get("unit"), str):
-                units[column.id] = card["unit"]
-        needed_rights[column.id] = (column.id,)
-    return meanings, units, needed_rights
-
-
-@dataclass(frozen=True)
-class ExampleSettings:
-    """Explicit build budgets. Values must be read from the application's setting service."""
-
-    max_examples_per_build: int
-    time_limit_seconds: float
-    max_notation_chars: int
-    retrieval_minimum: int
-    retrieval_limit: int
-
-    @classmethod
-    def from_mapping(cls, values: Mapping[str, Any]) -> "ExampleSettings":
-        if not _REQUIRED_SETTINGS <= values.keys():
-            raise ValueError("missing example builder settings")
-        settings = cls(*(values[key] for key in ("max_examples_per_build", "time_limit_seconds", "max_notation_chars",
-                                                 "retrieval_minimum", "retrieval_limit")))
-        if any(isinstance(value, bool) or not isinstance(value, int) or value < 1
-               for value in (settings.max_examples_per_build, settings.max_notation_chars,
-                             settings.retrieval_minimum, settings.retrieval_limit)):
-            raise ValueError("example count and notation limits must be positive integers")
-        if settings.retrieval_minimum > settings.retrieval_limit:
-            raise ValueError("retrieval minimum cannot exceed its maximum")
-        if isinstance(settings.time_limit_seconds, bool) or not isinstance(settings.time_limit_seconds, (int, float)) \
-                or settings.time_limit_seconds <= 0:
-            raise ValueError("example time limit must be positive")
-        return settings
+_PLAIN = re.compile(r"[A-Za-z_]\w*")
+_DATES = re.compile(r"dates (\d{4})-\d{2}-\d{2} to (\d{4})-\d{2}-\d{2}")
+_NUMBER = re.compile(r"-?\d+(\.\d+)?")
+_VALUE_LETTERS = 30  # as the cards of the chat: a longer value is a text, not a label
+_PER_PLACE = 2  # examples of one pattern from one table: the rest of the layer gets its turn
 
 
 @dataclass(frozen=True)
 class Example:
     pattern: str
-    notation: str
     question: str
-    tables: tuple[str, ...]
-    columns: tuple[str, ...]
-    meanings: tuple[tuple[str, str], ...]
-    units: tuple[tuple[str, str], ...]
-    layer_version: str
-    needed_rights: tuple[str, ...]
-    grain: str
-
-    def as_record(self) -> dict[str, Any]:
-        return {"pattern": self.pattern, "notation": self.notation, "question": self.question,
-                "tables": self.tables, "columns": self.columns, "meanings": self.meanings,
-                "units": self.units, "layer_version": self.layer_version,
-                "needed_rights": self.needed_rights, "grain": self.grain}
+    sql: str
+    tables: tuple[str, ...]  # table ids of the layer
+    columns: tuple[str, ...]  # column ids
+    values: tuple[str, ...] = ()
 
 
-@dataclass(frozen=True)
-class BuildReport:
-    examples: tuple[Example, ...]
-    excluded: Mapping[str, int]
-    exclusion_reasons: Mapping[str, str]
-    timed_out: bool
+def _q(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
-def _quoted(name: str) -> str:
-    return "[" + name.replace("]", "]]" ) + "]"
+def _v(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
 
 
-def _identifier(relation: sql_notation.Relation, column_id: str) -> str:
-    """Render a relation-qualified physical name from the approved notation binding."""
-    table, _, name = column_id.rpartition(".")
-    if not table or not name:
-        raise ValueError("approved column id must be relation-qualified")
-    return f"{_quoted(table)}.{_quoted(name)}"
+class _Table:
+    """One table of the layer as the examples use it: only what this person's listing shows."""
 
-
-def _word_set(text: str) -> set[str]:
-    return {word.casefold() for word in _WORD.findall(text)}
-
-
-def _plan_dependencies(plan: Any, relation: sql_notation.Relation) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Resolve every translated PLAN identifier back to the approved relation metadata."""
-    column_ids = {column.id for column in relation.columns}
-    selected = {plan.column, *plan.split}
-    selected.update(column for column, _value in plan.filters)
-    if plan.date_column:
-        selected.add(plan.date_column)
-    if plan.per:
-        selected.add(plan.per)
-    selected.discard("year")
-    selected.discard("month")
-    if plan.operation == "rows" and plan.column in {relation.table_id, relation.name}:
-        selected.discard(plan.column)
-    if not selected <= column_ids:
-        raise ValueError("notation checker returned a dependency outside the approved relation")
-    products = {column.id: column.product_columns for column in relation.columns if column.product_columns}
-    for identifier in tuple(selected):
-        selected.update(products.get(identifier, ()))
-    tables = {relation.table_id or relation.name}
-    for identifier in selected:
-        table, _, _name = identifier.rpartition(".")
-        if table:
-            tables.add(table)
-    return tuple(sorted(tables)), tuple(sorted(selected))
-
-
-def build_examples(
-    relation: sql_notation.Relation,
-    *,
-    layer_version: str,
-    meanings: Mapping[str, str],
-    units: Mapping[str, str],
-    sentence_forms: Mapping[str, Sequence[str]],
-    settings: ExampleSettings,
-    grain: str,
-    needed_rights: Mapping[str, Collection[str]],
-    now: Callable[[], float] = time.monotonic,
-) -> BuildReport:
-    """Generate stable examples only when the current notation checker accepts their PLAN.
-
-    `sentence_forms` maps pattern names to format strings with `{measure}`, `{table}`, `{unit}` and
-    optionally `{dimension}` placeholders. `meanings`, units and rights resource IDs are produced by
-    the caller's confirmed layer adapter. The relation columns and links come from
-    `Layer.relation()` in confirm_way.py; card names/aliases are produced by build_cards.py.
-    """
-    if not layer_version or not grain:
-        raise ValueError("a confirmed layer version and approved grain are required")
-    if not isinstance(relation, sql_notation.Relation) or not relation.row_grain:
-        return BuildReport((), {"unapproved_grain": 1}, {"unapproved_grain": "the notation relation has no approved row grain"}, False)
-    started = now()
-    deadline = started + settings.time_limit_seconds
-    excluded: dict[str, int] = {}
-    reasons: dict[str, str] = {
-        "ratio": "the notation checker has no ratio operation",
-        "share": "the notation checker does not accept SHARE semantics",
-        "ranking": "the notation checker does not preserve ranking and tie semantics",
-        "period_comparison": "the notation checker does not accept period comparison",
-    }
-
-    def omit(pattern: str, reason: str) -> None:
-        excluded[pattern] = excluded.get(pattern, 0) + 1
-        reasons[pattern] = reason
-
-    for unsupported in ("ratio", "share", "ranking", "period_comparison"):
-        omit(unsupported, reasons[unsupported])
-
-    table_sql = _quoted(relation.name)
-    candidates: list[Example] = []
-    operation_pairs = tuple(_ALLOWED_OPS.items())
-    seen: set[tuple[str, str, str]] = set()
-    columns = tuple(sorted(relation.columns, key=lambda column: column.id))
-    root_name = relation.name.rsplit(".", 1)[-1].strip("[]`\"").casefold()
-
-    def root_measure(column: sql_notation.Column) -> bool:
-        if column.product_columns:
-            return all(part.rpartition(".")[0].rsplit(".", 1)[-1].casefold() == root_name
-                       for part in column.product_columns)
-        return column.id.rpartition(".")[0].rsplit(".", 1)[-1].casefold() == root_name
-
-    schema_patterns: list[tuple[str, str, str, str, str, str, str]] = []
-    # (pattern, operation, measure id/name, notation, dimension id/name)
-    for operation, aggregate in operation_pairs:
-        if now() > deadline:
-            return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-        eligible = [column for column in columns
-                    if (operation == "rows" and column.id == relation.table_id)
-                    or (operation == "different" and "different" in column.operations)
-                    or (operation not in ("rows", "different") and operation in column.operations
-                        and root_measure(column))]
-        if operation == "rows" and not eligible and relation.table_id:
-            # COUNT(*) names the approved table grain, which the Relation represents separately.
-            eligible = [None]
-        if not eligible:
-            omit(operation, "no approved relation column/grain exposes this operation")
-            continue
-        for column in eligible:
-            if now() > deadline:
-                return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-            selected_id = relation.table_id if column is None else column.id
-            selected_name = relation.name if column is None else column.name
-            measure = "*" if column is None else (
-                " * ".join(_identifier(relation, part) for part in column.product_columns)
-                if column.product_columns else _identifier(relation, column.id))
-            sql_measure = aggregate.format(measure=measure)
-            schema_patterns.append((operation, operation, selected_id, selected_name,
-                                    f"SELECT {sql_measure} FROM {table_sql}", "", ""))
-            for dimension in columns:
-                if now() > deadline:
-                    return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-                if dimension.group:
-                    dimension_sql = _identifier(relation, dimension.id)
-                    grouped = f"SELECT {sql_measure}, {dimension_sql} FROM {table_sql} GROUP BY {dimension_sql}"
-                    schema_patterns.append((f"{operation}_by_dimension", operation, selected_id, selected_name,
-                                            grouped, dimension.id, dimension.name))
-                if dimension.date:
-                    dimension_sql = f"YEAR({_identifier(relation, dimension.id)})"
-                    grouped = f"SELECT {sql_measure}, {dimension_sql} FROM {table_sql} GROUP BY {dimension_sql}"
-                    schema_patterns.append((f"{operation}_by_year", operation, selected_id, selected_name,
-                                            grouped, dimension.id, dimension.name))
-                    month_sql = f"MONTH({_identifier(relation, dimension.id)})"
-                    grouped_months = (f"SELECT {sql_measure}, {dimension_sql}, {month_sql} FROM {table_sql} "
-                                      f"GROUP BY {dimension_sql}, {month_sql}")
-                    schema_patterns.append((f"{operation}_by_month", operation, selected_id, selected_name,
-                                            grouped_months, dimension.id, dimension.name))
-            approved_links = tuple(sorted((link for link in relation.links
-                                           if link.approved and link.many_to_one and link.complete),
-                                          key=lambda link: (link.child_relation, link.child_column,
-                                                            link.parent_relation, link.parent_column)))
-            if relation.links and not approved_links:
-                omit("over_link", "no link in the confirmed relation is complete, approved, and many-to-one")
-            for link in approved_links:
-                if now() > deadline:
-                    return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-                parent_columns = tuple(column for column in columns
-                                       if column.id.rpartition(".")[0].casefold() == link.parent_relation.casefold()
-                                       and column.group)
-                for dimension in parent_columns:
-                    child_id = f"{link.child_relation or relation.name}.{link.child_column}"
-                    parent_id = f"{link.parent_relation}.{link.parent_column}"
-                    join = (f" JOIN {_quoted(link.parent_relation)} ON "
-                            f"{_identifier(relation, child_id)} = {_identifier(relation, parent_id)}")
-                    dimension_sql = _identifier(relation, dimension.id)
-                    joined = (f"SELECT {sql_measure}, {dimension_sql} FROM {table_sql}{join} "
-                              f"GROUP BY {dimension_sql}")
-                    schema_patterns.append((f"{operation}_over_link", operation, selected_id, selected_name,
-                                            joined, dimension.id, dimension.name))
-            if not relation.links:
-                omit("over_link", "the confirmed relation has no approved link to enumerate")
-
-    entity_keys = tuple(column for column in columns
-                        if column.identity and column.group and not column.nullable and root_measure(column))
-    numeric_measures = tuple(column for column in columns if root_measure(column) and "sum" in column.operations)
-    if not entity_keys:
-        omit("per_entity", "no approved non-null identity column is available for entity-grain calculations")
-    for key_column in entity_keys:
-        if now() > deadline:
-            return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-        key_sql = _identifier(relation, key_column.id)
-        count_entities = (f"SELECT COUNT(*) FROM (SELECT {key_sql} FROM {table_sql} "
-                          f"GROUP BY {key_sql}) AS per_rows")
-        schema_patterns.append(("entities_count", "rows", relation.table_id or relation.name,
-                                relation.name, count_entities, key_column.id, key_column.name))
-        for measure_column in numeric_measures:
-            if now() > deadline:
-                return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-            measure_sql = (" * ".join(_identifier(relation, part) for part in measure_column.product_columns)
-                           if measure_column.product_columns else _identifier(relation, measure_column.id))
-            for outer_operation, outer_name in (("average", "AVG"), ("smallest", "MIN"), ("largest", "MAX")):
-                per_sum = (f"SELECT {outer_name}(per_value) FROM (SELECT {key_sql}, "
-                           f"SUM({measure_sql}) AS per_value FROM {table_sql} GROUP BY {key_sql}) AS per_rows")
-                schema_patterns.append((f"{outer_operation}_per_entity", outer_operation, measure_column.id,
-                                        measure_column.name, per_sum, key_column.id, key_column.name))
-
-    for pattern, operation, selected_id, selected_name, notation, dimension_id, dimension_name in schema_patterns:
-        if now() > deadline or len(candidates) >= settings.max_examples_per_build:
-            break
-        if dimension_id:
-            group_phrase = dimension_name
-            form_key = pattern
-        else:
-            group_phrase = ""
-            form_key = operation
-        forms = sentence_forms.get(form_key, ())
-        if not forms:
-            omit(pattern, "no sentence forms are configured for this pattern")
-            continue
-        translation = sql_notation.translate(notation, relation, max_chars=settings.max_notation_chars)
-        if not translation.accepted:
-            omit(pattern, f"notation checker refused generated form: {translation.refusal.code}")
-            continue
-        tables, dependencies = _plan_dependencies(translation.plan, relation)
-        dependency_set = set(dependencies)
-        if selected_id in {column.id for column in columns}:
-            dependency_set.add(selected_id)
-        if dimension_id:
-            dependency_set.add(dimension_id)
-        dependencies = tuple(sorted(dependency_set))
-        tables = tuple(sorted(set(tables) | {identifier.rpartition(".")[0] for identifier in dependencies
-                                             if identifier.rpartition(".")[0]}))
-        if dimension_id and dimension_id not in dependencies:
-            omit(pattern, "translated PLAN did not retain the approved grouping")
-            continue
-        semantic_ids = tuple(dict.fromkeys((*dependencies, *(identifier for identifier in (selected_id, dimension_id)
-                                                               if identifier))))
-        semantic = tuple((identifier, meanings.get(identifier, "")) for identifier in semantic_ids)
-        unit_values = tuple((identifier, units.get(identifier, "")) for identifier in semantic_ids)
-        for template in forms:
-            if now() > deadline or len(candidates) >= settings.max_examples_per_build:
-                break
-            try:
-                question = template.format(measure=selected_name, table=relation.name, dimension=group_phrase,
-                                           meaning=meanings.get(selected_id, ""), unit=units.get(selected_id, ""))
-            except (KeyError, ValueError) as error:
-                raise ValueError(f"invalid configured sentence form for {form_key}") from error
-            key = (pattern, notation, question)
-            if key in seen:
+    def __init__(self, layer: Any, table: str, periods: Mapping[str, str]) -> None:
+        self.id, self.name = table, table.split(".")[-1]
+        self.thing = gm.spoken(layer.one(table))
+        self.counted = "rows" in layer.shown[table]["operations"]
+        self.sums: list[tuple[str, str]] = []  # (column id, column) that may be added up
+        self.spread: list[tuple[str, str, frozenset]] = []  # averaged, smallest, largest
+        self.different: list[tuple[str, str]] = []
+        self.groups: list[tuple[str, str]] = []
+        self.dates: list[tuple[str, str]] = []
+        self.values: list[tuple[str, str, str]] = []  # (column id, column, stored value)
+        for identifier in sorted(layer.shown):
+            shown, entry = layer.shown[identifier], layer.raw.get(identifier)
+            if shown["kind"] != gm.COLUMN or shown["table"] != table or entry is None:
                 continue
-            seen.add(key)
-            rights = tuple(sorted({resource for dependency in (*tables, *dependencies)
-                                   for resource in needed_rights.get(dependency, ())}))
-            candidates.append(Example(pattern, notation, question, tables, dependencies, semantic, unit_values, layer_version,
-                                      rights, grain))
-    timed_out = now() > deadline
-    if timed_out:
-        return BuildReport((), dict(sorted(excluded.items())), dict(sorted(reasons.items())), True)
-    return BuildReport(tuple(candidates), dict(sorted(excluded.items())), dict(sorted(reasons.items())), False)
+            column, operations = identifier[len(table) + 1:], frozenset(shown["operations"])
+            pair = (identifier, column)
+            if entry.role == gm.R_DATE:
+                self.dates.append(pair)
+                continue
+            if entry.role != gm.R_ID:
+                if gm.OP_SUM in operations and not (entry.role == gm.R_STOCK and entry.holds != "single"):
+                    self.sums.append(pair)
+                if operations & {gm.OP_AVG, gm.OP_MIN, gm.OP_MAX}:
+                    self.spread.append((*pair, operations))
+            if gm.DIFFERENT in operations:
+                self.different.append(pair)
+            if shown["group"]:
+                self.groups.append(pair)
+                found = sorted(v for v in layer.stored(identifier)
+                               if 0 < len(v) <= _VALUE_LETTERS and not _NUMBER.fullmatch(v))
+                self.values += [(identifier, column, v) for v in found[:2]]
+        usual = layer.shown[table].get("usual_date") or layer.shown[table].get("date")
+        said = _DATES.fullmatch(periods.get(table, ""))
+        self.date = next((pair for pair in self.dates if said and usual
+                          and str(usual) in (pair[0], pair[1])), None)
+        self.years = (int(said.group(1)), int(said.group(2))) if said and self.date else None
 
 
-def retrieve_examples(
-    question: str,
-    examples: Sequence[Example],
-    *,
-    layer_version: str,
-    principal_id: str,
-    can_access_all: Callable[[str, Sequence[str]], bool],
-    minimum: int,
-    limit: int,
-) -> tuple[Example, ...]:
-    """Return nearest authorized examples, diversified by calculation and grain.
+def candidates(layer: Any, periods: Mapping[str, str], months: Sequence[str]) -> Iterator[tuple[str, int, dict, str, Example]]:
+    """(pattern, place, words of the sentence, sentence form, example without its question), in the layer's own order."""
+    tables = {t: _Table(layer, t, periods) for t in sorted(layer.tables)}
+    links = sorted((k for k in layer.links if k.whole), key=lambda k: (k.child, k.column, k.parent))
 
-    The caller passes the live ACL adapter; each candidate is checked over every table and
-    column dependency on every retrieval. Smaller schema context is the selected dependencies.
-    """
-    asked = _word_set(question)
-    scored: list[tuple[int, int, Example]] = []
-    for position, example in enumerate(examples):
-        if example.layer_version != layer_version:
+    def made(pattern: str, place: _Table, sql: str, columns: Sequence[str], others: Sequence[_Table] = (),
+             values: Sequence[str] = (), **words: Any):
+        found = Example(pattern, "", sql, tuple(dict.fromkeys((place.id, *(o.id for o in others)))),
+                        tuple(dict.fromkeys(columns)), tuple(values))
+        return pattern, place.id, {"thing": place.thing, **{k: str(v) for k, v in words.items()}}, pattern, found
+
+    for t in tables.values():
+        source = f"FROM {_q(t.name)}"
+        if t.counted:
+            yield made("rows", t, f"SELECT COUNT(*) {source}", ())
+        for column_id, column in t.sums:
+            said = gm.spoken(column)
+            yield made("sum", t, f"SELECT SUM({_q(column)}) {source}", (column_id,), column=said)
+        for column_id, column, operations in t.spread:
+            said = gm.spoken(column)
+            for operation, pattern, word in ((gm.OP_AVG, "average", "AVG"), (gm.OP_MIN, "smallest", "MIN"),
+                                             (gm.OP_MAX, "largest", "MAX")):
+                if operation in operations:
+                    yield made(pattern, t, f"SELECT {word}({_q(column)}) {source}", (column_id,), column=said)
+        for column_id, column in t.different:
+            yield made("different", t, f"SELECT COUNT(DISTINCT {_q(column)}) {source}", (column_id,),
+                       column=gm.spoken(column))
+        figures = [("rows", "COUNT(*)", (), "")] if t.counted else []
+        figures += [("sum", f"SUM({_q(c)})", (i,), gm.spoken(c)) for i, c in t.sums]
+        for kind, figure, used, said in figures:
+            for group_id, group in t.groups:
+                yield made(f"{kind}_per", t,
+                           f"SELECT {_q(group)}, {figure} {source} GROUP BY {_q(group)}", (*used, group_id),
+                           column=said, group=gm.spoken(group))
+                yield made(f"{kind}_top", t,
+                           f"SELECT {_q(group)} {source} GROUP BY {_q(group)} ORDER BY {figure} DESC LIMIT 1",
+                           (*used, group_id), column=said, group=gm.spoken(group))
+                yield made(f"{kind}_top_three", t,
+                           f"SELECT {_q(group)}, {figure} {source} GROUP BY {_q(group)} ORDER BY {figure} DESC LIMIT 3",
+                           (*used, group_id), column=said, group=gm.spoken(group))
+            for column_id, column, value in t.values:
+                yield made(f"{kind}_value", t, f"SELECT {figure} {source} WHERE {_q(column)} = {_v(value)}",
+                           (*used, column_id), values=(value,), column=said, filter=gm.spoken(column), value=value)
+            if t.date:
+                date_id, date = t.date
+                year, month = f"YEAR({_q(date)})", f"MONTH({_q(date)})"
+                yield made(f"{kind}_per_year", t, f"SELECT {year}, {figure} {source} GROUP BY {year}",
+                           (*used, date_id), column=said)
+                last = t.years[1]
+                yield made(f"{kind}_year", t, f"SELECT {figure} {source} WHERE {year} = {last}", (*used, date_id),
+                           column=said, year=last)
+                yield made(f"{kind}_month", t,
+                           f"SELECT {figure} {source} WHERE {year} = {last} AND {month} = 3", (*used, date_id),
+                           column=said, year=last, month=months[2])
+                if t.years[0] < last:
+                    one = f"SELECT {figure} {source} WHERE {year} = "
+                    yield made(f"{kind}_compare", t, f"{one}{last} UNION ALL {one}{last - 1}", (*used, date_id),
+                               column=said, year=last, other=last - 1)
+        for column_id, column, value in t.values:
+            if t.counted:
+                yield made("share", t, f"SELECT COUNT(CASE WHEN {_q(column)} = {_v(value)} THEN 1 END) * 100.0 / "
+                           f"COUNT(*) {source}", (column_id,), values=(value,), filter=gm.spoken(column), value=value)
+        for column_id, column in t.sums:
+            for name_id, name, value in t.values:
+                yield made("lookup", t, f"SELECT {_q(column)} {source} WHERE {_q(name)} = {_v(value)}",
+                           (column_id, name_id), values=(value,), column=gm.spoken(column), value=value)
+
+    for link in links:
+        child, parent = tables.get(link.child), tables.get(link.parent)
+        if child is None or parent is None or child is parent:
             continue
-        resources = tuple(sorted(set((*example.tables, *example.columns, *example.needed_rights))))
-        if not resources or not can_access_all(principal_id, resources):
+        key, pointer = _q(link.parent_column), _q(link.column)
+        joined = f"FROM {_q(child.name)} c JOIN {_q(parent.name)} p ON p.{key} = c.{pointer}"
+        ends = (f"{child.id}.{link.column}", f"{parent.id}.{link.parent_column}")
+        figures = [("rows", "COUNT(*)", (), "")] if child.counted else []
+        figures += [("sum", f"SUM(c.{_q(c)})", (i,), gm.spoken(c)) for i, c in child.sums]
+        for kind, figure, used, said in figures:
+            for group_id, group in parent.groups:
+                name, words = f"p.{_q(group)}", {"column": said, "group": gm.spoken(group), "parent": parent.thing}
+                yield made(f"{kind}_over_per", child,
+                           f"SELECT {name}, {figure} {joined} GROUP BY {name}", (*ends, *used, group_id), (parent,),
+                           **words)
+                yield made(f"{kind}_over_top", child,
+                           f"SELECT {name} {joined} GROUP BY {name} ORDER BY {figure} DESC LIMIT 1",
+                           (*ends, *used, group_id), (parent,), **words)
+            for column_id, column, value in parent.values:
+                yield made(f"{kind}_over_value", child, f"SELECT {figure} {joined} WHERE p.{_q(column)} = {_v(value)}",
+                           (*ends, *used, column_id), (parent,), values=(value,), column=said, parent=parent.thing,
+                           filter=gm.spoken(column), value=value)
+        # a figure for each thing of the parent first, then over the things
+        grouped = f"FROM {_q(child.name)} GROUP BY {pointer}"
+        for column_id, column in child.sums:
+            for word, pattern in (("AVG", "average_per_thing"), ("MAX", "largest_per_thing")):
+                yield made(pattern, child, f"SELECT {word}(t) FROM (SELECT {pointer}, SUM({_q(column)}) AS t {grouped}) q",
+                           (ends[0], column_id), (parent,), column=gm.spoken(column), parent=parent.thing)
+        if child.counted:
+            yield made("average_rows_per_thing", child,
+                       f"SELECT AVG(t) FROM (SELECT {pointer}, COUNT(*) AS t {grouped}) q", (ends[0],), (parent,),
+                       parent=parent.thing)
+            yield made("things_more", child,
+                       f"SELECT COUNT(*) FROM (SELECT {pointer} {grouped} HAVING COUNT(*) > 1) q", (ends[0],), (parent,),
+                       parent=parent.thing, number=1)
+        if parent.counted:
+            for pattern, test in (("things_without", "NOT EXISTS"), ("things_with", "EXISTS")):
+                yield made(pattern, child, f"SELECT COUNT(*) FROM {_q(parent.name)} p WHERE {test} (SELECT 1 FROM "
+                           f"{_q(child.name)} c WHERE c.{pointer} = p.{key})", ends, (parent,), parent=parent.thing)
+
+
+def build(layer: Any, periods: Mapping[str, str], forms: Mapping[str, str], months: Sequence[str],
+          accepts: Callable[[str], bool], *, maximum: int, seconds: float,
+          now: Callable[[], float] = time.monotonic) -> tuple[tuple[Example, ...], Mapping[str, int]]:
+    """(examples, what was left out and why). The patterns take turns, so a limit cuts none of them out whole. The same layer
+    gives the same examples in the same order; only the time limit (`no_time`) can cut them shorter."""
+    deadline = now() + seconds
+    excluded: collections.Counter[str] = collections.Counter()
+    queues: dict[str, list] = {}
+    places: collections.Counter[tuple[str, str]] = collections.Counter()
+    for item in candidates(layer, periods, months):
+        queues.setdefault(item[0], []).append(item)
+    found: list[Example] = []
+    turn = 0
+    while any(turn < len(queue) for queue in queues.values()) and len(found) < maximum:
+        for queue in queues.values():
+            if turn >= len(queue) or len(found) >= maximum:
+                continue
+            if now() > deadline:
+                excluded["no_time"] += 1
+                return tuple(found), dict(excluded)
+            pattern, place, words, form, example = queue[turn]
+            if places[pattern, place] >= _PER_PLACE:
+                continue
+            template = forms.get(form)
+            if not template:
+                excluded[f"{pattern}:no_form"] += 1
+            elif not accepts(example.sql):
+                excluded[f"{pattern}:refused"] += 1
+            else:
+                places[pattern, place] += 1
+                found.append(Example(pattern, template.format(**words), example.sql, example.tables, example.columns,
+                                     example.values))
+        turn += 1
+    return tuple(found), dict(excluded)
+
+
+def retrieve(layer: Any, examples: Sequence[Example], stems: Callable[[str], set], limit: int) -> tuple[Example, ...]:
+    """The nearest examples for the question of `layer`, each of another pattern; () when none has to do with it.
+    An example has to do with the question when the question names one of its tables, columns or values."""
+    asked = stems(layer.question)
+    words = [stems(e.question) for e in examples]
+    often = collections.Counter(w for found in words for w in found)
+    weight = {w: math.log(1 + len(examples) / often[w]) for w in asked if w in often}
+    named_tables = {t for t in layer.tables if layer.names_table(t)}
+    named_columns = {c for c in layer.shown if layer.shown[c]["kind"] == gm.COLUMN and layer.names_column(c)}
+    said = {value.casefold() for _column, value in layer.values}
+    scored: list[tuple[float, int, Example]] = []
+    for at, (example, found) in enumerate(zip(examples, words)):
+        tables = named_tables & set(example.tables)
+        columns = named_columns & set(example.columns)
+        values = said & {v.casefold() for v in example.values}
+        if not (tables or columns or values):
             continue
-        semantic_text = " ".join(f"{identifier} {meaning}" for identifier, meaning in example.meanings)
-        unit_text = " ".join(f"{identifier} {unit}" for identifier, unit in example.units)
-        words = _word_set(f"{example.question} {semantic_text} {unit_text}")
-        overlap = len(asked & words)
-        if overlap:
-            scored.append((-overlap, position, example))
-    scored.sort(key=lambda item: (item[0], item[1]))
+        score = sum(weight.get(w, 0.0) for w in asked & found) + len(tables) + len(columns) + len(values)
+        score -= 0.5 * len(set(example.tables) - named_tables)  # as near, with fewer tables nobody spoke of
+        scored.append((-score, at, example))
     chosen: list[Example] = []
-    patterns: set[str] = set()
-    remaining = [example for _score, _position, example in scored]
-    while remaining and len(chosen) < limit:
-        available = [example for example in remaining if example.pattern not in patterns]
-        if not available:
+    for _score, _at, example in sorted(scored, key=lambda item: item[:2]):
+        if len(chosen) >= limit:
             break
-        unused_grain = [example for example in available if example.grain not in {item.grain for item in chosen}]
-        example = (unused_grain or available)[0]
-        chosen.append(example)
-        patterns.add(example.pattern)
-        remaining.remove(example)
-    return tuple(chosen) if len(chosen) >= minimum else ()
+        if example.pattern not in {c.pattern for c in chosen}:
+            chosen.append(example)
+    return tuple(chosen)
 
 
-def can_read_example(rights: Any, principal_id: str, example: Example) -> bool:
-    """Fail closed unless the live AuthAcl check permits every table and column dependency."""
-    resources = tuple(sorted(set((*example.tables, *example.columns, *example.needed_rights))))
-    if not resources:
-        return False
-    try:
-        snapshot = rights.check(principal_id, resources)
-    except Exception:
-        return False
-    return bool(getattr(snapshot, "allowed", False))
+def near_tables(layer: Any, examples: Sequence[Example]) -> set[str]:
+    """The tables the chosen examples and the question's own words speak of, with the tables linked to the latter."""
+    named = {t for t in layer.tables if layer.names_table(t)}
+    named |= {layer.table_of(c) for c in layer.shown if layer.shown[c]["kind"] == gm.COLUMN and layer.names_column(c)}
+    named |= {layer.table_of(c) for c, _value in layer.values}
+    linked = {end for k in layer.links if k.child in named or k.parent in named for end in (k.child, k.parent)}
+    return (named | linked | {t for e in examples for t in e.tables}) & set(layer.tables)
+
+
+def grammar(tables: Sequence[str], columns: Sequence[str], statuses: Sequence[str]) -> str:
+    """The notation as a llama.cpp grammar (GBNF): the forms the app reads, with these names as the only ones."""
+    def literal(text: str) -> str:
+        return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+    def names(found: Sequence[str]) -> str:
+        said: list[str] = []
+        for name in sorted(set(found)):
+            said.append(literal(_q(name)))
+            if _PLAIN.fullmatch(name):
+                said.append(literal(name))
+        return " | ".join(said)
+
+    return "\n".join([
+        'root ::= status | statement',
+        f'status ::= ({" | ".join(literal(s + ":") for s in statuses)}) " " [^\\n;]+',
+        'statement ::= select (ws "UNION ALL" ws select)? ";"?',
+        'select ::= "SELECT" ws item ("," sp item)* ws "FROM" ws source (ws join)* (ws where)? (ws group)? (ws having)? '
+        '(ws order)? (ws "LIMIT" ws [0-9]+)?',
+        'source ::= table (ws ("AS" ws)? alias)? | "(" sp select sp ")" ws ("AS" ws)? alias',
+        'join ::= ("INNER" ws)? "JOIN" ws table (ws ("AS" ws)? alias)? ws "ON" ws ref sp "=" sp ref '
+        '(ws "AND" ws ref sp "=" sp ref)*',
+        'where ::= "WHERE" ws cond (ws "AND" ws cond)*',
+        'group ::= "GROUP BY" ws expr ("," sp expr)*',
+        'having ::= "HAVING" ws aggregate sp op sp number',
+        'order ::= "ORDER BY" ws by (ws ("ASC" | "DESC"))? ("," sp by (ws ("ASC" | "DESC"))?)*',
+        'by ::= expr | alias',
+        'item ::= expr (ws "AS" ws alias)?',
+        'expr ::= term (sp ("*" | "/") sp term)*',
+        'term ::= aggregate | part | ref | number | string | case',
+        'aggregate ::= ("COUNT" | "SUM" | "AVG" | "MIN" | "MAX") "(" sp ("*" | "DISTINCT" ws ref | inner) sp ")"',
+        'inner ::= case | ref (sp "*" sp ref)? | alias | number',
+        'part ::= ("YEAR" | "MONTH" | "DAY") "(" sp ref sp ")"',
+        'case ::= "CASE WHEN" ws cond ws "THEN" ws number (ws "ELSE" ws number)? ws "END"',
+        'cond ::= ("NOT" ws)? "EXISTS" sp "(" sp select sp ")" | (ref | part) (sp op sp value | ws "BETWEEN" ws value '
+        'ws "AND" ws value)',
+        'value ::= number | string | ref | part',
+        'op ::= "=" | "<>" | "!=" | "<=" | ">=" | "<" | ">"',
+        'ref ::= ((table | alias) ".")? column',
+        f'table ::= {names(tables)}',
+        f'column ::= {names(columns)}',
+        'alias ::= [a-zA-Z_] [a-zA-Z0-9_]*',
+        'number ::= "-"? [0-9]+ ("." [0-9]+)?',
+        'string ::= "\'" ([^\'\\n] | "\'\'")* "\'"',
+        'sp ::= [ \\n]?',
+        'ws ::= [ \\n]+',
+        ''])

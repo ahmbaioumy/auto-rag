@@ -10,11 +10,6 @@ settings:
   build.connect_variants: ["Possible partners offered per column", "How many similar columns of other months are offered when one column is compared.", "A renamed column is found more often, steps get longer.", "Shorter steps, a renamed column may be missed."]
   build.text_link_pairs: ["Document statements matched in one go", "How many pairs of a written statement and a column the AI checks in one step.", "Fewer steps, harder for the AI.", "More steps, easier for the AI."]
   build.examples: ["Example values shown to the AI", "How many sample values of a column the AI sees to understand it.", "The AI understands columns better and sees more of your values.", "The AI sees less of your data and guesses more."]
-  build.example_max_per_layer: ["Most examples made for one layer", "The upper limit on checked example questions made during one Build.", "More examples can be available for matching questions.", "Fewer examples are kept, so a useful match may be absent."]
-  build.example_time_seconds: ["Time spent making examples", "The maximum time one Build spends making checked example questions.", "More time can produce more examples.", "Less time can leave fewer examples."]
-  build.example_notation_chars: ["Longest example calculation", "The longest calculation text sent to the notation checker.", "Longer supported calculations can be checked.", "Long calculations are left out sooner."]
-  build.example_retrieval_limit: ["Examples supplied with a question", "The most nearby examples a question can use after checking all current table and column rights.", "More nearby examples can be supplied.", "Fewer nearby examples are supplied."]
-  build.example_retrieval_minimum: ["Fewest examples needed for a match", "No examples are supplied when fewer than this number of nearby, permitted examples fit.", "More matches are needed before examples are supplied.", "Fewer matches are needed before examples are supplied."]
   build.instruction_tokens: ["Room for instructions", "Space kept for the instructions in one request to the AI, counted in word pieces.", "Longer instructions fit, less room for your data.", "More room for data, long instructions may not fit."]
   build.evidence_tokens: ["Room for your data in one request", "Space for column facts and text in one request to the AI, counted in word pieces.", "More facts per step; needs a stronger computer.", "Less facts per step, more steps."]
   build.output_tokens: ["Room for the reply about tables", "How long the reply of the AI about tables and columns may be, counted in word pieces.", "Replies are cut off less often, steps may take longer.", "Replies may be cut off and asked again."]
@@ -136,6 +131,11 @@ settings:
   answer.confirm_out_tokens: ["Longest reply of the AI for one reading", "How long the reply of the AI may be.", "Long calculations fit, slower.", "Faster, a long calculation may be cut."]
   answer.confirm_repairs: ["New tries after a reading that cannot be calculated", "How often the AI is asked again.", "More waiting, fewer refusals.", "Faster refusals."]
   answer.confirm_two_readings: ["Read the question a second time before asking you", "When a click would be needed, the AI reads the question once more in another order.", "Better order of the buttons, more waiting.", "Faster, one reading only."]
+  answer.confirm_examples: ["Show the AI examples made from your data", "The app makes example questions with their calculation from what you confirmed, and gives the AI the nearest ones with each question.", "The AI sees how your data is asked.", "The AI sees general examples only."]
+  answer.confirm_examples_count: ["Examples given with one question", "How many nearby examples the AI sees.", "More help, a longer reading.", "Less help, a shorter reading."]
+  answer.confirm_examples_max: ["Most examples made from your data", "The upper limit of example questions the app makes.", "More of your tables are covered.", "Some tables may have no example."]
+  answer.confirm_examples_seconds: ["Longest time for making the examples", "The examples are made at the first question after your data or your rights changed.", "More examples on a slow computer.", "The first question waits less."]
+  answer.confirm_grammar: ["Hold the AI to what the app can calculate", "The AI can only write the forms the app reads, with the names you may see.", "Fewer readings that cannot be calculated.", "The AI writes freely, the app checks afterwards."]
   answer.confirm_choices: ["Most readings offered as buttons", "The most ways of reading a question you can pick from here.", "More ways to choose from.", "Only the most likely one."]
   answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
   answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
@@ -224,38 +224,41 @@ units:
   tries: "tries"
   minutes: "minutes"
   lists: "lists"
+example_heading: "EXAMPLES from these tables:"
 example_sentence_forms:
-  rows: ["How many {table} are there?", "What is the count of {table}?"]
-  different: ["How many different {measure} values are in {table}?", "What is the distinct count of {measure}?"]
-  sum: ["What is the total {measure}?", "How much {measure} is there in total?"]
-  average: ["What is the average {measure}?", "What is the mean {measure}?", "Find the typical {measure}."]
-  smallest: ["What is the smallest {measure}?", "What is the minimum {measure}?", "Find the lowest {measure}."]
-  largest: ["What is the largest {measure}?", "What is the maximum {measure}?", "Find the highest {measure}."]
-  rows_by_dimension: ["How many {table} are in each {dimension}?", "What is the count of {table} by {dimension}?"]
-  different_by_dimension: ["How many different {measure} values are in each {dimension}?", "Show distinct {measure} by {dimension}."]
-  sum_by_dimension: ["What is total {measure} by {dimension}?", "Show {measure} totals for each {dimension}."]
-  average_by_dimension: ["What is average {measure} by {dimension}?", "Show mean {measure} for each {dimension}."]
-  smallest_by_dimension: ["What is the smallest {measure} by {dimension}?", "Show minimum {measure} for each {dimension}."]
-  largest_by_dimension: ["What is the largest {measure} by {dimension}?", "Show maximum {measure} for each {dimension}."]
-  rows_by_year: ["How many {table} are there in each year of {dimension}?", "Count {table} by year of {dimension}."]
-  different_by_year: ["How many different {measure} values are there by year of {dimension}?", "Show distinct {measure} by year of {dimension}."]
-  sum_by_year: ["What is total {measure} by year of {dimension}?", "Show {measure} totals by year of {dimension}."]
-  average_by_year: ["What is average {measure} by year of {dimension}?", "Show mean {measure} by year of {dimension}."]
-  smallest_by_year: ["What is the smallest {measure} by year of {dimension}?", "Show minimum {measure} by year of {dimension}."]
-  largest_by_year: ["What is the largest {measure} by year of {dimension}?", "Show maximum {measure} by year of {dimension}."]
-  rows_by_month: ["How many {table} are there by year and month of {dimension}?", "Count {table} by year and month of {dimension}."]
-  different_by_month: ["How many different {measure} values are there by year and month of {dimension}?", "Show distinct {measure} by year and month of {dimension}."]
-  sum_by_month: ["What is total {measure} by year and month of {dimension}?", "Show {measure} totals by year and month of {dimension}."]
-  average_by_month: ["What is average {measure} by year and month of {dimension}?", "Show mean {measure} by year and month of {dimension}."]
-  smallest_by_month: ["What is the smallest {measure} by year and month of {dimension}?", "Show minimum {measure} by year and month of {dimension}."]
-  largest_by_month: ["What is the largest {measure} by year and month of {dimension}?", "Show maximum {measure} by year and month of {dimension}."]
-  rows_over_link: ["How many {table} are there for each {dimension}?", "Count {table} by linked {dimension}."]
-  different_over_link: ["How many different {measure} values are there for each {dimension}?", "Show distinct {measure} by linked {dimension}."]
-  sum_over_link: ["What is total {measure} by {dimension}?", "Show {measure} totals by linked {dimension}."]
-  average_over_link: ["What is average {measure} by {dimension}?", "Show mean {measure} by linked {dimension}."]
-  smallest_over_link: ["What is the smallest {measure} by {dimension}?", "Show minimum {measure} by linked {dimension}."]
-  largest_over_link: ["What is the largest {measure} by {dimension}?", "Show maximum {measure} by linked {dimension}."]
-  entities_count: ["How many distinct {measure} are there?", "What is the count of distinct {measure}?"]
-  average_per_entity: ["What is the average {measure} per {dimension}?", "Show mean {measure} for each {dimension}."]
-  smallest_per_entity: ["What is the smallest {measure} per {dimension}?", "Show minimum {measure} for each {dimension}."]
-  largest_per_entity: ["What is the largest {measure} per {dimension}?", "Show maximum {measure} for each {dimension}."]
+  rows: "How many {thing} records are on file altogether?"
+  sum: "What does the {column} of all {thing} records add up to?"
+  average: "What is the average {column} of one {thing}?"
+  smallest: "What is the smallest {column} of any {thing}?"
+  largest: "What is the largest {column} of any {thing}?"
+  different: "How many different {column} values do the {thing} records hold?"
+  rows_per: "Count the {thing} records for each {group}."
+  sum_per: "Total {column} of {thing} records for each {group}."
+  rows_top: "Which {group} has the most {thing} records?"
+  sum_top: "Which {group} has the highest total {column} of {thing} records?"
+  rows_top_three: "List the three {group} with the most {thing} records."
+  sum_top_three: "List the three {group} with the highest total {column} of {thing} records."
+  rows_value: "How many {thing} records have {filter} {value}?"
+  sum_value: "Total {column} of the {thing} records with {filter} {value}."
+  share: "What percentage of {thing} records have {filter} {value}?"
+  lookup: "What {column} is stored for {value}?"
+  rows_per_year: "Count the {thing} records year by year."
+  sum_per_year: "Total {column} of {thing} records year by year."
+  rows_year: "How many {thing} records fall in {year}?"
+  sum_year: "Total {column} of {thing} records in {year}."
+  rows_month: "How many {thing} records fall in {month} {year}?"
+  sum_month: "Total {column} of {thing} records in {month} {year}."
+  rows_compare: "Compare the number of {thing} records in {year} with {other}."
+  sum_compare: "Compare the total {column} of {thing} records in {year} with {other}."
+  rows_over_per: "Count the {thing} records for each {group} of the {parent}."
+  sum_over_per: "Total {column} of {thing} records for each {group} of the {parent}."
+  rows_over_top: "Which {parent} {group} has the most {thing} records?"
+  sum_over_top: "Which {parent} {group} has the highest total {column} of {thing} records?"
+  rows_over_value: "How many {thing} records belong to a {parent} with {filter} {value}?"
+  sum_over_value: "Total {column} of {thing} records whose {parent} has {filter} {value}."
+  average_per_thing: "On average, what total {column} does one {parent} have across its {thing} records?"
+  largest_per_thing: "What is the biggest total {column} any one {parent} has across its {thing} records?"
+  average_rows_per_thing: "On average, how many {thing} records does one {parent} have?"
+  things_more: "How many {parent} records have more than {number} {thing}?"
+  things_without: "How many {parent} records have no {thing} at all?"
+  things_with: "How many {parent} records have at least one {thing}?"
