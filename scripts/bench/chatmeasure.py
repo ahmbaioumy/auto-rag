@@ -136,6 +136,7 @@ class Asked:
             rows = last.get("rows")
             record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12])
             if rows is None:
+                record.update(text=str(out.text)[:400], kind_of=str(out.kind), scope=str(out.scope)[:300])
                 record["outcome"] = "other_way_number"
             else:
                 record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"

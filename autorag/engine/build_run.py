@@ -258,8 +258,16 @@ def _unanswerable(readiness: Any, svc: Any) -> str:
     return " ".join(list(reasons)[:3]) or text(svc, "no_days")
 
 
+def _one_plain_list(approved: Any) -> bool:
+    """One table on its own whose lines the admin's answers neither replace nor drop: its rows as they are say the same."""
+    group = approved.map.group
+    return len(group.members) == 1 and group.correction.mode == "none" \
+        and approved.map.delivery_policy.repeat_action == "keep_all"
+
+
 def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any], reasons: Mapping[str, str],
-                 svc: Any, copies: frozenset[str] = frozenset()) -> None:
+                 svc: Any, copies: frozenset[str] = frozenset(),
+                 as_they_are: frozenset[str] = frozenset()) -> None:
     """Every table the admin chose ends in exactly one place: used, a list that explains others, or left out with why."""
     member = {m.table_id for one in maps for m in one.map.group.members if m.state == "approved"}
     explains = {t.table_id for one in maps for rule in one.lookups for t in rule.targets}
@@ -270,7 +278,8 @@ def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any],
             continue
         table = package.resource_id
         # every table the admin did not leave out is in the layer; one that is counted in a topic stands there only
-        role = "used" if table in member else "left" if table in reasons or table in copies else \
+        role = "used" if table in member else "listed" if table in as_they_are else \
+            "left" if table in reasons or table in copies else \
             "explains" if table in explains else "left" if table in grouped else "listed"
         why = "" if role != "left" else reasons.get(table) or text(svc, "not_taken_in")
         rows.append((table, package.payload.table.name, role, why))
@@ -307,7 +316,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     names = {p_.resource_id: p_.payload.table.name for p_ in packages if p_.payload_kind == "TABLE"}
     reasons = {table: text(svc, "readings_do_not_fit") for tables in failed for table in tables}
     blocks: list[str] = [text(svc, "list_left_out", name=names.get(t, t), reason=why) for t, why in reasons.items()]
-    used = []
+    used, as_they_are = [], set()
     for approved in maps:
         result = materialize(ready, approved, service=svc)
         scan_answers.block(ready, approved, unread, result.readiness, svc)
@@ -319,6 +328,9 @@ def finish(root: Path, svc: Any, actor: str) -> str:
             continue
         with closing(sqlite3.connect(ready)) as db, db:
             db.execute("DELETE FROM topic_tables WHERE group_id=?", (approved.map.group.id,))
+        if _one_plain_list(approved):  # no topic table, but the list itself is there as the source holds it
+            as_they_are.add(approved.map.group.members[0].table_id)
+            continue
         for member in approved.map.group.members:
             reasons[member.table_id] = why
             blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
@@ -326,7 +338,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     copies = frozenset(i for q in _outcome.questions for c in q.choices
                        if c.effect.kind == "select_members" and c.id == answered.get(q.id)
                        and c.id in ("copy", "shorter", "longer") for i in c.effect.target_ids)
-    _used_tables(ready, packages, used, reasons, svc, copies)
+    _used_tables(ready, packages, used, reasons, svc, copies, frozenset(as_they_are))
     # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
     mark = layer_mark(used, ready) if used or not maps else NOTHING + combined_hash(maps)
     journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)

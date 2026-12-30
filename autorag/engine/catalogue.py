@@ -683,7 +683,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=known[plan.groups[0]].name)
         unit = catalogue.model.time_units[0]
         dated, time_column = replace(own, time_column=entry.column, time_unit=unit), entry.column
-    if (plan.time_split or plan.days or plan.period()) and not time_column:
+    undated = not time_column and not any(e.table == fact and e.kind == gm.COLUMN and e.role == gm.R_DATE
+                                          for e in catalogue.entries)  # several dates: asked which one, further on
+    if (plan.time_split or plan.days or plan.period() and undated) and not time_column:
         raise Refused(NO_DATE, name=entry.name)
 
     types = {m.column: m.column_type for m in catalogue.model.measures if m.table == entry.table}

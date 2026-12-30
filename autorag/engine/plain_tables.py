@@ -54,7 +54,8 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
         columns = []
         for column in sorted(package.payload.columns, key=lambda c: c.ordinal):
             place = held.get(table_id, {}).get(column.resource.id)
-            if place is None or column.privacy == "private" or place[2] in (private_codes.STORAGE, "binary"):
+            # a column whose privacy could not be judged stays closed like a personal one
+            if place is None or column.privacy != "public" or place[2] in (private_codes.STORAGE, "binary"):
                 continue
             columns.append((column.resource.id, column.resource.name, *place))
         if not columns:
