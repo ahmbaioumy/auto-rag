@@ -15,6 +15,8 @@ import pytest
 from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import build_layer, build_run, layer_publish
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.config import ConfigService
@@ -112,6 +114,18 @@ def answer(service, made) -> list[str]:
     return asked
 
 
+def open_as_the_admin(store, ident, shown) -> None:
+    """What only the admin can say, on the data page: a zone of a depot is nobody's own fact; a stock is read at its last day."""
+    def model():
+        hidden = kb.read_hidden_names(store, store.active_generation())
+        return gm.current_build(store, ident, config_service=shown, pack={}, hidden_names=hidden)
+
+    for wanted, choice in (("zone_label", gm.USE), ("stock_units", gm.LAST)):
+        for proposal in [p for p in gm.list_proposals(model()) if p.column == wanted and p.decision != choice]:
+            if choice in proposal.allowed:
+                gm.confirm_one(store, model(), proposal.subject, choice, by="admin")
+
+
 @pytest.fixture(scope="module")
 def built(tmp_path_factory):
     case = unittest.TestCase()
@@ -143,6 +157,7 @@ def built(tmp_path_factory):
     assert service.publish("admin") == "saved"
     source, settings = served["layer"]
     month.confirm_figures(store, source.source_id, settings)
+    open_as_the_admin(store, source.source_id, settings)
     auth = tr._auth(case)  # noqa: SLF001
     auth.grant_resource("analyst", [source.source_id])
     gate = af.make_gate(settings, AuthPolicySource(auth))
@@ -150,9 +165,14 @@ def built(tmp_path_factory):
         source, store=store, config=settings.load(), config_service=settings, pack={}, egress=egress,
         audit=AuditStore(folder / "audit.sqlite"), gate=gate, auth=auth)
     _outcome, _packages, maps = build_run.approve_all(data, svc)
-    yield {"engine": engine, "asked": asked, "overview": shown, "database": database,
+    yield {"engine": engine, "source": source.source_id, "asked": asked, "overview": shown, "database": database,
            "tables": [m.table_name or m.map.group.name for m in maps], "maps": maps}
     case.doCleanups()
+
+
+def rows_of(database, statement: str):
+    with closing(sqlite3.connect(database)) as db:
+        return db.execute(statement).fetchall()
 
 
 def own(database, statement: str):
@@ -192,3 +212,34 @@ def test_one_total_and_one_count_per_list_are_right(built):
         if got != want and source != "stock_level":  # a stock is not added over its days
             wrong.append((table, column, got, want))
     assert not wrong
+
+
+def test_every_list_that_points_to_the_depots_can_be_split_by_zone(built):
+    wrong = []
+    for table, one in zip(built["tables"], built["maps"]):
+        names = [c.name for rule in one.lookups for c in rule.columns]
+        column = next((c.name for c in one.map.group.columns if c.name in ("units", "returned_units", "cost_amount")), None)
+        if column is None:
+            continue
+        source = {"units": "shipment", "returned_units": "return_note", "cost_amount": "staff_cost"}[column]
+        want = dict(rows_of(built["database"], f"SELECT d.zone_label, SUM(s.{column}) FROM {source} s "  # noqa: S608
+                            "JOIN depot d ON d.depot_id = s.depot_id GROUP BY d.zone_label"))
+        try:
+            rows = topic_world.ask(built["engine"], {"operation": "sum", "column": f"{table}.{column}",
+                                                     "split": [f"{table}.zone_label"]})
+            got = {(r[0][0] if isinstance(r[0], (tuple, list)) else r[0]): r[1] for r in rows}
+        except LookupError as exc:
+            got = str(exc)
+        if got != want:
+            wrong.append((table, got, want))
+    assert not wrong
+
+
+@pytest.mark.xfail(strict=True, reason="open: the published topic tables carry no row identity, so a stock has no newest day")
+def test_the_newest_stock_is_answered_once_the_admin_said_so(built):
+    table = next(t for t, one in zip(built["tables"], built["maps"])
+                 if any(c.name == "stock_units" for c in one.map.group.columns))
+    want = own(built["database"], "SELECT SUM(stock_units) FROM stock_level WHERE level_date = "
+                                  "(SELECT MAX(level_date) FROM stock_level)")
+    rows = topic_world.ask(built["engine"], {"operation": "last", "column": f"{table}.stock_units"})
+    assert rows[0][1] == want

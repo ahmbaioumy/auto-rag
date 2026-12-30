@@ -474,6 +474,10 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     # a list that another one points to, or that spells out its codes, explains: it is no activity of its own
     own: list[tuple[Any, Any]] = []
     explaining: set[str] = set()
+    # beside a series over time, only a list held once is a topic of its own: further series and the same list of several
+    # databases stay as they were (named on the ready page when they are not used)
+    if any(g.series for g in activities):
+        activities = activities[:1] + [g for g in activities[1:] if len(g.members) == 1]
     for group in activities if len(activities) > 1 else ():
         if own and {m.name for m in group.members} <= explaining:
             continue
@@ -490,9 +494,20 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
         findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
         step("BUILD-S-ASK")
         asked = registry.handler("ASK")(unit, meanings, work.settings, findings, scan_cells)
-        for question in asked:  # the same question of two groups is asked once, where it came first
+        renamed: dict[str, str] = {}
+        ids = []
+        for question in asked:
+            # two groups can ask under one id about different columns (depot_id of shipments, of returns): each keeps its own
+            question = question.model_copy(update={"dependencies": tuple(
+                d.model_copy(update={"id": renamed.get(d.id, d.id)}) for d in question.dependencies)})
+            held = questions_by_id.get(question.id)
+            if held is not None and (held.proposal_hash, held.subject_ids, held.dependencies) != \
+                    (question.proposal_hash, question.subject_ids, question.dependencies):
+                renamed[question.id] = question.id + ":" + hashlib.sha256("|".join(sorted(inside)).encode("utf-8")).hexdigest()[:8]
+                question = question.model_copy(update={"id": renamed[question.id]})
             questions_by_id.setdefault(question.id, question)
-        units.append((findings, [q.id for q in asked]))
+            ids.append(question.id)
+        units.append((findings, ids))
     questions = tuple(questions_by_id.values())
     findings = units[0][0]
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)

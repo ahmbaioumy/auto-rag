@@ -516,7 +516,29 @@ class Flow:
                     break
             else:
                 break
+        self.open_zone_label()
         self.shot(page, "34-data-confirmed")
+
+    def open_zone_label(self) -> None:
+        """A table of staff costs closes the depot zone in other lists until the admin opens that column on the data page."""
+        page = self.admin
+        card = "form[action='/admin/data/column']"
+        opened: list[str] = []
+        for _ in range(8):
+            self.go(page, "/admin/data")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+            for form in page.locator(card).all():
+                subject = form.locator("input[name=subject]").get_attribute("value") or ""
+                choice = form.locator("select[name=choice]")
+                if (subject.endswith(".zone_label") and subject not in opened
+                        and choice.locator("option[value='use']").count() and choice.input_value() == "hidden"):
+                    choice.select_option("use")
+                    opened.append(subject)
+                    self.press(page, form.locator("button[type=submit]"), 120_000)
+                    break
+            else:
+                break
+        print(f"FINDING: depot zone was closed as a fact about persons and the admin opened it: {opened}", flush=True)
 
     def rights_form(self, role: str):
         self.go(self.admin, "/admin/users")
