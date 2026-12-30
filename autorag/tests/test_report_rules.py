@@ -97,7 +97,14 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     answered = sum(r[3] for r in fixture.rows())
     assert rate["sides"][1]["number"] == f"{answered * 100 / 900:.2f} %"
     assert rate["sides"][0]["number"] != rate["sides"][1]["number"]
+    assert rate["no_default"] and rate["warn"] and not offered.get("no_default")  # a difference urges nothing
     assert rules.decide(who, rate["id"], "yes") == "saved"
+
+    def warned():
+        return {i["name"] for r in rules.overview(who)["reports"] for i in r["items"] if i["warn"]}
+
+    assert "answer rate" in warned() and "calls offered" not in warned()  # still said after the Yes
+    assert any(i["lines"] for r in rules.overview(who)["reports"] for i in r["items"] if i["state"] == "unread")
 
     fast = rules.question(items[("answered fast", "contradiction")]["link"], who)
     print(fast)
@@ -114,6 +121,7 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     assert rules.overview()["changed"]
     assert rules.publish(who) == "saved"
     assert not rules.overview()["changed"]
+    assert "answer rate" not in warned()  # published
 
     out = ask("What is the answered fast?")
     print(out)
@@ -143,3 +151,8 @@ def test_saved_sql_is_read_and_a_column_that_looks_like_people_asks_why_and_open
     print(after)
     assert after["sides"][0]["number"] == "75"
     assert rules.decide(who, after["id"], "yes") == "saved"
+
+
+def test_the_shown_lines_hold_no_secret_and_no_written_value_of_a_closed_column():
+    shown = report_rules._lines("pwd='abc123x'\nWHERE AgentName='Jane Doe' AND Queue='Billing'\nAND Queue='Sales'", ["agentname"])
+    assert "abc123x" not in shown and "Jane Doe" not in shown and "Queue='Sales'" in shown

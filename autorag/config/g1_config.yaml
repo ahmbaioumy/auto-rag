@@ -2832,7 +2832,7 @@ numbers:
 
 # Rules from the administrator's reports (macros, saved SQL, formulas). The files are read, never run.
 report_rules:
-  enabled: false
+  enabled: true
   page_size: 25
 
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).

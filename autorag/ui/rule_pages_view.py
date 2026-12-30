@@ -25,6 +25,11 @@ def _link(href: str, label: str, red: bool = False) -> str:
     return '<a class="button-link{}" href="{}">{}</a>'.format("" if red else " secondary", href, label)
 
 
+def _row(*parts: str) -> str:
+    """Buttons side by side with a gap, never touching."""
+    return '<div class="button-row">{}</div>'.format("".join(parts))
+
+
 def _overview(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_size: int, page: int) -> str:
     out = ["<p>{}</p>".format(_e(say("waiting", count=data["waiting"]) if data["waiting"] else say("nothing_waits")))]
     items = [(report["name"], item) for report in data["reports"] for item in report["items"]]
@@ -41,19 +46,23 @@ def _overview(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_
             if item["link"]:
                 action = _link(f"{PATH}?question={_e(item['link'])}", _e(say("answer_now")), not red_given)
                 red_given = True
-            rows.append('<section class="card"><h3>{}</h3><p><strong>{}</strong></p>{}{}{}</section>'.format(
-                _e(item["name"]), _e(say("state_" + item["state"])), why, where, action))
+            warn = f'<p class="notice"><strong>{_e(item["warn"])}</strong></p>' if item.get("warn") else ""
+            lines = ('<details><summary class="button-link secondary">{}</summary><pre class="excel-preview">{}</pre>'
+                     '</details>').format(_e(say("show_lines")), _e(item["lines"])) if item.get("lines") else ""
+            rows.append('<section class="card"><h3>{}</h3><p><strong>{}</strong></p>{}{}{}{}{}</section>'.format(
+                _e(item["name"]), _e(say("state_" + item["state"])), warn, why, where,
+                _row(action) if action else "", lines))
         if rows:
             out.append("<h2>{}</h2>{}".format(_e(report["name"]), "".join(rows)))
     if page:
-        out.append(_link(f"{PATH}?page={page - 1}", _e(say("previous"))))
+        out.append(_row(_link(f"{PATH}?page={page - 1}", _e(say("previous")))))
     if (page + 1) * page_size < len(items):
-        out.append(_link(f"{PATH}?page={page + 1}", _e(say("next"))))
+        out.append(_row(_link(f"{PATH}?page={page + 1}", _e(say("next")))))
     if data["changed"]:
         out.append('<form method="post" action="{}/publish">{}<p>{}</p>{}</form>'.format(
-            PATH, _hidden(csrf), _e(say("publish_text")), _button(_e(say("publish")), not red_given)))
+            PATH, _hidden(csrf), _e(say("publish_text")), _row(_button(_e(say("publish")), not red_given))))
         red_given = True
-    out.append(_link(f"{PATH}/add", _e(say("add")), not red_given))
+    out.append(_row(_link(f"{PATH}/add", _e(say("add")), not red_given)))
     return "".join(out)
 
 
@@ -65,9 +74,10 @@ def _question(data: Mapping[str, Any], say: Callable[..., str], csrf: str) -> st
     buttons = "".join(  # one red button; where no answer is better than another it is "Later", the last one
         _button(_e(label), at == (len(choices) - 1 if data.get("no_default") else 0), "choice", value)
                       for at, (value, label) in enumerate(choices))
-    return '<h1>{}</h1><p>{}</p>{}<form method="post" action="{}/answer">{}{}</form>{}'.format(
-        _e(data["title"]), _e(data.get("text", "")), sides, PATH, _hidden(csrf, question_id=data["id"]), buttons,
-        _link(PATH, _e(say("back"))))
+    warn = f'<p class="notice"><strong>{_e(data["warn"])}</strong></p>' if data.get("warn") else ""
+    return '<h1>{}</h1>{}<p>{}</p>{}<form method="post" action="{}/answer">{}{}</form>{}'.format(
+        _e(data["title"]), warn, _e(data.get("text", "")), sides, PATH, _hidden(csrf, question_id=data["id"]),
+        _row(buttons), _row(_link(PATH, _e(say("back")))))
 
 
 def page(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_number: int = 0, page_size: int = 25) -> str:
@@ -78,7 +88,7 @@ def page(data: Mapping[str, Any], say: Callable[..., str], csrf: str, page_numbe
                 'data-upload>{}<label for="report">{}</label><input id="report" type="file" multiple>'
                 '<div id="rule-files"></div>{}</form><script src="/static/report-rules.js"></script>{}').format(
             _e(say("add")), _e(say("read_detail")), _e(say("never_run")), PATH, _hidden(csrf), _e(say("file")),
-            _button(_e(say("add_button")), True), _link(PATH, _e(say("back"))))
+            _row(_button(_e(say("add_button")), True)), _row(_link(PATH, _e(say("back")))))
     if screen == "overview":
         return title + _overview(data, say, csrf, page_size, page_number)
     if screen == "question":
