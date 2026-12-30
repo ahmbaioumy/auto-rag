@@ -194,22 +194,30 @@ def dump(output: Path) -> None:
 
 
 def click_cost(words, truth, limit: float) -> list[tuple[bool, bool, bool]]:
-    """For every doubtful number of a page: (the head tick takes it, it differs from the first reading once it is
-    right, no shown reading is right so it has to be typed)."""
-    result = []
+    """For every doubtful place of a page (the pieces of one printed number are one row of the review page):
+    (the head tick takes it, it differs from the first reading once it is right, no shown reading is right so it has
+    to be typed)."""
+    places: dict[object, list] = {}
     for word in words:
         if not (ocr_reader._is_unsure(word, limit) and ocr_reader._NUMBER_RE.search(word.text)):
             continue
-        here = [text for text, (left, top, r, bottom) in truth
-                if min(r, word.left + word.width) - max(left, word.left) > 0
-                and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3]
-        right = here[0].replace(" ", "") if here else ""  # "" = no number stands there: left out
-        agree = word.unsure != "one_reading_only" and all(
-            ocr_reader.same_reading(word.text, other) for other in word.other_texts)
-        head = agree and word.unsure in ("", "low_confidence")
-        shown = [word.text, *word.other_texts]
-        first = "" if word.unsure == "one_reading_only" else word.text.replace(" ", "")
-        result.append((head, first != right, not any(text.replace(" ", "") == right for text in shown if text)))
+        here = next((index for index, (_text, (left, top, r, bottom)) in enumerate(truth)
+                     if min(r, word.left + word.width) - max(left, word.left) > 0
+                     and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3), None)
+        places.setdefault(id(word) if here is None else (here,), []).append(word)
+    result = []
+    for place, found in places.items():
+        found = sorted(found, key=lambda word: word.left)
+        # "" = no number stands there: left out
+        right = truth[place[0]][0].replace(" ", "") if isinstance(place, tuple) else ""
+        text = "".join(word.text for word in found).replace(" ", "")
+        others = ["".join(word.other_texts[i] if i < len(word.other_texts) else word.text for word in found)
+                  .replace(" ", "") for i in range(max(len(word.other_texts) for word in found))]
+        agree = all(word.unsure != "one_reading_only" for word in found) and all(
+            ocr_reader.same_reading(text, other) for other in others)
+        head = agree and all(word.unsure in ("", "low_confidence") for word in found)
+        first = "" if all(word.unsure == "one_reading_only" for word in found) else text
+        result.append((head, first != right, right not in (text, *others)))
     return result
 
 

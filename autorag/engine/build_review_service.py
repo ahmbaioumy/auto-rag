@@ -243,7 +243,10 @@ class BuildReviewService:
         """What the readings saw at one place. `shown`: the value filled in, only when every reading saw it."""
         cell = {**source, "read": read}
         agree = scan_answers.agrees(cell)
-        return {"readings": scan_answers.readings(cell), "agree": agree, "shown": read if agree else "",
+        found = scan_answers.readings(cell)
+        if any(any(ch.isdigit() for ch in text) for text in found):  # "TTA" read for a number is no choice to offer
+            found = [text for text in found if any(ch.isdigit() for ch in text)]
+        return {"readings": found, "agree": agree, "shown": read if agree else "",
                 "why": source.get("why", ""), "look": scan_answers.needs_look(cell)}
 
     def _resolve(self, question: Question, fields: Mapping[str, str]) -> tuple[str, Any]:

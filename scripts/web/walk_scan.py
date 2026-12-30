@@ -195,6 +195,8 @@ def main() -> int:
         _scan_pages(builder, cells)
         journal, service = run_dir(root, SimpleNamespace(packages=packages), builder.questions)
         build_run.file_of(root, SVC, "scan_file").write_text(json.dumps(cells), encoding="utf-8")
+        if not builder.questions:  # a finished Build with nothing to ask
+            build_run.file_of(root, SVC, "run_file").write_text("{}", encoding="utf-8")
         app = create_app(admin.app.svc, admin.app.auth, admin.app.auth.codec, answers, admin=admin.knowledge,
                          build_review=service)
         app.state.bound_port = 8000
