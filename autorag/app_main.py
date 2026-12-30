@@ -47,6 +47,8 @@ from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_guards as mg
 from autorag.engine import pack_validator
 from autorag.engine import plan_way
+from autorag.engine import policy_gate as pg
+from autorag.engine import refresh_contract as rc
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
@@ -115,9 +117,15 @@ class _Release:
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
-    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    access: Any = None  # the user's roles and rights version before the answer: moved = `reach` is compared
     kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
     quoted: tuple[tuple[str, tuple[Any, ...]], ...] = ()  # the PDF files quoted, with the reading they were quoted from
+    rows: Any = ()  # (table or column used, this person's row rule for it) as the answer was made
+    reach: Any = None  # (paths allowed, paths denied) to this person before the answer was made
+
+
+def _fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class _Unknown:
@@ -408,7 +416,7 @@ class Answers:
                             self._active_answer_uses.pop(key, None)
                             connector = self._retired_connectors.pop(key, None)
                     self._close_connector(connector)
-        return ae.Answer(ae.REFUSAL, message_id=ae.pg.MSG_CHANGED)
+        return ae.Answer(ar.REFUSAL, message_id=ae.pg.MSG_CHANGED)
 
     def _store_generation(self) -> int | None:
         return self._store.active_generation() if self._store is not None else None
@@ -419,6 +427,7 @@ class Answers:
                     generation: int | None = None, pair_version: int = 0, check_generation: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        reach = self._reach(principal_id)
         try:
             kept = self._kept(entrypoint)
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
@@ -474,10 +483,12 @@ class Answers:
         needed = tuple(out.resources) if handoff is not None or notes or named else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
+        rows = self._row_rules_now(principal_id, out.resources)
         with self._lock:
             record = self._released[(principal_id, release_id)] = _Release(
                 _shown_texts(out), needed, handoff, state, columns, once, notes,
-                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()))
+                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()),
+                rows if needed else (), reach)
             # a turn that read nothing is kept too: its question may hold a value of a column closed later
             self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
                 record, resources=tuple(out.resources)))
@@ -620,9 +631,107 @@ class Answers:
         if not values <= set(record.choices):
             return False
         try:
-            return self._still_valid(principal_id, record)
+            return not self._why_not_valid(principal_id, record)
         except Exception:  # anything that can not be read now: not shown
             return False
+
+    def release_reason(self, principal_id: str, answer: Any) -> str:
+        """Why `can_release` refuses this answer: "rights", "closed", "changed", "record" (the text is not the released one) or
+        "gone" (no release record); "" when it does not refuse for one of these. Said to the person, never used to decide."""
+        def value(name: str) -> str:
+            return str((answer.get(name, "") if isinstance(answer, Mapping) else getattr(answer, name, "")) or "")
+
+        with self._lock:
+            record = self._released.get((principal_id, value("release_id")))
+        if record is None:
+            return "gone"
+        if value("text") not in record.texts:
+            return "record"
+        try:
+            return self._why_not_valid(principal_id, record)
+        except Exception:
+            return "changed"
+
+    def _row_rules_now(self, principal_id: str, resources: Sequence[str]) -> Any:
+        """This person's row rule for each table or column used; `_Unknown` when it can not be read."""
+        read = getattr(self._gate, "row_filter", None)
+        if not callable(read):
+            return ()
+        try:
+            return tuple((str(r), "" if (rule := read(principal_id, str(r))) is None else rule.sql()) for r in resources)
+        except Exception:
+            return _Unknown()
+
+    def export_release(self, principal_id: str, release_id: str) -> dict[str, Any] | None:
+        """The release record of one shown answer as the chat store keeps it: what `_why_not_valid` compares with, and a
+        fingerprint of each shown text. None when something could not be read: that answer is not shown after a restart."""
+        with self._lock:
+            key = (principal_id, release_id)
+            record, talk, fixed = self._released.get(key), self._talk.get(key), self._fixed.get(key, "")
+        if record is None:
+            return None
+        if any(isinstance(item, _Unknown) for item in (record.access, record.reach, record.rows, *record.state)):
+            return None
+        handoff, held = record.handoff, None
+        if handoff is not None:
+            held = {"question": handoff.question, "generation": handoff.pin.generation,
+                    "sources": [source for source, _ in handoff.freshness], "resource_ids": list(handoff.resource_ids),
+                    "identity": dataclasses.asdict(handoff.cache_identity)}
+        data = {"person": principal_id, "layer": handoff.pin.generation if handoff is not None else self._store_generation(),
+                "tables_columns": list(record.resources), "rows": record.rows,
+                "fingerprint": [_fingerprint(text) for text in record.texts], "state": record.state, "columns": record.columns,
+                "once": record.once, "notes": record.notes, "choices": record.choices, "access": record.access, "reach": record.reach,
+                "kept": sorted(record.kept), "quoted": record.quoted, "fixed": fixed, "handoff": held,
+                "read": list(talk[1].resources if talk is not None else record.resources)}
+        return json.loads(json.dumps(data))
+
+    @staticmethod
+    def _from_stored(data: Mapping[str, Any], texts: tuple[str, ...]) -> _Release:
+        def tup(value: Any) -> Any:
+            return tuple(tup(item) for item in value) if isinstance(value, (list, tuple)) else value
+
+        handoff, held = None, data["handoff"]
+        if held is not None:
+            identity = rc.CacheIdentity(**{name: tup(value) for name, value in held["identity"].items()})
+            handoff = rc.AnswerHandoff(
+                question=held["question"], principal_id=identity.principal_id,
+                authorization=rc.AuthorizationSnapshot(identity.principal_id, identity.effective_role_scope, identity.acl_version,
+                                                       True),
+                pin=rc.GenerationPin(held["generation"], ""), source_watermarks=identity.source_watermarks,
+                cache_identity=identity, freshness=tuple((source, None) for source in held["sources"]),
+                resource_ids=tuple(held["resource_ids"]))
+        return _Release(texts, tup(data["tables_columns"]), handoff, tup(data["state"]), data["columns"], bool(data["once"]),
+                        tup(data["notes"]), tup(data["choices"]), tup(data["access"]), frozenset(tup(data["kept"])),
+                        tup(data["quoted"]), tup(data["rows"]), tup(data.get("reach")))
+
+    def restore_release(self, principal_id: str, conversation_id: str, answer: Any, data: Mapping[str, Any]) -> None:
+        """A stored record, its keyed hash already checked by the store, back into the registry `can_release` reads. A record in
+        memory stands; a "shown once" reply is never shown again; only a text with the stored fingerprint counts as released."""
+        if data.get("person") != principal_id:
+            return
+        release_id = str(answer.get("release_id", "") or "")
+        texts = tuple(t for t in (str(answer.get("text", "") or ""), str(answer.get("worded_text", "") or ""))
+                      if t and _fingerprint(t) in data["fingerprint"])
+        record = self._from_stored(data, texts)
+        key = (principal_id, release_id)
+        with self._lock:
+            if key in self._released:
+                return
+            self._talk.setdefault(key, (conversation_id, dataclasses.replace(record, resources=tuple(data["read"]))))
+            if data["fixed"]:
+                self._fixed[key] = data["fixed"]
+            if not record.once:
+                self._released[key] = record
+            for held in (self._released, self._talk, self._fixed):
+                while len(held) > self.max_records:
+                    held.popitem(last=False)
+
+    def private_text(self, text: str) -> str:
+        """A text a person typed, as another person may read it: the privacy filter and the names hidden now."""
+        hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+        if self._gate is not None:
+            return str(self._gate.mask_output(text, hidden_names=hidden))
+        return pg.PolicyGate.redact_names(text, hidden)
 
     def since_notes(self, principal_id: str, answer: Any) -> list[str]:
         """What has happened to the quoted files since this answer (changed, moved, gone): the passage stays as a record and
@@ -645,16 +754,26 @@ class Answers:
         with self._lock:
             return self._fixed.get((principal_id, release_id), "")
 
-    def closed_conversations(self, principal_id: str) -> frozenset[str]:
+    def closed_conversations(self, principal_id: str, stored: Callable[[], Sequence[tuple[str, Any]]] | None = None
+                             ) -> frozenset[str]:
         """The conversations with a turn that used a column closed since: their questions (typed, or a button's text) may
-        hold what was closed. Unreadable = every one of them."""
+        hold what was closed. Unreadable = every one of them. `stored`: (conversation, release record or None) of the chats
+        kept over a restart; read only while a column is closed, and a turn without a record counts as one that read nothing."""
         with self._lock:
             turns = [talk for (who, _), talk in self._talk.items() if who == principal_id]
             entrypoint = self._entry
         try:
             now = self._kept(entrypoint)
         except Exception:
+            if stored is not None:
+                raise  # the caller then hides every question
             return frozenset(ident for ident, _ in turns)
+        if stored is not None and now:
+            for ident, data in stored():
+                if data is None:
+                    turns.append((ident, _Release((), (), None, (None, None), None)))
+                else:
+                    turns.append((ident, dataclasses.replace(self._from_stored(data, ()), resources=tuple(data["read"]))))
         return frozenset(ident for ident, record in turns if self._read_closed(record, now))
 
     def _last_read_closed(self, principal_id: str, conversation_id: str, entrypoint: Any) -> bool:
@@ -732,6 +851,28 @@ class Answers:
         except Exception:
             return _Unknown()
 
+    def _reach(self, principal_id: str) -> Any:
+        """`PolicyGate.reach` for this person; None without it, `_Unknown` when it can not be read."""
+        read = getattr(self._gate, "reach", None)
+        if not callable(read):
+            return None
+        try:
+            return read(principal_id)
+        except Exception:
+            return _Unknown()
+
+    def _no_narrower(self, principal_id: str, record: _Release) -> bool:
+        """The rights version or the roles moved: True only when nothing this reply used was taken from the person. What can
+        not be compared counts as taken."""
+        then, now = record.reach, self._reach(principal_id)
+        if any(value is None or isinstance(value, _Unknown) for value in (then, now)):
+            return False
+        denied = set(now[1]) - set(then[1])
+        if record.choices:  # what its buttons name is not recorded one by one: nothing anywhere may have been taken
+            return bool(record.resources) and not denied and set(then[0]) <= set(now[0])
+        used = [str(r) for r in record.resources]
+        return not any(path == r or path.startswith(r + "/") for path in denied for r in used)
+
     @staticmethod
     def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
         """The columns the admin keeps hidden now, or opened and took back, as (table parts..., column)."""
@@ -774,31 +915,36 @@ class Answers:
     def coordination_lock(self) -> Any:
         return SETTINGS_LOCK
 
-    def _still_valid(self, principal_id: str, record: _Release) -> bool:
+    def _why_not_valid(self, principal_id: str, record: _Release) -> str:
+        """The one release check: "" = may be shown now, else why not."""
         with self._lock:
             entrypoint = self._entry
         if record.state != self._state(entrypoint):
-            return False
-        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
-            return False
+            return "changed"
+        if (record.resources or record.choices) and record.access != self._access(principal_id) \
+                and not self._no_narrower(principal_id, record):
+            return "rights"
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
-            return False
+            return "rights"
+        if record.resources and record.rows != self._row_rules_now(principal_id, record.resources):
+            return "rights"  # a row rule changed since
         if record.resources and entrypoint is not None and self._uses_hidden(record, entrypoint):
-            return False
+            return "closed"
         if record.handoff is None:
-            return True
+            return ""
         if entrypoint is None or record.columns is None:
-            return False
+            return "changed"
         fresh = entrypoint.release_identity(record.handoff)
         if isinstance(fresh, str):  # prepare would refuse now
-            return False
+            return "rights" if fresh.startswith("MSG-AC") else "changed"
         before = record.handoff.cache_identity
-        fixed = ("principal_id", "effective_role_scope", "acl_version", "mask_enabled", "hidden_names_key", "approved_sources", "mode")
+        fixed = ("principal_id", "mask_enabled", "hidden_names_key", "approved_sources", "mode")  # roles, version: see above
         if any(getattr(fresh, name) != getattr(before, name) for name in fixed):
-            return False
+            return "changed"
         if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):
-            return True
-        return self._columns(fresh.knowledge_generation, record.resources, entrypoint) == record.columns  # a refresh: same tags = shown
+            return ""
+        same = self._columns(fresh.knowledge_generation, record.resources, entrypoint) == record.columns  # a refresh
+        return "" if same else "changed"
 
 
 def _names_something(out: ae.Answer) -> bool:

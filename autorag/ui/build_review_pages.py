@@ -16,7 +16,7 @@ from autorag.ui.server import _text
 
 PATH = build_review_view.PATH
 _FIELDS = ("factor", "day", "words")
-_NUMBERED = ("code:", "name:")
+_NUMBERED = ("code:", "name:", "cell:")
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:

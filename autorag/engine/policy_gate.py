@@ -213,6 +213,16 @@ class PolicyGate:
                 sorted(repr(r) for r in state.row_rules), sorted(state.sensitivity.items()))
         return hashlib.sha256(repr(seen).encode("utf-8")).hexdigest()
 
+    def reach(self, principal_id: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+        """(paths allowed, paths denied) by the table and column rules of this person's roles: compared, to see whether
+        something was taken from them since an answer was made."""
+        state = self._source.snapshot()
+        principal = self._principal(state, principal_id)
+        scope = principal.scope if principal is not None else ()
+        mine = [r for r in state.rules if r.role in scope]
+        return (tuple(sorted({r.resource for r in mine if r.effect is Effect.ALLOW})),
+                tuple(sorted({r.resource for r in mine if r.effect is Effect.DENY})))
+
     def has_any_grant(self, principal_id: str) -> bool:
         """Whether this person may read anything at all (one allow rule of one of their roles)."""
         state = self._source.snapshot()
