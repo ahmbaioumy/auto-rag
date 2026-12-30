@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime as dt
 import math
+import json
 import os
 import re
 import shutil
@@ -324,7 +325,7 @@ class _Materializer:
             if identity and all(values[i] is not None for i in identity):
                 key = canonical_json([namespace, *(values[i] for i in identity)])
                 sig = canonical_json([values[i] for i in compared])
-            elif not rejected:
+            elif not rejected and self.group.grain.row_kind not in ("snapshot", "cumulative"):  # a list of states has no row identity
                 rejected = "no_identity"
                 exceptions.append((member.table_id, ordinal, None, "rejected", rejected, None, None))
             try:
@@ -743,6 +744,7 @@ class _Materializer:
         db.execute(f"INSERT INTO {quote(name)} SELECT {','.join(shown)} FROM stage s{''.join(joins)} "
                    f"WHERE s.state='accepted'{order}")
         self.indexes(name, every)
+        self.state(name, every, date)
         rows = db.execute(f"SELECT COUNT(*) FROM {quote(name)}").fetchone()[0]
         db.execute("DELETE FROM topic_tables WHERE group_id=?", (self.group.id,))
         db.execute("INSERT INTO topic_tables VALUES(?,?,?,?,?)",
@@ -761,6 +763,31 @@ class _Materializer:
         names = {c.id: str(c.name) for c in self.columns}
         return [(names[rule.via_column_id], str(column.name)) for rule in self.approved.lookups
                 if rule.decision.state == "approved" and rule.via_column_id in names for column in rule.columns]
+
+    def state(self, name: str, every: list, date: str) -> None:
+        """A list of states: code proves over every row that thing and date occur once. Proven, the pair is also a unique index of
+        the table; not proven, no figure of it is given."""
+        db = self.db
+        db.execute("DELETE FROM topic_state WHERE group_id=?", (self.group.id,))
+        if self.group.grain.row_kind not in ("snapshot", "cumulative"):
+            return
+        names = {i: n for i, n, _t, _p in every}
+        day = names.get(date)
+        found, cases = [], -1  # -1: no date, or no column that names the thing
+        for ids in self.approved.things if day else ():
+            things = [names[i] for i in ids if i in names and i != date]
+            if len(things) != len(ids):
+                continue
+            pair = ",".join(map(quote, (*things, day)))
+            empty = " OR ".join(f"{quote(c)} IS NULL" for c in (*things, day))
+            twice = db.execute(f"SELECT COUNT(*) FROM (SELECT 1 FROM {quote(name)} GROUP BY {pair} HAVING COUNT(*)>1)").fetchone()[0]
+            twice += db.execute(f"SELECT COUNT(*) FROM {quote(name)} WHERE {empty}").fetchone()[0]
+            if not twice:
+                found, cases = things, 0
+                db.execute(f"CREATE UNIQUE INDEX {quote(name + '_state')} ON {quote(name)}({pair})")
+                break
+            cases = twice if cases < 0 else min(cases, twice)
+        db.execute("INSERT INTO topic_state VALUES(?,?,?,?)", (self.group.id, day or "", json.dumps(found), cases))
 
     def indexes(self, name: str, every: list) -> None:
         """The period, then each often used column together with the period (the settings say how many).
@@ -825,7 +852,8 @@ _META = (("topic_tables", "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTE
          ("topic_findings", "group_id TEXT,finding TEXT"),
          ("topic_links", "group_id TEXT,column_id TEXT,via_column_id TEXT,table_id TEXT,key_column_id TEXT,"
                          "value_column_id TEXT"),
-         ("topic_lookups", "group_id TEXT,via TEXT,named TEXT"))
+         ("topic_lookups", "group_id TEXT,via TEXT,named TEXT"),
+         ("topic_state", "group_id TEXT,date_column TEXT,things TEXT,cases INTEGER"))
 
 
 def materialize(copy_path: str | Path, approved: ApprovedMap, *, service: ConfigService | None = None) -> RelationResult:

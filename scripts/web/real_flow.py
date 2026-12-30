@@ -295,9 +295,10 @@ class Flow:
             right = bool(figure) and rs.shows(figure, rows[0][0])
         return "RIGHT" if right else "WRONG NUMBER" if numbers(figure) else "NO ANSWER"
 
-    def same_number(self, label: str, picture: str = "", page=None) -> None:
+    def same_number(self, label: str, picture: str = "", page=None, own=None) -> None:
+        """`own`: the figure of the data in use, where the source has moved on and no update is published yet."""
         page = page or self.user
-        own = self.sql(ASKED[0][2])
+        own = own or self.sql(ASKED[0][2])
         figure, said, _ = self.ask(page, ASKED[0][1])
         if picture:
             self.shot(page, picture)
@@ -447,6 +448,8 @@ class Flow:
                 if page.locator("button[name=choice][value=out]").count() and page.locator("button[name=choice][value=belongs]").count():
                     pick = "button[name=choice][value=out]"
                     self.wrong_suggestions.append(title[:80])
+                elif title.startswith(rs.text("BUILD-Q-GRAIN").split("\n")[0]) and "stock_level" in page.locator("main article").first.inner_text():
+                    pick = "button[name=choice][value=snapshot]"  # one line per item and day: a state, never added over days
                 elif title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in page.locator("main article").first.inner_text():
                     pick = "button[name=choice][value=no]"
                 elif title.startswith(rs.text("BUILD-Q-IDENTITY").split("{")[0]) and re.match(r'Can "[a-z_]*(amount|units)"', title):
@@ -849,6 +852,19 @@ class Flow:
         self.press(self.admin, "form[action='/admin/update/run'] button", 60_000)
         return before
 
+    def answer_update_questions(self) -> None:
+        page = self.admin
+        self.go(page, REVIEW)
+        for _ in range(10):
+            if not page.locator("input[name=question_id]").count():
+                break
+            print("UPDATE QUESTION " + " ".join(page.locator("main article h2").first.inner_text().split())[:200], flush=True)
+            batch = page.locator("input[name^='include:']").count()  # a list of ticked entries has its own button
+            self.press(page, self.button(page, "BUILD-REVIEW-BATCH-CONFIRM") if batch
+                       else "button[name=choice]:not([value=other])", 120_000)
+            if page.locator("input[name=confirmed]").count():
+                self.press(page, self.button(page, "BUILD-REVIEW-CONFIRM"), 120_000)
+
     def update_now(self, name: str, limit: float = 120.0) -> list[str]:
         row = self.wait_row(self.press_update(), name, limit)
         self.shot(self.admin, name)
@@ -911,7 +927,10 @@ class Flow:
             old = self.sql(ASKED[0][2])[0][0]
             self.change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER", "UPDATE shipment SET pallet_count = shipment_id % 5 + 1")
             self.raise_units(1000)
-            row = self.update_now("91-update-now")
+            row = self.update_now("91-update-now", 600)
+            if rs.text("UI-UPDATE-WAITING-LINK") in self.update_page():  # the new column is asked about; till then: old figures
+                self.answer_update_questions()
+                row = self.update_now("91b-update-after-answer", 600)
             self.ok("Update now ends with a successful run", self.succeeded(row), " | ".join(row))
             self.ok("the run names the changed table", len(row) > 3 and "shipment" in " ".join(row[3:]), " | ".join(row))
             self.ok("the data really changed", self.sql(ASKED[0][2])[0][0] != old)
@@ -949,7 +968,8 @@ class Flow:
                 self.ok("the page gives the true reason", rs.text("UI-ADMIN-UPDATE-REASON-DATABASE") in body, body[:400])
                 _, said, _ = self.ask(self.user, ASKED[0][1])
                 self.shot(self.user, "98-question-without-file")
-                self.ok("without the database file no number is shown", not rs.shows(said, held), said)
+                self.ok("without the database file the published number is still answered, with its reading time",
+                        rs.shows(said, held) and rs.text("UI-READING-TIME") in said, said)
             finally:
                 away.rename(self.database)
             row = self.update_now("99-file-back")
@@ -967,18 +987,21 @@ class Flow:
             app.start()
             self.both_sign_in()
             flag.write_text("20", encoding="utf-8")
+            published = self.sql(ASKED[0][2])
             self.raise_units(300)
             before = self.press_update()
             running = self.running_update()
             self.ok("the page says that an update is running", running)
             began = time.monotonic()
-            self.same_number("a question during a slow update gives the right number", "95-question-during-update")
+            self.same_number("a question during a slow update gives the published number",
+                             "95-question-during-update", own=published)
             took = round(time.monotonic() - began, 1)
             self.ok("the answer did not wait for the update", "An update is running" in self.update_page() and took < 20, f"{took} s")
             row = self.wait_row(before, "96-slow-update-end", 90)
             self.ok("the slow update ends with a successful run", self.succeeded(row), " | ".join(row))
             line = self.data_line()
             flag.write_text("60", encoding="utf-8")
+            published = self.sql(ASKED[0][2])
             self.raise_units(200)
             self.press_update()
             running = self.running_update()
@@ -991,7 +1014,8 @@ class Flow:
             self.ok("after a killed update the old state is in use and nothing is left running",
                     bool(line) and again == line and "An update is running" not in self.admin.inner_text("body"),
                     f"before={line!r} after={again!r}")
-            self.same_number("after a killed update no wrong number is shown", "99c-answer-after-killed-update")
+            self.same_number("after a killed update the published number is shown", "99c-answer-after-killed-update",
+                             own=published)
             row = self.update_now("99d-update-after-kill")
             self.ok("after a killed update the next update succeeds", self.succeeded(row), " | ".join(row))
         finally:
@@ -1001,7 +1025,7 @@ class Flow:
             self.both_sign_in()
 
     def data_line(self) -> str:
-        found = re.search(r"Answers currently use the last good data[^\n]*", self.update_page())
+        found = re.search(r"Answers (?:currently use the last good data|use data read at)(?:(?!Last try)[^\n])*", self.update_page())
         return found.group(0) if found else ""
 
     def sources_open(self) -> None:

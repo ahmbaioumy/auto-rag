@@ -166,10 +166,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     for group in groups:
         _left_out(build, group, periods_of, base)
 
-    # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
+    # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats (one list held
+    # in several databases is no series: the answers of a further group are read by nobody, so it is not asked)
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if n == 0 or g.series and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if n == 0 or g.series and len({m.name.casefold() for m in g.members}) > 1
+                and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -180,7 +182,9 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
         dated = ""
         if number == 0 and len(findings.date_columns) == 1:
             dated = _t("BUILD-M-DATE", column=next(c.name for c in group.canonicals if c.id == findings.date_columns[0]))
-        build.add("grain", tables, _t("BUILD-Q-GRAIN") + (f"\n{proposed}" if proposed else "") + dated, scope,
+        names = list(dict.fromkeys(m.name for m in group.members))
+        which = "\n" + _t("BUILD-M-GRAIN-LISTS", names=", ".join(names[:3]) + (" …" if len(names) > 3 else ""))
+        build.add("grain", tables, _t("BUILD-Q-GRAIN") + which + (f"\n{proposed}" if proposed else "") + dated, scope,
                   (("event", "BUILD-A-EVENT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("event"),)),
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
