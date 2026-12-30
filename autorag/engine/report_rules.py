@@ -396,9 +396,9 @@ class ReportRules:
                     data["sides"].append({"head": self.say("way_of", macro=other["macro"], report=other["report"]),
                                           "number": result.get("calculated") or result.get("why", ""),
                                           "label": self.say("app_number"), "text": self._describe(other["measure"].form),
-                                          "choice": other["id"] if result.get("calculated") else ""})
-                return {**data, "title": self.say("which_title", name=title), "text": self.say("which_text", name=title),
-                        "choices": [(s["choice"], self.say("use", macro=s["head"])) for s in data["sides"] if s["choice"]]
+                                          "choice": other["id"] if result.get("calculated") else "", "macro": other["macro"]})
+                return {**data, "no_default": True, "title": self.say("which_title", name=title), "text": self.say("which_text", name=title),
+                        "choices": [(s["choice"], self.say("use", macro=s["macro"])) for s in data["sides"] if s["choice"]]
                         + [("later", self.say("later"))]}
             result = self._compare(rule, principal)
             data["text"] = self.say("rule_is", text=self._describe(measure.form))
@@ -430,6 +430,13 @@ class ReportRules:
                 return "stale"
             answers = self.answers()
             measure = rule["measure"]
+            if measure.state == "contradiction" and choice not in ("yes", "no", "later", "open"):  # one of the two ways
+                picked = next((r for r in read["rules"] if r["id"] == choice and r["measure"].name == measure.name
+                               and r["measure"].state == "contradiction"), None)
+                if picked is None:
+                    return "invalid"
+                rule, measure, ident = picked, picked["measure"], picked["id"]
+                choice = "picked"
             if choice == "later":
                 return "saved"
             if choice == "open":
@@ -449,7 +456,7 @@ class ReportRules:
             if choice == "no" and measure.form is not None:
                 answers[ident] = "no"
             elif measure.form is not None and (choice == "yes" and measure.state == chain.UNDERSTOOD
-                                               or choice == ident and measure.state == "contradiction"):
+                                               or choice == "picked"):
                 if self._compare(rule, principal)["status"] == "not_calculated":
                     return "stale"
                 for other in read["rules"]:  # one name, one meaning: the other way of a contradiction is not used
