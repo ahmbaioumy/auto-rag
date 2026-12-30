@@ -221,5 +221,16 @@ button.linklike:hover { background: none; }
 .core-search input { flex: 1 1 16rem; }
 .search-hits { margin-top: 1rem; }
 .core-form > button { margin-top: 1rem; }
+.save-bar { position: sticky; top: 0; z-index: 2; padding: .5rem 0; background: var(--bg); border-bottom: 1px solid var(--line); }
+.chat-more { margin-left: .75rem; }
+.opt, .opt input, .opt select, .opt textarea { scroll-margin-top: 4.5rem; }
+.layer-table { display: block; margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--line);
+  border-radius: .75rem; background: var(--surface); }
+.layer-table > summary { font-size: 1.125rem; font-weight: 700; }
+.layer-search-label { display: block; margin: .5rem 0 .25rem; font-weight: 600; }
+.layer-search { width: 100%; margin-bottom: .75rem; }
+.layer-column[hidden] { display: none; }
+.layer-column th, .layer-column td { overflow-wrap: normal; } /* on a phone the table scrolls; words stay whole */
+.layer-column td:first-child { white-space: nowrap; }
 .changes pre { white-space: pre-wrap; }
 
