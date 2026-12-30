@@ -147,6 +147,14 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
         raise RuntimeError(f"the app has no engine or no AI: engine={engine is not None}")
     user = next(p for p in parts.auth.one_user_per_role_set() if parts.auth.is_admin(p))
     asked = C.Asked(engine, user, ai)
+    try:  # what the layer holds and what the AI is shown: the causes in GAP.md are read from these two files
+        catalogue = engine.catalogue_now()
+        (out / f"layer-{name}.json").write_text(json.dumps(
+            {"entries": [[e.table, e.column, str(e.kind), e.name] for e in catalogue.entries],
+             "absent_tables": list(getattr(catalogue, "absent_tables", ()))}, indent=1, default=str), encoding="utf-8")
+        (out / f"cards-{name}.txt").write_text("\n".join(engine._confirm_way.beginnings(user, ai)), encoding="utf-8")  # noqa: SLF001
+    except Exception:  # noqa: BLE001 - the measurement itself goes on
+        traceback.print_exc()
     by_id = {r["id"]: r for r in rows}
 
     def root(row: dict) -> str:
@@ -171,7 +179,7 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
         except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
             traceback.print_exc()
             record = {"outcome": "fault", "first": "fault", "fault": f"{type(error).__name__}: {error}"[:300]}
-        record.update(id=row["id"], sentence=row["sentence"])
+        record.update(id=row["id"], sentence=row["sentence"], expected_sql=row.get("sql") or row.get("expected"))
         records.append(record)
         (out / f"set-{name}.json").write_text(json.dumps(records, indent=1, default=str), encoding="utf-8")
         print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']} first={record['first']}] {record.get('seconds')}s "

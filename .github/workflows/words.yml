@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        set: [car_retails, beer_factory, books, superstore, topic, third]
+        set: [car_retails, beer_factory, books, superstore, third]  # topic is two databases, the app takes one
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false}
