@@ -94,8 +94,9 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
         topic, facts_file = topic_answers.write_files(ready, folder, table)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
-        kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
-                           config=prepared.load(), audit_store=audit, pack={})
+        layer = dataclasses.replace(reading(ident, lambda: topic, svc, audit, egress), judged_at_source=True)
+        kb.build_knowledge(layer, store=staging, config_service=prepared, config=prepared.load(), audit_store=audit,
+                           pack={})
         hidden = kb.read_hidden_names(staging, staging.active_generation())
 
         def model() -> Any:
@@ -114,4 +115,5 @@ def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source
     def topic_now() -> Path:
         return store.gen_dir(store.active_generation()) / topic_answers.FILE_NAME
 
-    return reading(ident, topic_now, svc, audit, egress), LayerSettings(svc, ident, topic_now)
+    served = dataclasses.replace(reading(ident, topic_now, svc, audit, egress), judged_at_source=True)
+    return served, LayerSettings(svc, ident, topic_now)

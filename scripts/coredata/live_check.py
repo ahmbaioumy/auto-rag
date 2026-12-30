@@ -14,6 +14,7 @@ import sqlite3
 import statistics
 import sys
 import tempfile
+import threading
 import time
 import traceback
 import unittest
@@ -298,6 +299,24 @@ def calls(folder: Path, size: int) -> None:
     live._blocked = real
     world.auth.grant_resource("analyst", [world.layer])
 
+    everything = {"operation": gm.DIFFERENT, "column": f"{table}.{names['caller_id']}", "filters": [], "split": [], "top": 0}
+    stop = threading.Event()
+    timer = threading.Timer(1.0, stop.set)
+    timer.start()
+    got = live.calculate(everything, "ann", stop=stop)
+    timer.cancel()
+    check("Stop while the source calculates: no figure", got.code == "CANCELLED" and not got.rows,
+          f"{got.code} {got.message} {got.rows} after {got.seconds:.2f} s")
+    setting = live.setting
+    live.setting = lambda key: 1 if key == "time_limit_seconds" else setting(key)
+    got = live.calculate(everything, "ann")
+    check("over the time limit: no figure", got.code == "DEADLINE" and not got.rows,
+          f"{got.code} {got.message} {got.rows} after {got.seconds:.2f} s")
+    live.setting = setting
+    got = live.calculate(everything, "ann")
+    check("after Stop and the limit the next question is answered", not got.code and bool(got.rows),
+          f"{got.code} {got.message}")
+
     sqlsrv._admin("EXEC sp_rename 'calls.calls_2025_03.talk_seconds', 'talk_s', 'COLUMN';", first)
     for name in ("talk_avg_all", "calls_2024"):
         got, why = ask(switched, name)
@@ -353,7 +372,9 @@ def topic(folder: Path) -> None:
     truth, databases = load_parcels(folder / "parcels")
     world = World(folder / "parcels" / "app")
     sources = [server(world.sql, world.egress, world.audit, name) for name in databases]
-    looked, copy, _closed = world.read(sources)
+    with pytest.MonkeyPatch.context() as opened:  # two towns are too few to judge: the admin opens the column
+        opened.setattr(tb, "OPENED", (*tb.OPENED, "city"))
+        looked, copy, _closed = world.read(sources)
     packages = [p for _s, mine in looked for p in mine]
     found = {(source.source_id, str(p.payload.table.name)):
              (p.resource_id, {str(c.resource.name): c.resource.id for c in p.payload.columns})

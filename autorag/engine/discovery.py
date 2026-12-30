@@ -394,7 +394,9 @@ class _Scanner:
         catalog_page_rows: int | None,
         selected_tables: Sequence[str] | None = None,
         write_output: bool = True,
+        judged_at_source: bool = False,
     ) -> None:
+        self.judged_at_source = judged_at_source
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
         # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
         self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
@@ -1037,6 +1039,8 @@ class _Scanner:
                 if c.sensitive or c.unreadable or c.coded:
                     continue
                 vals = values.get(key, [])
+                if self.judged_at_source:  # a finished layer: this rule judged its columns at the real source already
+                    continue
                 if not self.policy.is_opaque_id_column(vals, distinct_share):
                     continue
                 mine = sets[key]
@@ -1498,15 +1502,18 @@ def scan(
     catalog_page_rows: int | None = None,
     selected_tables: Sequence[str] | None = None,
     write_output: bool = True,
+    judged_at_source: bool = False,
 ) -> Snapshot:
     """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
 
     `selected_tables` (None/empty = all) limits the tables BEFORE profiling; `write_output=False` writes no file
-    (the refresh path stores the snapshot only inside a published generation)."""
+    (the refresh path stores the snapshot only inside a published generation).
+    `judged_at_source`: the file read is a finished layer; a code column left open at the real source stays open."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
     return _Scanner(
-        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output
+        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output,
+        judged_at_source,
     ).run()
 
 

@@ -114,6 +114,7 @@ class KnowledgeSource:
     network: Callable[[], ContextManager[Any]] = contextlib.nullcontext
     denied: Callable[[], Collection[str]] = tuple  # resource ids some role is denied: their values are never stored
     workbook: Callable[[], Mapping[str, Any]] = dict  # an Excel source: file name, reading time, sheet and title per table
+    judged_at_source: bool = False  # a finished layer: its code columns were judged where the data came from
 
 
 @dataclasses.dataclass(frozen=True)
@@ -158,7 +159,7 @@ def scan_and_import(source: KnowledgeSource, config_service: ConfigService, conf
             raise failure
         snapshot = discovery.scan(catalog, data_connector_factory=source.connect, config_service=config_service, config=config,
                                   audit_store=audit_store, selected_tables=config.get("sources.selected_tables") or None,
-                                  write_output=False)
+                                  write_output=False, judged_at_source=source.judged_at_source)
     finally:
         _close(catalog)
     reach(joining)
