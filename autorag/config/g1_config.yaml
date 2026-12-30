@@ -2288,6 +2288,21 @@ generated_measures:
     recommended: 5
     range: [3, 1000]
     topic: measures
+  quotient_tolerance:
+    default: 1.0e-9
+    recommended: 1.0e-9
+    range: [0.0, 0.001]
+    topic: measures
+  quotient_slack:
+    default: 1.0001
+    recommended: 1.0001
+    range: [1.0, 2.0]
+    topic: measures
+  quotient_percent_whole:
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: measures
   quotient_max_columns:
     default: 12
     recommended: 12

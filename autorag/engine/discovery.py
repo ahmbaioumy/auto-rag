@@ -21,7 +21,7 @@ from typing import Any, Collection
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from autorag.engine.audit import AuditStore
-from autorag.engine.config import ConfigError, ConfigService, EngineConfig
+from autorag.engine.config import ConfigError, ConfigService, EngineConfig, get_engine_setting
 from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.sensitive import UNJUDGED_REASONS, SensitivePolicy, build_policy, column_key
 from autorag.engine.private_codes import CODE_SQL_TYPE
@@ -161,6 +161,8 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
     own decimals go. A whole number counts only as a per cent of two whole numbers (a count is no quotient). Where two of the
     found columns are each other's quotient (a = b * c) neither is named: which one is the result is not proven. Where
     a = b * c holds exactly in every row and c has no more decimals than a, c is what was typed (a price) and a the result."""
+    set_to = lambda key: float(get_engine_setting("generated_measures", key))  # noqa: E731
+    tolerance, slack_factor, percent = (set_to(k) for k in ("quotient_tolerance", "quotient_slack", "quotient_percent_whole"))
     values: dict[str, list[float | None]] = {}
     for name in names:
         column: list[float | None] = []
@@ -176,19 +178,19 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
     varied = {n for n in names if len({v for v in values[n] if v is not None}) > 1}
 
     def holds(c: str, a: str, b: str, scale: int) -> bool:
-        slack = 0.5 * 10 ** -decimals[c] * 1.0001
+        slack = 10 ** -decimals[c] / 2 * slack_factor
         seen = 0
         for got, top, under in zip(values[c], values[a], values[b]):
             if got is None or top is None or not under:
                 continue
-            if abs(got - scale * top / under) > slack + 1e-9 * abs(got):
+            if abs(got - scale * top / under) > slack + tolerance * abs(got):
                 return False
             seen += 1
         return seen >= least
 
     def typed(c: str, a: str, b: str) -> bool:  # a = b * c exactly: an amount of pieces at a price, not a quotient
         return decimals[c] <= decimals[a] and all(
-            abs(top - got * under) <= 1e-9 * max(1.0, abs(top))
+            abs(top - got * under) <= tolerance * max(1, abs(top))
             for got, top, under in zip(values[c], values[a], values[b]) if got is not None and top is not None and under)
 
     found: dict[str, tuple[str, str]] = {}
@@ -199,9 +201,9 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
             for b in names:
                 if len({a, b, c}) != 3 or a not in varied or b not in varied or c in found:
                     continue
-                for scale in (1, 100):
+                for scale in (1, percent):
                     if not decimals[c] and (scale == 1 or decimals[a] or decimals[b]
-                                            or any(v is not None and not 0 <= v <= 100 for v in values[c])):
+                                            or any(v is not None and not 0 <= v <= percent for v in values[c])):
                         continue
                     if holds(c, a, b, scale) and not (scale == 1 and typed(c, a, b)):
                         found[c] = (a, b)

@@ -84,6 +84,9 @@ shown:
   generated_measures.day_start_hour: {min: 0, max: 23, protects: numbers, rare: true}
   generated_measures.named_days: {min: 1, max: 100, rare: true}
   generated_measures.score_group_max_range: {min: 1, max: 100000, rare: true}
+  generated_measures.quotient_tolerance: {min: 0, max: 0.001, decimal: true, protects: numbers, rare: true}
+  generated_measures.quotient_slack: {min: 1, max: 2, decimal: true, protects: numbers, rare: true}
+  generated_measures.quotient_percent_whole: {min: 1, max: 1000, protects: numbers, rare: true}
   generated_measures.quotient_rows: {min: 10, max: 10000, protects: numbers, rare: true, unit: rows}
   generated_measures.quotient_min_rows: {min: 3, max: 1000, protects: numbers, rare: true, unit: rows}
   generated_measures.quotient_max_columns: {min: 3, max: 40, protects: numbers, rare: true, unit: columns}

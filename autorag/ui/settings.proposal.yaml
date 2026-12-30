@@ -1001,6 +1001,24 @@ generated_measures:
     recommended: 5
     range: [3, 1000]
     topic: "Measures"
+  quotient_tolerance:
+    name: "Allowed difference when a column is checked as worked out"
+    default: 1.0e-9
+    recommended: 1.0e-9
+    range: [0.0, 0.001]
+    topic: "Measures"
+  quotient_slack:
+    name: "Rounding room of a worked-out column"
+    default: 1.0001
+    recommended: 1.0001
+    range: [1.0, 2.0]
+    topic: "Measures"
+  quotient_percent_whole:
+    name: "The whole of a per cent"
+    default: 100
+    recommended: 100
+    range: [1, 1000]
+    topic: "Measures"
   quotient_max_columns:
     name: "Number columns of one table compared with each other"
     default: 12
