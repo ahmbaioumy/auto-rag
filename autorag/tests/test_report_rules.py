@@ -100,7 +100,7 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     print(fast)
     numbers = {side["number"] for side in fast["sides"]}
     assert numbers == {f"{sum(1 for r in fixture.rows() if r[2] <= limit):,}" for limit in (20, 30)}
-    client = next(s for s in fast["sides"] if "SpeedForClient" in s["head"])
+    client = next(s for s in fast["sides"] if "ForClient" in s["head"])
     assert rules.decide(who, fast["id"], "yes") == "invalid"  # a contradiction takes one of the two ways
     assert rules.decide(who, client["choice"], client["choice"]) == "saved"
 
