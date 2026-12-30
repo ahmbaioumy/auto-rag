@@ -1439,6 +1439,7 @@ class WebServer:
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
             if parts.update_service is not None:  # a layer changes by a new Build and Publish, not by the daily reading
+                parts.update_service.built_layer = settings is not parts.config_service
                 parts.update_service.set_source(source if settings is parts.config_service else None)
 
         def source_unavailable() -> None:
@@ -1450,6 +1451,7 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = None
             if parts.update_service is not None:
+                parts.update_service.built_layer = False
                 parts.update_service.set_source(None)
 
         data_root = parts.data_root or parts.store.root.parent
@@ -1481,6 +1483,8 @@ class WebServer:
             update = parts.update_service.snapshot() if parts.update_service is not None else {}
             successful_update = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok"
                                     for run in update.get("runs", ())) if source_id else False
+            # figures of a published Build are read by that Build: there is no daily reading to wait for
+            successful_update = successful_update or bool(getattr(parts.update_service, "built_layer", False))
             users = parts.auth.policy_snapshot()[1]
             resources = parts.admin.resources() if parts.admin is not None else []
             paths = [path for path, _label in resources]
@@ -1817,6 +1821,7 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               pdf_changed=lambda: pdf_updater.request(), store=store, source=source)
             update_service = create_update_service(store=store, source=None if layer is not None else source,
                                                    pack=pack or None, config_service=svc, audit=audit)
+            update_service.built_layer = layer is not None
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path
