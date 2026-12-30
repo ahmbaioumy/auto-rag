@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web")]
 
 import real_start as rs  # noqa: E402
+from walk_watch import Watched, print_slow, timed_sources  # noqa: E402
 
 BASE = "/admin/core-settings"
 MARK = "WALK-OWN-SENTENCE"
@@ -76,6 +77,7 @@ def serve() -> int:
 
     def noting_server(parts):
         server = factory(parts)
+        server.app = Watched(server.app)
         server._source_controller.model_service = Noting()  # noqa: SLF001 - only the Build asks it
         return server
 
@@ -152,7 +154,7 @@ def build(pages: Pages, url: str, database: Path) -> None:
     used = Path(os.environ[USED])
     while time.monotonic() - began < 600:
         time.sleep(3)
-        page.goto(url + "/admin/sources")
+        timed_sources(pages, url)
         if used.is_file() and not page.locator("form[action='/admin/sources/stop']").count():
             return
     raise RuntimeError("the build did not end: " + page.locator("main").inner_text()[:800])
@@ -392,6 +394,7 @@ def main(out_arg: str) -> int:
                 for line in [ln for ln in log if re.search(r"Traceback|Error|failed|refused|reason=", ln)][-40:]:
                     print("APP LOG " + rs.redact(line)[:600], flush=True)
                 shutil.copyfile(work / "server.log", out / "server.log")
+                print_slow(work / "server.log")
 
 
 if __name__ == "__main__":

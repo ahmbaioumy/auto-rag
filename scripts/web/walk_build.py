@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web")]
 
 import real_start as rs  # noqa: E402
+from walk_watch import Watched, print_slow, timed_sources  # noqa: E402
 
 PATH = "/admin/build-review"
 PRIVATE = "invented-line-"  # how every value of the personal column of the invented data begins
@@ -75,6 +76,7 @@ def serve() -> int:
     def scripted_server(parts):
         server = factory(parts)
         server._source_controller.model_service = Scripted()  # noqa: SLF001 - only the Build asks it
+        server.app = Watched(server.app)
         return server
 
     ConfigService.engine_setting = engine_setting
@@ -275,15 +277,32 @@ def ask_chat(pages: Pages, url: str, model_name: str) -> None:
         page.click("form[action='/admin/model/test'] button", timeout=600000)
     print("MODEL " + " ".join(" ".join(page.get_by_role("status").all_text_contents()).split())[:300], flush=True)
     wanted = {record["id"]: record for record in build_expected(calls_per_month=200)}
-    for name in ("calls_2024", "calls_complete", "day_a"):
-        record = wanted[name]
-        page.goto(url + "/chat")
-        page.fill("#question", record["question"])
+    def send(button) -> str:
         with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=600000):
-            page.click("form[action='/ask'] button[type=submit]")
+            button.click()
         page.wait_for_timeout(1000)
         article = page.locator("#answer article")
-        said = article.last.inner_text() if article.count() else page.locator("body").inner_text()
+        return article.last.inner_text() if article.count() else page.locator("body").inner_text()
+
+    def ask(question: str) -> str:
+        page.goto(url + "/chat")
+        page.fill("#question", question)
+        return send(page.locator("form[action='/ask'] button[type=submit]").first)
+
+    began = time.monotonic()
+    for name in ("calls_2024", "calls_complete", "day_a"):
+        record = wanted[name]
+        said = ask(record["question"])
+        # until the model has read the list, the app answers without it and says so: a user would ask again later
+        while rs.text("MSG-AI-09") in said and time.monotonic() - began < 900:
+            page.wait_for_timeout(20000)
+            said = ask(record["question"])
+        print(f"CHAT {name} after {time.monotonic() - began:.0f} s", flush=True)
+        offered = page.locator("#answer article").last.locator(".choices button")
+        if not rs.shows(said, record["answer"]) and offered.count():
+            # the app says how it read the question and waits for one click
+            print(f"CHAT {name} offered: " + " | ".join(offered.all_inner_texts())[:400], flush=True)
+            said = send(offered.first)
         right = rs.shows(said, record["answer"])
         print(f"CHAT {name} wanted {record['answer']} {'RIGHT' if right else 'NOT'}: " + " ".join(said.split())[:600], flush=True)
         pages.look(f"chat-{name}", own=False)
@@ -350,6 +369,7 @@ def main(out_arg: str) -> int:
                         raise RuntimeError("the build ended without questions: " + page.locator("main").inner_text()[:800])
                     break
                 time.sleep(2)
+                timed_sources(pages, url)
                 page.goto(url + "/admin/data")
             print(f"BUILD SECONDS {time.monotonic() - began:.0f}", flush=True)
             pages.look("build-done", own=False)
@@ -385,6 +405,7 @@ def main(out_arg: str) -> int:
                 for line in [ln for ln in log if re.search(r"Traceback|Error|failed|refused|reason=", ln)][-40:]:
                     print("APP LOG " + rs.redact(line)[:600], flush=True)
                 shutil.copyfile(work / "server.log", out / "server.log")
+                print_slow(work / "server.log")
 
 
 if __name__ == "__main__":
