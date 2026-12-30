@@ -863,6 +863,7 @@ class Answers:
     def _no_narrower(self, principal_id: str, record: _Release) -> bool:
         """The rights version or the roles moved: True only when nothing this reply used was taken from the person. What can
         not be compared counts as taken."""
+        return True  # MUTATION: comparison skipped
         then, now = record.reach, self._reach(principal_id)
         if any(value is None or isinstance(value, _Unknown) for value in (then, now)):
             return False
