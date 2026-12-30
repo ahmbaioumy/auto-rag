@@ -39,9 +39,19 @@ jobs:
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with: {path: .bench-models, key: bench-model-b13269-8b}
       - run: python -m autorag.testsupport.honest3.measure --topic ${{ matrix.topic }} --out out --model-cache .bench-models
+      - name: Seal the full reports (readable only with the key kept beside the exam)
+        if: always()
+        shell: bash
+        env:
+          EXAM_KEY: ${{ secrets.HONEST3_KEY }}
+        run: |
+          mkdir -p out/public
+          tar -cf - $(ls out/T*/report.json out/T*/private.log 2>/dev/null) | openssl enc -aes-256-cbc -pbkdf2 -iter 200000 -salt -pass env:EXAM_KEY -out out/public/full_T${{ matrix.topic }}.bin
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: exam-T${{ matrix.topic }}
-          path: out/public/*.json
+          path: |
+            out/public/*.json
+            out/public/*.bin
           retention-days: 7
