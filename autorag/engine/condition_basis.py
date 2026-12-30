@@ -171,14 +171,12 @@ def clean_unbased_conditions(facts: ReadingFacts) -> CleanupResult:
         if condition.population_rule:
             return CleanupResult(False, facts, reason=f"Condition for {condition.target} is an approved population rule.")
         return CleanupResult(False, facts, reason=f"Condition for {condition.target} carries protected words: {' '.join(words)}.")
-    if unbased_periods:
-        endpoint = unbased_periods[0]
-        return CleanupResult(False, facts, reason=f"The period {endpoint.side} has no basis and cannot be removed as a condition.")
     retained = tuple(condition for condition in facts.conditions if condition not in unbased)
     if any(_valid(condition.evidence, condition.target, facts.question).kind is BasisKind.NONE for condition in retained):
         return CleanupResult(False, facts, reason="Removing unbased conditions would leave a sourced condition unresolved.")
-    cleaned = replace(facts, conditions=retained)
-    return CleanupResult(True, cleaned, unbased, "Removed only conditions with no target-bound basis.")
+    periods = tuple(endpoint for endpoint in facts.periods if endpoint not in unbased_periods)
+    return CleanupResult(True, replace(facts, conditions=retained, periods=periods), unbased,
+                         "Removed only conditions and periods with no target-bound basis.")
 
 
 def make_condition(target: str, operator: str, value: str, evidence: Evidence | None = None,

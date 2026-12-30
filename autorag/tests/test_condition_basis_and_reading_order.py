@@ -33,12 +33,12 @@ def located(text: str, start: int, end: int, target: str) -> Evidence:
 class ConditionBasisTests(unittest.TestCase):
     def test_question_words_bind_to_their_named_condition(self) -> None:
         text = "count calls for team Cedar in year 2024"
-        evidence = located(text, 16, 27, "team_id")
+        evidence = located(text, 16, 26, "team_id")
         item = Condition("team_id", "=", "Cedar", evidence=evidence)
         basis = condition_basis(item)
         self.assertEqual(basis.kind, BasisKind.QUESTION)
         self.assertEqual(basis.words, "team Cedar")
-        self.assertEqual(basis.place, (12, 22))
+        self.assertEqual(basis.place, (16, 26))
 
     def test_unrelated_number_does_not_ground_a_status_condition(self) -> None:
         text = "count calls in year 2024"
@@ -123,12 +123,12 @@ class ConditionBasisTests(unittest.TestCase):
                 self.assertFalse(result.cleaned)
                 self.assertIn(word, result.reason)
 
-    def test_period_endpoint_without_basis_prevents_cleaning(self) -> None:
+    def test_period_endpoint_without_basis_is_cleaned_away(self) -> None:
         item = Condition("call_status", "=", "open")
         facts = ReadingFacts("calls", conditions=(item,), periods=(PeriodEndpoint("end", "2024-12-31"),))
         result = clean_unbased_conditions(facts)
-        self.assertFalse(result.cleaned)
-        self.assertIn("period end", result.reason)
+        self.assertTrue(result.cleaned)
+        self.assertEqual(result.facts.periods, ())
 
     def test_conditions_are_immutable_records(self) -> None:
         item = Condition("repair_kind", "=", "boiler")

@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import datetime as _dt
 import difflib
+import os
 import re
 import time
 from decimal import Decimal
@@ -21,6 +22,8 @@ from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
+from autorag.engine import condition_basis as basis
+from autorag.engine import reading_order
 from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
@@ -38,6 +41,10 @@ _SCHEMA = {"type": "object", "properties": {"reply": {"type": "string", "maxLeng
 _TOKEN = re.compile(r"[^\W_]+")
 _YES_NO = frozenset({"0", "1", "true", "false", "y", "n", "yes", "no", "t", "f"})
 _ADDING = frozenset({gm.OP_AVG, gm.OP_MIN, gm.OP_MAX})
+# a statement refused for one of these asks for a right the layer does not give or a calculation the app does not have:
+# another try of the model cannot bring either. Every other refusal is a fault of writing or naming and is tried again.
+_NO_RETRY = frozenset({"operation_not_approved", "nullable_count", "bad_type", "empty_link", "empty_dates", "open_month",
+                       "over_parts"})
 
 
 def stem(word: str) -> str:
@@ -434,6 +441,66 @@ def _period_said(layer: Layer, year: int, month: int) -> bool:
     return True
 
 
+def _condition_said(layer: Layer, form: Mapping[str, Any], item: Mapping[str, Any]) -> bool:
+    """The question carries this condition: its value (also with a slip), its number, or the flag by its column."""
+    column, value = item["column"], item["value"]
+    if value.casefold() in _YES_NO and _is_yes_no(layer, column):
+        return layer.names_column(column)
+    if _month_word(layer, value, form):
+        return False
+    return _says_value(layer, value) or value in layer.numbers or _slipped(layer, column, value)
+
+
+def _period_carried(layer: Layer, form: Mapping[str, Any]) -> bool:
+    """The question carries the period of the plan (a plan without one carries it too)."""
+    if form["year"] and not _period_said(layer, form["year"], form["month"]):
+        return False
+    return not form.get("from") or all(
+        _day_said(layer, v) if len(v) > 7 else _period_said(layer, int(v[:4]), int(v[5:7]))
+        for v in (form["from"], form["to"]))
+
+
+def _limiting(layer: Layer, item: Mapping[str, Any]) -> tuple[str, ...]:
+    """What may tie a condition to the question although its value is not said: it limits or denies ("not", "over"), or a
+    word of the question starts like the column or the value ("alcohol" and alcoholic). Such a condition is never taken
+    away for the first button."""
+    op, value = item.get("op", "="), item["value"].casefold()
+    if op != "=" or value in ("0", "false", "f", "n", "no"):
+        return (f"{op} {value}",)
+    names = (*layer.own_words(item["column"]), *(stem(w) for w in _TOKEN.findall(value)))
+    return tuple(word for word in layer.said if any(len(os.path.commonprefix((word, name))) >= 5 for name in names))
+
+
+def cleaned(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
+    """The plan without the conditions and the period that have no basis in the question or in what was confirmed before.
+    None: everything has a basis, or one without is tied to words of the question and may not be taken away."""
+    kept = confirmed or {}
+    earlier = {(f["column"], f["value"], f.get("op", "=")) for f in kept.get("filters", ())}
+    question = layer.question
+
+    def evidence_of(target: str, said: bool) -> Any:
+        return basis.Evidence.question_words(question, 0, len(question), target) if said else None
+
+    conditions = tuple(basis.make_condition(
+        item["column"], item.get("op", "="), item["value"],
+        evidence_of(item["column"], (item["column"], item["value"], item.get("op", "=")) in earlier
+                    or _condition_said(layer, form, item)), _limiting(layer, item)) for item in form["filters"])
+    periods = ()
+    if form["year"] or form.get("from"):
+        said = _period_carried(layer, form) or all(kept.get(k) == form.get(k) for k in _PERIOD)
+        periods = (basis.make_period_endpoint("span", period_words(form), evidence_of("period.span", said)),)
+    result = basis.clean_unbased_conditions(basis.make_reading_facts(question, conditions, periods))
+    if not result.cleaned or (len(result.facts.conditions), len(result.facts.periods)) == (len(conditions), len(periods)):
+        return None
+    left = {(c.target, c.operator, c.value) for c in result.facts.conditions}
+    out = {**form, "filters": [f for f in form["filters"] if (f["column"], f.get("op", "="), f["value"]) in left]}
+    if periods and not result.facts.periods:
+        out.update(year=0, month=0)
+        out.pop("from", None)
+        out.pop("to", None)
+    return out
+
+
 def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
     """The tables a plan reads or whose things it names (the key it groups by names the table above it)."""
     named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("per", "")]
@@ -500,26 +567,13 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         column, value = item["column"], item["value"]
         if (column, value, item.get("op", "=")) in earlier:
             continue
-        if value.casefold() in _YES_NO and _is_yes_no(layer, column):
-            said = layer.names_column(column)
-        elif _month_word(layer, value, form):
-            said = False
-        elif _says_value(layer, value) or value in layer.numbers or _slipped(layer, column, value):
-            said = True
-        else:
-            said = False
-        if not said:
+        if not _condition_said(layer, form, item):
             marks.append(get_message("CONFIRM-M-FILTER", column=title(column),
                                      value=cg.shown(value, item.get("op", "="))))
     same_period = kept and all(kept.get(k) == form.get(k) for k in ("year", "month", "from", "to"))
-    if not same_period:
-        if form["year"] and not _period_said(layer, form["year"], form["month"]):
-            marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['year']}-{form['month']:02d}"
-                                     if form["month"] else str(form["year"])))
-        if form.get("from"):
-            if not all(_day_said(layer, v) if len(v) > 7 else _period_said(layer, int(v[:4]), int(v[5:7]))
-                       for v in (form["from"], form["to"])):
-                marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['from']} .. {form['to']}"))
+    if not same_period and not _period_carried(layer, form):
+        marks.append(get_message("CONFIRM-M-PERIOD", period=f"{form['from']} .. {form['to']}" if form.get("from")
+                                 else f"{form['year']}-{form['month']:02d}" if form["month"] else str(form["year"])))
     if form["operation"] in _ADDING and not form.get("per"):  # "per job" asked, taken over its single lines
         used = used_tables(layer, form)
         marks += [get_message("CONFIRM-M-UNUSED", word=layer.one(k.parent)) for k in layer.line_links(table)
@@ -650,7 +704,8 @@ def day_readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     return [f for f in found if f is not None]
 
 
-def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
+def readings(layer: Layer, form: Mapping[str, Any],
+             confirmed: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
     """The model's plan and the other plans the layer allows for the same question, the likeliest first."""
     first = dict(form)
     others: list[dict[str, Any]] = []
@@ -739,12 +794,17 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
                 lead.append({**form, "filters": [*form["filters"], {"column": what, "value": value, "op": "="}]})
         elif kind == "column":
             found = layer.raw.get(what)
+            if found is not None and found.role == gm.R_DATE and (form["year"] or form.get("from")):
+                lead.append({**form, "date": what})  # the date the question names, not the one the model took
             if found is not None and str(found.column_type).split("(")[0].strip().lower() in ("bit", "bool", "boolean"):
                 lead.append({**form, "filters": [*form["filters"], {"column": what, "value": "1", "op": "="}]})
         elif kind == "table" and operation == gm.ROWS:
             for link in layer.parents(what):
                 if link.parent == table:
                     others.append({**form, "operation": gm.DIFFERENT, "column": f"{what}.{link.column}"})
+    bare = cleaned(layer, form, confirmed)
+    if bare is not None:
+        others.append(bare)
     out: list[dict[str, Any]] = []
     for item in (*lead, first, *others):
         if item not in out:
@@ -856,6 +916,50 @@ def ordered(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
         else:
             out = [mine, *(r for r in found if r != mine)]
     return out, first_ok and bool(out) and not other_date(layer, out[0].form)
+
+
+def _described(layer: Layer, reading: Reading, unbased: bool) -> reading_order.Reading:
+    """One reading for the rule of the first button: what it calculates, its conditions and period, and what of the
+    question it leaves out."""
+    form = reading.form
+    conditions = [reading_order.make_condition_description(
+        f["column"], f.get("op", "="), f["value"], not unbased or _condition_said(layer, form, f))
+        for f in form["filters"]]
+    if form["year"] or form.get("from"):
+        conditions.append(reading_order.make_condition_description(
+            "period", "=", period_words(form), not unbased or _period_carried(layer, form)))
+    return reading_order.make_reading(
+        reading.sentence, form["operation"], form["column"], str(form.get("per", "")),
+        date=str(form.get("date", "")) if form["year"] or form.get("from") else "", conditions=tuple(conditions),
+        groups=(*form["split"], str(form["top"]), str(form.get("low", "")), str(form.get("having", ""))),
+        contradictions=tuple(word for word, _kind, _what in unused(layer, form)),
+        unbased_conditions=tuple(c.target for c in conditions if not c.has_basis))
+
+
+def first_rule(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
+               confirmed: Mapping[str, Any] | None = None) -> tuple[list[Reading], bool, str]:
+    """(the buttons in order, whether the first may stand first, why). The model's reading `form` gives way only when it
+    stands first and (1) the same reading without a condition nobody said is allowed, or (2) it leaves words of the
+    question out and exactly one other reading is carried whole. Several such readings: a tie, none stands first."""
+    out = list(found)
+    model = next((r for r in out if r.form == form), None)
+    if model is None or out[0] is not model:
+        return out, True, "a reading of the app that takes up words of the question stands before the model's"
+    bare_form = cleaned(layer, form, confirmed)
+    bare = next((r for r in out if r.form == bare_form), None)
+    if bare is not None and len(unused(layer, bare.form)) <= len(unused(layer, form)):
+        chosen = reading_order.choose_first((_described(layer, model, True), _described(layer, bare, False)))
+        if chosen.first is not None and chosen.first.label == bare.sentence:
+            return [bare, *(r for r in out if r is not bare)], True, chosen.reason
+    if unused(layer, form):
+        whole = [r for r in out if r is not model and not r.marks and not unused(layer, r.form)]
+        if whole:
+            chosen = reading_order.choose_first([_described(layer, r, False) for r in (model, *whole)])
+            if chosen.first is None:
+                return out, False, chosen.reason
+            first = next(r for r in (model, *whole) if r.sentence == chosen.first.label)
+            return [first, *(r for r in out if r is not first)], True, chosen.reason
+    return out, True, "the model's reading: nothing in the question or the layer speaks against it"
 
 
 def difference_words(found: Sequence[Reading]) -> str:
@@ -1282,7 +1386,7 @@ class ConfirmWay:
                               "second_seconds": round(time.monotonic() - began, 2)}
             return got[2][0] if got[0] == "plan" and got[1] == compound.ONE else None
         for _again in range(self._set("confirm_repairs")):
-            if made[0] != "refused":
+            if made[0] != "refused" or made[2] in _NO_RETRY:
                 break
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
@@ -1346,10 +1450,10 @@ class ConfirmWay:
         for statement in taken.statements:
             translated = self._translate(layer, statement)
             if not translated.accepted:
-                return "refused", translated.refusal.sentence, ""
+                return "refused", translated.refusal.sentence, translated.refusal.code
             found.append((_form(translated.plan), translated.joins))
         if taken.kind not in (compound.ONE, compound.WITHOUT) and any(form.get("per") for form, _ in found):
-            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
+            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), "over_parts"  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
             return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
         if taken.kind == compound.PARTS:
@@ -1359,7 +1463,7 @@ class ConfirmWay:
             operation, entry = found[0][0]["operation"], layer.raw.get(found[0][0]["column"])
             if operation not in (gm.ROWS, gm.OP_SUM, gm.OP_MIN, gm.OP_MAX) \
                     and not (operation == gm.OP_AVG and entry is not None and not entry.nullable):
-                return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+                return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), "over_parts"
         group = next((name for name, members in groups.items() if len(found) == len(members)
                       and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
         return "plan", taken.kind, found, group
@@ -1400,8 +1504,8 @@ class ConfirmWay:
 
     def _offer(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], form: dict[str, Any],
                joins: Any, reply: str, confirmed: Mapping[str, Any] | None, read_again: Any = None) -> Any:
-        found = [r for r in (self._reading(layer, f, joins, confirmed, principal_id) for f in readings(layer, form))
-                 if r is not None]
+        found = [r for r in (self._reading(layer, f, joins, confirmed, principal_id)
+                             for f in readings(layer, form, confirmed)) if r is not None]
         if not any(r.form == form for r in found):  # the model's own plan is refused: say the true reason, no substitute
             e = self.engine
             e._tls.catalogue = None  # noqa: SLF001
@@ -1428,6 +1532,14 @@ class ConfirmWay:
                     both.append(theirs)
                 read = [mine, theirs]
         shown, first_ok = ordered(layer, both, form, read)
+        why = "the two readings of the model differ"
+        if not read:  # one reading of the model: the app's rule says which button is first
+            shown, ruled, why = first_rule(layer, shown, form, confirmed)
+            first_ok = ruled and not other_date(layer, shown[0].form)
+            if ruled and not first_ok:
+                why = "the question names another date than the one of the first reading"
+        self.last[key] = {**self.last.get(key, {}), "first_reason": why,
+                          "readings": [{"form": r.form, "marks": list(r.marks)} for r in shown]}
         # what one reading alone would show: kept for the measurement, not for the person
         self.last[key] = {**self.last.get(key, {}), "variants": {"one": (found[:choices], True)}}
         return self._buttons(principal_id, key, question, shown[:choices], reply, get_message("CONFIRM-ASK"), first_ok)

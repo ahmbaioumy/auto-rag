@@ -170,7 +170,8 @@ def choose_first(readings: Sequence[Reading], *, wording: str = "",
         for alternative in candidates:
             if proposed is alternative:
                 continue
-            if _can_remove_only_unbased(alternative, proposed, confirmed_context):
+            if len(proposed.conditions) < len(alternative.conditions) \
+                    and _can_remove_only_unbased(alternative, proposed, confirmed_context):
                 return OrderResult(proposed, (proposed, *(reading for reading in candidates if reading != proposed)),
                                    ReadingDecision.FIRST,
                                    "This reading differs only by removing a condition without a basis.")
