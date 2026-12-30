@@ -514,7 +514,7 @@ def _named_groups(question: str, entries: Sequence[Mapping[str, Any]], usable: S
         naming = {"name"} if e["table"] in persons else {"name", "title"}  # a person's title names nobody
         label = bool(naming & column) and not column - naming - of_table - set(words["label_words"]) \
             or column <= (of_table | naming)
-        own = column - {"name", "title"} - of_table
+        own = column - {"name", "title", "label"} - of_table  # "zone_label" is also said "zone"
         if taught[e["id"]]:
             named.append((2.0, e["id"]))
         elif own and {_stem(w) for w in own} <= asked_stems:

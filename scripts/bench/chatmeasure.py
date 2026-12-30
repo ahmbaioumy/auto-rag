@@ -1,8 +1,11 @@
 """The chat with confirmation measured with the real model, through the app's own `answer`.
 
-Each question is counted as: right_at_once | right_click (the reading a person who means the question would take) | refused |
+Each question is counted as: right_at_once | right_click (the right reading was OFFERED as a button) | refused |
 caught (buttons or a sentence with "I assumed", none of them right) | wrong (a figure that is shown as the answer and is not,
-or a reading without any mark, none right). The click is decided HERE from the key; the app and the model never see it.
+or a reading without any mark, none right). The click is decided HERE from the key; the app and the model never see it, so
+"offered" is not what an ordinary person gets: `first` is what the person who always takes the first button gets
+(right | wrong | refused). Shown rows must be exactly the rows of the key: a list of all groups for "the highest" is wrong,
+and all groups that tie at the last place of the key's own order belong to the key.
 Databases: the app's own Build, then the admin's Yes to every column and link (as in the earlier measurements)."""
 from __future__ import annotations
 
@@ -17,6 +20,9 @@ import unittest
 from pathlib import Path
 from typing import Any
 
+import sqlglot
+from sqlglot import exp
+
 import aiprobe as A
 import notation_check as N
 import runner as R
@@ -27,6 +33,35 @@ VERDICT = {"type": "object", "properties": {"verdict": {"type": "string", "enum"
            "required": ["verdict"], "additionalProperties": False}
 VERDICT_ASK = ("Write no statement now. Reply ONE if the question says exactly one calculation over these tables, ASK if it "
                "could mean several or names nothing to count or add up.\nQUESTION: ")
+
+
+def with_ties(path: Path, sql: str, key: list[tuple[Any, ...]]) -> list[tuple[Any, ...]]:
+    """The key of a ranked question with every row that ties at its last place: the same statement without its LIMIT, cut
+    where the order's figure changes. Unchanged when the statement has no such form."""
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+        limit, order = tree.args.get("limit"), tree.args.get("order")
+        if not isinstance(tree, exp.Select) or limit is None or order is None or tree.args.get("offset"):
+            return key
+        wide = tree.copy()
+        wide.set("limit", None)
+        sort = order.expressions[0].this
+        named = {e.alias: e.this for e in tree.expressions if isinstance(e, exp.Alias)}
+        if isinstance(sort, exp.Literal) and not sort.is_string:  # ORDER BY 2: the second thing selected
+            sort = tree.expressions[int(sort.this) - 1]
+            sort = sort.this if isinstance(sort, exp.Alias) else sort
+        elif isinstance(sort, exp.Column) and not sort.table and sort.name in named:
+            sort = named[sort.name]
+        wide.set("expressions", [*(e.copy() for e in tree.expressions), exp.alias_(sort.copy(), "rank_of_tie")])
+        rows = R._run_sql_readonly(path, wide.sql(dialect="sqlite"))  # noqa: SLF001
+        count = int(limit.expression.this)
+        if len(rows) <= count:
+            return key
+        last = rows[count - 1][-1]
+        return [tuple(r[:-1]) for at, r in enumerate(rows) if at < count or r[-1] == last]
+    except Exception:  # noqa: BLE001 - the key stays as written
+        traceback.print_exc()
+        return key
 
 
 def fits(rows: Any, key: list[tuple[Any, ...]]) -> bool:
@@ -58,21 +93,27 @@ class Asked:
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
-        record.update(reply=last.get("reply", "")[:600], first=last.get("first", "")[:600], first_why=last.get("first_why", ""), way="confirm" if last else "other")
+        record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
+                      why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
+                      way="confirm" if last else "other")
         if out.choices:
             none = get_message("CONFIRM-NONE")
             pending = way._pending.get(place)  # noqa: SLF001
             shown = dict(pending.shown) if pending else {}
             labels = [c.label for c in out.choices if c.label != none]
-            record.update(offered=labels, marked=[list(r.marks) for r in shown.values()])
+            record.update(offered=labels, marked=[list(r.marks) for r in shown.values()],
+                          offered_plans=[r.form for r in shown.values()])
             right = None
-            for label in labels:
+            for at, label in enumerate(labels):
                 reading = shown.get(label)
                 if reading is None:
                     break
                 engine._tls.catalogue = None  # noqa: SLF001
                 got, rows = way.figures(reading, user)
-                if not got.message_id and kind == "answer" and fits(rows, key):
+                good = not got.message_id and kind == "answer" and fits(rows, key)
+                if at == 0:
+                    record["first_button"] = "right" if good else ("refused" if got.message_id else "wrong")
+                if good:
                     right = label
                     break
             if right is not None:
@@ -82,7 +123,7 @@ class Asked:
                 record["outcome"] = "caught" if any(r.marks for r in shown.values()) else \
                     ("refused" if not shown else "wrong")
         elif out.message_id:
-            record.update(outcome="refused", message=str(out.message)[:300])
+            record.update(outcome="refused", message_id=str(out.message_id), message=str(out.message))
         else:
             rows = last.get("rows")
             record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12])
@@ -203,6 +244,8 @@ def run(args: argparse.Namespace) -> int:
                     key, doubt = R._key(databases[name].path, row)  # noqa: SLF001
                 if doubt:
                     raise RuntimeError(f"doubtful key: {doubt}")
+                if args.set != "topic" and kind == "answer":
+                    key = with_ties(databases[name].path, str(row.get("sql") or row.get("expected")), key)
                 record = A.limited(one.ask, row["sentence"], root(row), kind, key)
                 if args.set != "topic" or kind != "answer" or len(records) % 2 == 0:
                     record["verdict"] = A.limited(one.verdict, row["sentence"])
@@ -219,7 +262,12 @@ def run(args: argparse.Namespace) -> int:
         for kind in ("answer", "refuse", "ask"):
             found = [r for r in records if r.get("kind") == kind]
             if found:
-                print(f"TOTAL {kind} {len(found)}: {dict(collections.Counter(r['outcome'] for r in found))}")
+                counts = collections.Counter(r["outcome"] for r in found)
+                print(f"TOTAL {kind} {len(found)}: {dict(counts)}")
+                firsts = collections.Counter(r.get("first_button", "") for r in found if "offered" in r)
+                print(f"SCORE {kind} {len(found)}: right at once {counts['right_at_once']}, right button offered "
+                      f"{counts['right_click']}; a user who always takes the first button: right "
+                      f"{counts['right_at_once'] + firsts['right']}, wrong {counts['wrong'] + firsts['wrong']}")
         print(f"TOTAL seconds median {statistics.median([r['seconds'] for r in records if 'seconds' in r] or [0])}")
     finally:
         save()

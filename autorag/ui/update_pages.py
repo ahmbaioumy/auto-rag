@@ -259,7 +259,8 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
 
 
 async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
-    if ctx.update is None or (ctx.update.source is None and not getattr(ctx.update, "layer_id", str)()):
+    layer = bool(getattr(ctx.update, "layer_id", str)()) and bool(ctx.config.load().get("sources.sql_connections"))
+    if ctx.update is None or (ctx.update.source is None and not layer):
         return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
     time_form = _schedule_form(ctx, request, snapshot["schedule"])

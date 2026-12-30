@@ -15,6 +15,7 @@ from typing import Any, Callable, Sequence
 
 from autorag.engine import build_run
 from autorag.engine import finished_layer
+from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import package_publish, refresh_wire, topic_answers
 from autorag.engine.build_cards import make_cards
@@ -27,6 +28,7 @@ from autorag.engine.sql_connector import ReadOnlySqlConnector
 LAYER = "layer"  # the resource id of a layer fed by several sources
 # One fixed place: the store keeps one vault entry per store folder, so a new folder at every Publish would fill the vault.
 STAGING = "layer_staging"
+WEB_PASSAGES = "web_passages.sqlite"  # the quotable text of the web pages of this publication
 RECORD = "topic_layer.json"  # in every generation of a layer: whose layer it is
 
 
@@ -110,40 +112,68 @@ class LayerSettings:
         return getattr(self._svc, name)
 
 
-def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
+def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
-                  audit: Any = None, packages: Sequence[Any] = ()) -> tuple[KnowledgeSource, LayerSettings]:
+                  audit: Any = None, packages: Sequence[Any] = (),
+                  passages: Path | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
+    maps = [approved] if isinstance(approved, ApprovedMap) else list(approved)
+    tables, readiness, twice = [], [], []
     with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
-        table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
-                                     (approved.map.group.id,)).fetchone()
-        readiness = read_readiness(db)
-    if map_hash != approved.map.hash:
-        raise RuntimeError("layer_of_another_map")
+        for one in maps:
+            table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
+                                         (one.map.group.id,)).fetchone()
+            if map_hash != one.map.hash:
+                raise RuntimeError("layer_of_another_map")
+            tables.append(table)
+            readiness.append(read_readiness(db, one.map.group.id))
+            held = db.execute("SELECT cases FROM topic_state WHERE group_id=?", (one.map.group.id,)).fetchone() \
+                if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_state'").fetchone() else None
+            twice.append(0 if held is None else int(held[0]))
     folder = Path(data_root) / STAGING
     shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
     folder.mkdir(parents=True)
     try:
-        topic, facts_file = topic_answers.write_files(ready, folder, table)
+        topic, facts_file = topic_answers.write_files(ready, folder, *tables)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
         kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
-        kept = _confirmed(store, ident)
+        kept = [*_confirmed(store, ident),
+                *(item for one in maps for item in _no_second_product(one, staging, ident, prepared, actor))]
         if kept:
             kb.republish(staging, staging.active_generation(), add_items=kept)
-        cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
+        cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
+                           ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.combined_hash(maps)}).encode("utf-8")},
+                                streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if svc.settings_file() is not None:  # what the data page says about the table now in use
-        finished_layer.save(svc.settings_file(), finished_layer.facts(approved, readiness, packages))
+        first, *more = [{**finished_layer.facts(one, ready_of, packages), "state_cases": cases}
+                        for one, ready_of, cases in zip(maps, readiness, twice)]
+        finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
+
+
+def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: str, prepared: Any,
+                       actor: str) -> list[Any]:
+    """A price the admin said the worth of a line for is not offered times a quantity beside it: its amount stands in a
+    column of its own, and an amount is never multiplied again."""
+    prices = {str(c.name) for rule in approved.amounts for c in approved.map.group.columns
+              if c.id == rule.price_column_id}
+    if not prices:
+        return []
+    build = gm.current_build(staging, ident, config_service=prepared, pack={},
+                             hidden_names=kb.read_hidden_names(staging, staging.active_generation()))
+    return [kb.confirmation_item(gm.decision(p.subject, gm.HIDDEN, by=actor, table=p.table, column=p.column,
+                                             column_type=p.column_type))
+            for p in gm.list_proposals(build) if "*" in p.column and p.column.split("*")[0] in prices]
 
 
 def _confirmed(store: KnowledgeStore, ident: str) -> list[Any]:
@@ -189,13 +219,18 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                 audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
     """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
     root = Path(root)
-    outcome, packages, approved = build_run.approve(root, svc)
+    outcome, packages, maps = build_run.approve_all(root, svc)
     ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
-    if ready is None or ready[0] != approved.map.hash:
+    if ready is None or ready[0].startswith(build_run.NOTHING):
+        raise build_run.RunError("build_changed")
+    maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), maps)
+    if not maps or ready[0] != build_run.combined_hash(maps):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
-    served = publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
-                           source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress,
-                           actor=actor, audit=audit, packages=packages)
-    refresh_wire.remember_published(root, svc, approved)  # the daily update compares with this
+    served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+                         source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
+                         audit=audit, packages=packages,
+                         passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
+                         else None)
+    refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this
     return served

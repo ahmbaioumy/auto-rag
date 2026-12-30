@@ -25,7 +25,7 @@ from autorag.tools.config_loader import own_copy, shared_proof_config, shared_ya
 _CONFIG = Path(__file__).resolve().parents[1] / "config"
 _G1 = _CONFIG / "g1_config.yaml"
 _RULES = _CONFIG / "core_settings.yaml"
-SECTIONS = ("build", "build_route", "topic_table", "copy_writer", "generated_measures", "answer", "update",
+SECTIONS = ("build", "build_route", "web_read", "topic_table", "copy_writer", "generated_measures", "answer", "update",
             "doc_ingest", "doc_retrieval", "chat_history")
 PROMPTS = ("build_read_table_prompt", "build_read_text_prompt", "build_connect_columns_prompt",
            "build_connect_text_prompt", "build_question_wording_prompt")

@@ -2,6 +2,13 @@
 # [name, one sentence of help, what happens when it is higher (switch: when on), when it is lower (switch: when off)]
 # For a choice the last two say what the first and the other choices do. No setting names, no code words.
 settings:
+  web_read.enabled: ["Read web pages", "A Build reads the web addresses added on the Sources page.", "The added pages are read at the next Build.", "No connection to any page is tried."]
+  web_read.allow_internet: ["Allow addresses on the internet", "Addresses outside your company network may be read.", "Pages on the internet can be added and read.", "Only addresses of the company network or this computer are read."]
+  web_read.max_page_bytes: ["Largest web page that is read", "A larger page is named on the Sources page and not read.", "Larger pages are read and take longer.", "More pages are left out as too large."]
+  web_read.timeout_seconds: ["Longest wait for one web page", "A page that takes longer is named and keeps its last reading.", "A slow server gets more time.", "A slow page is given up sooner."]
+  web_read.max_pages: ["Following pages of one address", "The most pages read by following the next link of one address.", "More of a long list is read.", "A long list is cut off sooner."]
+  web_read.respect_robots: ["Respect the site's rules for programs", "A page that asks programs not to read it is left out.", "Pages that ask not to be read are left out.", "Every added page is read."]
+  web_read.host_pause_seconds: ["Pause between two requests", "The shortest wait between two requests to the same server.", "The server is asked less often and reading takes longer.", "Reading is faster and the server is asked more often."]
   chat_history.max_turns: ["Saved answers per person", "How many answers of one person are kept in their chats; the oldest go first.", "Longer history, more room on the disk.", "Old chats go sooner."]
   chat_history.retention_days: ["Days a chat is kept", "Chats older than this are removed when the person opens or uses the chat page.", "Longer history.", "Old chats go sooner."]
   chat_history.feedback_admin_visible: ["Administrator sees ratings", "Ratings and notes sent while this is on are listed for the administrator, with the question.", "People are told at the buttons that you can read it.", "Ratings are kept with the chat only."]
@@ -25,6 +32,11 @@ settings:
   build.identity_unique_share: ["How unique a record number must be", "From this share of different values on, a column may identify one record.", "Stricter: fewer columns are taken as record numbers.", "Looser: repeated records may be counted wrongly."]
   build.rename_gap: ["Months a column may be missing", "A column that is gone for at most this many months can come back under another name.", "Renamed columns are found after longer breaks, with more wrong candidates.", "Only recent renames are found."]
   build.code_length: ["Longest code that is explained", "Values of at most this many letters are asked for their meaning.", "More values are asked about.", "Only very short codes are asked about."]
+  build.link_min_share: ["Lines that must find their entry", "A link the app found itself is proposed only when at least this share of the lines finds an entry in the list.", "Fewer links are proposed.", "Weaker links are proposed for you to check."]
+  build.step_seconds: ["Longest time for one step of the Build", "A step such as reading one table that takes longer stops the Build and is named.", "A slow PC or AI model gets more time.", "The Build gives up sooner."]
+  build.link_rows: ["Largest table checked for links and amounts", "A bigger table is not read to check a link or a price column.", "Bigger tables are checked, which takes longer.", "Large tables are not checked."]
+  build.link_candidates: ["Most links over several columns checked", "How many possible links over two or more columns are checked in the data.", "More are checked, which takes longer.", "Some are not checked."]
+  build.amount_questions: ["Most price columns asked about", "For at most this many price columns you are asked what one line is worth.", "More questions, more prices can be added up.", "Fewer questions; other prices are not added up."]
   build.list_rows: ["Largest lookup list", "The biggest list the app reads to find what a value stands for.", "Bigger lists are used, reading takes longer.", "Large lists are not used."]
   build.list_columns: ["Widest lookup list", "The most columns such a list may have.", "Wider tables count as lists.", "Only narrow lists are used."]
   build.partial_gap_days: ["Missing days before a month is questioned", "When this many days are missing at the end of a month, the app asks whether the month is complete.", "Fewer questions; a half recorded month may pass as complete.", "You are asked sooner; safer totals."]
@@ -33,6 +45,8 @@ settings:
   build.reread_ratio: ["Read again when numbers change in size", "A repeated column is read again when its typical value is this many times higher or lower than before.", "Only big changes of size are read again.", "Smaller changes of size are read again, which takes longer."]
   build.reread_empty_share: ["Read again when many values go missing", "A repeated column is read again when its share of empty values changes by more than this.", "Only big changes are read again.", "Smaller changes are read again, which takes longer."]
   build.clear_list_group_from: ["Group the list of clear matches from", "From this many columns on, the list of clear matches you confirm is grouped by kind.", "Longer lists stay ungrouped.", "Lists are grouped sooner."]
+  build.same_data_share: ["Share of equal lines that makes two lists look alike", "When this share of the lines of one list stands in another, the app asks whether it is the same data twice.", "Only almost full copies are asked about.", "Smaller overlaps are asked about too."]
+  build.period_share: ["Rows that fix the period of a list", "A list holds the day, week, month, quarter or year in which at least this share of its rows is dated; you confirm it.", "Late and corrected rows stretch the period more often.", "A few rows of another period are more often ignored."]
   build.profile_rows: ["Rows looked at to compare columns", "How many rows the app looks at to compare a column between two tables.", "A more thorough comparison that takes longer.", "A faster comparison that may miss a difference."]
   build.profile_values: ["Different values compared", "Up to this many different values or ways of writing are compared between two tables.", "More columns are compared value by value.", "Fewer columns are compared value by value."]
   build.text_change_share: ["Rows allowed on the wrong side of a document date", "A list counts as before or after a date of a document when at most this share of its rows is on the other side.", "Lists with mixed dates are still placed.", "Only clearly placed lists are used."]
@@ -196,6 +210,8 @@ units:
   percent: "percent"
   columns: "columns"
   items: "items"
+  bytes: "bytes"
+  pages: "pages"
   pieces: "word pieces"
   pairs: "pairs"
   values: "values"

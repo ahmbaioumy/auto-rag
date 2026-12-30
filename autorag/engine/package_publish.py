@@ -15,7 +15,7 @@ CARDS_FILE = "topic_cards.json"
 
 
 def publish(staging: KnowledgeStore, store: KnowledgeStore, *, topic_file: Path, facts_file: Path, cards: bytes,
-            extra: Mapping[str, bytes] | None = None) -> PublishResult:
+            extra: Mapping[str, bytes] | None = None, streamed: Mapping[str, Path] | None = None) -> PublishResult:
     """Everything of the staging store's active generation, the topic table (streamed, it may be large) and the cards."""
     generation = staging.active_generation()
     if generation is None:
@@ -25,4 +25,5 @@ def publish(staging: KnowledgeStore, store: KnowledgeStore, *, topic_file: Path,
         files = {name: reader.read_file(name) for name in staging.active_file_names()
                  if name not in (TOPIC_FILE, FACTS_NAME) and not staging.is_derived(name)}
     payload = {**files, **(extra or {}), CARDS_FILE: cards, ITEMS_FILE_NAME: items}
-    return store.publish(payload, watermarks=staging.watermarks(generation), streamed={TOPIC_FILE: Path(topic_file), FACTS_NAME: Path(facts_file)})
+    return store.publish(payload, watermarks=staging.watermarks(generation), streamed={TOPIC_FILE: Path(topic_file), FACTS_NAME: Path(facts_file),
+                                   **{name: Path(path) for name, path in (streamed or {}).items()}})

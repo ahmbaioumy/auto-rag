@@ -236,6 +236,11 @@ def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup",
              and max(content_share(t, by_id[i]) for i in main) >= settings.resemble_share]
     return tuple(main), tuple(found)
 
+def dated(table: CandidateTable) -> bool:
+    """A list with a date column records something over time; one without explains others (master data, codes)."""
+    return any(family == "date" for family, _shapes in _signatures(table))
+
+
 def cryptic(name: str) -> bool:
     """A column name that says nothing by itself (f1, d, hrs): its reading is a guess."""
     return any(c.isdigit() for c in name) or len(name) <= 2 or name.isascii() and not set("aeiouyAEIOUY") & set(name)

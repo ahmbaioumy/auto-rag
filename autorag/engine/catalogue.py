@@ -34,7 +34,7 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure", "from", "to", "low"})
+                        "of", "words_not_understood", "sure", "from", "to", "low", "things", "having"})
 _DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -93,6 +93,13 @@ class Plan:
     compare: tuple[tuple[str, str], ...] = ()  # (column, comparison) of the filters that are not "="
     days: tuple[_dt.date, _dt.date] | None = None  # a range of days or months, half-open; then year and month are 0
     low: bool = False  # `top` takes the SMALLEST figures
+    things: bool = False  # the figure is HOW MANY things of `per` there are (whose first step fits `having`)
+    having: tuple[str, str] = ()  # (comparison, number) on the first step of each thing
+
+    @property
+    def second(self) -> str:
+        """The second step of a two-step figure, "" for a figure of one step."""
+        return "count" if self.things else (self.operation if self.per else "")
 
     def period(self) -> tuple[_dt.date, _dt.date] | None:
         return self.days or span(self.year, self.month)
@@ -139,11 +146,18 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if not isinstance(date_column, str):
         raise Refused(BAD_FORM)
     date_column = "" if date_column == NONE else date_column
-    if not isinstance(per, str) or (per not in ("", NONE) and operation not in _SECOND_STEPS):
+    things, having = raw.get("things") is True, raw.get("having") or ()
+    if not isinstance(per, str) or (per not in ("", NONE) and operation not in (
+            (gm.ROWS, gm.DIFFERENT, gm.OP_SUM) if things else _SECOND_STEPS)):
+        raise Refused(BAD_FORM)
+    if (things and (per in ("", NONE) or split)) or (having and not (
+            things and isinstance(having, (list, tuple)) and len(having) == 2 and having[0] in tuple(COMPARISONS)
+            and isinstance(having[1], str) and _STORED_NUMBER.fullmatch(having[1]))):
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
-                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True)
+                "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True, things,
+                tuple(having))
     if plan.days and (plan.year or plan.month):
         raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
@@ -217,8 +231,9 @@ def name_column(catalogue: Any, known: Mapping[str, Any], entry: Any) -> Any:
     if entry.kind != gm.COLUMN:
         return None
     topic = getattr(catalogue, "topic", None)
-    pairs = getattr(topic, "named", None) or {}
-    if entry.table == getattr(topic, "table", None) and entry.column in pairs:
+    one = topic.of(entry.table) if topic is not None else None
+    pairs = getattr(one, "named", None) or {}
+    if entry.table == getattr(one, "table", None) and entry.column in pairs:
         found = known.get(f"{entry.table}.{pairs[entry.column]}")
         return found if found is not None and found.role != gm.R_PERSONAL else None
     for link in catalogue.model.links:
@@ -258,6 +273,7 @@ class Prepared:
     automatic: bool = False  # usable at once, nobody has confirmed it yet
     scale: int = 0  # decimals of a figure that is stored as a whole number
     unnamed: bool = False  # a group is an id without an approved name: only the number is known
+    threshold: tuple[str, Decimal] = ()  # (comparison, number as stored) a thing's first step must fit to be counted
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -266,6 +282,7 @@ class Prepared:
     @property
     def key(self) -> str:
         return json.dumps([self.operation, self.plan.column, self.shown_filters, self.groups, self.plan.per, self.plan.operation,
+                           self.plan.things, self.plan.having,
                            self.plan.date_column, sorted(self.compare.items())],
                           ensure_ascii=False)
 
@@ -280,14 +297,26 @@ class Prepared:
                        measures=tuple(replace(m, aggregate=mg.FOLDED) for m in self.measures))
 
     def second_step(self, built: mb.Built) -> mb.Built:
-        """The first step (a sum for each row of the `per` table) wrapped in the second (average, smallest, largest)."""
+        """The first step (a figure for each thing of `per`) wrapped in the second: the average, smallest or largest of
+        those figures, or how many things there are (whose figure fits the threshold)."""
         inner = built.decision.plan.copy()
         inner.set("order", None)
         inner.set("limit", None)
         *groups, _, value = built.decision.columns
         checks = [check.column for check in built.decision.checks]
         picked = [exp.column(name, quoted=True) for name in groups]
-        outer = exp.select(*picked, _SECOND_STEPS[self.plan.operation](this=exp.column(value, quoted=True)).as_(value, quoted=True),
+        if self.plan.things:  # a row without the thing's key is no thing; no row at all gives no figure, never a made 0
+            counted: exp.Expression = exp.not_(exp.Is(this=exp.column(built.decision.columns[-2], quoted=True),
+                                                      expression=exp.Null()))
+            if self.threshold:
+                kind = {"=": exp.EQ, "!=": exp.NEQ, "<": exp.LT, "<=": exp.LTE, ">": exp.GT, ">=": exp.GTE}[self.threshold[0]]
+                counted = exp.and_(counted, kind(this=exp.column(value, quoted=True),
+                                                 expression=exp.Literal.number(format(self.threshold[1], "f"))))
+            figure: exp.Expression = exp.Sum(this=exp.Case(ifs=[exp.If(this=counted, true=exp.Literal.number(1))],
+                                                           default=exp.Literal.number(0)))
+        else:
+            figure = _SECOND_STEPS[self.plan.operation](this=exp.column(value, quoted=True))
+        outer = exp.select(*picked, figure.as_(value, quoted=True),
                            *(exp.Max(this=exp.column(name, quoted=True)).as_(name, quoted=True) for name in checks))
         outer = outer.from_(inner.subquery("_PER_ROWS"))
         if picked:
@@ -420,6 +449,8 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
     known = entries_by_id(catalogue)
     names = [plan.column, *(c for c, _ in plan.filters), *plan.groups, *([plan.date_column] if plan.date_column else [])]
+    if plan.per and getattr(known.get(plan.per), "kind", "") == gm.COLUMN:  # things told apart by a column: it is read
+        names.append(plan.per)
     out: list[tuple[str, str]] = []
     for name in names:
         entry = known.get(name)
@@ -442,20 +473,32 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     def no(reason_id: str) -> Refused:
         return Refused(OPERATION, operation=said, name=entry.name, reason=reason_id)
 
+    one = catalogue.topic.of(entry.table) if getattr(catalogue, "topic", None) is not None else None
+    if one is not None and (why := one.unproven_state()):
+        raise Refused(TOPIC, why=why)
+    states = one is not None and one.state is not None and bool(one.state[1])  # a proven list of states
+    if states and plan.operation == gm.OP_LAST and ready.get(gm.OP_LAST):  # read on one date by the answer: its plain total
+        plan = replace(plan, operation=gm.OP_SUM)
+        ready[gm.OP_SUM] = True
+    elif states and plan.operation == gm.OP_SUM and ready.get(gm.OP_LAST):
+        ready[gm.OP_SUM] = True
     if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
         raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
-    wanted = gm.OP_SUM if plan.per or plan.operation == gm.SHARE else plan.operation
+    first = ""  # the first of two steps
+    if plan.per:
+        first = plan.operation if plan.things else gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
+    wanted = first or (gm.OP_SUM if plan.operation == gm.SHARE else plan.operation)
     if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
         raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
-    if plan.per:  # the first step adds up, so the column must be one that may be added up
-        if not ready.get(gm.OP_SUM):
-            raise no(NEVER_SUM if entry.role in _NEVER_SUM else CONFIRM)
+    if plan.per:  # a first step that adds up needs a column that may be added up
+        if not ready.get(first):
+            raise no(NEVER_SUM if first == gm.OP_SUM and entry.role in _NEVER_SUM else CONFIRM)
     elif plan.operation not in ready:
         adding = plan.operation in (gm.OP_SUM, gm.SHARE)  # an average may be refused for another reason
         raise no(NEVER_SUM if adding and entry.role in _NEVER_SUM else NOT_ALLOWED)
-    operation = gm.OP_SUM if plan.per else plan.operation
-    if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per:
+    operation = first or plan.operation
+    if entry.role == gm.R_STOCK and operation == gm.OP_SUM and not plan.per and not states:
         if entry.holds == "daily" and ready.get(gm.OP_LAST):
             operation = gm.OP_LAST  # a state is never added over days: the newest one, named on the card
         elif entry.holds == "single" and (plan.period() or plan.time_split):
@@ -650,15 +693,31 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = (mg.Measure(_PLAN_MEASURE, entry.table, column, additivity=additivity, column_type=column_type, generated=True,
                                aggregate=mg.ROW_COUNT if operation == gm.ROWS else None),)
         inner = _PLAN_MEASURE
-    scale = 0
+    scale, threshold = 0, ()
     if scales and operation not in (gm.ROWS, gm.DIFFERENT):  # decimals kept as whole numbers: the figure is scaled back
         each = [scales.get((m.table, m.column), 0) for m in measures]
         scale = sum(each)
         measures = tuple(replace(m, column_type=f"DECIMAL(18,{places})") if places else m for m, places in zip(measures, each))
+    if plan.having:  # the number is said in the unit of the figure; the stored sums may be whole numbers
+        threshold = (plan.having[0], Decimal(plan.having[1]).scaleb(scale))
+    if plan.things:
+        scale = 0  # a number of things has no unit of the column
     name, meaning, per = entry.name, entry.meaning, ()
     if any(e.kind == gm.PRODUCT and e.id.startswith(f"{entry.id}*") for e in catalogue.entries):
         name = get_message("PLAN-SAY-PIECE", column=entry.name)  # multiplied by a quantity: it is one piece's price
-    if plan.per:
+    thing = known.get(plan.per) if plan.per else None
+    if thing is not None and thing.kind == gm.COLUMN:  # the statement's own key column: exactly that one is grouped by
+        key = thing
+        per = (thing.table, thing.column, thing.column_type)
+        into = next((k for k in catalogue.model.links if k.accepted and not k.private
+                     and (k.child_table, k.child_column) == (thing.table, thing.column)), None)
+        parent = known.get(into.parent_table) if into else None
+        said_thing = parent.one if parent is not None else thing.name
+        name = get_message("CAT-THINGS-NAME", thing=said_thing, name=entry.name) if plan.things \
+            else get_message("CAT-PER-NAME", operation=plan.operation, thing=said_thing, name=entry.name)
+        meaning = f"{name}. {entry.meaning}"
+        columns = tuple(dict.fromkeys((*columns, (thing.table, thing.column))))
+    elif plan.per:
         table = known.get(plan.per)
         into = [k for k in catalogue.model.links if k.accepted and not k.private and k.parent_table == plan.per]
         if table is None or table.kind != gm.TABLE or plan.per == entry.table or not into:
@@ -694,6 +753,6 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
-                    text=operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
+                    text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold)

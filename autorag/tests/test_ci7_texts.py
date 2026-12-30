@@ -30,7 +30,7 @@ _NOTE_VALUES = {
     "MSG-SEM-19": {"start", "end"}, "MSG-SEM-20": {"numerator", "denominator"}, "MSG-SEM-21": set(), "MSG-SEM-22": set(),
     "MSG-SEM-23": set(), "MSG-SEM-24": set(), "MSG-SEM-25": {"limit", "group_count"}, "MSG-SEM-26": {"requested_day", "latest_day"},
     "MSG-SEM-32": {"today"}, "MSG-SEM-33": set(), "MSG-SEM-34": set(), "MSG-SEM-35": {"missing", "entities", "day"},
-    "MSG-SEM-36": {"day"}, "MSG-SEM-37": set(), "MSG-SEM-38": set(),
+    "MSG-SEM-36": {"day"}, "MSG-SEM-37": set(), "MSG-SEM-38": set(), "MSG-SEM-132": {"day"},
 }
 
 

@@ -176,10 +176,16 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
             def ask(text: str, own: str) -> None:
                 page.fill("#question", text)
                 began = time.monotonic()
-                with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=240000):
-                    page.click("form[action='/ask'] button[type=submit]")
+                with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=240000) as reply:
+                    page.click("form.ask-form button[type=submit]")  # an answer holds its own "try again" form before it
                 seconds = time.monotonic() - began
+                got = reply.value  # what the server sent: told apart from what the page then shows
+                body = got.text() if got.status != 204 else ""
+                print(f"{tag}: reply {got.status}, replies shown in it {body.count('<article')}, holds the question "
+                      f"{text in body}, asked in conversation {page.input_value('#conversation-id') != ''}", flush=True)
                 article = page.locator("#answer article").last
+                with contextlib.suppress(Exception):  # the reply is swapped in after it arrives: never read the old one
+                    article.filter(has_text=text).wait_for(timeout=30000)
                 article.wait_for(timeout=30000)
                 said = article.inner_text()
                 right = not article.locator(".message-id code").count() and all(rs.shows(said, row[-1]) for row in sql(own))
