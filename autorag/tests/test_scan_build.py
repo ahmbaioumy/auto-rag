@@ -205,7 +205,8 @@ def test_one_right_number_from_the_scanned_table(built):
 
 
 def test_a_number_nobody_confirmed_gives_no_answer_and_says_why(built):
-    if 2 not in built["asked"] or not any(c["column"] == "Calls" for c in built["asked"][2]):
+    # a doubted number or day blocks the sum; a doubted name of a queue does not
+    if not any(c["column"] in ("Date", "Calls") for c in built["asked"].get(2, ())):
         assert int(calls(built, 2)) == sum(row[2] for row in rows_of("2025_02"))  # nothing was in doubt there
         return
     with pytest.raises(LookupError) as refused:

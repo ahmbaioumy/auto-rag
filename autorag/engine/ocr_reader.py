@@ -523,8 +523,45 @@ def _ink_in(pixels, box, others, dark: int) -> bool:
     return strokes >= max(3, round(0.15 * height))
 
 
-def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int = 128) -> tuple[OCRWord, ...]:
-    """A number with unread ink directly left or right of it may have lost digits or its sign: it is not used."""
+def _unread_mark(pixels, box, others, text: str, dark: int) -> bool:
+    """Is there a decimal point, a thousands comma or a minus sign on the page that the read number does not hold?
+    Both are too flat to count as a stroke. A digit never lies only at the foot or only at the middle of a line."""
+    left, top, right, bottom, word_left = box
+    height = bottom - top
+    if right <= left or height < 8:
+        return False
+    columns = []
+    for x in range(left, right):
+        columns.append([y for y in range(top, bottom)
+                        if pixels[x, y] < dark and not any(a <= x < c and b <= y < d for a, b, c, d in others)])
+    start, digit_seen = None, False
+    for offset, found in enumerate([*columns, []]):
+        if found and start is None:
+            start = offset
+        if found or start is None:
+            continue
+        part = columns[start:offset]
+        high = min(min(column) for column in part) - top
+        low = max(max(column) for column in part) - top
+        width, start, first = offset - start, None, start + left
+        dots = sum(len(column) for column in part)
+        if high >= 0.65 * height:
+            if (width >= 2 and low - high >= 1 and dots >= 4 and width <= 0.4 * height
+                    and first >= word_left and not any(mark in text for mark in ".,\u066b\u066c")):
+                return True
+        elif high >= 0.3 * height and low <= 0.8 * height:
+            if (width >= max(3, 0.15 * height) and dots >= width and not digit_seen
+                    and not text.startswith(("-", "\u2212"))):
+                return True
+        elif low - high >= 0.5 * height:
+            digit_seen = True
+    return False
+
+
+def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int = 128,
+                    mark_dark: int = 170) -> tuple[OCRWord, ...]:
+    """A number with unread ink directly left or right of it may have lost digits or its sign: it is not used.
+    The same holds for a point or a minus sign that the page shows and the reading does not."""
     words = tuple(words)
     if not reach:
         return words
@@ -540,7 +577,10 @@ def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int 
             others = [box for n, box in enumerate(boxes) if n != number and box[1] < bottom and box[3] > top]
             left = (max(0, word.left - span), top, max(0, word.left - 2), bottom)
             right = (min(gray.width, word.left + word.width + 2), top, min(gray.width, word.left + word.width + span), bottom)
-            if _ink_in(pixels, left, others, dark) or _ink_in(pixels, right, others, dark):
+            whole = (left[0], max(0, word.top), min(gray.width, word.left + word.width),
+                     min(gray.height, word.top + word.height), word.left - 1)
+            if (_ink_in(pixels, left, others, dark) or _ink_in(pixels, right, others, dark)
+                    or _unread_mark(pixels, whole, others, word.text, mark_dark)):
                 word = replace(word, unsure="ink_beside", confirmed=False)
         marked.append(word)
     gray.close()

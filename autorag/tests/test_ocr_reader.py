@@ -505,6 +505,25 @@ def test_a_program_damaged_while_the_app_runs_is_never_started(monkeypatch, tmp_
     _verified_program_cached.cache_clear()
 
 
+def test_a_point_or_minus_sign_that_the_reading_lost_makes_the_number_unsure():
+    from PIL import Image, ImageDraw
+
+    image = Image.new("L", (400, 100), 255)
+    draw = ImageDraw.Draw(image)
+    for left in (100, 130, 160):  # three digits
+        draw.rectangle((left, 30, left + 16, 69), fill=0)
+    draw.rectangle((120, 64, 125, 69), fill=0)  # a point between the first two
+    draw.rectangle((86, 49, 95, 52), fill=0)  # a minus sign close before them
+
+    def unsure(text: str) -> str:
+        word = ocr_reader.OCRWord(text, 100, 30, 77, 40, 96)
+        return ocr_reader.mark_ink_beside(image, (word,), reach=0.7)[0].unsure
+
+    assert unsure("-8.55") == ""
+    assert unsure("-855") == "ink_beside"  # the point is on the page
+    assert unsure("8.55") == "ink_beside"  # the minus sign is on the page
+
+
 def test_the_reading_program_holds_only_permissively_licensed_files(tmp_path):
     from scripts.coredata import ocr_closure
 

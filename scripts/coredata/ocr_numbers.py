@@ -19,8 +19,8 @@ from autorag.engine import ocr_reader  # noqa: E402
 from autorag.engine.config import ConfigService  # noqa: E402
 from scripts.coredata.ocr_compare import shaped  # noqa: E402
 
-# Pages below 10000 were used to choose the settings and limits. What is measured now was not looked at before.
-QUALITIES = (("clean 300 dpi straight", 10000, 200), ("medium", 10500, 100), ("bad", 10800, 100))
+# Pages below 11000 were used to choose the settings and limits. What is measured now was not looked at before.
+QUALITIES = (("clean 300 dpi straight", 11000, 200), ("medium", 11500, 100), ("bad", 11800, 100))
 WIDTH, HEIGHT = 1700, 1300
 FONTS = ("arial.ttf", "times.ttf", "cour.ttf", "calibri.ttf", "tahoma.ttf")
 LABELS = ("Calls answered", "Abandoned", "Waiting seconds", "Amount due", "Parcels", "Share", "Balance")
