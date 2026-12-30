@@ -303,3 +303,183 @@ def test_a_state_of_another_topic_is_read_on_its_last_day_or_not_at_all(tanks):
     assert result.answer.message_id is None, result.answer.message
     assert result.rows[0][1] == want
     assert notes["stock_entities_missing"]["missing"] == 1 and notes["stock_entities_missing"]["entities"] == 4
+
+
+# ----- core-states: questions about the DAYS of a list of states are never answered by the number of one day -----
+
+DAYS = [dt.date(2026, 1, 1) + dt.timedelta(n) for n in range(90)]  # January to March 2026
+ITEMS = range(101, 113)
+
+
+def make_states(path) -> None:
+    """Two unlike topics: units of an item in a warehouse per day (warehouse 2 has no line on every tenth day and on the
+    last one), and open tickets of a team per day."""
+    bins = [(d.isoformat(), i, s, (i * 7 + n * 13 + s * 5) % 29 + n // 9) for n, d in enumerate(DAYS)
+            for i in ITEMS for s in (1, 2) if not (s == 2 and (n % 10 == 3 or d == DAYS[-1]))]
+    desks = [(d.isoformat(), f"T{t}", (t * 11 + n * 7) % 23) for n, d in enumerate(DAYS) for t in range(1, 4)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE item (item_id INTEGER PRIMARY KEY, item_name TEXT)")
+        db.execute("CREATE TABLE warehouse (warehouse_id INTEGER PRIMARY KEY, town_label TEXT)")
+        db.execute("CREATE TABLE team (team_code TEXT PRIMARY KEY, team_name TEXT)")
+        db.execute("CREATE TABLE stock_level (count_date DATE, item_id INTEGER, warehouse_id INTEGER, stock_units INTEGER)")
+        db.execute("CREATE TABLE tank_level (log_date DATE, team_code TEXT, open_tickets_stock INTEGER)")
+        db.executemany("INSERT INTO item VALUES (?,?)", [(i, f"part {i}") for i in ITEMS])
+        db.executemany("INSERT INTO warehouse VALUES (?,?)", [(1, "Hill"), (2, "Shore")])
+        db.executemany("INSERT INTO team VALUES (?,?)", [(f"T{t}", f"crew {t}") for t in range(1, 4)])
+        db.executemany("INSERT INTO stock_level VALUES (?,?,?,?)", bins)
+        db.executemany("INSERT INTO tank_level VALUES (?,?,?)", desks)
+
+
+@pytest.fixture(scope="module")
+def states(tmp_path_factory):
+    case = unittest.TestCase()
+    folder = tmp_path_factory.mktemp("states")
+    database = folder / "states.sqlite"
+    make_states(database)
+    yield build(folder, database, case)
+    case.doCleanups()
+
+
+# (table, date column, figure, one thing to pin)
+TOPICS = {"stock": ("stock_level", "count_date", "stock_units", ("item_id", "warehouse_id"), (105, 1), "item_name"),
+          "desk": ("tank_level", "log_date", "open_tickets_stock", ("team_code",), ("T2",), "team_name")}
+MARCH = "BETWEEN '2026-03-01' AND '2026-03-31'"
+
+
+def put(built, topic: str, operation: str, *, month: int = 0, year: int = 0, split=(), top: int = 0, where=(), column: str = "",
+        per: str = "", months=()):
+    """One plan as the chat makes it; `where`: (column, comparison, value)."""
+    _table, _date, figure, _things, _pinned, _name = TOPICS[topic]
+    group = next(one.map.group for one in built["maps"] if any(c.name == figure for c in one.map.group.columns))
+    name = built["tables"][[m.map.group for m in built["maps"]].index(group)]
+    filters = [{"column": f"{name}.{c}", "value": str(v), "op": op} if op != "=" else {"column": f"{name}.{c}", "value": str(v)}
+               for c, op, v in where]
+    plan = {"operation": operation, "column": name if column == "*" else f"{name}.{column or figure}", "filters": filters,
+            "split": [s if s in ("year", "month") else f"{name}.{s}" for s in split], "top": top,
+            "year": year or (2026 if month else 0), "month": month}
+    if per:
+        plan["per"] = per
+    if months:
+        plan.update({"from": months[0], "to": months[1]})
+    return built["engine"].calculate(plan, "ann")
+
+
+def said(result) -> str:
+    return result.answer.message or (result.answer.text + " | " + " ".join(result.answer.note_texts))
+
+
+def number(result) -> float:
+    assert result.answer.message_id is None, result.answer.message
+    assert len(result.rows) == 1, said(result)
+    return float(result.rows[0][1])
+
+
+def words(day: dt.date) -> str:
+    return f"{day.day} {day:%B} {day.year}"
+
+
+def daily(built, topic: str, months: str = MARCH) -> dict[str, int]:
+    """The truth: the total of every day, worked out from the source data alone."""
+    table, date, figure, _things, _pinned, _name = TOPICS[topic]
+    return dict(rows_of(built["database"], f"SELECT {date}, SUM({figure}) FROM {table} WHERE {date} {months} "  # noqa: S608
+                        f"GROUP BY {date}"))
+
+
+def missing_lines(built, topic: str, months: str = MARCH) -> int:
+    table, date, _figure, things, _pinned, _name = TOPICS[topic]
+    pair = ", ".join(things)
+    held = own(built["database"], f"SELECT COUNT(*) FROM {table} WHERE {date} {months}")  # noqa: S608
+    every = own(built["database"], f"SELECT (SELECT COUNT(*) FROM (SELECT DISTINCT {pair} FROM {table} WHERE {date} "  # noqa: S608
+                                   f"{months})) * COUNT(DISTINCT {date}) FROM {table} WHERE {date} {months}")
+    return every - held
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_the_total_and_the_last_of_a_state_are_the_last_day_asked(states, topic):
+    totals = daily(states, topic)
+    for operation in ("sum", "last"):
+        result = put(states, topic, operation, month=3)
+        assert number(result) == totals[max(totals)], (operation, said(result))
+        assert "31" in said(result), said(result)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_the_average_of_a_state_is_the_mean_of_the_daily_totals(states, topic):
+    totals = daily(states, topic)
+    result = put(states, topic, "average", month=3)
+    assert number(result) == pytest.approx(sum(totals.values()) / len(totals), abs=0.006)
+    text = said(result)
+    assert f"{len(totals)} days" in text and "Please check" not in text, text
+    if (gone := missing_lines(states, topic)):
+        assert f"{gone} " in text, text
+
+
+@pytest.mark.parametrize("operation", ["largest", "smallest"])
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_the_highest_and_lowest_of_a_state_are_daily_totals_with_their_day(states, topic, operation):
+    totals = daily(states, topic, "BETWEEN '2026-01-01' AND '2026-03-31'")
+    want = (max if operation == "largest" else min)(totals.values())
+    result = put(states, topic, operation)
+    assert number(result) == want, said(result)
+    day = dt.date.fromisoformat(min(d for d, v in totals.items() if v == want))
+    text = said(result)
+    assert words(day) in text, (day, text)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_counting_rows_of_a_state_counts_the_whole_period(states, topic):
+    table, date = TOPICS[topic][:2]
+    result = put(states, topic, "rows", month=3, column="*")
+    assert number(result) == own(states["database"], f"SELECT COUNT(*) FROM {table} WHERE {date} {MARCH}"), said(result)  # noqa: S608
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_days_under_a_limit_are_counted_over_every_day_or_refused(states, topic):
+    table, _date, figure, things, pinned, _name = TOPICS[topic]
+    one = [(c, "=", v) for c, v in zip(things, pinned)] if topic == "stock" else [(_name, "=", "crew 2")]
+    want = own(states["database"], f"SELECT COUNT(*) FROM {table} WHERE {figure} < 10 AND "  # noqa: S608
+               + " AND ".join(f"{c} = '{v}'" for c, v in zip(things, pinned)))
+    result = put(states, topic, "rows", column="*", where=[*one, (figure, "<", 10)])
+    assert number(result) == want, said(result)
+    result = put(states, topic, "rows", column="*", where=[(figure, "<", 10)])  # lines of several things are not days
+    assert result.answer.message_id is not None and not result.rows, said(result)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_counting_things_is_read_on_the_last_day(states, topic):
+    table, date, _figure, things, _pinned, _name = TOPICS[topic]
+    result = put(states, topic, "different", month=3, column=things[-1])
+    assert number(result) == own(states["database"], f"SELECT COUNT(DISTINCT {things[-1]}) FROM {table} WHERE {date} = "  # noqa: S608
+                                 f"(SELECT MAX({date}) FROM {table})"), said(result)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_a_state_per_month_says_the_day_of_every_month(states, topic):
+    table, date, figure = TOPICS[topic][:3]
+    want = [rows_of(states["database"], f"SELECT SUM({figure}) FROM {table} WHERE {date} = "  # noqa: S608
+                    f"(SELECT MAX({date}) FROM {table} WHERE {date} LIKE '2026-0{m}%')")[0][0] for m in (1, 2, 3)]
+    result = put(states, topic, "sum", months=("2026-01", "2026-03"), split=["month"])
+    assert result.answer.message_id is None, result.answer.message
+    assert [row[1] for row in result.rows] == want, said(result)
+    text = said(result)
+    assert all(words(dt.date(2026, m, d)) in text for m, d in ((1, 31), (2, 28), (3, 31))), text
+    averages = put(states, topic, "average", months=("2026-01", "2026-03"), split=["month"])
+    means = [daily(states, topic, f"LIKE '2026-0{m}%'") for m in (1, 2, 3)]
+    assert averages.answer.message_id is None, averages.answer.message
+    assert [float(row[1]) for row in averages.rows] == pytest.approx([sum(t.values()) / len(t) for t in means], abs=0.006)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_the_highest_thing_is_ranked_on_the_last_day(states, topic):
+    table, date, figure, things, _pinned, name = TOPICS[topic]
+    want = own(states["database"], f"SELECT SUM({figure}) FROM {table} WHERE {date} = '2026-03-31' GROUP BY {things[0]} "  # noqa: S608
+                                   "ORDER BY 1 DESC LIMIT 1")
+    result = put(states, topic, "largest", split=[name], top=1)
+    assert number(result) == want, said(result)
+    assert "31" in said(result), said(result)
+
+
+@pytest.mark.parametrize("topic", list(TOPICS))
+def test_what_is_not_clearly_one_of_these_gets_a_reason_and_no_number(states, topic):
+    result = put(states, topic, "largest", split=[TOPICS[topic][5]])  # every thing's highest day: no one day to name
+    assert "highest or lowest day" in said(result) and not result.rows, said(result)

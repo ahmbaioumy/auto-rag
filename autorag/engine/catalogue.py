@@ -274,6 +274,9 @@ class Prepared:
     scale: int = 0  # decimals of a figure that is stored as a whole number
     unnamed: bool = False  # a group is an id without an approved name: only the number is known
     threshold: tuple[str, Decimal] = ()  # (comparison, number as stored) a thing's first step must fit to be counted
+    # a list of states and a figure about its days: "days" = the total of every day first, then `plan.operation` of those
+    # totals; "one" = a column that is not added up: answered only when one day is asked
+    daily: str = ""
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -482,6 +485,18 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         ready[gm.OP_SUM] = True
     elif states and plan.operation == gm.OP_SUM and ready.get(gm.OP_LAST):
         ready[gm.OP_SUM] = True
+    daily = ""
+    if (states and not plan.per and plan.operation in _SECOND_STEPS and plan.operation in ready and entry.kind != gm.TABLE
+            and entry.role != gm.R_DATE):
+        if not (ready.get(gm.OP_SUM) or ready.get(gm.OP_LAST)) or entry.role in _NEVER_SUM:
+            daily = "one"
+        elif plan.operation == gm.OP_AVG or not plan.groups:
+            daily = "days"
+        elif plan.top:  # "which item is highest": the things ranked by their state on the last day
+            ready[gm.OP_SUM] = True
+            plan = replace(plan, operation=gm.OP_SUM, low=plan.low or plan.operation == gm.OP_MIN)
+        else:  # the highest day of every group: there is no one day to name
+            raise Refused(TOPIC, why=str(ConfigService().engine_setting("topic_table", "texts")["state_every_group"]))
     if plan.operation == gm.OP_LAST and _several_dates(catalogue, entry.table):
         raise Refused(WHICH_DATE, name=entry.name)  # several dates, none chosen: "last" by which one is the admin's choice
     first = ""  # the first of two steps
@@ -750,9 +765,16 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         name = wording.many(wording.one(pointed, *forms), *forms) if pointed else name
     spec = mb.MetricSpec(_PLAN_ID, "", _FORMULA[operation].format(inner), None, (), "", name, definition=meaning,
                          built_by_app=True)
+    if daily == "days":  # two steps as `per` takes them, the first one per day of the list
+        date = one.state[0]
+        per = (entry.table, date, known[f"{entry.table}.{date}"].column_type)
+        columns = tuple(dict.fromkeys((*columns, per[:2])))
+        spec = replace(spec, formula=_FORMULA[gm.OP_SUM].format(inner))
+        measures = tuple(replace(m, additivity="additive") for m in measures)
+        plan, operation = replace(plan, per=entry.table), gm.OP_SUM
     columns = tuple(dict.fromkeys((*columns, *needed)))
     return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)
