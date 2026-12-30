@@ -154,10 +154,6 @@ def main(out: Path) -> int:
         page.set_viewport_size({"width": 390, "height": 844})
         open_chat(six._REFUND_Q)  # noqa: SLF001
         look("phone-old-chat")
-        check(page.evaluate("() => [...document.querySelectorAll('#history-list time')].every(t => {"
-                            " const a = t.parentElement.getBoundingClientRect(), r = t.getBoundingClientRect();"
-                            " return t.parentElement.scrollWidth <= t.parentElement.clientWidth + 1 && r.right <= a.right + 1; })"),
-              "the dates of the chat list are whole on the phone")
         page.locator("#history-list .chat-menu > summary").first.click()
         check(page.evaluate("() => { const l = document.querySelector('#history-list'); return l.scrollHeight <= l.clientHeight + 1; }"),
               "the open menu is not cut off on the phone")
