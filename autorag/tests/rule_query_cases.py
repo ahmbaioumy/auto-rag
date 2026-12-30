@@ -114,6 +114,8 @@ CASES: list[tuple[str, str, str]] = [
     ("ratio", "ok", "SELECT ROUND(100.0 * COUNT(CASE WHEN $st = '$s2' THEN 1 END) / NULLIF(COUNT($end), 0), 2) AS part FROM $F"),
     ("ratio", "ok", "SELECT $st, SUM($cost) / NULLIF(SUM(CASE WHEN $flag = 1 THEN 1 ELSE 0 END), 0) AS per_one FROM $F GROUP BY $st"),
     ("ratio", "ok", "SELECT ISNULL(SUM($cost) / NULLIF(COUNT(CASE WHEN $st = 'nothing' THEN 1 END), 0), 0) AS per_one FROM $F"),
+    # the report itself fails here: one group has no matching row, and nothing guards the divisor
+    ("ratio", "ok", "SELECT $pid, SUM($dur) / SUM(CASE WHEN $st = '$s1' THEN 1 ELSE 0 END) AS mean_cut FROM $F GROUP BY $pid"),
     ("ratio", "ok", "SELECT $pid, SUM($dur) / SUM(CASE WHEN $st = '$s1' THEN 1 ELSE 0 END) AS mean_cut FROM $F WHERE $pid IN (1, 2) GROUP BY $pid"),
     ("ratio", "ok", "SELECT SUM($dur) * 1.0 / SUM($wait) AS per_second FROM $F"),
     ("ratio", "ok", "SELECT CAST(COUNT(CASE WHEN $flag = 1 THEN 1 END) AS decimal(10, 2)) / NULLIF(COUNT(*), 0) AS part FROM $F"),
