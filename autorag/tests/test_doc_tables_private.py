@@ -135,9 +135,11 @@ def reading(monkeypatch):
 
 def _words(path, tmp_path):
     svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
+    policy = build_policy(svc.load(), svc)
     read = doc_ingest.extract_document(path, config=svc.load(), svc=svc)
+    read = doc_ingest.gate_extracted_document(read, gate=policy.mask_text, policy=policy, svc=svc)
     return "\n".join([read.text, *(section.text for section in read.sections),
-                      *(p.text if hasattr(p, "text") else str(p) for s in read.sections for p in s.numeric_proposals)])
+                      *(str(p) for section in read.sections for p in section.numeric_proposals)])
 
 
 @pytest.mark.parametrize("table", list(_TABLES))

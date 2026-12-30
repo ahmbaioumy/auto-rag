@@ -1322,9 +1322,6 @@ def extract_document(
             )
         else:
             secs = (ExtractedSection(label=path.stem, text=txt),)
-        policy = build_policy(config, svc)
-        secs = file_private.close_sections(secs, svc=svc, policy=policy, name=path.stem)
-        txt = file_private.ColumnRule(svc, policy).close_text(txt, path.stem)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),
@@ -1338,9 +1335,7 @@ def extract_document(
     elif suffix == ".xlsx":
         secs = _extract_xlsx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     else:
-        policy = build_policy(config, svc)
-        secs, unread_pages = _extract_pdf(path, raw, svc, policy=policy, stop=stop)
-        secs = file_private.close_sections(secs, svc=svc, policy=policy, name=path.stem)
+        secs, unread_pages = _extract_pdf(path, raw, svc, policy=build_policy(config, svc), stop=stop)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),
@@ -1349,7 +1344,6 @@ def extract_document(
             raw_sha256=digest,
             unread_pages=unread_pages,
         )
-    secs = file_private.close_sections(secs, svc=svc, policy=build_policy(config, svc), name=path.stem)
     joined = "\n\n".join(s.text for s in secs if s.text)
     return ExtractedDocument(
         source_path=path,
@@ -1716,6 +1710,9 @@ def gate_extracted_document(
             )
         )
     gated_sections = tuple(gated_sections_list)
+    if policy is not None:  # after the masks, which need every cell
+        gated_sections = file_private.close_sections(doc.sections, gated_sections, svc=svc, policy=policy, mask=gate,
+                                                     name=doc.source_path.stem)
     joined = "\n\n".join(s.text for s in gated_sections if s.text)
     gated_sha = hashlib.sha256(joined.encode("utf-8")).hexdigest()
     return GatedDocument(

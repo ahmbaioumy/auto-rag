@@ -31,20 +31,28 @@ class ColumnRule:
         self._empty = ingest("table_empty_cell_token")
         self._nested_cell, self._nested_row = ingest("nested_table_cell_separator"), ingest("nested_table_row_separator")
         self._heading_lines = int(svc.engine_setting("doc_ingest", "table_heading_lines"))
+        self._address_share = float(svc.engine_setting("generated_measures", "address_value_share"))
         self._field_words = int(svc.engine_setting("doc_ingest", "table_field_max_words"))
 
-    def private(self, name: str, values: Iterable[Any], table: str = "") -> bool:
+    def private(self, name: str, values: Iterable[Any], table: str = "", whole: bool = True) -> bool:
         """By its name, by a value that is contact data (also one broken over lines), or a column of who did something."""
         if self.policy.name_match(name) or self._gm.is_personal(name, self._settings, table):
             return True
         texts = [str(value).strip() for value in values if value is not None and str(value).strip()]
-        if any(self.policy.value_class(form) for text in texts for form in (text, "".join(text.split()))):
+        # whole=False (a table written in text): the masks hide a whole contact value in its cell, so only a value they can
+        # not see, one broken over lines, closes the column
+        if any(self.policy.value_class("".join(text.split())) and (whole or not self.policy.value_class(text)
+                                                                    and self.policy.mask_text(text) == text)
+               or whole and self.policy.value_class(text) for text in texts):
+            return True
+        # street addresses are contact data under every heading, also under none
+        if texts and sum(bool(self._address.search(text)) for text in texts) >= self._address_share * len(texts):
             return True
         return (self._evidence._says_who(name, self._rules, self._settings)  # noqa: SLF001
                 and self._evidence._read_like_names(texts, self._rules))  # noqa: SLF001
 
 
-    def columns(self, matrix: Sequence[Sequence[Any]], table: str = "") -> tuple[set[int], bool]:
+    def columns(self, matrix: Sequence[Sequence[Any]], table: str = "", whole: bool = True) -> tuple[set[int], bool]:
         """(the private columns, is the first line a heading) of a table given as its lines of cells."""
         rows = [["" if cell is None or str(cell).strip() == self._empty else " ".join(str(cell).split()) for cell in row]
                 for row in matrix]
@@ -60,29 +68,21 @@ class ColumnRule:
             values = [row[index] for row in (rows[1:] if heading else rows)]
             names = [row[index] for row in heads if row[index]]
             names += [" ".join(names)] if len(names) > 1 else []
-            if any(self.private(name, values, table) for name in names or [""]):
+            if any(self.private(name, values, table, whole) for name in names or [""]):
                 private.add(index)
             elif not heading and self._by_content([value for value in values if value]):
                 private.add(index)
         return private, heading
 
     def _by_content(self, values: Sequence[str]) -> bool:
-        """No heading: a column of names (two or three words with capitals) or of street addresses."""
-        if not values:
-            return False
+        """No heading: a column of names (two or three words with capitals)."""
         names = [value for value in values if len(value.split()) > 1]
-        streets = [value for value in values if self._address.search(value)]
-        return (len(streets) >= self._evidence_share * len(values)
-                or (len(names) >= self._evidence_share * len(values)
-                    and self._evidence._read_like_names(names, self._rules)))  # noqa: SLF001
-
-    @property
-    def _evidence_share(self) -> float:
-        return self._rules.share
+        return bool(names) and (len(names) >= self._rules.share * len(values)
+                                and self._evidence._read_like_names(names, self._rules))  # noqa: SLF001
 
     def closed(self, matrix: Sequence[Sequence[str]], table: str = "") -> list[list[str]]:
         """The same lines with every cell of a private column replaced by the empty-cell mark. Heading words stay."""
-        private, heading = self.columns(matrix, table)
+        private, heading = self.columns(matrix, table, whole=False)
         out = []
         for number, row in enumerate(matrix):
             made = []
@@ -110,27 +110,42 @@ class ColumnRule:
     def close_text(self, text: str, table: str = "") -> str:
         """Running text stays as it is; the tables written in it (tabs, pipes, commas, semicolons) lose private cells."""
         lines = text.split("\n")
+        for delimiter, records in self._tables(lines):
+            for (first, last, cells), new in zip(records, self.closed([record[2] for record in records], table)):
+                if new != cells:
+                    _write(lines, first, last, delimiter, new)
+        return "\n".join(lines)
+
+    def close_masked(self, original: str, masked: str, mask: Any, table: str = "") -> str:
+        """The masked text without the private cells. The columns are decided from the text as read, and the masks have
+        seen every cell (a number split over cells is only found so); a cell they hid as a whole keeps their mark."""
+        lines, out = original.split("\n"), masked.split("\n")
+        for delimiter, records in self._tables(lines):
+            made = self.closed([record[2] for record in records], table)
+            changed = [(record, new) for record, new in zip(records, made) if new != record[2]]
+            if not changed:
+                continue
+            # a mask that joined wrapped lines of the running text above moved the table up by as many lines
+            shift = next((shift for shift in dict.fromkeys((0, len(out) - len(lines)))
+                          if all(_same_record(out, record, new, shift, delimiter, mask) for record, new in changed)), None)
+            if shift is None:  # the masks changed the shape of the table: close first, then mask
+                return str(mask(self.close_text(original, table)))
+            for (first, last, cells), new in changed:
+                now = _cells(out[first + shift:last + shift], delimiter)
+                _write(out, first + shift, last + shift, delimiter,
+                       [seen if done == was or _MARK.fullmatch(seen.strip()) else str(mask(done))
+                        for was, done, seen in zip(cells, new, now)])
+        return "\n".join(out)
+
+    def _tables(self, lines: Sequence[str]) -> Iterable[tuple[str, list[tuple[int, int, list[str]]]]]:
         start = 0
         while start < len(lines):
             found = self._block(lines, start)
             if found is None:
                 start += 1
                 continue
-            delimiter, records = found
-            rows = [cells for _first, _last, cells in records]
-            made = self.closed(rows, table)
-            for (first, last, cells), new in zip(records, made):
-                if new != cells:
-                    end = "\r" if lines[last - 1].endswith("\r") else ""
-                    written = io.StringIO()
-                    if delimiter in ",;":
-                        csv.writer(written, delimiter=delimiter, lineterminator="").writerow(new)
-                    else:
-                        written.write(delimiter.join(new))
-                    # a record of several lines keeps its number of lines
-                    lines[first:last] = [written.getvalue() + end] + [end] * (last - first - 1)
-            start = records[-1][1]
-        return "\n".join(lines)
+            yield found
+            start = found[1][-1][1]
 
     def _block(self, lines: Sequence[str], start: int) -> tuple[str, list[tuple[int, int, list[str]]]] | None:
         """(delimiter, [(first line, line after, cells)]) of the table that starts at this line, two lines or more."""
@@ -160,6 +175,38 @@ class ColumnRule:
             if len(records) > 1:
                 return delimiter, records
         return None
+
+
+_MARK = re.compile(r"\[[^\[\]]+\]")  # what a mask writes instead of a whole cell
+
+
+def _cells(lines: Sequence[str], delimiter: str) -> list[str]:
+    """The cells of one record that stands on these lines."""
+    if delimiter in "\t|":
+        return lines[0].rstrip("\r").split(delimiter) if len(lines) == 1 else []
+    text = "\n".join(line.rstrip("\r") for line in lines)
+    return next(csv.reader(io.StringIO(text), delimiter=delimiter, skipinitialspace=True), [])
+
+
+def _same_record(out: Sequence[str], record: tuple, new: Sequence[str], shift: int, delimiter: str, mask: Any) -> bool:
+    """Whether the masked lines at this place are this record: as many cells, its public cells as read or masked."""
+    first, last, cells = record
+    if first + shift < 0 or last + shift > len(out):
+        return False
+    now = _cells(out[first + shift:last + shift], delimiter)
+    return len(now) == len(cells) and all(done != was or seen in (was, str(mask(was))) or _MARK.fullmatch(seen.strip())
+                                          for was, done, seen in zip(cells, new, now))
+
+
+def _write(lines: list[str], first: int, last: int, delimiter: str, cells: Sequence[str]) -> None:
+    """One record written back; a record of several lines keeps its number of lines."""
+    end = "\r" if lines[last - 1].endswith("\r") else ""
+    written = io.StringIO()
+    if delimiter in ",;":
+        csv.writer(written, delimiter=delimiter, lineterminator="").writerow(cells)
+    else:
+        written.write(delimiter.join(cells))
+    lines[first:last] = [written.getvalue() + end] + [end] * (last - first - 1)
 
 
 def _holds_data(row: Sequence[str]) -> bool:
@@ -256,8 +303,10 @@ def scan_private(words: Sequence[Any], *, svc: ConfigService, policy: Any, name:
     return [word for word in words if id(word) not in dropped], tuple(secret)
 
 
-def close_sections(sections: Sequence[Any], *, svc: ConfigService, policy: Any, name: str = "") -> tuple:
+def close_sections(original: Sequence[Any], masked: Sequence[Any], *, svc: ConfigService, policy: Any, mask: Any,
+                   name: str = "") -> tuple:
     """The one place every document passes: the tables in the text of its sections lose their private cells."""
     rule = ColumnRule(svc, policy)
-    return tuple(section if section.unreadable or section.method == "ocr"
-                 else replace(section, text=rule.close_text(section.text, name)) for section in sections)
+    return tuple(made if made.unreadable or made.method == "ocr"
+                 else replace(made, text=rule.close_masked(read.text, made.text, mask, name))
+                 for read, made in zip(original, masked))

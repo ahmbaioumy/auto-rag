@@ -340,8 +340,8 @@ def _page_state(page: WebPage, address: str, url: str, old: PageState | None, re
     passages, masked = [], False
     rule = ColumnRule(context.svc or ConfigService(), policy)
     for index, block in enumerate(page.texts):
-        # a page of plain text may hold a table; its private cells go first, then the masks
-        safe = policy.mask_text(rule.close_text(block.text, title))
+        # a page of plain text may hold a table: masked as before, and without its private cells
+        safe = rule.close_masked(block.text, policy.mask_text(block.text), policy.mask_text, title)
         masked = masked or safe != block.text
         if safe.strip():
             heading = page.heading_paths[index] if index < len(page.heading_paths) else ()
