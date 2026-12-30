@@ -35,7 +35,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_build_examples.py autorag/tests/test_confirm_way.py autorag/tests/test_compound.py autorag/tests/test_core_settings_pages.py autorag/tests/test_admin_model_page.py --deselect autorag/tests/test_core_settings_pages.py::Pages::test_every_page_is_plain_and_has_one_red_button
+          python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_build_examples.py autorag/tests/test_confirm_way.py autorag/tests/test_compound.py autorag/tests/test_core_settings_pages.py autorag/tests/test_admin_model_page.py -k "not test_every_page_is_plain_and_has_one_red_button"
   ask:
     needs: named
     if: ${{ contains(github.event.head_commit.message, '[probe]') }}
