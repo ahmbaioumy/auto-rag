@@ -665,7 +665,8 @@ def test_only_the_next_month_of_a_series_is_taken_over_without_asking():
     def table(ident: str, name: str, *columns: str):
         payload = SimpleNamespace(table=SimpleNamespace(name=name), columns=[
             SimpleNamespace(resource=SimpleNamespace(id=c)) for c in columns])
-        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload)
+        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload,
+                               extraction_name="discovery_snapshot")
 
     old = [table("t1", "sale_2024_01", "a"), table("t2", "sale_2024_02", "b")]
     new = [table("t2", "sale_2024_02", "b", "extra"), table("t3", "sale_2024_03", "c"), table("t4", "refunds", "d")]

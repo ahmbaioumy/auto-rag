@@ -158,14 +158,14 @@ class Csv:
         folder.mkdir(parents=True)
         self.path = folder / "sales.csv"
         start = dt.date(2024, 1, 1)
-        self.rows = [(("north", "south", "east")[i % 3], (start + dt.timedelta(i % 360)).isoformat(), 1000 + i)
+        self.rows = [(i + 1, ("north", "south", "east")[i % 3], (start + dt.timedelta(i % 360)).isoformat(), 1000 + i)
                      for i in range(400)]
         self.write()
 
     def write(self) -> None:
         with self.path.open("w", encoding="utf-8-sig", newline="") as handle:
             out = csv.writer(handle)
-            out.writerow(("region", "order_date", "amount"))
+            out.writerow(("order_id", "region", "order_date", "amount"))
             out.writerows(self.rows)
         time.sleep(1.1)  # a new modification time
 
@@ -188,10 +188,10 @@ class Csv:
         gone = self.rows[2::4]
         self.rows = [row for place, row in enumerate(self.rows) if place % 4 != 2]
         self.write()
-        return len(gone), float(sum(row[2] for row in gone))
+        return len(gone), float(sum(row[3] for row in gone))
 
     def add(self, number: int) -> None:
-        self.rows += [("north", "2024-12-15", number * 10_000 + i) for i in range(10)]
+        self.rows += [(number * 10_000 + i, "north", "2024-12-15", number * 10_000 + i) for i in range(10)]
         self.write()
 
 
@@ -250,7 +250,7 @@ class Walk:
                 choice = "complete" if "complete" in values else values[0]
                 asked = self.words()
                 if "tell that two lines are about the same event" in asked:  # true only of a table's own key
-                    choice = "yes" if 'Can "line_id"' in asked else "no"
+                    choice = "yes" if 'Can "line_id"' in asked or 'Can "order_id"' in asked else "no"
                 print(f"ASKED {asked[:220]} -> {choice} of {values}", flush=True)
                 pages.press(page.locator(f"button[name=choice][value='{choice}']").first)
                 if page.locator("input[name=confirmed]").count():
