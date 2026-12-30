@@ -267,3 +267,19 @@ def test_a_list_whose_days_nobody_decided_stops_no_publish(tmp_path):
     report = reconcile(target, approved)
     assert report.ok, report.failures
     assert total(world, approved, result, target, _d("2025-01-01"), _d("2025-02-01"))[0] != "complete"
+
+
+def test_a_question_about_wording_does_not_hold_the_field_of_a_single_list_back():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine import build_decide
+
+    def choice(ident, kind):
+        return NS(id=ident, effect=NS(kind=kind, target_ids=("r1",), values=()))
+
+    column = NS(id="c1", refused=False, yes=[], ids=lambda: {"r1"})
+    topic, findings = NS(members=["list"], canonicals=[]), NS(code_pages={})
+    wording = NS(kind="mapping", choices=[choice("yes", "other"), choice("without", "reject")])
+    renamed = NS(kind="mapping", choices=[choice("yes", "set_mapping"), choice("no", "reject")])
+    assert build_decide._alone(topic, NS(questions=[wording]), findings, [column]) == {"c1"}
+    assert build_decide._alone(topic, NS(questions=[renamed]), findings, [column]) == set()

@@ -1177,7 +1177,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except HistoryError:
             notices.append(_text(config_service, "UI-CHAT-NOT-READ"))
         # the newest ones stand in the left bar; "Your chats" shows all (the open one always stays in sight)
-        most = int(config_service.engine_setting("app_main", "history_list_shown"))
+        most = int(_ui_setting(config_service, "web", "history_list_shown"))
         kept = listed if request.query_params.get("chats") == "all" else [
             entry for at, entry in enumerate(listed) if at < most or entry[0] == current]
         for ident, title, began in kept:
@@ -1355,7 +1355,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     @app.post("/ask")
     @user_access
     async def ask(request: Request) -> Response:
-        data = await _request_form(request, config_service)
+        data = await _request_form(request, config_service, "max_ask_body_bytes")
         if data is None:
             return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         try:
@@ -1377,7 +1377,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         question_limit = int(_ui_setting(config_service, "web", "max_question_chars"))
         if not question:
             return _error_response(config_service, request, "UI-QUESTION-EMPTY", 422)
-        if len(question) > question_limit:
+        # the limit is for what a person writes: a pressed button sends the reading the app itself offered, however long
+        offered = [c for t in (conv.turns if conv else []) if isinstance(t.answer, dict) for c in t.answer.get("choices", [])]
+        if len(question) > question_limit and all(c["value"] != question for c in offered):
             return _error_response(config_service, request, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
         if conv is None:
             ident = history.create(principal)

@@ -1124,6 +1124,22 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(long.status_code, 413)
         self.assertEqual(huge.status_code, 413)
 
+    def test_an_offered_reading_longer_than_the_question_limit_can_be_pressed(self) -> None:
+        self.login()
+        reading = "the number of rows, " * 15  # longer than a person may write, and offered by the app itself
+        reading = reading.strip()
+        self.answers.answer = {"text": "Is this what you mean?", "choices": [reading], "sources": [], "period": "",
+                               "reading_time": "", "steps": ""}
+        first = self._ask_htmx("show it").text
+        ident = re.search(r'name="conversation_id" value="([^"]+)"', first).group(1)
+        csrf = self.client.cookies["csrf"]
+        pressed = self.client.post("/ask", data={"question": reading, "conversation_id": ident, "csrf_token": csrf},
+                                   headers=self.headers())
+        other = self.client.post("/ask", data={"question": reading + " x", "conversation_id": ident, "csrf_token": csrf},
+                                 headers=self.headers())
+        self.assertEqual(pressed.status_code, 200)
+        self.assertEqual(other.status_code, 413)
+
     def test_answer_exception_is_generic_and_logs_no_question_or_values(self) -> None:
         self.login()
         self.answers.fail = True

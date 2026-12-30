@@ -192,6 +192,8 @@ def _alone(topic, given: _Answers, findings, columns) -> set[str]:
     asked: set[str] = set()
     markers: dict[str, set[str]] = {}
     for question in given.questions:
+        if any(c.id == "without" for c in question.choices):  # about the wording of a reading, not about using the field
+            continue
         for choice in question.choices:
             if choice.effect.kind == "set_codes" or (question.kind in ("mapping", "conflict", "codes")):
                 asked.update(choice.effect.target_ids)

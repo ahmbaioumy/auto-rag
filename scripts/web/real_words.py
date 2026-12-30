@@ -104,17 +104,24 @@ class Words(rf.Flow):
         text = log.read_text(encoding="utf-8", errors="replace") if log.exists() else ""
         return len(re.findall(r"PLAN-MODEL time call=(?!warm)", text))
 
+    def send(self, click) -> None:
+        """One press that asks: the answer is waited for, and the page is ready again before the person goes on."""
+        page = self.user
+        before = page.locator("#answer article").count()
+        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=400_000):
+            click()
+        page.wait_for_function("n => document.querySelectorAll('#answer article').length > n && "
+                               "document.getElementById('working').hidden", arg=before, timeout=60_000)
+
     def put(self, question: str, fresh: bool) -> dict:
         """One question as the person asks it; `fresh`: in a new conversation."""
         page = self.user
         if fresh:
             self.go(page, "/chat")
-        before, calls = page.locator("#answer article").count(), self.log_lines()
+        calls = self.log_lines()
         page.fill("#question", question)
         began = time.monotonic()
-        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=400_000):
-            page.click("form[action='/ask'] button[type=submit]")
-        page.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before, timeout=60_000)
+        self.send(lambda: page.click("form[action='/ask'] button[type=submit]"))
         seconds = round(time.monotonic() - began, 1)
         article = page.locator("#answer article").last
         said = " ".join(article.inner_text().split())
@@ -176,11 +183,8 @@ class Words(rf.Flow):
                 self.asked.append(entry)
                 self.shot(self.user, "90-" + name)
                 if got["choices"]:
-                    before = self.user.locator("#answer article").count()
-                    self.user.locator("#answer article").last.locator(".choices button").filter(
-                        has_text=got["choices"][0]).first.click()
-                    self.user.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before,
-                                                timeout=400_000)
+                    self.send(lambda: self.user.locator("#answer article").last.locator(".choices button").filter(
+                        has_text=got["choices"][0]).first.click())
                     article = self.user.locator("#answer article").last
                     after = {"refused": bool(article.locator(".message-id code").count()),
                              "figure": "\n".join(article.locator(".answer-text, .answer-table").all_inner_texts())}
