@@ -293,6 +293,20 @@ def rules_payload(files, *, bundle_id: str = "rules", report_revision: str = "un
                                        limitations=("source_unreadable",)))
                 continue
             add_vba_result(source_name, result)
+        elif suffix == ".sql":  # saved queries: each batch that reads rows is one calculation
+            from autorag.engine.rule_redact import redact_text
+
+            content = raw if isinstance(raw, bytes) else str(raw).encode("utf-8")
+            encoding = "utf-16" if content[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+            text = redact_text(content.decode(encoding, errors="replace")).text
+            line = 1
+            for number, batch in enumerate(re.split(r"(?im)^[ \t]*GO[ \t]*$|;", text)):
+                if re.search(r"(?i)\bselect\b", batch):
+                    at = line + len(batch) - len(batch.lstrip("\r\n"))
+                    units.append(make_unit(id=f"{source_name}:query:{number}", kind="query", module=str(source_name),
+                                           name=PurePosixPath(str(source_name)).stem, locator=f"{source_name}:{at}",
+                                           evidence=batch.strip()))
+                line += batch.count("\n")
         elif suffix in {".xls", ".xlsb", ".xlam"}:
             try:
                 result = extract_vba(raw, str(source_name))
