@@ -473,8 +473,8 @@ def test_real_program_in_a_folder_with_blanks_and_arabic_letters_and_after_damag
     _verified_program_cached.cache_clear()
     words = recognize_image_file(page, svc=ConfigService())
     assert "Harbor" in [word.text for word in words]
-    library = next(folder.glob("*tesseract*.dll"))
-    library.write_bytes(b"damaged while the app runs")
+    # the program is one file: its libraries are built into it
+    (folder / "tesseract.exe").write_bytes(b"damaged while the app runs")
     with pytest.raises(OCRUnavailable) as damaged:
         recognize_image_file(page, svc=ConfigService())
     assert damaged.value.program_unavailable

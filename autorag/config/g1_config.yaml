@@ -711,8 +711,8 @@ sources_admin:
   ocr_numeric_confidence:
     name: "Minimum confidence for numbers read from scans"
     type: int
-    default: 60
-    recommended: 60
+    default: 70
+    recommended: 70
     range: [0, 100]
     topic: source_admin
     screen: Sources > Scanned pages
