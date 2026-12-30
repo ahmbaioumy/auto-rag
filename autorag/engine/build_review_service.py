@@ -82,6 +82,10 @@ class BuildReviewService:
         path = build_run.file_of(self.root, self.svc, "journal_file")
         return BuildJournal(path) if create or path.is_file() else None
 
+    def _read_without_questions(self, journal: BuildJournal | None) -> bool:
+        """A Build that ran to its end and had nothing to ask: its figures can be prepared and published like any other."""
+        return journal is not None and build_run.file_of(self.root, self.svc, "run_file").is_file()
+
     def _load(self) -> tuple[BuildJournal | None, list[Question], dict[str, str], dict[str, str]]:
         """journal, the questions (what a question depends on comes before it), their states, the answers that hold."""
         journal = self.journal()
@@ -128,7 +132,7 @@ class BuildReviewService:
         events = journal.copy_events() if journal is not None else ()
         if events and events[-1][0] == "changed":
             return {"screen": "copy"}
-        if not questions:
+        if not questions and not self._read_without_questions(journal):
             return {"screen": "none"}
         left = sum(1 for state in states.values() if state in ("open", "waiting"))
         common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
@@ -381,11 +385,12 @@ class BuildReviewService:
 
     def finish(self, principal: str) -> str:
         journal, questions, states, _answers = self._load()
-        if journal is None or not questions or any(s in ("open", "waiting") for s in states.values()) or self.running():
+        if journal is None or (not questions and not self._read_without_questions(journal)) or any(s in ("open", "waiting") for s in states.values()) or self.running():
             return "stale"
         try:
             build_run.finish(self.root, self.svc, principal)
         except build_run.RunError as exc:
+            logging.getLogger(__name__).error("figures_failed reason=%s", exc)  # a reason code, no data
             return "stale" if str(exc) == "build_changed" else "failed"
         return "saved"
 

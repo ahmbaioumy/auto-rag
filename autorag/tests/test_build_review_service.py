@@ -200,3 +200,14 @@ def test_examples_of_floating_numbers_are_numbers_and_months_stand_together(buil
     assert lines == ["x is not there: 3 months, from January 2024 to March 2024.", "Not decided.",
                      "Rows have no date: January 2024, February 2024."]
     assert not [q.wording for q in outcome.questions if "float64" in q.wording]
+
+
+def test_a_build_with_nothing_to_ask_is_not_a_dead_end(tmp_path, monkeypatch):
+    journal = BuildJournal(build_run.file_of(tmp_path, SVC, "journal_file"))
+    journal.replace_questions(())
+    service = BuildReviewService(tmp_path, svc=SVC)
+    assert service.overview()["screen"] == "none" and service.finish("admin") == "stale"  # no Build ran to its end
+    build_run.file_of(tmp_path, SVC, "run_file").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(build_run, "finish", lambda root, svc, actor: "made")
+    assert service.overview()["screen"] == "finish"
+    assert service.finish("admin") == "saved"
