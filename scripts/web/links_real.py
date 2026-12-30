@@ -180,6 +180,8 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
                     page.click("form[action='/ask'] button[type=submit]")
                 seconds = time.monotonic() - began
                 article = page.locator("#answer article").last
+                with contextlib.suppress(Exception):  # the reply is swapped in after it arrives: never read the old one
+                    article.filter(has_text=text).wait_for(timeout=30000)
                 article.wait_for(timeout=30000)
                 said = article.inner_text()
                 right = not article.locator(".message-id code").count() and all(rs.shows(said, row[-1]) for row in sql(own))
