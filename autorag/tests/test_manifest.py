@@ -308,5 +308,13 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
             self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {asset['asset_id']}")
 
 
+class TestShippedAnchor(unittest.TestCase):
+    def test_the_anchor_is_the_hash_of_the_shipped_manifest(self):
+        """A manifest changed without its anchor stops the AI model at the first start."""
+        folder = Path(__file__).resolve().parents[1] / "manifests"
+        self.assertEqual((folder / "manifest_anchor.sha256").read_text(encoding="utf-8").strip().upper(),
+                         _sha256_bytes((folder / "offline_manifest.json").read_bytes()).upper())
+
+
 if __name__ == "__main__":
     unittest.main()
