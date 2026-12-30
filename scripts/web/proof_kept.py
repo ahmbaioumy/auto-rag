@@ -158,7 +158,7 @@ class Csv:
         folder.mkdir(parents=True)
         self.path = folder / "sales.csv"
         start = dt.date(2024, 1, 1)
-        self.rows = [(i + 1, ("north", "south", "east")[i % 3], (start + dt.timedelta(i % 360)).isoformat(), 1000 + i)
+        self.rows = [(i + 1, ("north", "south", "east")[i % 3], (start + dt.timedelta(i % 60)).isoformat(), 1000 + i)
                      for i in range(400)]
         self.write()
 
