@@ -299,7 +299,8 @@ def calls(folder: Path, size: int) -> None:
     live._blocked = real
     world.auth.grant_resource("analyst", [world.layer])
 
-    everything = {"operation": gm.DIFFERENT, "column": f"{table}.{names['caller_id']}", "filters": [], "split": [], "top": 0}
+    everything = {"operation": gm.DIFFERENT, "column": f"{table}.{names['caller_id']}", "year": 2024, "month": 0,
+                  "filters": [], "split": [], "top": 0}  # a year the layer covers whole
     stop = threading.Event()
     timer = threading.Timer(1.0, stop.set)
     timer.start()
@@ -372,8 +373,9 @@ def topic(folder: Path) -> None:
     truth, databases = load_parcels(folder / "parcels")
     world = World(folder / "parcels" / "app")
     sources = [server(world.sql, world.egress, world.audit, name) for name in databases]
-    with pytest.MonkeyPatch.context() as opened:  # two towns are too few to judge: the admin opens the column
-        opened.setattr(tb, "OPENED", (*tb.OPENED, "city"))
+    # two rows are too few to judge: the admin opens the list of towns, its names and its key (a closed key joins nothing)
+    with pytest.MonkeyPatch.context() as opened:
+        opened.setattr(tb, "OPENED", (*tb.OPENED, "city", "depot_code"))
         looked, copy, _closed = world.read(sources)
     packages = [p for _s, mine in looked for p in mine]
     found = {(source.source_id, str(p.payload.table.name)):
