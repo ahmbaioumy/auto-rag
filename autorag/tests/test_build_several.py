@@ -164,6 +164,12 @@ def test_every_list_that_records_something_is_used_in_one_publication(built):
     assert len(built["maps"]) == len(LISTS), built["tables"]
 
 
+def test_every_chosen_table_is_used_or_named(built):
+    shown = built["overview"]["tables"]
+    print(shown)
+    assert shown["of"] == 6 and shown["used"] + len(shown["left"]) == 6 and all(x["reason"] for x in shown["left"])
+
+
 def test_nothing_is_held_back_after_the_admins_answers(built):
     assert not built["overview"]["blocked"], built["overview"]["blocked"]
 

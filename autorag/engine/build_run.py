@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import shutil
 import sqlite3
 import statistics
@@ -21,10 +22,12 @@ from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
+from autorag.engine.build_periods import add_months
 from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, Stats, build_chain
 from autorag.engine.copy_writer import NOT_ONE_MOMENT
+from autorag.engine.execution_map import ALL, check_period, text
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.mapped_reconcile import reconcile
 from autorag.engine.mapped_relation import materialize
@@ -160,12 +163,20 @@ def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], A
     return outcome, packages, maps[0]
 
 
+NOTHING = "nothing:"  # the mark of a prepared Build in which no table can be answered
+
+
 def combined_hash(maps: Sequence[Any]) -> str:
     return maps[0].map.hash if len(maps) == 1 else sha256_hex("|".join(m.map.hash for m in maps).encode("utf-8"))
 
 
 def approve_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], tuple[Any, ...]]:
     """(what the Build found, its packages, one approved map for each group of like tables)."""
+    return _decide_all(root, svc)[:3]
+
+
+def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], tuple[Any, ...], tuple[Any, ...]]:
+    """As `approve_all`, and the tables of the groups no map can be made of: the others go on without them."""
     root = Path(root)
     if not key_matches(root, svc):
         raise RunError("private_key_changed")
@@ -182,28 +193,104 @@ def approve_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
     by_id = {q.id: q for q in outcome.questions}
     units = [replace(outcome, findings=found, questions=tuple(by_id[i] for i in ids), units=())
              for found, ids in outcome.units] or [outcome]
-    maps = tuple(decide(unit, {q.id: answers[q.id] for q in unit.questions if q.id in answers}, packages, facts,
-                        actor=last.actor_id if last else "", at=at) for unit in units)
-    return outcome, packages, maps
+    maps, failed = [], []
+    for unit in units:
+        try:
+            maps.append(decide(unit, {q.id: answers[q.id] for q in unit.questions if q.id in answers}, packages, facts,
+                               actor=last.actor_id if last else "", at=at))
+        except ValueError as exc:  # readings that do not fit together: this group is named and left out, never an error page
+            if len(units) == 1:
+                raise RunError("map_not_possible") from exc
+            logging.getLogger(__name__).error("group_failed reason=%s", type(exc).__name__)
+            topic = unit.findings.topic if unit.findings else None
+            failed.append(tuple(m.id for m in topic.members) if topic else ())
+    return outcome, packages, tuple(maps), tuple(failed)
+
+
+def prepared(ready: Path, maps: Sequence[Any]) -> tuple[Any, ...]:
+    """The maps whose table stands in the prepared copy: what Publish takes."""
+    with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        held = {(group, mark) for group, mark in db.execute("SELECT group_id,map_hash FROM topic_tables")}
+    return tuple(m for m in maps if (m.map.group.id, m.map.hash) in held)
+
+
+def _unanswerable(readiness: Any, svc: Any) -> str:
+    """Why no question about this table can ever be answered ("" = at least one month can): the same check every answer
+    passes, tried before Publish."""
+    whole = [b.reason for b in readiness.blocks if b.column_id == ALL and b.start is None]
+    if whole:
+        return " ".join(whole)
+    date = readiness.date_column_id
+    for first, after in readiness.proven.get(date, ()):
+        while first < after:
+            upto = min(add_months(first.replace(day=1), 1), after)
+            if check_period(readiness, [date], first, upto, service=svc).state == "complete":
+                return ""
+            first = upto
+    reasons = dict.fromkeys(b.reason for b in readiness.blocks)
+    return " ".join(list(reasons)[:3]) or text(svc, "no_days")
+
+
+def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any], reasons: Mapping[str, str],
+                 svc: Any) -> None:
+    """Every table the admin chose ends in exactly one place: used, a list that explains others, or left out with why."""
+    member = {m.table_id for one in maps for m in one.map.group.members if m.state == "approved"}
+    explains = {t.table_id for one in maps for rule in one.lookups for t in rule.targets}
+    rows = []
+    for package in packages:
+        if package.payload_kind != "TABLE":
+            continue
+        table = package.resource_id
+        role = "used" if table in member else "explains" if table in explains else "left"
+        why = "" if role != "left" else reasons.get(table) or text(svc, "not_taken_in")
+        rows.append((table, package.payload.table.name, role, why))
+    with closing(sqlite3.connect(ready)) as db, db:
+        db.execute("CREATE TABLE build_tables (table_id TEXT,name TEXT,role TEXT,reason TEXT)")
+        db.executemany("INSERT INTO build_tables VALUES(?,?,?,?)", rows)
+
+
+def used_tables(root: Path, svc: Any) -> tuple[tuple[str, str, str, str], ...]:
+    """(table id, name, used | explains | left, why it is left out) of the last prepared Build."""
+    path = file_of(root, svc, "ready_file")
+    if not path.is_file():
+        return ()
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='build_tables'").fetchone():
+            return ()
+        return tuple(db.execute("SELECT table_id,name,role,reason FROM build_tables ORDER BY name").fetchall())
 
 
 def finish(root: Path, svc: Any, actor: str) -> str:
     """The answers become the execution map and the one table; the journal keeps what stays without figures."""
     root = Path(root)
     journal = BuildJournal(file_of(root, svc, "journal_file"))
-    _outcome, _packages, maps = approve_all(root, svc)
+    _outcome, packages, maps, failed = _decide_all(root, svc)
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
     unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())
-    blocks: list[str] = []
+    names = {p_.resource_id: p_.payload.table.name for p_ in packages if p_.payload_kind == "TABLE"}
+    reasons = {table: text(svc, "readings_do_not_fit") for tables in failed for table in tables}
+    blocks: list[str] = [text(svc, "list_left_out", name=names.get(t, t), reason=why) for t, why in reasons.items()]
+    used = []
     for approved in maps:
         result = materialize(ready, approved, service=svc)
         scan_answers.block(ready, approved, unread, result.readiness, svc)
-        blocks += [b.reason for b in result.readiness.blocks]
-        if not reconcile(ready, approved, service=svc).ok:
-            raise RunError("counts_do_not_match")
-    journal.set_ready(combined_hash(maps), tuple(dict.fromkeys(blocks)), actor)
-    return combined_hash(maps)
+        why = _unanswerable(result.readiness, svc) if reconcile(ready, approved, service=svc).ok else \
+            text(svc, "counts_do_not_match")
+        if not why:
+            used.append(approved)
+            blocks += [b.reason for b in result.readiness.blocks]
+            continue
+        with closing(sqlite3.connect(ready)) as db, db:
+            db.execute("DELETE FROM topic_tables WHERE group_id=?", (approved.map.group.id,))
+        for member in approved.map.group.members:
+            reasons[member.table_id] = why
+            blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
+    _used_tables(ready, packages, used, reasons, svc)
+    # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
+    mark = combined_hash(used) if used else NOTHING + combined_hash(maps) if maps else NOTHING
+    journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)
+    return mark
 
 
 def compare(parts: Sequence[Sequence[Any]], factor: str, facts: CopyFacts, svc: Any) -> dict[str, Any]:

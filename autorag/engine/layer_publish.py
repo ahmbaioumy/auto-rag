@@ -206,7 +206,10 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     root = Path(root)
     outcome, packages, maps = build_run.approve_all(root, svc)
     ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
-    if ready is None or ready[0] != build_run.combined_hash(maps):
+    if ready is None or ready[0].startswith(build_run.NOTHING):
+        raise build_run.RunError("build_changed")
+    maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), maps)
+    if not maps or ready[0] != build_run.combined_hash(maps):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     return publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
