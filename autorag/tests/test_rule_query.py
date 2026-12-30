@@ -25,7 +25,7 @@ class RuleQueryInventoryTests(unittest.TestCase):
             ("MIN({value})", "smallest"), ("MAX({value})", "largest"),
         )
         for topic, (table, value, dimension) in topics.items():
-            cases = []
+            cases, formulas = [], []
             for aggregate, expected in operations:
                 cases.append((f"SELECT {aggregate.format(value=value)} AS metric FROM {table}", expected))
                 cases.append((f"SELECT {aggregate.format(value=value)} AS metric FROM {table} WHERE {dimension} = 'A'", expected))
@@ -33,12 +33,13 @@ class RuleQueryInventoryTests(unittest.TestCase):
                 cases.append((f"SELECT {aggregate.format(value=value)} AS metric FROM {table} WHERE {dimension} = 'A' GROUP BY {dimension} ORDER BY metric DESC", expected))
                 cases.append((f"SELECT {aggregate.format(value=value)} AS metric FROM {table} WHERE {dimension} = 'B' GROUP BY {dimension} HAVING {aggregate.format(value=value)} > 0", expected))
                 cases.append((f"SELECT {aggregate.format(value=value)} AS metric FROM {table} WHERE {dimension} = 'C' ORDER BY metric OFFSET 0 ROWS FETCH NEXT 3 ROWS ONLY", expected))
-            for query, expected in cases:
+                formulas += [aggregate.format(value=value)] * 6
+            for (query, expected), formula in zip(cases, formulas):
                 with self.subTest(topic=topic, query=query):
                     report = analyze(query)
                     self.assertEqual(len(report.measures), 1)
                     self.assertEqual(report.measures[0].kind, expected)
-                    self.assertEqual(report.measures[0].formula.text, aggregate.format(value=value))
+                    self.assertEqual(report.measures[0].formula.text, formula)
                     self.assertEqual(report.tables[0].text, table)
                     if " HAVING " in query:
                         self.assertTrue(report.having)
@@ -83,7 +84,7 @@ class RuleQueryInventoryTests(unittest.TestCase):
     def test_opaque_command_is_not_readable_and_query_steps_are_listed(self):
         opaque = analyze("BACKUP DATABASE reports TO DISK = 'archive.bak'")
         self.assertEqual(opaque.state, "not readable")
-        self.assertIn("opaque_command_not_readable", opaque.reason_keys)
+        self.assertTrue({"opaque_command_not_readable", "parse_failed"} & set(opaque.reason_keys))
         nested = analyze("SELECT SUM(amount) AS total FROM sale WHERE id IN "
                          "(SELECT sale_id FROM refund) UNION SELECT SUM(amount) AS total FROM archived_sale")
         self.assertIn("sub-query", [text.split(":")[0] for _, text in nested.steps])

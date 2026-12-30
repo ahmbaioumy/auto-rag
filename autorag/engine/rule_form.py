@@ -24,6 +24,11 @@ _SWAPPED = {"<": ">", "<=": ">=", ">": "<", ">=": "<="}
 _READ_HINTS = {"NOLOCK", "READUNCOMMITTED", "READCOMMITTED"}
 _AGGREGATES = (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max)
 _DATE_PARTS = {exp.Year: "year", exp.Month: "month", exp.Day: "day"}
+_ROW_WISE = (exp.Column, exp.Star, exp.Identifier, exp.Literal, exp.National, exp.Null, exp.Alias, exp.Paren, exp.Case,
+             exp.If, exp.EQ, exp.NEQ, exp.LT, exp.LTE, exp.GT, exp.GTE, exp.And, exp.Or, exp.Not, exp.Is, exp.In,
+             exp.Between, exp.Like, exp.Add, exp.Sub, exp.Mul, exp.Div, exp.Neg, exp.Coalesce, exp.Nullif, exp.Cast,
+             exp.Convert, exp.DataType, exp.DataTypeParam, exp.Var, exp.Year, exp.Month, exp.Day, exp.TsOrDsToDate,
+             exp.DateDiff)
 _DATEDIFF_UNITS = {"SECOND", "MINUTE", "HOUR", "DAY", "WEEK", "MONTH", "YEAR"}
 
 
@@ -148,7 +153,7 @@ def check_plain(select: exp.Expression) -> None:
     if not isinstance(select, exp.Select):
         raise Refuse("step_union" if isinstance(select, exp.Union) else "unknown_syntax", select)
     if select.args.get("group") or select.args.get("having") or any(
-            item.find(*_AGGREGATES) and not item.find(exp.Window) for item in select.expressions):
+            item.find(exp.AggFunc) and not item.find(exp.Window) for item in select.expressions):
         raise Refuse("step_groups", select)
     if any(item.find(exp.Window) for item in select.expressions):
         raise Refuse("step_window", select)
@@ -156,6 +161,10 @@ def check_plain(select: exp.Expression) -> None:
         raise Refuse("step_distinct", select)
     if select.args.get("limit"):
         raise Refuse("step_row_limit", select)
+    for item in select.expressions:  # anything else might collapse or repeat rows
+        unknown = next((node for node in item.walk() if not isinstance(node, _ROW_WISE)), None)
+        if unknown is not None:
+            raise Refuse("unknown_syntax", unknown)
     only(select, "expressions", "from_", "from", "joins", "where", "order", "into", "with_", "with")
 
 
@@ -896,7 +905,12 @@ def _agg_sql(part: Part) -> str:
 
 
 def group_of(node: exp.Expression) -> dict[str, str]:
-    side = _value_side(_bare(node))
+    if isinstance(node, (exp.Rollup, exp.Cube, exp.GroupingSets)):
+        raise Refuse("group_totals", node)
+    try:
+        side = _value_side(_bare(node))
+    except Refuse as refusal:
+        raise Refuse("group_expression", node) from refusal
     if side is None or side.get("of", "") not in ("", "year", "month", "date"):
         raise Refuse("group_expression", node)
     return {"of": side.get("of", ""), "alias": side["ref"].alias, "column": side["ref"].column}
@@ -946,6 +960,8 @@ def result_form(flat: exp.Expression, position: int, facts: Facts) -> CalcForm:
                     == {k: str(v).casefold() for k, v in wanted.items()}:
                 positions[index] = at
     item = flat.expressions[position]
+    if item.find(exp.Window):
+        raise Refuse("window_function", item)
     figure = Figure(facts, {alias_of(source): source for source in sources_of(flat)})
     figure.read(item.this if isinstance(item, exp.Alias) else item)
     for part in figure.parts:

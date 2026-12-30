@@ -127,7 +127,7 @@ CASES: list[tuple[str, str, str]] = [
     ("join", "ok", "SELECT p.$region, SUM(f.$cost) AS total FROM $F f LEFT JOIN $P p ON p.id = f.$pid GROUP BY p.$region"),
     ("join", "ok", "SELECT COUNT(*) AS n FROM $F f LEFT JOIN $P p ON p.id = f.$pid WHERE p.$region = '$r1'"),
     ("join", "ok", "SELECT COUNT(*) AS n FROM $F f LEFT JOIN $P p ON p.id = f.$pid AND p.$region = '$r1'"),
-    ("join", "ok", "SELECT COUNT(p.id) AS n FROM $F f LEFT JOIN $P p ON p.id = f.$pid AND p.$region = '$r1'"),
+    ("join", "figure_of_a_repeated_row", "SELECT COUNT(p.id) AS n FROM $F f LEFT JOIN $P p ON p.id = f.$pid AND p.$region = '$r1'"),
     ("join", "figure_of_a_repeated_row", "SELECT COUNT(p.id) AS n, SUM(p.sort_no) AS s FROM $F f JOIN $P p ON p.id = f.$pid"),
     ("join", "ok", "SELECT COUNT(*) AS n FROM $F f JOIN $C c ON c.$cfk = f.$fid"),
     ("join", "ok", "SELECT SUM(c.$amt) AS total FROM $F f JOIN $C c ON c.$cfk = f.$fid WHERE f.$flag = 1"),

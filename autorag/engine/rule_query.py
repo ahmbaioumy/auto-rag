@@ -217,8 +217,8 @@ def _measures(report: QueryReport, number: int, tree: exp.Expression, facts: rf.
                 failed = "unknown_syntax"
         for position, projection in enumerate(select.expressions):
             item = projection.this if isinstance(projection, exp.Alias) else projection
-            figure = item.find(*_AGGREGATES) is not None or isinstance(item, _AGGREGATES) \
-                or item.find(exp.Subquery) is not None or isinstance(item, exp.Subquery)
+            asks = item.find(exp.Subquery, exp.Select) is not None
+            figure = asks or item.find(exp.AggFunc) is not None
             from_step = not figure and any(column.name.casefold() in in_steps for column in
                                            ([item] if isinstance(item, exp.Column) else item.find_all(exp.Column)))
             if not figure and not from_step:
@@ -235,7 +235,7 @@ def _measures(report: QueryReport, number: int, tree: exp.Expression, facts: rf.
                 own_filter=_located(own[0].this) if own else None,
                 grouping=[_located(part) for part in (group.expressions if group else [])],
                 statement=number, position=position)
-            reason = failed
+            reason = "sub_query_figure" if asks and failed != "value_missing" else failed
             if not reason and from_step:
                 reason = "figure_made_in_a_step"
             if not reason:
@@ -349,8 +349,9 @@ def analyze(query: str, *, dialect: str | None = None, catalog: Mapping[str, Any
             blocked = blocked or "other_statement"
             continue
         _step_lines(report, tree)
-        if isinstance(tree, exp.Drop) and isinstance(tree.this, exp.Table) and rf.table_key(tree.this).startswith("#"):
-            temps.pop(rf.table_key(tree.this), None)
+        dropped = re.fullmatch(r"(?i)DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?\[?(#\w+)\]?", written)
+        if dropped:
+            temps.pop(dropped.group(1).casefold(), None)
             continue
         if isinstance(tree, exp.Select) and tree.args.get("into") is not None:
             target = tree.args["into"].this
