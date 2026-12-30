@@ -22,7 +22,7 @@ shown:
   build.timeout_seconds: {min: 30, max: 3600, unit: seconds}
   build.max_no_progress: {min: 1, max: 5, rare: true, unit: replies}
   build.max_codes: {min: 2, max: 100, unit: values}
-  build.identity_unique_share: {min: 0.5, max: 1, protects: numbers, decimal: true, unit: share}
+  build.identity_unique_share: {min: 50, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   build.rename_gap: {min: 1, max: 12, unit: months}
   build.code_length: {min: 1, max: 10, rare: true, unit: letters}
   build.list_rows: {min: 10, max: 100000, rare: true, unit: rows}
@@ -30,9 +30,17 @@ shown:
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
+  build.vague_units: {protects: numbers, rare: true}
+  build.money_units: {protects: numbers, rare: true}
+  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_points: {min: 0.05, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_times: {min: 1, max: 100, decimal: true, protects: numbers, rare: true}
   build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
-  build.reread_empty_share: {min: 0.01, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.reread_empty_share: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
+  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share}
+  build.code_share_points: {min: 0.05, max: 1, decimal: true, rare: true, unit: share}
+  build.code_share_times: {min: 1, max: 100, decimal: true, rare: true, unit: times}
   build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
   build.profile_values: {min: 2, max: 1000, rare: true, unit: values}
   build_route.new_build: {}
@@ -63,29 +71,29 @@ shown:
   generated_measures.enabled: {protects: numbers}
   generated_measures.confirm_groups: {protects: numbers}
   generated_measures.search_from: {min: 1, max: 100000, rare: true, unit: columns}
-  generated_measures.pack_min_fit: {min: 0, max: 1, protects: numbers, rare: true, decimal: true, unit: share}
+  generated_measures.pack_min_fit: {min: 0, max: 100, protects: numbers, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.score_group_max_range: {min: 1, max: 100000, rare: true}
-  generated_measures.date_complete_fill_rate: {min: 0, max: 1, protects: numbers, rare: true, decimal: true, unit: share}
-  generated_measures.running_total_rise_share: {min: 0.5, max: 1, protects: numbers, decimal: true, unit: share}
+  generated_measures.date_complete_fill_rate: {min: 0, max: 100, protects: numbers, rare: true, decimal: true, unit: share, scale: 0.01}
+  generated_measures.running_total_rise_share: {min: 50, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   generated_measures.max_time_parts: {min: 1, max: 1200, unit: parts}
   generated_measures.min_persons_in_group: {min: 2, max: 1000, protects: privacy, unit: persons}
-  generated_measures.protected_word_similarity: {min: 0.5, max: 1, protects: privacy, decimal: true, unit: share}
+  generated_measures.protected_word_similarity: {min: 50, max: 100, protects: privacy, decimal: true, unit: share, scale: 0.01}
   generated_measures.person_model_enabled: {protects: privacy}
-  generated_measures.person_value_share: {min: 0, max: 1, protects: privacy, decimal: true, unit: share}
+  generated_measures.person_value_share: {min: 0, max: 100, protects: privacy, decimal: true, unit: share, scale: 0.01}
   generated_measures.person_model_columns_per_call: {min: 1, max: 50, rare: true, unit: columns}
   generated_measures.person_model_shapes: {min: 0, max: 10, protects: privacy, rare: true, unit: forms}
   generated_measures.person_model_shape_length: {min: 4, max: 100, protects: privacy, rare: true, unit: letters}
   generated_measures.person_model_tokens_per_column: {min: 20, max: 400, rare: true, unit: pieces}
   generated_measures.person_model_timeout_seconds: {min: 5, max: 3600, rare: true, unit: seconds}
   generated_measures.person_sentence_words: {min: 2, max: 100, protects: privacy, rare: true, unit: words}
-  generated_measures.person_account_distinct_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_account_distinct_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.person_key_rows: {min: 1, max: 100000000, protects: privacy, rare: true, unit: rows}
   generated_measures.person_list_max_values: {min: 1, max: 1000, protects: privacy, rare: true, unit: values}
   generated_measures.person_list_repeat: {min: 2, max: 100, protects: privacy, rare: true, unit: times}
-  generated_measures.person_distinct_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_distinct_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.person_min_values: {min: 2, max: 1000, protects: privacy, rare: true, unit: rows}
   generated_measures.person_text_length: {min: 10, max: 1000, protects: privacy, rare: true, unit: letters}
-  generated_measures.person_shared_word_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.person_shared_word_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.person_name_part_length: {min: 1, max: 50, protects: privacy, rare: true, unit: letters}
   generated_measures.person_compare_rows: {min: 1, max: 100000, protects: privacy, rare: true, unit: rows}
   generated_measures.person_coordinate_decimals: {min: 1, max: 10, protects: privacy, rare: true, unit: places}
@@ -93,18 +101,18 @@ shown:
   generated_measures.person_birth_first_year: {min: 1800, max: 2100, protects: privacy, rare: true}
   generated_measures.person_birth_youngest_age: {min: 0, max: 100, protects: privacy, rare: true, unit: years}
   generated_measures.person_birth_span_years: {min: 1, max: 100, protects: privacy, rare: true, unit: years}
-  generated_measures.group_distinct_share: {min: 0.01, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
+  generated_measures.group_distinct_share: {min: 1, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.group_max_length: {min: 1, max: 1000, protects: privacy, rare: true, unit: letters}
-  generated_measures.address_value_share: {min: 0, max: 1, protects: privacy, rare: true, decimal: true, unit: share}
-  answer.max_empty_value_share: {min: 0, max: 1, protects: numbers, decimal: true, unit: share}
+  generated_measures.address_value_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
+  answer.max_empty_value_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.stock_lookback_days: {min: 1, max: 366, protects: numbers, unit: days}
-  answer.stock_missing_refuse_share: {min: 0, max: 1, protects: numbers, decimal: true, unit: share}
+  answer.stock_missing_refuse_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.suggested_measure_limit: {min: 0, max: 5, unit: figures}
   answer.note_name_limit: {min: 1, max: 20, rare: true, unit: names}
   answer.common_day_search_steps: {min: 1, max: 100, rare: true, unit: steps}
   answer.ask_back_max_choices: {min: 1, max: 5, unit: choices}
   answer.ask_back_max_in_row: {min: 1, max: 5, unit: questions}
-  answer.ask_back_similarity: {min: 0.6, max: 1, protects: numbers, decimal: true, unit: share}
+  answer.ask_back_similarity: {min: 60, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.ask_back_obvious_typo: {choices: [answer_and_say, always_ask], protects: numbers}
   answer.ask_back_typo_min_letters_to_correct: {min: 2, max: 6, rare: true, unit: letters}
   answer.ask_back_typo_min_letters: {min: 3, max: 10, rare: true, unit: letters}
@@ -158,16 +166,19 @@ shown:
   update.retry_max_tries_per_day: {min: 1, max: 10, unit: tries}
   update.question_tries_during_update: {min: 1, max: 10, rare: true, unit: tries}
   update.retry_base_wait_minutes: {min: 1, max: 120, unit: minutes}
-  doc_retrieval.pdf_search_min_word_share: {min: 0.1, max: 1, protects: numbers, decimal: true, unit: share}
+  doc_retrieval.pdf_search_min_word_share: {min: 10, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
 left_out:
-  - reason: "A list of words the AI gives that are no unit; longer than one page holds."
+  - reason: "Lists of words that decide which unit of the AI is taken; a wrong word changes which numbers are added up."
     settings:
       - build.not_units
+      - build.vague_units
+      - build.money_units
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
       - build_route.journal_file
       - build_route.registry_file
+      - copy_writer.private_code_key_slot
       - build_route.copy_file
       - build_route.packages_file
       - build_route.run_file

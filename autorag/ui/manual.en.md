@@ -53,7 +53,7 @@ Coming later: connecting a “SQL Server”. It is switched off in this version.
 
 - Pick the “Connection to use”.
 - Tick the tables the app may read. To find a table, type in “Search table names” and select “Search”. You can also use “Select all shown” or “Select none”.
-- Select “Save table choice”.
+- Select “Save and go on to step 3”.
 
 ### Build
 

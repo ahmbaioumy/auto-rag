@@ -14,7 +14,7 @@ from autorag.engine.build_prompts import schema
 from autorag.engine.build_read import Statement, Work, _dump, checked_evidence, open_items
 from autorag.engine.build_runner import Call
 from autorag.engine.build_texts import dated_from, segments
-from autorag.engine.group_candidates import CandidateSettings, detect_unit_jump, parse_period
+from autorag.engine.group_candidates import CandidateSettings, cryptic, detect_unit_jump, parse_period
 from autorag.engine.package_render import Item, Slice, _record, column_line, shown
 from autorag.engine.source_package import Envelope
 
@@ -145,6 +145,7 @@ class ConnectedGroup:
     identity: tuple[tuple[str, Repeats], ...]  # (canonical id, repeats counted by the app)
     side_tables: tuple[tuple[str, tuple[str, ...]], ...]  # (table name, ids) of lists that speak about these months
     text_links: tuple[dict, ...] = ()
+    doubtful: tuple[str, ...] = ()  # members that only resemble the others: each is asked before it counts
 
     @property
     def series(self) -> bool:
@@ -621,6 +622,9 @@ def text_pairs(statements: Sequence[Statement], group: ConnectedGroup,
                 or dated_from(statement.text) is not None or _CODE_SAID.search(statement.text)):
             continue
         for canonical in columns:
+            # another word for a name that speaks for itself changes no number; only a guessed reading is worth a question
+            if field == "meaning" and not all(cryptic(n) for n in canonical.names):
+                continue
             said = " ".join(segments(statement.text, canonical.names, [n for n in every if n not in canonical.names]))
             read = next((claims[c.resource.id][field] for c in canonical.members.values()
                          if claims.get(c.resource.id, {}).get(field)), None)

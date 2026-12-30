@@ -245,7 +245,7 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
     return clicks
 
 
-def ask_chat(pages: Pages, url: str) -> None:
+def ask_chat(pages: Pages, url: str, model_name: str) -> None:
     """Right numbers in the chat: the admin confirms the figures and the rights, then asks in plain words. The expected
     figures are the generator's own, never read back from the app."""
     from scripts.coredata.expected import build_expected
@@ -269,12 +269,17 @@ def ask_chat(pages: Pages, url: str) -> None:
         print(f"RIGHTS form {number}: {boxes.count()} boxes", flush=True)
         if boxes.count():
             pages.press(rights.locator("button[type=submit]"))
+    page.goto(url + "/admin/model")  # the real small model answers the chat; the Build above was scripted
+    page.select_option("select[name=model_file]", model_name)
+    with page.expect_navigation(timeout=600000):
+        page.click("form[action='/admin/model/test'] button", timeout=600000)
+    print("MODEL " + " ".join(" ".join(page.get_by_role("status").all_text_contents()).split())[:300], flush=True)
     wanted = {record["id"]: record for record in build_expected(calls_per_month=200)}
     for name in ("calls_2024", "calls_complete", "day_a"):
         record = wanted[name]
         page.goto(url + "/chat")
         page.fill("#question", record["question"])
-        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=180000):
+        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=600000):
             page.click("form[action='/ask'] button[type=submit]")
         page.wait_for_timeout(1000)
         article = page.locator("#answer article")
@@ -306,6 +311,9 @@ def main(out_arg: str) -> int:
         root = app_main.app_root(svc)
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
+        from walk2 import stage_walk_model
+
+        model_name = stage_walk_model(work, root / str(svc.engine_setting("app_model", "model_folder")))
         app = rs.App(work / "server.log", url, command=(str(Path(__file__).resolve()), "serve"))
         app.start()
         with sync_playwright() as pw:
@@ -357,7 +365,7 @@ def main(out_arg: str) -> int:
                 pages.finding("private-columns", "no column is listed as used only for counting")
             page.goto(url + "/admin/data")
             pages.look("figures-after-publish", own=False)
-            ask_chat(pages, url)
+            ask_chat(pages, url, model_name)
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join([f"clicks {clicks}", *pages.findings]) + "\n", encoding="utf-8")
