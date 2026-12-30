@@ -129,18 +129,6 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     assert ask("answered fast in 2024") is None
 
 
-def test_a_rule_that_needs_a_closed_column_asks_why_and_opens_with_one_click(app):
-    """The invented agents' column looks like people: the rule waits, the question says why, one click opens it."""
-    rules, who = app.rules, app.who
-    rules.add({"agents.sql": b"SELECT COUNT(DISTINCT AgentName) AS AgentsAtWork FROM Calls"})
-    items = [i for r in rules.overview()["reports"] for i in r["items"] if i["state"] == "closed"]
-    assert len(items) == 1
-    asked = rules.question(items[0]["link"], who)
-    assert "Calls.AgentName" in asked["title"] and "describes a person" in asked["text"]
-    assert [value for value, _label in asked["choices"]] == ["open", "later"]
-    assert rules.decide(who, asked["id"], "open") == "saved"
-
-
 def test_saved_sql_is_read_and_a_column_that_looks_like_people_asks_why_and_opens_with_one_click(app):
     rules, who = app.rules, app.who
     rules.add({"agents.sql": b"SELECT AgentName, COUNT(*) AS CallsByAgent FROM Calls GROUP BY AgentName"})
