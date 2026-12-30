@@ -162,3 +162,10 @@ def test_a_spreadsheet_keeps_001_and_typed_dates_are_checked(tmp_path):
     result = compare_rows(read_file(out.getvalue(), ".xlsx", LIMITS), entries)
     assert [r.group for r in result.rows] == ["changed", "changed_by_excel"]
     assert {c.field: c.new for c in result.rows[1].changes}["example"] == OWN
+
+
+def test_a_leading_zero_lost_in_a_saved_csv_is_not_taken_with_all(tmp_path):
+    service, entries = review(tmp_path), (entry(example="002"),)
+    service.stage_upload(csv_rows("item,description,example\nCall_date,proposal,2\n"), entries, actor_id="a")
+    row = service.review(entries)[1].rows[0]
+    assert (row.group, row.tick_all_eligible) == ("changed_by_excel", False)

@@ -101,7 +101,7 @@ def compare_rows(rows: Sequence[ImportedRow], entries: Sequence[MetadataEntry]) 
             compared.append(ComparedRow(index, "double", "repeated_identity", entry.item_id, (), row_hash, False, left_out))
             continue
         changes = _changes(data, entry)
-        excel = any(change.field in row.changed_by_excel and _excel_doubt(change) for change in changes)
+        excel = any((change.field in row.changed_by_excel and _excel_doubt(change)) or _lost_zeros(change) for change in changes)
         if not group:
             group, reason = _contradiction(data, entry, changes)
         if not group and data.get("source") and data["source"].casefold() != entry.source.casefold():
@@ -126,6 +126,12 @@ def compare_rows(rows: Sequence[ImportedRow], entries: Sequence[MetadataEntry]) 
 
 def _empty(data: Mapping[str, str]) -> bool:
     return not any(str(value).strip() for value in data.values())
+
+
+def _lost_zeros(change: FieldChange) -> bool:
+    """"002" came back as "2": a CSV saved by a spreadsheet program drops leading zeros and says nothing."""
+    old, new = change.old or "", change.new or ""
+    return bool(re.match(r"0\d+$", old)) and new == old.lstrip("0")
 
 
 def _excel_doubt(change: FieldChange) -> bool:

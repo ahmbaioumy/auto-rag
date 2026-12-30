@@ -17,6 +17,7 @@ from autorag.engine import build_run
 from autorag.engine import finished_layer
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer
 from autorag.engine import package_publish, refresh_wire, topic_answers
 from autorag.engine.build_cards import make_cards
 from autorag.engine.build_journal import BuildJournal
@@ -145,6 +146,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
         kept = [*_confirmed(store, ident),
                 *(item for one in maps for item in _no_second_product(one, staging, ident, prepared, actor))]
+        kept += _other_names(maps, tables, staging, ident, prepared, actor)
         if kept:
             kb.republish(staging, staging.active_generation(), add_items=kept)
         cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
@@ -175,6 +177,21 @@ def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: st
     return [kb.confirmation_item(gm.decision(p.subject, gm.HIDDEN, by=actor, table=p.table, column=p.column,
                                              column_type=p.column_type))
             for p in gm.list_proposals(build) if "*" in p.column and p.column.split("*")[0] in prices]
+
+
+def _other_names(maps: Sequence[ApprovedMap], tables: Sequence[str], staging: KnowledgeStore, ident: str, prepared: Any,
+                 actor: str) -> list[Any]:
+    """The other names of a confirmed column (the admin's, and what a month called it) are words the chat knows it by."""
+    wanted = {(table, str(column.name)): column.aliases for one, table in zip(maps, tables)
+              for column in one.map.group.columns if column.aliases and column.decision.state == "approved"}
+    if not wanted:
+        return []
+    build = gm.current_build(staging, ident, config_service=prepared, pack={},
+                             hidden_names=kb.read_hidden_names(staging, staging.active_generation()))
+    return [kb.confirmation_item(knowledge_layer.name_decision(entry.id, word, knowledge_layer.NAME_USE, by=actor))
+            for entry in build.entries if entry.kind == gm.COLUMN
+            for (table, name), words in wanted.items()
+            if entry.column == name and entry.table.split(".")[-1] == table for word in words]
 
 
 def _confirmed(store: KnowledgeStore, ident: str) -> list[Any]:

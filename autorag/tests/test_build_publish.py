@@ -294,11 +294,11 @@ def test_metadata_choice_keeps_the_old_published_answer_running(built):
                      ".csv", ExchangeLimits(100000, 100000, 10, 1000), delimiter=",", encoding="utf-8")
     review = MetadataReviewService(built["data"] / built["svc"].engine_setting(
         "metadata_exchange", "review_database_filename"),
-        busy_timeout_seconds=built["svc"].engine_setting("g9_security", "db_busy_timeout_sec"))
+        busy_timeout_seconds=built["svc"].engine_setting("metadata_exchange", "busy_timeout_seconds"))
     review.stage_upload(rows, current, actor_id="admin-a")
     row = review.review(current)[1].rows[0]
     assert review.submit({1: ("take", row.comparison_hash)}, current, actor_id="admin-b") == 1
-    new_data = carried(built["data"])
+    new_data = Path(shutil.copytree(built["data"], built["data"].parent / "again_with_list"))
     sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
                for name, path in built["databases"].items()]
     build(sources, svc=built["svc"], data=new_data)

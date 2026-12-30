@@ -1866,6 +1866,12 @@ metadata_exchange:
     recommended: "metadata-review.sqlite"
     range: ["metadata-review.sqlite"]
     topic: "Metadata exchange"
+  busy_timeout_seconds:
+    name: "Longest wait when two people save the list"
+    default: 5.0
+    recommended: 5.0
+    range: [0.1, 120]
+    topic: "Metadata exchange"
   metadata_bulk_review_scope:
     name: "Bulk review covers"
     default: all_pages

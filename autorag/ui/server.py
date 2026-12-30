@@ -678,7 +678,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         from autorag.engine.metadata_review import MetadataReviewService
         review_path = sources.data_root / str(config_service.engine_setting("metadata_exchange", "review_database_filename"))
         app.state.metadata_review = MetadataReviewService(
-            review_path, busy_timeout_seconds=config_service.engine_setting("g9_security", "db_busy_timeout_sec"))
+            review_path, busy_timeout_seconds=config_service.engine_setting("metadata_exchange", "busy_timeout_seconds"))
 
         def metadata_entries():
             """The items as the sources and the AI's proposals give them now, without the admin's own words."""

@@ -2,6 +2,13 @@
 # [name, one sentence of help, what happens when it is higher (switch: when on), when it is lower (switch: when off)]
 # For a choice the last two say what the first and the other choices do. No setting names, no code words.
 settings:
+  metadata_exchange.largest_file_for_descriptions_mb: ["Largest description list that is read", "A larger uploaded file is refused with a message.", "Larger lists are taken and need more memory.", "Smaller lists only."]
+  metadata_exchange.largest_unpacked_description_file_mb: ["Largest description list after unpacking", "A spreadsheet file is packed; this is its largest size when opened.", "Larger files are opened and need more memory.", "More files are refused as too large."]
+  metadata_exchange.largest_description_list_rows: ["Most rows in one description list", "A list with more rows is refused with a message.", "Longer lists are taken.", "Long lists must be split."]
+  metadata_exchange.largest_description_text_characters: ["Longest text in one cell of the list", "A longer text in one cell is refused with a message.", "Longer descriptions are taken.", "Long descriptions must be shortened."]
+  metadata_exchange.regional_csv_delimiter: ["Sign between the fields of a CSV list", "Use the sign your spreadsheet program expects when it opens a CSV file.", "A comma, as in English settings.", "Another sign, as in many regional settings."]
+  metadata_exchange.items_per_metadata_list_page: ["Rows on one page of the list", "How many rows of an uploaded list are shown at once.", "Fewer pages, each one longer.", "More pages, each one shorter."]
+  metadata_exchange.metadata_bulk_review_scope: ["What the button for all rows covers", "The rows that the choice for all rows applies to.", "Only the rows of the page you see.", "The rows of every page."]
   web_read.enabled: ["Read web pages", "A Build reads the web addresses added on the Sources page.", "The added pages are read at the next Build.", "No connection to any page is tried."]
   web_read.allow_internet: ["Allow addresses on the internet", "Addresses outside your company network may be read.", "Pages on the internet can be added and read.", "Only addresses of the company network or this computer are read."]
   web_read.max_page_bytes: ["Largest web page that is read", "A larger page is named on the Sources page and not read.", "Larger pages are read and take longer.", "More pages are left out as too large."]
@@ -200,6 +207,11 @@ settings:
   doc_retrieval.pdf_search_min_word_share: ["Words a document passage must contain", "Share of the words of a question a passage of a document must hold to be shown.", "Only close matches are shown.", "Loose matches are shown too."]
   doc_retrieval.pdf_search_pool: ["Passages looked at per search", "How many passages are compared before the best are shown.", "Better results, slower.", "Faster, a good passage may be missed."]
 choices:
+  ",": "Comma"
+  ";": "Semicolon"
+  tab: "Tab"
+  current_page: "This page"
+  all_pages: "All pages"
   mirror_source: "Follow the source"
   retain_history: "Keep the history"
   meaning: "What it means"

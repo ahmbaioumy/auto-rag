@@ -3276,3 +3276,4 @@ metadata_exchange:
   items_per_metadata_list_page: 100
   metadata_bulk_review_scope: all_pages
   review_database_filename: "metadata-review.sqlite"
+  busy_timeout_seconds: 5.0  # how long a save of the list waits for another writer
