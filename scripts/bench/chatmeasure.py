@@ -73,10 +73,11 @@ def fits(rows: Any, key: list[tuple[Any, ...]]) -> bool:
 class Asked:
     """One engine with the switch on; `ask` is one question as the person has it."""
 
-    def __init__(self, engine: Any, user: str, ai: Any) -> None:
+    def __init__(self, engine: Any, user: str, ai: Any, switched: frozenset[str] = frozenset()) -> None:
         self.engine, self.user, self.ai = engine, user, ai
         way = engine._confirm_way  # noqa: SLF001
         way.on = lambda: True
+        way._on = lambda choice: choice.removeprefix("confirm_") in switched
         if not hasattr(ai, "systems"):
             real, ai.systems, ai.real = ai.plan_form, [], ai.plan_form
 
@@ -97,6 +98,7 @@ class Asked:
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
                       why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
+                      examples=last.get("examples", []),
                       way="confirm" if last else "other",
                       second_reply=last.get("second_reply", ""), second_seconds=last.get("second_seconds", 0))
         if out.choices:
@@ -209,10 +211,27 @@ def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
     return rows, engine, case
 
 
+def said(text: str) -> str:
+    return " ".join("".join(c if c.isalnum() else " " for c in text.casefold()).split())
+
+
+def every_question(args: argparse.Namespace) -> list[str]:
+    """Every question of every set this run knows: none of them may be an example."""
+    from scripts.coredata import expected
+
+    found = [r["question"] for r in expected.build_expected(calls_per_month=20)]
+    for path in (args.sentences, Path(__file__).parent / "sentences.json", Path(__file__).parent / "third_questions.json"):
+        if path.is_file():
+            found += [r["sentence"] for r in json.loads(path.read_text(encoding="utf-8"))]
+    return found
+
+
 def run(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     A.STEP_SECONDS = 300  # a turn is up to two model calls on a slow machine; its seconds are reported as they are
-    out_file = args.out / f"chatmeasure-{args.set}.json"
+    out_file = args.out / f"chatmeasure-{args.set}-{args.way}.json"
+    switched = frozenset({"without": (), "examples": ("examples",), "grammar": ("grammar",),
+                          "both": ("examples", "grammar")}[args.way])
     records: list[dict[str, Any]] = []
 
     def save() -> None:
@@ -237,7 +256,7 @@ def run(args: argparse.Namespace) -> int:
         server, _adapter, ai = R._serve(databases[names[0]].bench, args.model, args.model_cache.resolve())  # noqa: SLF001
         asked: dict[str, Asked] = {}
         if args.set == "topic":
-            shared = Asked(engine, "ann", ai)
+            shared = Asked(engine, "ann", ai, switched)
             asked = collections.defaultdict(lambda: shared)
         else:
             for name in names:
@@ -246,7 +265,7 @@ def run(args: argparse.Namespace) -> int:
                 database.prepare(ai)
                 other = A.confirmed_copy(database, ai)
                 databases[f"{name}*"] = other
-                asked[name] = Asked(other.engine, other.bench.user, ai)
+                asked[name] = Asked(other.engine, other.bench.user, ai, switched)
         by_id = {r["id"]: r for r in rows}
 
         def root(row: dict[str, Any]) -> str:
@@ -280,6 +299,9 @@ def run(args: argparse.Namespace) -> int:
             print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
                   f"{record.get('message_id')} {record.get('verdict')} {record.get('reply', '')[:250]!r} "
                   f"{record.get('marked', '')}", flush=True)
+            if "grammar" in switched and len(records) == 3 \
+                    and all(r.get("message_id") == "CONFIRM-AI-EMPTY" for r in records):
+                raise RuntimeError("three empty replies with the grammar: the server does not take it")
         for kind in ("answer", "refuse", "ask"):
             found = [r for r in records if r.get("kind") == kind]
             if found:
@@ -300,6 +322,9 @@ def run(args: argparse.Namespace) -> int:
         late = sum(1 for r in records if r.get("message_id") == "CONFIRM-AI-LATE")
         print(f"TOTAL model {args.model}: seconds median {statistics.median(seconds)} slowest {max(seconds)}, "
               f"model too late {late}")
+        taken = {said(x) for r in records for x in r.get("examples", [])}
+        overlap = sorted(taken & {said(q) for q in every_question(args)})
+        print(f"OVERLAP way {args.way}: examples that are a question of a set: {len(overlap)} of {len(taken)} {overlap[:5]}")
     finally:
         save()
         if server is not None:
@@ -323,6 +348,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--minutes", type=float, default=0)
+    parser.add_argument("--way", choices=["without", "examples", "grammar", "both"], default="without")
     parser.add_argument("--model", default="8b", help="a key of `models` in scripts/bench/settings.yaml")
     return run(parser.parse_args(argv))
 

@@ -154,6 +154,12 @@ def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_o
     assert out.choices and get_message("CONFIRM-ASSUMED", what="") in out.choices[0].label, (out.message, out.choices)
 
 
+def test_a_one_nobody_said_is_not_carried_by_naming_its_column(shop):
+    out, _last, _model = _ask(shop, "How many pieces were fitted?", "SELECT COUNT(*) FROM fittings WHERE piece_no = 1",
+                              "one")
+    assert out.choices, out.message  # never at once: the condition on the first piece alone was not asked for
+
+
 def test_a_word_and_its_plural_are_one(shop):
     for one, two in (("email", "emails"), ("ship", "shipped"), ("city", "cities"), ("class", "classes"), ("store", "stores")):
         assert confirm_way.stem(one) == confirm_way.stem(two), (one, two)

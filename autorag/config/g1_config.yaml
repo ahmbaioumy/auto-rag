@@ -1516,6 +1516,18 @@ answer:
   # Topic: answers. Plain name: "Read the question a second time when a click would be needed". Default off, recommended off,
   # range on | off. The same reading twice stands first; two different ones are both asked about.
   confirm_two_readings: "off"
+  # Topic: answers. Plain name: "Show the AI examples made from your data". The app makes example questions with their
+  # calculation from the confirmed layer and gives the nearest ones with each question. Default off, range on | off.
+  confirm_examples: "off"
+  # Topic: answers. Plain name: "Examples given with one question". Default 4, recommended 4, range 3-5.
+  confirm_examples_count: 4
+  # Topic: answers. Plain name: "Most examples made for one layer". Default 600, recommended 600, range 50-5000.
+  confirm_examples_max: 600
+  # Topic: answers. Plain name: "Longest time for making the examples". Default 20, recommended 20, range 1-120 seconds.
+  confirm_examples_seconds: 20
+  # Topic: answers. Plain name: "Hold the AI to the calculations the app can do". The reply can only be written in the forms
+  # the app reads, with the names open to the person. Default off, range on | off.
+  confirm_grammar: "off"
   # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
   dialog_friendly_replies: "on"
   # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the

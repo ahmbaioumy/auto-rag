@@ -517,6 +517,7 @@ class LocalModelAdapter:
         id_slot: int | None = None,
         abandon_seconds: float | None = None,
         free_text: str = "",
+        grammar: str = "",
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -582,6 +583,8 @@ class LocalModelAdapter:
         if free_text:
             del payload["response_format"]
             payload["stop"] = [";"]  # the statement is over: nothing after it is read
+            if grammar:  # llama-server's own grammar: only the forms and names given can be written
+                payload["grammar"] = grammar
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
         if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning

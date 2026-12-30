@@ -450,7 +450,7 @@ class AiRunner:
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int, schema_name: str = "query_form",
                   answering: bool = True, deadline: float | None = None, free_text: str = "",
-                  prompt_tokens_before: int | None = None) -> dict[str, Any] | None:
+                  prompt_tokens_before: int | None = None, grammar: str = "") -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
         adapter = self.ready_adapter() if not answering or self.enabled() else None
@@ -498,7 +498,8 @@ class AiRunner:
                                          **(self._place(system_prompt) if answering else self._spare_place()),
                                          retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think},
-                                         **({"free_text": free_text} if free_text else {}))
+                                         **({"free_text": free_text} if free_text else {}),
+                                         **({"grammar": grammar} if grammar else {}))
             return None if token.is_cancelled() else reply["parsed"]
         except EgressBlockedError:
             raise
