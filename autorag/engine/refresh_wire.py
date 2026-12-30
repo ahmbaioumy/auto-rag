@@ -361,6 +361,22 @@ def answered_before(journal: BuildJournal) -> dict[str, tuple[str, dict]]:
     return {key: (_meaning(asked[key]), record) for key, record in journal.answer_records().items() if key in asked}
 
 
+def _prerequisites_first(asked: Sequence[Question]) -> list[Question]:
+    """`question_states` needs what a question depends on before it; the journal keeps the questions in another order."""
+    by_id, order = {q.id: q for q in asked}, {}
+
+    def place(question: Question) -> None:
+        if question.id not in order:
+            for needed in question.dependencies:
+                if needed.id in by_id:
+                    place(by_id[needed.id])
+            order[question.id] = question
+
+    for question in asked:
+        place(question)
+    return list(order.values())
+
+
 def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[str, dict]]) -> list[Question]:
     """Gives the earlier answers to the questions that decide the same; returns what is still open."""
     asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
@@ -373,7 +389,7 @@ def carry_answers(journal: BuildJournal, before: Mapping[str, tuple[str, dict]])
         journal.submit_answer(question.id, question.proposal_hash, record["actor_id"], record["verbatim"],
                               record["choice_id"], selected=record["selected_ids"],
                               confirmed_hash=record["confirmed_patch_hash"], replace=True)
-    states = question_states(asked, journal.answers())
+    states = question_states(_prerequisites_first(asked), journal.answers())
     return [q for q in asked if states[q.id] in ("open", "waiting")]
 
 
@@ -494,8 +510,10 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
     if cancelled():
         raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
     try:
+        # a source without a snapshot: what the admin accepted for the data in use holds for its updates too
         built = layer.build_layer(list(chosen.values()), svc=svc, config=config, data_root=root, adapter=adapter,
-                                  token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy)
+                                  token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy,
+                                  accept_unaligned=build_run.not_one_moment(root, svc))
     except UpdateStopped as stop:
         if stop.result == "unchanged":
             return Update("unchanged", tables_read=found["read"])
