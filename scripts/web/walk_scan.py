@@ -154,6 +154,9 @@ def main() -> int:
             journal, parts, stop = serve(kind)
             desk = signed_in(1100)
             look(desk, f"{kind}-desktop")
+            shown = desk.evaluate("() => { const all = [...document.querySelectorAll('.scan-review img')];"
+                                  " return [all.length, all.filter(i => i.complete && i.naturalWidth > 0).length]; }")
+            check(f"{kind} the cut-outs of the scan are shown", shown[0] > 0 and shown[0] == shown[1], shown)
             phone = signed_in(390)
             look(phone, f"{kind}-phone")
             wide = phone.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
