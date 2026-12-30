@@ -166,10 +166,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     for group in groups:
         _left_out(build, group, periods_of, base)
 
-    # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
+    # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats (one list held
+    # in several databases is no series: the answers of a further group are read by nobody, so it is not asked)
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if n == 0 or g.series and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if n == 0 or g.series and len({m.name.casefold() for m in g.members}) > 1
+                and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
