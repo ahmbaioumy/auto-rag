@@ -288,6 +288,7 @@ def test_the_newest_stock_is_the_last_day_only_and_names_what_is_missing(built, 
     assert result.answer.message_id is None, result.answer.message
     assert result.rows[0][1] == want
     assert notes["state_day"] == {"day": day}
+    assert "Please check" not in " ".join(result.answer.note_texts), result.answer.note_texts
     assert notes["stock_entities_missing"] == {"missing": 1, "entities": 5, "day": day}
 
 

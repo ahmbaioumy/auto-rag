@@ -182,7 +182,9 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
         dated = ""
         if number == 0 and len(findings.date_columns) == 1:
             dated = _t("BUILD-M-DATE", column=next(c.name for c in group.canonicals if c.id == findings.date_columns[0]))
-        build.add("grain", tables, _t("BUILD-Q-GRAIN") + (f"\n{proposed}" if proposed else "") + dated, scope,
+        names = list(dict.fromkeys(m.name for m in group.members))
+        which = "\n" + _t("BUILD-M-GRAIN-LISTS", names=", ".join(names[:3]) + (" …" if len(names) > 3 else ""))
+        build.add("grain", tables, _t("BUILD-Q-GRAIN") + which + (f"\n{proposed}" if proposed else "") + dated, scope,
                   (("event", "BUILD-A-EVENT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("event"),)),
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
