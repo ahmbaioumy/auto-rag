@@ -1600,3 +1600,9 @@ answer_loop:
     recommended: 2
     range: [0, 5]
     topic: "AI model"
+  reference_compare_max_differences:
+    name: "Saved result differences shown per rule"
+    default: 1000
+    recommended: 1000
+    range: [1, 100000]
+    topic: "Rule comparison"
