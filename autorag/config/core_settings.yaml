@@ -167,6 +167,11 @@ shown:
   update.retry_base_wait_minutes: {min: 1, max: 120, unit: minutes}
   doc_retrieval.pdf_search_min_word_share: {min: 10, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
+  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
+  answer.confirm_model_seconds: {min: 10, max: 300, rare: true, unit: seconds}
+  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
+  answer.confirm_choices: {min: 1, max: 5, rare: true}
 left_out:
   - reason: "Lists of words that decide which unit of the AI is taken; a wrong word changes which numbers are added up."
     settings:
@@ -399,3 +404,9 @@ left_out:
       - generated_measures.person_model_reason_length
       - generated_measures.date_year_digits
       - update.stop_join_seconds
+  - reason: "Changed on the AI page, together with the model."
+    settings:
+      - answer.confirm_way
+  - reason: "Only this one value gets a calculation form, so there is nothing to choose."
+    settings:
+      - build.sql_dialect

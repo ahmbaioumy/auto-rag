@@ -43,6 +43,7 @@ class TopicFacts:
             if entry and name(entry) in self.private:
                 why = str(ConfigService().engine_setting("topic_table", "texts")["private_column"])
                 raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
+    named: dict[str, str] = field(default_factory=dict)  # id column -> the approved column that is the NAME of that thing
 
     def require(self, prepared: Any, period: tuple[dt.date, dt.date] | None) -> None:
         """Refused unless every column the plan reads is proven over the asked days (all days of the data when none)."""
