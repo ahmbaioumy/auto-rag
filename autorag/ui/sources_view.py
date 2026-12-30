@@ -435,6 +435,23 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
         lines.extend(escape(name) for name in indexed)
     lines.extend(escape(str(warning)) for warning in state.get("pdf_warnings", ()))
+    for review in state.get("ocr_reviews", ()):  # one question per page, however many numbers
+        if not isinstance(review, Mapping):
+            continue
+        figures = []
+        for item in review.get("numbers", ()):
+            image_data = str(item.get("image_data", ""))
+            encoded = image_data.removeprefix("data:image/png;base64,")
+            if encoded == image_data or not encoded or not all(char.isalnum() or char in "+/=" for char in encoded):
+                continue
+            alt = t("UI-SOURCE-OCR-CROP-ALT", number=item.get("number", ""))
+            figures.append('<figure><img src="{}" alt="{}"><figcaption>{}</figcaption></figure>'.format(
+                image_data, alt, escape(str(item.get("number", "")))))
+        prompt = t("UI-SOURCE-OCR-NUMBER-QUESTION", count=review.get("count", len(figures)),
+                   page=review.get("page", ""), file=review.get("file", ""))
+        more = int(review.get("count", len(figures))) - len(figures)
+        note = "<p>{}</p>".format(t("UI-SOURCE-OCR-MORE-NUMBERS", count=more)) if more > 0 else ""
+        lines.append('<section class="source-ocr-review"><p>{}</p>{}{}</section>'.format(prompt, "".join(figures), note))
     lines.extend(t("UI-PDF-CHANGED-ADMIN", file=str(name)) for name in state.get("pdf_changed", ()))
     notice = update_notice(state, messages)
     if notice:

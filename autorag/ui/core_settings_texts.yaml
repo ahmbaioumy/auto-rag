@@ -9,6 +9,9 @@ settings:
   web_read.max_pages: ["Following pages of one address", "The most pages read by following the next link of one address.", "More of a long list is read.", "A long list is cut off sooner."]
   web_read.respect_robots: ["Respect the site's rules for programs", "A page that asks programs not to read it is left out.", "Pages that ask not to be read are left out.", "Every added page is read."]
   web_read.host_pause_seconds: ["Pause between two requests", "The shortest wait between two requests to the same server.", "The server is asked less often and reading takes longer.", "Reading is faster and the server is asked more often."]
+  chat_history.max_turns: ["Saved answers per person", "How many answers of one person are kept in their chats; the oldest go first.", "Longer history, more room on the disk.", "Old chats go sooner."]
+  chat_history.retention_days: ["Days a chat is kept", "Chats older than this are removed when the person opens or uses the chat page.", "Longer history.", "Old chats go sooner."]
+  chat_history.feedback_admin_visible: ["Administrator sees ratings", "Ratings and notes sent while this is on are listed for the administrator, with the question.", "People are told at the buttons that you can read it.", "Ratings are kept with the chat only."]
   build.read_columns: ["Columns read in one go", "How many columns of a table the AI looks at in one step while reading your data.", "Fewer steps, but each one is harder for the AI.", "More steps, each one easier for the AI."]
   build.read_fields: ["What the AI proposes for each column", "What the AI is asked to suggest about every column, for you to confirm.", "More suggestions to check.", "Fewer suggestions; you fill in more yourself."]
   build.read_max_items: ["Answers accepted in one reply", "The most items the AI may give back in one reply while reading.", "Longer replies and fewer steps.", "Shorter replies and more steps."]
@@ -216,6 +219,7 @@ units:
   names: "names"
   steps: "steps"
   choices: "choices"
+  answers: "answers"
   questions: "questions"
   passages: "passages"
   examples: "examples"

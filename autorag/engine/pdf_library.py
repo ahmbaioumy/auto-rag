@@ -29,6 +29,9 @@ _STAMPS = "pdf_file_stamps"  # in the index itself, so it is replaced together w
 STATE_KEYS = ("pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed")
 
 
+_NO_TEXT = ("MSG-DOC-02", "UI-SOURCE-OCR-PAGE-UNREADABLE")  # no page of the file gave any text
+
+
 @dataclass(frozen=True)
 class PdfSelection:
     """The one PDF source the administrator saved: its right on the rights page and the ticked files."""
@@ -260,9 +263,9 @@ def build_pdf_index(
                     warnings.append(svc.get_message("MSG-PDF-PAGES-UNREAD", pages=listed, name=path.name))
             except doc_ingest.DocRefusal as exc:
                 documents.append({**about, "state": "unreadable",
-                                  "unread": list(range(1, about["pages"] + 1)) if exc.message_id == "MSG-DOC-02" else []})
+                                  "unread": list(range(1, about["pages"] + 1)) if exc.message_id in _NO_TEXT else []})
                 warnings.append(svc.get_message("MSG-PDF-NO-TEXT", name=path.name)
-                                if exc.message_id == "MSG-DOC-02" else str(exc))
+                                if exc.message_id in _NO_TEXT else str(exc))
         index.close()
         index = None
         with contextlib.closing(sqlite3.connect(temp_path)) as conn, conn:
