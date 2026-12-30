@@ -396,6 +396,7 @@ class Flow:
                                + " ".join(page.locator("main").inner_text().split())[:300])
         seen: list[str] = []
         clicks = 0
+        self.wrong_suggestions: list[str] = []
         while page.locator("input[name=question_id]").count() and len(seen) < 80:
             ident = page.locator("input[name=question_id]").first.get_attribute("value")
             title = " ".join(page.locator("main article h2").first.inner_text().split())
@@ -408,7 +409,15 @@ class Flow:
             if page.locator("input[name^='include:']").count():
                 self.press(page, self.button(page, "BUILD-REVIEW-BATCH-CONFIRM"), 120_000)
             else:
-                self.press(page, "button[name=choice]:not([value=other])", 120_000)
+                # the admin answers what is true of the invented data: shipments, returns, staff cost and stock are four
+                # different things, and returned units are not shipped units. Everything else: the suggested answer.
+                pick = "button[name=choice]:not([value=other])"
+                if page.locator("button[name=choice][value=out]").count() and page.locator("button[name=choice][value=belongs]").count():
+                    pick = "button[name=choice][value=out]"
+                    self.wrong_suggestions.append(title[:80])
+                elif title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in page.locator("main article").first.inner_text():
+                    pick = "button[name=choice][value=no]"
+                self.press(page, pick, 120_000)
             clicks += 1
             if page.locator("input[name=confirmed]").count():
                 self.press(page, self.button(page, "BUILD-REVIEW-CONFIRM"), 120_000)
@@ -418,8 +427,13 @@ class Flow:
             self.press(page, finish, SLOW)
             clicks += 1
         self.shot(page, "31-ready")
-        self.ok("step 3: every question answered, the figures are ready",
-                rs.text("BUILD-REVIEW-READY") in page.locator("main").inner_text(), page.locator("main").inner_text()[:400])
+        # named APP FAULT (engine/build_questions.py _left_out: the first choice, which is shown as suggested, is "it belongs")
+        self.ok("the app never suggests to join a list that is something else", not self.wrong_suggestions,
+                " | ".join(self.wrong_suggestions))
+        if not self.ok("step 3: every question answered, the figures are ready",
+                       rs.text("BUILD-REVIEW-READY") in page.locator("main").inner_text(), page.locator("main").inner_text()[:400]):
+            self.why_no_figures()
+            raise RuntimeError("no figures were prepared")
         self.press(page, self.button(page, "BUILD-REVIEW-PUBLISH"), SLOW)
         clicks += 1
         self.shot(page, "32-published")
@@ -429,6 +443,24 @@ class Flow:
         body = self.go(page, REVIEW + "/private")
         self.shot(page, "33-private-columns")
         self.ok("the personal column is listed as private", "contact_email" in body, body[:400])
+
+    def why_no_figures(self) -> None:
+        """For the log only: the app's own reason (its log line) and, for counts, what did not add up (invented data)."""
+        for log in DATA.rglob("*.log"):
+            for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+                if "figures_failed" in line:
+                    print("REASON " + line[:300], flush=True)
+        try:
+            from autorag.engine import build_run
+            from autorag.engine.config import ConfigService
+            from autorag.engine.mapped_reconcile import reconcile
+
+            ready = next(DATA.rglob("*ready*.sqlite"))
+            svc = ConfigService()
+            _outcome, _packages, approved = build_run.approve(ready.parent, svc)
+            print("REASON reconcile: " + " | ".join(reconcile(ready, approved, service=svc).failures)[:1500], flush=True)
+        except Exception as exc:  # noqa: BLE001 - only a help for reading the log
+            print(f"REASON not read: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
 
     def confirm_figures(self) -> None:
         page = self.admin
