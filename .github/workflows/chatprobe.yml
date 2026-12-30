@@ -39,7 +39,6 @@ jobs:
   ask:
     needs: named
     if: ${{ contains(github.event.head_commit.message, '[probe]') }}
-    if: ${{ contains(github.event.head_commit.message, '[probe]') }}
     runs-on: windows-latest
     timeout-minutes: 190
     strategy:
