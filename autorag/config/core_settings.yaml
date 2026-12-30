@@ -35,8 +35,8 @@ shown:
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
-  build.text_change_share: {min: 0, max: 0.45, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
-  build.code_share_points: {min: 0.05, max: 1, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
+  build.text_change_share: {min: 0, max: 45, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
+  build.code_share_points: {min: 5, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
   build.code_share_times: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: times}
   build.reread_ratio: {min: 1.5, max: 100, decimal: true, protects: numbers, rare: true}
   build.reread_empty_share: {min: 1, max: 100, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
@@ -118,6 +118,12 @@ shown:
   answer.ask_back_typo_min_letters: {min: 3, max: 10, rare: true, unit: letters}
   answer.ask_back_typo_min_letters_single_word: {min: 4, max: 12, rare: true, unit: letters}
   answer.missing_right_reason: {protects: privacy}
+  answer.confirm_way: {choices: ['on', 'off'], protects: numbers}
+  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
+  answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
+  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
+  answer.confirm_choices: {min: 1, max: 5, unit: choices}
   answer.question_plan_ai: {choices: [plan, 'off']}
   answer.question_plan_choices: {min: 1, max: 3, unit: choices}
   answer.question_plan_thinking: {choices: [automatic, always, 'off'], rare: true}
