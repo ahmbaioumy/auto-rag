@@ -1529,7 +1529,8 @@ class WebServer:
 
         words = Words(parts.config_service)
         rules = report_rules.ReportRules(parts.config_service, data_root, engine=lambda: parts.answers._engine,  # noqa: SLF001
-                                         say=words, private=review)
+                                         say=words, private=review,
+                                         knowledge=lambda: self.app.state.admin_context.knowledge)
         rules.store = parts.store
         self.app.state.rule_pages = rules
         parts.answers.report_rule = lambda question, principal, engine: report_rules.answer(

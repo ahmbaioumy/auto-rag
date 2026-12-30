@@ -86,7 +86,7 @@ RULE-PAGES-WHICH-TEXT: "Two parts of your reports calculate \"{name}\" different
 RULE-PAGES-WAY-OF: "As the macro {macro} does it"
 RULE-PAGES-USE: "Use: {macro}"
 RULE-PAGES-CLOSED-TITLE: "Open the column {column}?"
-RULE-PAGES-CLOSED-TEXT: "The report {report} calculates with {column}, which the app keeps closed because it looks like it describes a person, so it is used only if you open it (then run the Build again)."
+RULE-PAGES-CLOSED-TEXT: "The report {report} calculates with {column}, which the app keeps closed because it looks like it describes a person, so it is used only if you open it."
 RULE-PAGES-OPEN: "Open this column"
 RULE-PAGES-OP-ROWS: "the number of rows"
 RULE-PAGES-OP-COUNT-VALUES: "the number of filled entries of {column}"

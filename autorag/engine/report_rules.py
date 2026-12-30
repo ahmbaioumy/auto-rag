@@ -146,11 +146,12 @@ def answer(question: str, principal: str, engine: Any, store: Any, say: Callable
 
 class ReportRules:
     def __init__(self, svc: Any, data_root: Path, *, engine: Callable[[], Any], say: Callable[..., str],
-                 publisher: Callable[[str], None] | None = None, private: Any = None) -> None:
+                 publisher: Callable[[str], None] | None = None, private: Any = None,
+                 knowledge: Callable[[], Any] = lambda: None) -> None:
         """`engine`: the chat's engine now (None: nothing is published). `private`: the Build's review service, which
         opens closed columns."""
         self.svc, self.root, self.engine, self.say = svc, Path(data_root), engine, say
-        self.publisher, self.private = publisher, private
+        self.publisher, self.private, self.knowledge = publisher, private, knowledge
         self.folder = self.root / FOLDER
         self._lock = threading.RLock()
         self._seen: tuple[Any, Any] = (None, None)
@@ -187,7 +188,22 @@ class ReportRules:
 
     # ---- reading ------------------------------------------------------------------------------------------------------
 
-    def _read(self) -> dict[str, Any] | None:
+    def _closed(self, principal: str, packages: Any) -> dict[str, tuple[str, str]]:
+        """{column name: (table.column as said, what opens it)}: every column the app keeps closed now."""
+        closed = {c.resource.name.casefold(): (f"{p.payload.table.name}.{c.resource.name}",
+                                               "build:" + column_key(c.resource.name))
+                  for p in packages for c in p.payload.columns if c.privacy != "public"}
+        knowledge = self.knowledge()
+        if knowledge is not None and principal:  # a column that looks like people waits on the published layer
+            for table, entries in knowledge.columns(principal).get("tables", ()):
+                for entry in entries:
+                    found = entry["proposal"]
+                    if found.kind in (gm.P_PERSONAL, gm.P_NAMES) and entry.get("choice") != gm.USE:
+                        closed.setdefault(found.column.casefold(), (f"{str(table).split('.')[-1]}.{found.column}",
+                                                                    found.subject))
+        return closed
+
+    def _read(self, principal: str = "") -> dict[str, Any] | None:
         """None: there is no finished Build yet. Else every rule with its state, saved places and question id."""
         try:
             if hasattr(build_run, "approve_all"):  # one map for each group of like lists
@@ -199,7 +215,9 @@ class ReportRules:
             _LOG.info("report_rules_no_build reason=%s", type(error).__name__)
             return None
         files = self.files()
-        mark = (tuple(m.map.hash for m in maps), tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()))
+        shut = self._closed(principal, packages)
+        mark = (tuple(m.map.hash for m in maps), tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()),
+                tuple(sorted(shut)))
         if self._seen[0] == mark:
             return self._seen[1]
         bundle = rules_payload(files)
@@ -217,16 +235,13 @@ class ReportRules:
                     best[key] = measure
         found = list(best.values())
         units = {unit.id: unit for unit in bundle.units}
-        closed = {c.resource.name: p.payload.table.name for p in packages for c in p.payload.columns
-                  if c.privacy != "public"}
         rules = []
         for measure in found:
             unit = units[measure.unit_id]
             report, macro = place_of(measure.place)
             mark_id = hashlib.sha256(f"{report}|{unit.evidence_hash}|{measure.name}".encode()).hexdigest()[:16]
-            needs = tuple(f"{table}.{column}" for column, table in closed.items()
-                          if re.search(rf"\b{re.escape(column)}\b", unit.evidence, re.IGNORECASE)) \
-                if measure.state == "closed" else ()
+            needs = tuple(said for column, said in shut.items()
+                          if re.search(rf"\b{re.escape(column)}\b", unit.evidence, re.IGNORECASE))
             rules.append({"id": mark_id, "measure": measure, "report": report, "macro": macro, "needs": needs,
                           "saved": None})
         for report, content in files.items():
@@ -302,19 +317,19 @@ class ReportRules:
         """approved | declined | later | question | contradiction | closed | unread."""
         measure = rule["measure"]
         chosen = answers.get(rule["id"], "")
+        if rule["needs"]:
+            return "closed"
         if measure.state == chain.UNDERSTOOD:
             return {"yes": "approved", "no": "declined"}.get(chosen, "question")
         if measure.state == "contradiction" and measure.form is not None:
             return {"yes": "approved", "no": "declined"}.get(chosen, "contradiction")
-        if measure.state == "closed" and rule["needs"]:
-            return "closed"
         return "unread"
 
-    def overview(self) -> dict[str, Any]:
+    def overview(self, principal: str = "") -> dict[str, Any]:
         with self._lock:
             if not self.files():
                 return {"screen": "empty"}
-            read = self._read()
+            read = self._read(principal)
             if read is None:
                 return {"screen": "no_build"}
             answers = self.answers()
@@ -361,14 +376,14 @@ class ReportRules:
 
     def question(self, ident: str, principal: str) -> dict[str, Any]:
         with self._lock:
-            read = self._read()
+            read = self._read(principal)
             rule = next((r for r in (read or {}).get("rules", ()) if r["id"] == ident), None)
             if rule is None:
-                return self.overview()
+                return self.overview(principal)
             measure = rule["measure"]
             data: dict[str, Any] = {"screen": "question", "id": ident, "sides": []}
-            if measure.state == "closed":
-                names = ", ".join(rule["needs"])
+            if rule["needs"]:
+                names = ", ".join(label for label, _subject in rule["needs"])
                 return {**data, "title": self.say("closed_title", column=names),
                         "text": self.say("closed_text", column=names, report=rule["report"]),
                         "choices": [("open", self.say("open")), ("later", self.say("later"))]}
@@ -409,7 +424,7 @@ class ReportRules:
     def decide(self, principal: str, ident: str, choice: str) -> str:
         """"saved" | "stale" | "invalid". A Yes is taken only for a figure the app has calculated just now."""
         with self._lock:
-            read = self._read()
+            read = self._read(principal)
             rule = next((r for r in (read or {}).get("rules", ()) if r["id"] == ident), None)
             if rule is None:
                 return "stale"
@@ -418,14 +433,17 @@ class ReportRules:
             if choice == "later":
                 return "saved"
             if choice == "open":
-                if measure.state != "closed" or self.private is None:
+                if not rule["needs"]:
                     return "invalid"
-                from autorag.engine.sensitive import column_key
-
-                for name in rule["needs"]:
-                    result = self.private.set_private_open(principal, "build:" + column_key(name.split(".")[-1]), True)
+                for _label, subject in rule["needs"]:
+                    if subject.startswith("build:"):  # takes effect at the next copy
+                        result = self.private.set_private_open(principal, subject, True) if self.private else "invalid"
+                    else:
+                        knowledge = self.knowledge()
+                        result = knowledge.choose(subject, gm.USE, by=principal, name="", words=(), time_column="") \
+                            if knowledge is not None else "invalid"
                     if result != "saved":
-                        return result
+                        return "failed"
                 self._seen = (None, None)
                 return "saved"
             if choice == "no" and measure.form is not None:
@@ -448,7 +466,7 @@ class ReportRules:
     def payload(self, principal: str) -> bytes:
         """What Publish puts into the generation: the approved rules that are still read the same way."""
         with self._lock:
-            read = self._read()
+            read = self._read(principal)
             answers = self.answers()
             approved = []
             for rule in (read or {}).get("rules", ()):
