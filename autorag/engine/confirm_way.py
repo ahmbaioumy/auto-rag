@@ -470,6 +470,13 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
                 marks.append(get_message("CONFIRM-M-COUNTED", name=title(form["column"])))
         elif not layer.names_column(form["column"]):
             marks.append(get_message("CONFIRM-M-FIGURE", name=title(form["column"])))
+    when = form.get("date", "")  # the thing has a date of its own AND dated records point at it: which date is meant is open
+    if (form["year"] or form.get("from")) and when != kept.get("date") and layer.table_of(when) == table \
+            and not layer.names_column(when) and any(
+                e.role == gm.R_DATE and e.kind == gm.COLUMN and e.id in layer.shown
+                for k in layer.links if k.parent == table and k.child != table
+                for e in layer.catalogue.entries if e.table == k.child):
+        marks.append(get_message("CONFIRM-M-DATE", name=title(when)))
     earlier = {(f["column"], f["value"], f.get("op", "=")) for f in kept.get("filters", ())}
     for item in form["filters"]:
         column, value = item["column"], item["value"]
