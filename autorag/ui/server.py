@@ -632,7 +632,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
                publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
-               build_review: Any = None) -> FastAPI:
+               build_review: Any = None, rule_pages: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -667,6 +667,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
             running=lambda: sources.state().get("state") == "running")
     app.state.build_review = build_review
+    app.state.rule_pages = rule_pages
     app.state.metadata_review = None
     app.state.metadata_inventory = lambda: ()
     if getattr(sources, "data_root", None) is not None:
@@ -1205,7 +1206,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             conv = history.owned(principal_id, current) if current else None
         except HistoryError:
             notices.append(_text(config_service, "UI-CHAT-NOT-READ"))
-        for ident, title, began in listed:
+        # the newest ones stand in the left bar; "Your chats" shows all (the open one always stays in sight)
+        most = int(_ui_setting(config_service, "web", "history_list_shown"))
+        kept = listed if request.query_params.get("chats") == "all" else [
+            entry for at, entry in enumerate(listed) if at < most or entry[0] == current]
+        for ident, title, began in kept:
             label = asked_in(ident, title)
             marked = ' aria-current="page"' if ident == current else ""
             chats.append('<li><a href="/chat?conversation_id={}"{}>{} <time>{}</time></a>{}</li>'.format(
@@ -1298,8 +1303,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         t("UI-QUESTION"), t("UI-ASK"), document_choice, t("UI-QUESTION-HINT")))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
                   '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
-        words_link = ('<p><a href="/words">{}</a></p>'.format(t("UI-MEAN-TITLE"))
-                      if callable(getattr(answers, "meanings_call", None)) else "")
+        more = ('<p class="all-chats"><a href="/chat?chats=all{}">{}</a></p>'.format(
+            "&amp;conversation_id=" + _escape(current) if current else "", t("w2.screen.my_chats"))
+                if len(kept) < len(listed) else "")
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
@@ -1313,10 +1319,11 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         # no database yet: said before any question, with the way to fix it
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
-        history_list = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
-            t("UI-HISTORY"), "".join(chats), words_link) if chats or words_link else "")
+        request.state.side = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
+            t("UI-HISTORY"), "".join(chats), more)
+            if chats or callable(getattr(answers, "meanings_call", None)) else "")  # there also when empty: filled in place
         said_now = "".join('<p class="notice" role="status">{}</p>'.format(_escape(item)) for item in notices)
-        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + history_list +
+        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' +
                 '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + said_now + notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
@@ -1370,6 +1377,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         body = await run_in_threadpool(chat_body, request, principal, current)  # may wait for the settings lock
         role = "admin" if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal) else "user"
         navigation = shell(current="/chat", role=role)
+        navigation["side"] = getattr(request.state, "side", "")
         result = response_html(render_app_shell(navigation, body))
         set_session(result, token)
         return result
@@ -1377,7 +1385,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     @app.post("/ask")
     @user_access
     async def ask(request: Request) -> Response:
-        data = await _request_form(request, config_service)
+        data = await _request_form(request, config_service, "max_ask_body_bytes")
         if data is None:
             return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         try:
@@ -1399,7 +1407,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         question_limit = int(_ui_setting(config_service, "web", "max_question_chars"))
         if not question:
             return _error_response(config_service, request, "UI-QUESTION-EMPTY", 422)
-        if len(question) > question_limit:
+        # the limit is for what a person writes: a pressed button sends the reading the app itself offered, however long
+        offered = [c for t in (conv.turns if conv else []) if isinstance(t.answer, dict) for c in t.answer.get("choices", [])]
+        if len(question) > question_limit and all(c["value"] != question for c in offered):
             return _error_response(config_service, request, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
         if conv is None:
             ident = history.create(principal)
@@ -1449,7 +1459,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         is_htmx = _is_htmx(request)
         current = ident if unsaved is None or conv.turns else ""
         body = await run_in_threadpool(chat_body, request, principal, current, is_htmx, unsaved)  # may wait for the settings lock
-        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat", role=request.state.role), body))
+        page = dict(shell(current="/chat", role=request.state.role), side=getattr(request.state, "side", ""))
+        result = response_html(body if is_htmx else render_app_shell(page, body))
         set_session_response(result, token)
         return result
 
@@ -1820,6 +1831,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     understood_pages.register(app, admin_context)
     from autorag.ui import build_review_pages
     build_review_pages.register(app, admin_context)
+    from autorag.ui import rule_pages_pages
+    rule_pages_pages.register(app, admin_context)  # off (404) until the setting is on
     from autorag.ui import metadata_list_pages
     metadata_list_pages.register(app, admin_context)
     return app

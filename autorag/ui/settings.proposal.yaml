@@ -1,6 +1,10 @@
 web:
   max_request_body_bytes: 1024
+  # a pressed button of the chat sends the whole reading the app offered, so a question may be larger than other forms
+  max_ask_body_bytes: 16384
   max_question_chars: 200
+  # the chat page: the newest conversations shown in the left bar; "Your chats" shows all
+  history_list_shown: 8
   chat_open_settings:
     name: "Chat settings shown at the start"
     default: 8
@@ -1813,6 +1817,12 @@ answer_loop:
     recommended: 2
     range: [0, 5]
     topic: "AI model"
+  reference_compare_max_differences:
+    name: "Saved result differences shown per rule"
+    default: 1000
+    recommended: 1000
+    range: [1, 100000]
+    topic: "Rule comparison"
 metadata_exchange:
   largest_file_for_descriptions_mb:
     name: "Largest file for descriptions (MB)"

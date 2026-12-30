@@ -1,6 +1,7 @@
 """The chat with confirmation on an invented repair business, with a scripted model: the app's own Build and engine."""
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 import sys
 from contextlib import closing
@@ -57,8 +58,26 @@ def shop(tmp_path_factory):
     world, auth = cat_world.start(path)
     cat_world.confirm(world, everything=True)
     engine = world.engine(auth)
+    _at_once(engine)
     yield path, engine, cat_world.USER
     world.close()
+
+
+def _at_once(engine) -> None:
+    """The readings below are judged as they are made: the switch for showing them without a button is on."""
+    chosen = engine._confirm_way._on  # noqa: SLF001
+    engine._confirm_way._on = lambda choice: True if choice == "confirm_at_once" else chosen(choice)  # noqa: SLF001
+
+
+def test_the_ai_reading_is_a_button_unless_the_admin_allows_it_at_once(shop):
+    on = shop[1]._confirm_way._on  # noqa: SLF001
+    del shop[1]._confirm_way._on  # noqa: SLF001 - the engine's own setting
+    try:
+        out, _last, _model = _ask(shop, "How many jobs were there in 2019?",
+                                  "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "asked")
+        assert out.choices, out.message
+    finally:
+        shop[1]._confirm_way._on = on  # noqa: SLF001
 
 
 def _plain(path: Path, query: str) -> int:
@@ -138,8 +157,25 @@ def test_the_group_with_the_most_is_ranked_with_ties(shop):
                                        "GROUP BY town ORDER BY c DESC LIMIT 1")]
 
 
-def test_the_setting_is_off_until_the_admin_turns_it_on(shop):
-    assert shop[1]._confirm_way.on() is False  # noqa: SLF001
+def test_asking_to_confirm_is_on_unless_the_admin_switches_it_off(shop):
+    assert shop[1]._confirm_way.on() is True  # noqa: SLF001
+
+
+def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_once(shop, monkeypatch):
+    _path, engine, _user = shop
+    full = engine.catalogue_now()
+    lines = next(e.table for e in full.entries if e.table.endswith("fittings"))
+    without = dataclasses.replace(full, entries=tuple(e for e in full.entries if e.table != lines), absent_tables=(lines,))
+    monkeypatch.setattr(engine, "catalogue_now", lambda: without)
+    out, _last, _model = _ask(shop, "How many fittings are on waiting jobs?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'", "left-out")
+    assert out.choices and get_message("CONFIRM-ASSUMED", what="") in out.choices[0].label, (out.message, out.choices)
+
+
+def test_a_one_nobody_said_is_not_carried_by_naming_its_column(shop):
+    out, _last, _model = _ask(shop, "How many pieces were fitted?", "SELECT COUNT(*) FROM fittings WHERE piece_no = 1",
+                              "one")
+    assert out.choices, out.message  # never at once: the condition on the first piece alone was not asked for
 
 
 def test_a_word_and_its_plural_are_one(shop):
@@ -268,3 +304,51 @@ def test_named_lines_are_offered_when_the_things_they_belong_to_would_be_counted
     assert len(labels) >= 2, (out.message, labels)  # never the number of jobs shown at once for "how many fittings"
     assert _click(shop, "lines", labels[0]) == [_plain(shop[0], "SELECT COUNT(*) FROM fittings f JOIN jobs j "
                                                       "ON j.job_id = f.job_id WHERE j.state = 'Waiting'")]
+
+
+class _Twice(_Scripted):
+    """The second reading of a question gets another statement."""
+
+    def __init__(self, first: str, second: str) -> None:
+        super().__init__()
+        self.replies = [first, second]
+
+    def plan_form(self, question, principal_id, *, system_prompt, **_more):
+        self.systems.append(system_prompt)
+        return {"reply": self.replies[min(len(self.systems), 2) - 1]}
+
+
+def test_two_different_readings_are_both_asked_about_and_neither_stands_first(shop, monkeypatch):
+    _path, engine, user = shop
+    stored = engine._plan_way._ai  # noqa: SLF001 - the second reading is off until the admin switches it on
+    monkeypatch.setattr(engine._plan_way, "_ai", lambda c, k: "on" if k == "confirm_two_readings" else stored(c, k))
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'")
+    out = engine._confirm_way.answer("How many are there of the jobs that matter?", user, "two", model)  # noqa: SLF001
+    assert len(model.systems) == 2 and model.systems[0] != model.systems[1], "the cards in another order"
+    labels = [c.label for c in out.choices]
+    assert labels[0] == get_message("CONFIRM-NONE"), labels
+    assert any("Finished" in s for s in labels) and any("Waiting" in s for s in labels), labels
+    assert get_message("CONFIRM-D-FILTER") in out.message, out.message
+
+
+def test_a_reading_carried_whole_is_read_once(shop):
+    _path, engine, user = shop
+    model = _Twice("SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "SELECT COUNT(*) FROM workshops")
+    out = engine._confirm_way.answer("How many jobs were there in 2019?", user, "once", model)  # noqa: SLF001
+    assert not out.choices and len(model.systems) == 1
+
+
+def test_the_latest_value_is_never_offered_over_all_dates(shop):
+    out, _last, _model = _ask(shop, "What are the latest job hours?", "SELECT SUM(hours) FROM jobs", "latest")
+    assert not out.choices and out.message_id == "CONFIRM-UNSUPPORTED", out
+
+
+def test_the_apps_own_reading_stands_in_only_where_the_statement_cannot_be_calculated(shop):
+    engine = shop[1]
+    engine._tls.instead = lambda: "own reading"  # noqa: SLF001
+    try:
+        got, _last, _model = _ask(shop, "How many jobs?", "UNSUPPORTED: no", "instead")
+        missing, _last, _model = _ask(shop, "How many jobs?", "MISSING: drivers", "instead")
+    finally:
+        engine._tls.instead = None  # noqa: SLF001
+    assert got == "own reading" and missing.message_id == "CONFIRM-MISSING"

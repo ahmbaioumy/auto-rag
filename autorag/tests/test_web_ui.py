@@ -872,12 +872,14 @@ class WebUiTests(unittest.TestCase):
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",
                        "/admin/understood/unpublish", "/admin/setup/check", "/admin/setup/own-number",
                        "/admin/model/answers",
+                       "/admin/report-rules/add", "/admin/report-rules/answer", "/admin/report-rules/publish",
                        *("/admin/build-review/" + name for name in ("answer", "batch", "private", "finish", "publish", "retry", "use-anyway")))
         core = "/admin/core-settings"
         admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish",
-                      "/admin/build-review", "/admin/build-review/private", "/admin/chat-feedback")
+                      "/admin/build-review", "/admin/build-review/private", "/admin/chat-feedback",
+                      "/admin/report-rules", "/admin/report-rules/add")
         admin_gets += tuple(core + tail for tail in ("", "/group/{group}", "/instructions", "/file", "/export"))
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
@@ -1123,6 +1125,22 @@ class WebUiTests(unittest.TestCase):
         self.assertEqual(empty.status_code, 422)
         self.assertEqual(long.status_code, 413)
         self.assertEqual(huge.status_code, 413)
+
+    def test_an_offered_reading_longer_than_the_question_limit_can_be_pressed(self) -> None:
+        self.login()
+        reading = "the number of rows, " * 15  # longer than a person may write, and offered by the app itself
+        reading = reading.strip()
+        self.answers.answer = {"text": "Is this what you mean?", "choices": [reading], "sources": [], "period": "",
+                               "reading_time": "", "steps": ""}
+        first = self._ask_htmx("show it").text
+        ident = re.search(r'name="conversation_id" value="([^"]+)"', first).group(1)
+        csrf = self.client.cookies["csrf"]
+        pressed = self.client.post("/ask", data={"question": reading, "conversation_id": ident, "csrf_token": csrf},
+                                   headers=self.headers())
+        other = self.client.post("/ask", data={"question": reading + " x", "conversation_id": ident, "csrf_token": csrf},
+                                 headers=self.headers())
+        self.assertEqual(pressed.status_code, 200)
+        self.assertEqual(other.status_code, 413)
 
     def test_answer_exception_is_generic_and_logs_no_question_or_values(self) -> None:
         self.login()

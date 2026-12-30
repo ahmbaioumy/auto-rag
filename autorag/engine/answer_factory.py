@@ -496,6 +496,7 @@ def build_catalogue(*, config_service: ConfigService, pack: Mapping[str, Any], m
         model_fingerprint=fingerprint if fingerprint is not None else model_fingerprint(model),
         pending_terms=pending_terms, proof_checked_at=proof_checked_at, entries=tuple(entries),
         closed_columns=tuple(place for place in source_columns if place not in searched),
+        absent_tables=tuple(sorted({table for table, _ in source_columns} - {entry.table for entry in entries})),
         kept_paths=tuple(_SEPARATOR.join((*((source_id,) if source_id else ()), *table.split("."), column))
                          for table, column in kept_paths),
     )

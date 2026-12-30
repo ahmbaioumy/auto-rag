@@ -1,5 +1,6 @@
 """Sequential resumable model runner for bounded Build units."""
 from __future__ import annotations
+import datetime as dt
 import hashlib
 import json
 import re
@@ -386,6 +387,29 @@ def no_guessed_names(claims: list[Any], groups: Sequence[Any], facts: Any, said:
 TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than 200 hours
 
 
+def _days_held(tables: Mapping[str, Any], facts: Any) -> dict[str, dict[str, tuple]]:
+    """Per list the first and last day of each of its date columns (text that reads as days counts too)."""
+    ranged = getattr(facts, "date_range", None)
+    found: dict[str, dict[str, tuple]] = {}
+    for table_id, package in tables.items() if ranged else ():
+        examples = {p.column_id: [item.lexical for item in p.examples] for p in package.payload.profiles}
+        for column in package.payload.columns:
+            seen = examples.get(column.resource.id, [])
+            if column.type.kind in ("date", "datetime") or column.type.kind == "text" and seen and all(
+                    _reads_as_day(value) for value in seen):
+                held = ranged(table_id, column.resource.id)
+                if held:
+                    found.setdefault(table_id, {})[column.resource.name.casefold()] = held
+    return found
+
+
+def _reads_as_day(value: str) -> bool:
+    try:
+        return bool(dt.date.fromisoformat(value[:10]))
+    except ValueError:
+        return False
+
+
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
                 read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = (),
                 metadata_entries: Sequence[Any] = ()) -> BuildOutcome:
@@ -397,7 +421,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
-    from autorag.engine.group_candidates import candidate_tables_from_packages, dated, left_out, score_candidates
+    from autorag.engine.group_candidates import candidate_tables_from_packages, dated, left_out, same_days, score_candidates
     from autorag.engine.package_render import tables_of
     from autorag.engine.build_prompts import texts as words
 
@@ -416,9 +440,10 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     work.journal.recover_running()
     facts = _ClockedFacts(facts or PackageFacts(tuple(tables.values())), clock)
     described = candidate_tables_from_packages(tuple(tables.values()))
-    candidates = score_candidates(described)
+    apart = same_days(described, _days_held(tables, facts))
+    candidates = score_candidates(described, apart=apart)
     # no series of like lists: every list stands for itself, none is pulled into another one
-    main, doubtful = left_out(described, candidates.groups) if candidates.groups else ((), ())
+    main, doubtful = left_out(described, candidates.groups, apart=apart) if candidates.groups else ((), ())
     wanted_groups = [(c.member_ids, ()) for c in candidates.groups if not set(c.member_ids) & set(main)
                      and not set(c.member_ids) & set(doubtful)]
     if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):

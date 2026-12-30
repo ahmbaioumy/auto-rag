@@ -52,6 +52,8 @@ settings:
   build.text_change_share: ["Rows allowed on the wrong side of a document date", "A list counts as before or after a date of a document when at most this share of its rows is on the other side.", "Lists with mixed dates are still placed.", "Only clearly placed lists are used."]
   build.code_share_points: ["Show a code when its share moves by", "A code that keeps its letter but becomes much more or less frequent is shown to you.", "Only big moves are shown.", "Smaller moves are shown too."]
   build.code_share_times: ["Show a code when its share changes by this factor", "The share of a code must also grow or shrink by this factor before it is shown to you.", "Fewer codes are shown.", "More codes are shown."]
+  report_rules.enabled: ["Learn calculations from your reports", "You can add workbooks with macros and SQL files. The app reads them, never runs them, and asks you before a calculation is used.", "On: the page Report calculations is shown.", "Off: no report is read."]
+  report_rules.page_size: ["Report calculations per page", "How many calculations of your reports are shown on one page.", "Longer pages.", "Shorter pages, more clicks."]
   build_route.new_build: ["Use the new way of reading data", "Switches reading your data to the new way, where you answer questions before anything is used.", "On: the next Build uses the new way.", "Off: the next Build works as before."]
   build_route.file_max_rows: ["Most rows in one file", "A file with more rows is not read.", "Bigger files are accepted, reading takes longer.", "Large files are refused."]
   build_route.file_max_columns: ["Most columns in one file", "A file with more columns is not read.", "Wider files are accepted.", "Wide files are refused."]
@@ -140,6 +142,13 @@ settings:
   answer.dialog_friendly_replies: ["Friendly replies in chat", "Greetings and small talk get a short friendly reply.", "Greetings are answered.", "Only data questions are answered."]
   answer.dialog_rounds: ["Questions back before giving up", "In a leading chat, how often the app asks before it stops.", "More patience.", "Stops sooner."]
   answer.dialog_list_tokens: ["Size of the list the leading AI reads", "Longest list given to the AI that leads the chat, counted in word pieces.", "More is visible, slower.", "Only entries named by the question."]
+  answer.confirm_at_once: ["Show a number at once from the AI's reading", "When the AI's reading carries every word of the question, its number is shown without a button.", "Fewer clicks, a wrong reading can show a wrong number.", "Every AI reading is confirmed with a button first."]
+  answer.confirm_two_readings: ["Read the question a second time before asking you", "When a click would be needed, the AI reads the question once more in another order.", "Better order of the buttons, more waiting.", "Faster, one reading only."]
+  answer.confirm_examples: ["Show the AI examples made from your data", "The app makes example questions with their calculation from what you confirmed, and gives the AI the nearest ones with each question.", "The AI sees how your data is asked.", "The AI sees general examples only."]
+  answer.confirm_examples_count: ["Examples given with one question", "How many nearby examples the AI sees.", "More help, a longer reading.", "Less help, a shorter reading."]
+  answer.confirm_examples_max: ["Most examples made from your data", "The upper limit of example questions the app makes.", "More of your tables are covered.", "Some tables may have no example."]
+  answer.confirm_examples_seconds: ["Longest time for making the examples", "The examples are made at the first question after your data or your rights changed.", "More examples on a slow computer.", "The first question waits less."]
+  answer.confirm_grammar: ["Hold the AI to what the app can calculate", "The AI can only write the forms the app reads, with the names you may see.", "Fewer readings that cannot be calculated.", "The AI writes freely, the app checks afterwards."]
   answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
   answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
   answer.chars_per_token: ["Letters per word piece", "Used to estimate text length when the AI cannot count.", "Texts are estimated shorter, a request may be too long.", "Texts are estimated longer, less fits."]
@@ -153,6 +162,7 @@ settings:
   answer.confirm_way: ["Confirm how a question was read", "The model reads your question, the app shows in words how it understood it, and you confirm before the figures are shown.", "You confirm the reading first.", "Questions are answered the usual way."]
   answer.confirm_card_tokens: ["How much the model is told about your data", "The size of the description of tables and columns the model reads with a question.", "More tables are described, each question takes longer.", "Fewer tables are described, answers come sooner."]
   answer.confirm_model_seconds: ["Waiting time for one reading", "How long the app waits for the model to read a question.", "Hard questions have more time.", "You hear sooner that it did not work."]
+  answer.confirm_first_read_seconds: ["Waiting time for the first question", "How long the app waits while the model reads your data description for the first time.", "A slow PC still answers the first question.", "You hear sooner that it did not work."]
   answer.confirm_out_tokens: ["Longest reply of the model", "How long the reply of the model for one reading may be.", "Long readings are not cut off.", "Replies come sooner, long ones may be cut off."]
   answer.confirm_repairs: ["New tries when a reading cannot be calculated", "How many times the model may try again when its reading cannot be calculated.", "More tries, a longer wait.", "Fewer tries, more questions stay unanswered."]
   answer.confirm_choices: ["Most readings offered as buttons", "How many possible readings of a question you can choose from.", "More choices to read through.", "Fewer choices, the right one may be missing."]
@@ -245,3 +255,41 @@ units:
   tries: "tries"
   minutes: "minutes"
   lists: "lists"
+example_heading: "EXAMPLES from these tables:"
+example_sentence_forms:
+  rows: "How many {thing} records are on file altogether?"
+  sum: "What does the {column} of all {thing} records add up to?"
+  average: "What is the average {column} of one {thing}?"
+  smallest: "What is the smallest {column} of any {thing}?"
+  largest: "What is the largest {column} of any {thing}?"
+  different: "How many different {column} values do the {thing} records hold?"
+  rows_per: "Count the {thing} records for each {group}."
+  sum_per: "Total {column} of {thing} records for each {group}."
+  rows_top: "Which {group} has the most {thing} records?"
+  sum_top: "Which {group} has the highest total {column} of {thing} records?"
+  rows_top_three: "List the three {group} with the most {thing} records."
+  sum_top_three: "List the three {group} with the highest total {column} of {thing} records."
+  rows_value: "How many {thing} records have {filter} {value}?"
+  sum_value: "Total {column} of the {thing} records with {filter} {value}."
+  share: "What percentage of {thing} records have {filter} {value}?"
+  lookup: "What {column} is stored for {value}?"
+  rows_per_year: "Count the {thing} records year by year."
+  sum_per_year: "Total {column} of {thing} records year by year."
+  rows_year: "How many {thing} records fall in {year}?"
+  sum_year: "Total {column} of {thing} records in {year}."
+  rows_month: "How many {thing} records fall in {month} {year}?"
+  sum_month: "Total {column} of {thing} records in {month} {year}."
+  rows_compare: "Compare the number of {thing} records in {year} with {other}."
+  sum_compare: "Compare the total {column} of {thing} records in {year} with {other}."
+  rows_over_per: "Count the {thing} records for each {group} of the {parent}."
+  sum_over_per: "Total {column} of {thing} records for each {group} of the {parent}."
+  rows_over_top: "Which {parent} {group} has the most {thing} records?"
+  sum_over_top: "Which {parent} {group} has the highest total {column} of {thing} records?"
+  rows_over_value: "How many {thing} records belong to a {parent} with {filter} {value}?"
+  sum_over_value: "Total {column} of {thing} records whose {parent} has {filter} {value}."
+  average_per_thing: "On average, what total {column} does one {parent} have across its {thing} records?"
+  largest_per_thing: "What is the biggest total {column} any one {parent} has across its {thing} records?"
+  average_rows_per_thing: "On average, how many {thing} records does one {parent} have?"
+  things_more: "How many {parent} records have more than {number} {thing}?"
+  things_without: "How many {parent} records have no {thing} at all?"
+  things_with: "How many {parent} records have at least one {thing}?"

@@ -93,6 +93,23 @@ def _plain(value: object, storage: str, scale: int | None) -> str:
     return str(value)
 
 
+# a day written year first, with - / or . (nothing to guess: day and month cannot change places), and what may follow it
+_YEAR_FIRST = re.compile(r"(\d{4})([-/.])(\d{1,2})\2(\d{1,2})(?:[ T](.*))?")
+
+
+def day_of(text: str) -> dt.date:
+    """The day a date or a date with a time of day stands for: the day as written, a time zone does not move it."""
+    try:
+        return dt.date.fromisoformat(text)
+    except ValueError:
+        found = _YEAR_FIRST.fullmatch(text.strip())
+        if not found:
+            raise
+    if found[5]:  # what follows must be a time of day, or the text is no date at all
+        dt.time.fromisoformat(found[5].strip().removesuffix("Z").replace(" +", "+").replace(" -", "-"))
+    return dt.date(int(found[1]), int(found[3]), int(found[4]))
+
+
 def _typed(value: object, kind: str, places: int, sql_type: str) -> object:
     """An exact number or text in the canonical type, or a refusal."""
     if kind in ("int", "bool"):
@@ -119,7 +136,7 @@ def _typed(value: object, kind: str, places: int, sql_type: str) -> object:
         return found
     if kind == "date":
         try:
-            return dt.date.fromisoformat(str(value)).isoformat()
+            return day_of(str(value)).isoformat()
         except ValueError as exc:
             raise ConversionError("not_a_date") from exc
     if not isinstance(value, str):

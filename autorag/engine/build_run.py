@@ -86,6 +86,18 @@ def not_one_moment(root: Path, svc: Any) -> bool:
         return db.execute("SELECT 1 FROM copy_tables WHERE consistency_basis=?", (NOT_ONE_MOMENT,)).fetchone() is not None
 
 
+HELD = "held_columns.json"  # columns an update found new: {column id: "table.column"}, until the admin confirms them
+
+
+def held_columns(root: Path) -> dict[str, str]:
+    path = Path(root) / HELD
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+
+
+def keep_held(root: Path, held: Mapping[str, str]) -> None:
+    (Path(root) / HELD).write_text(json.dumps(dict(held), ensure_ascii=False), encoding="utf-8")
+
+
 def _set_by_admin(svc: Any) -> dict[str, Any]:
     """The Build's settings and instruction texts as they are now; kept with the run, so a replay asks the same."""
     instructions = Instructions(prompt_loader=svc.load_prompt)
@@ -97,7 +109,8 @@ def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[s
           used: Mapping[str, Any]) -> Work:
     return Work(run_id=run_id, journal=journal, model=model,
                 instructions=Instructions(prompt_loader=used["prompts"].__getitem__),
-                settings=settings(used["settings"]), tokenizer=tokenizer, stats=stats, stopped=stopped)
+                settings={**settings(used["settings"]), "held_columns": tuple(used.get("held_columns") or ())},
+                tokenizer=tokenizer, stats=stats, stopped=stopped)
 
 
 def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, tokenizer: Callable[[str], Any], *,
@@ -117,7 +130,7 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     stats = Stats()
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
-    used = _set_by_admin(svc)
+    used = {**_set_by_admin(svc), "held_columns": list((inputs or {}).get("held_columns") or ())}
     file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
     outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
                           scan_cells=scan_cells, metadata_entries=metadata_entries)
@@ -202,7 +215,8 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
     for unit in units:
         try:
             maps.append(decide(unit, {q.id: answers[q.id] for q in unit.questions if q.id in answers}, packages, facts,
-                               actor=last.actor_id if last else "", at=at))
+                               actor=last.actor_id if last else "", at=at,
+                               held=frozenset(held_columns(root))))
         except ValueError as exc:  # readings that do not fit together: this group is named and left out, never an error page
             if len(units) == 1:
                 raise RunError("map_not_possible") from exc
@@ -270,6 +284,12 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     root = Path(root)
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     _outcome, packages, maps, failed = _decide_all(root, svc)
+    held, records = held_columns(root), journal.answer_records()
+    if held:  # the admin said what a held column is: from now on it is a column like the others
+        confirmed = {i for q in _outcome.questions if q.kind == "mapping" and q.id in records
+                     and records[q.id]["choice_id"] in ("yes", "without")
+                     for c in q.choices if c.id == records[q.id]["choice_id"] for i in c.effect.target_ids}
+        keep_held(root, {i: name for i, name in held.items() if i not in confirmed})
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
     unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())

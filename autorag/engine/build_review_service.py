@@ -143,6 +143,7 @@ class BuildReviewService:
         ready = journal.ready()
         if ready is not None:
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
+                    "nothing": ready[0].startswith(build_run.NOTHING),
                     "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
                     "tables": self._tables(questions, states), **common}
         first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)

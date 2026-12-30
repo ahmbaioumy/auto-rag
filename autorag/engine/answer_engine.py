@@ -103,6 +103,18 @@ MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no numb
 MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer belong to
 MSG_STATE_DAY = "MSG-SEM-132"  # {day}: the date of a list of states whose rows the number reads
+MSG_STATE_AVERAGE = "MSG-SEM-133"  # {days}
+MSG_STATE_AVERAGES = "MSG-SEM-134"  # {days}: the same, one average per group
+MSG_STATE_HIGHEST = "MSG-SEM-135"  # {days} {day}
+MSG_STATE_LOWEST = "MSG-SEM-136"  # {days} {day}
+MSG_STATE_TIE = "MSG-SEM-137"  # {count}
+MSG_STATE_GAPS = "MSG-SEM-138"  # {missing} {entities} {days}: thing-days without a line, over several days
+MSG_STATE_COUNTED = "MSG-SEM-139"  # {days}
+MSG_STATE_PART = "MSG-SEM-140"  # {part} {text}: a remark of one month or year of a split
+MSG_STATE_NEEDS_DAY = "MSG-SEM-141"
+MSG_STATE_LINES = "MSG-SEM-142"
+_STATE_KINDS = frozenset({"state_day", "state_average", "state_averages", "state_highest", "state_lowest", "state_tie",
+                          "state_gaps", "state_counted", "stock_entities_missing"})
 MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
@@ -141,7 +153,10 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "persons_too_few": "CAT-NOTE-TOO-FEW", "tie": "CAT-NOTE-TIE",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
-    "stock_day": MSG_STOCK_DAY, "state_day": MSG_STATE_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "stock_day": MSG_STOCK_DAY, "state_day": MSG_STATE_DAY, "state_tie": MSG_STATE_TIE, "state_gaps": MSG_STATE_GAPS,
+    "state_counted": MSG_STATE_COUNTED,
+    "state_average": MSG_STATE_AVERAGE, "state_averages": MSG_STATE_AVERAGES, "state_highest": MSG_STATE_HIGHEST,
+    "state_lowest": MSG_STATE_LOWEST, "state_part": MSG_STATE_PART, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
     mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
@@ -221,6 +236,7 @@ class Catalogue:
     entries: tuple[gm.Entry, ...] = ()  # run-catalog: tables, permitted columns and proposed products (engine.catalogue)
     # (table, column) of the source's columns a value of a question is never looked up in (protected, waiting)
     closed_columns: tuple[tuple[str, str], ...] = ()
+    absent_tables: tuple[str, ...] = ()  # tables of the source that no entry of the layer stands for
     layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
     topic: Any = None  # a published topic table (`topic_answers.TopicFacts`): what is proven, and the decimals of columns
 
@@ -794,7 +810,7 @@ class AnswerEngine:
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
-        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default off
+        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default on
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -1057,8 +1073,20 @@ class AnswerEngine:
             return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
-        if self._confirm_way.on():
-            shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+        self._tls.code_after = None
+        if self._confirm_way.on() and not self._plan_way.is_button(question, principal_id, conversation_id):
+            if reader is not None:  # what the app's own reading proves stands at once; the AI's reading is a button
+                proven = self._code_proven(question, principal_id, conversation_id, reader, period, filters, draft,
+                                           default_period)
+                if proven is not None:
+                    return proven
+            after = self._tls.code_after
+            if after:  # where the AI's statement cannot be calculated, the app's own reading may still be offered
+                self._tls.instead = lambda: self._offer_reading(question, principal_id, conversation_id, after)
+            try:
+                shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            finally:
+                self._tls.instead = None
             if shown is not None:
                 return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1069,6 +1097,9 @@ class AnswerEngine:
         if confirmed is None:
             confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
+            if confirming and conversation_id:  # the next words continue this turn, not an older reading of the AI
+                self._confirm_way.forget(principal_id, conversation_id)
+                self._confirm_way.answered_without((principal_id, conversation_id), self._tls.asked or question)
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
@@ -1129,6 +1160,57 @@ class AnswerEngine:
             self._tls.planner = None
             self._tls.thinking = None
             self._tls.generation = None
+
+    def _code_proven(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                     period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...], draft: Draft | None,
+                     default_period: bool) -> Answer | None:
+        """A number without a click only where the app's own reading of the words, without the AI, gives it exactly. None:
+        anything else (no number, a question back, a name not used, a follow-up of an AI reading) goes the way with
+        confirmation."""
+        key = (principal_id, conversation_id)
+        if self._confirm_way.follows(key):
+            return None
+        vs.QUESTION.set(question)
+        vs.GROUPED.set(())
+        self._tls.typed = question
+        try:
+            with fa.one_context():
+                out, call, extra = self._ask_back.respond(
+                    question, principal_id, conversation_id,
+                    lambda asked: self._once(asked, principal_id, period, filters, draft, default_period))
+            if out.message_id and (self._plan_way.applies(out, question, principal_id)
+                                   or self._plan_way.applies_by_column(out, question, principal_id)):
+                self._tls.code_after = out.message_id
+            if out.message_id or out.choices or call is None or not call.claims \
+                    or self._plan_way.applies(out, question, principal_id) \
+                    or self._plan_way.applies_by_column(out, question, principal_id):
+                self._ask_back.forget(key)  # the question it may have asked back was never shown
+                return None
+            out = self._word_result(out, call, ai, question)
+        except EgressBlockedError:
+            raise
+        except Exception as error:  # the way with confirmation still answers; the fault is written down
+            self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
+            self._ask_back.forget(key)
+            return None
+        finally:
+            self._tls.catalogue = None
+            self._tls.typed = ""
+        self._record(principal_id, out, call, extra)
+        if conversation_id:
+            self._plan_way.answered(question, principal_id, conversation_id, [c.raw_value for c in call.claims])
+            self._confirm_way.answered_without(key, question)
+        return out
+
+    def _offer_reading(self, question: str, principal_id: str, conversation_id: str, after: str) -> Answer | None:
+        """The app's own reading of the question as buttons; never a figure without a click."""
+        self._tls.catalogue = None
+        reading = self._plan_way.offer(question, principal_id, conversation_id, after)
+        if reading is None or not reading.choices:
+            return None
+        self._confirm_way.forget(principal_id, conversation_id)
+        self._record(principal_id, reading, _Call(), {"plan_shown": True, "word_reader": after})
+        return reading
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None, learn: bool = True) -> Answer:
@@ -1565,6 +1647,7 @@ class AnswerEngine:
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
+        remarks: list[AnswerNote] = []
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
             if plan.days:  # a range may start or end inside a month
@@ -1575,6 +1658,9 @@ class AnswerEngine:
             if out.message_id:
                 return Calculation(out)
             last = out
+            mine = [note for note in out.answer_notes if note.kind in _STATE_KINDS]
+            remarks += [AnswerNote("state_part", (("part", label), ("text", said)), MSG_STATE_PART)
+                        for said in note_sentences(tuple(mine))]
             for thing, (_, value) in zip(call.who, call.rows):
                 if prepared.operation in (gm.ROWS, gm.DIFFERENT) and value == 0:
                     continue
@@ -1585,6 +1671,8 @@ class AnswerEngine:
                   in zip(_labels([thing for thing, _ in found]), found)]
         marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
+        if remarks:
+            last = replace(last, answer_notes=(*(n for n in last.answer_notes if n.kind not in _STATE_KINDS), *remarks))
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.second)
         return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
@@ -2015,9 +2103,18 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
-        on_state = False
+        on_state, over_days = False, ""
         if builds and (held := self._state_of(builds)) is not None and not (call.plan is not None and call.plan.range_only):
-            day = self._state_day(route, builds, principal_id, held, period, filters, call)
+            over_days = self._state_reading(call.plan, held, builds)
+            if over_days and over_days != "days":
+                first, last = self._state_dates(route, builds, principal_id, period)
+                if first == last:
+                    over_days = ""  # one day of the list: every figure is that day's
+                elif over_days == "one":
+                    raise _Stop(Answer(route.kind, message_id=MSG_STATE_NEEDS_DAY))
+                elif over_days == "lines" and self._state_lines_unclear(call.plan, held):
+                    raise _Stop(Answer(route.kind, message_id=MSG_STATE_LINES))
+            day = None if over_days else self._state_day(route, builds, principal_id, held, period, filters, call)
             if day is not None:  # one date of the list: states are never added over days
                 on_state = True
                 period = (day, day + _dt.timedelta(days=1))
@@ -2051,6 +2148,8 @@ class AnswerEngine:
             if window is not None and window != period:  # n11 K4: the number reads the stock day(s), as the notes say
                 period = window
                 builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if over_days:  # after the period is cut at today: the remarks count the days the number reads
+            self._state_over_days(route, builds, principal_id, held, period, filters, over_days, call)
         found = self._passages(route, question, principal_id, passages, items)
         # the release covers every table the measures depend on (B2), not only the columns the plan reads
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]
@@ -2934,6 +3033,113 @@ class AnswerEngine:
                 return facts.state[0], facts.state[1]
         return None
 
+    def _state_reading(self, plan: cg.Prepared | None, held: tuple[str, tuple[str, ...]],
+                       builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> str:
+        """By the operation the plan holds, how a figure reads the days of a list of states: "" = its last day (a total, the
+        last value, things counted or ranked), "days" = the total of every day first, "lines" = lines or days are counted over
+        all the days asked, "one" = only clear for one day."""
+        if plan is None:  # no plan: a plain total is the one figure whose day is known
+            plain = all(isinstance(sqlglot.parse_one(spec.formula, dialect=self._connector.dialect), exp.Sum) for spec, _ in builds)
+            return "" if plain else "one"
+        if plan.daily:
+            return plan.daily
+        if plan.per:  # two steps over the things: their average is not one of the clear questions, their highest is a ranking
+            return "one" if plan.plan.operation == gm.OP_AVG else ""
+        if plan.operation == gm.ROWS or plan.operation == gm.DIFFERENT and any(m.column == held[0] for m in plan.measures):
+            return "lines"
+        return ""
+
+    def _state_lines_unclear(self, plan: cg.Prepared, held: tuple[str, tuple[str, ...]]) -> bool:
+        """"On how many days was it under 10": lines under a limit are days only when the one thing is named."""
+        columns = {d.id: d.column for d in self._catalogue.model.dimensions}
+        limited = any(d in plan.compare or d in plan.literal and columns.get(d) not in held[1] for d, _ in plan.filters)
+        pinned = {columns.get(d) for d, _ in plan.filters if d not in plan.compare} | {columns.get(d) for d in plan.groups}
+        topic = getattr(self._catalogue, "topic", None)
+        facts = topic.of(plan.measures[0].table) if topic else None
+        pinned |= {key for key, name in (facts.named if facts else {}).items() if name in pinned}  # named by its name
+        return limited and not set(held[1]) <= pinned
+
+    def _state_dates(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                     period: tuple[_dt.date, _dt.date] | None) -> tuple[_dt.date | None, _dt.date | None]:
+        """The first and last date of the list inside the asked days, up to today, whatever is asked about."""
+        limit = self._today_limit()
+        firsts, lasts = [], []
+        for _, sources in self._probe_groups(route, builds, principal_id, period, []):
+            for source in sources or ():
+                if source.time is None:
+                    continue
+                inside = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
+                if period:
+                    inside.append(exp.GTE(this=source.time.copy(), expression=mg._day(period[0])))
+                row, columns = self._probe(source, [("state_first", exp.Min(this=source.time.copy())),
+                                                    ("state_day", exp.Max(this=source.time.copy()))], where=inside)
+                firsts.append(_as_day(row.get(columns[0])))
+                lasts.append(_as_day(row.get(columns[1])))
+        return (min((d for d in firsts if d is not None), default=None),
+                max((d for d in lasts if d is not None), default=None))
+
+    def _state_over_days(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                         held: tuple[str, tuple[str, ...]], period: tuple[_dt.date, _dt.date] | None,
+                         filters: Sequence[mg.Filter], how: str, call: _Call) -> None:
+        """The remarks of a figure over several days of a list of states: how many days it read, the day of a highest or
+        lowest total, and the things that have no line on some of those days (counted, never filled)."""
+        limit = self._today_limit()
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            for source in sources or ():
+                if not isinstance(source.time, exp.Column):
+                    continue
+                keys = [exp.column(name, table=source.time.table, quoted=True) for name in held[1]]
+                inside = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
+                if period:
+                    inside.append(exp.GTE(this=source.time.copy(), expression=mg._day(period[0])))
+                inner, (on,) = source.query([("on_date", exp.Max(this=source.time.copy()))], group=[source.time.copy()],
+                                            where=[w.copy() for w in inside])
+                alias, counted = source.take("days"), source.take("day_count")
+                days = _count(self._probe_rows(exp.select(exp.alias_(exp.Count(this=exp.Star()), counted)
+                                                          ).from_(inner.subquery(alias)), (counted,)).get(counted))
+                if not days:
+                    continue
+                inner, (have,) = source.query([("days_held", exp.Count(this=exp.Distinct(expressions=[source.time.copy()])))],
+                                              group=keys, where=[w.copy() for w in inside])
+                alias, counted, lines = source.take("things"), source.take("thing_count"), source.take("thing_days")
+                found = self._probe_rows(exp.select(
+                    exp.alias_(exp.Count(this=exp.Star()), counted), exp.alias_(exp.Sum(this=exp.column(have, table=alias)), lines)
+                ).from_(inner.subquery(alias)), (counted, lines))
+                things, missing = _count(found.get(counted)), _count(found.get(counted)) * days - _count(found.get(lines))
+                if how == "lines":
+                    call.probe_notes.append(AnswerNote("state_counted", (("days", days),), MSG_STATE_COUNTED))
+                elif call.plan.plan.operation == gm.OP_AVG:
+                    kind, text = ("state_averages", MSG_STATE_AVERAGES) if call.group_by else ("state_average", MSG_STATE_AVERAGE)
+                    call.probe_notes.append(AnswerNote(kind, (("days", days),), text))
+                else:
+                    self._state_extreme(source, inside, days, call)
+                if missing > 0:
+                    call.probe_notes.append(AnswerNote("state_gaps", (
+                        ("missing", missing), ("entities", things), ("days", days)), MSG_STATE_GAPS))
+                return
+
+    def _state_extreme(self, source: mg.ProbeSource, inside: Sequence[exp.Expression], days: int, call: _Call) -> None:
+        """The day of the highest or lowest daily total: the same rows, totalled per day."""
+        highest = call.plan.plan.operation == gm.OP_MAX
+        value: exp.Expression = source.measures[0][1].copy()
+        for _, ref in source.measures[1:]:
+            value = exp.Mul(this=value, expression=ref.copy())
+        inner, (day, total) = source.query([("on_date", exp.Max(this=source.time.copy())), ("day_total", exp.Sum(this=value))],
+                                           group=[source.time.copy()], where=[w.copy() for w in inside])
+        alias, other, first, same = (source.take(name) for name in ("totals", "every_total", "the_day", "same_total"))
+        best = exp.select((exp.Max if highest else exp.Min)(this=exp.column(total, table=other))
+                          ).from_(inner.copy().subquery(other))
+        found = self._probe_rows(exp.select(
+            exp.alias_(exp.Min(this=exp.column(day, table=alias)), first), exp.alias_(exp.Count(this=exp.Star()), same)
+        ).from_(inner.subquery(alias)).where(exp.EQ(this=exp.column(total, table=alias), expression=best.subquery())), (first, same))
+        on = _as_day(found.get(first))
+        if on is None:
+            return
+        kind, text = ("state_highest", MSG_STATE_HIGHEST) if highest else ("state_lowest", MSG_STATE_LOWEST)
+        call.probe_notes.append(AnswerNote(kind, (("days", days), ("day", on.isoformat())), text))
+        if _count(found.get(same)) > 1:
+            call.probe_notes.append(AnswerNote("state_tie", (("count", _count(found.get(same)) - 1),), MSG_STATE_TIE))
+
     def _state_day(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                    held: tuple[str, tuple[str, ...]], period: tuple[_dt.date, _dt.date] | None,
                    filters: Sequence[mg.Filter], call: _Call) -> _dt.date | None:
@@ -2942,24 +3148,16 @@ class AnswerEngine:
         date, things = held
         if any(d.id in call.group_by and d.column == date for d in self._catalogue.model.dimensions):
             return None
-        limit = self._today_limit()
-
-        def inside(source: mg.ProbeSource) -> list[exp.Expression]:
-            found = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
-            return found + ([exp.GTE(this=source.time.copy(), expression=mg._day(period[0]))] if period else [])
-
-        days = []
-        for _, sources in self._probe_groups(route, builds, principal_id, period, []):
-            for source in sources or ():
-                if source.time is not None:
-                    row, columns = self._probe(source, [("state_day", exp.Max(this=source.time.copy()))], where=inside(source))
-                    days.append(_as_day(row.get(columns[0])))
-        day = max((d for d in days if d is not None), default=None)
+        _, day = self._state_dates(route, builds, principal_id, period)
         if day is None:
             return None
         call.probe_notes.append(AnswerNote("state_day", (("day", day.isoformat()),), MSG_STATE_DAY))
         start = day - _dt.timedelta(days=int(self._service.engine_setting("answer", "stock_lookback_days")))
-        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+        every, kept = builds, filters
+        if call.plan is not None and call.plan.compare:
+            kept = tuple(f for f in filters if f.dimension not in call.plan.compare)
+            every = self._planned(route, "", principal_id, period, kept, call, [spec for spec, _ in builds])
+        for _, sources in self._probe_groups(route, every, principal_id, period, kept):
             for source in sources or ():
                 if not isinstance(source.time, exp.Column):
                     continue

@@ -472,10 +472,16 @@ class LocalModelAdapter:
         """A request is running: the model is working, not gone."""
         return self._in_flight > 0
 
+    def _server_stopped(self, slot: ModelSlotConfig) -> bool:
+        """The local model server of this slot was stopped (its port's permission ended): nothing may call that port."""
+        allowed = getattr(self.egress_guard, "allowlisted_ports", None)
+        return not slot.company_endpoint and isinstance(allowed, set) \
+            and int(urlparse(slot.endpoint_url).port or 80) not in allowed
+
     def count_tokens(self, text: str) -> int | None:
         """Tokens of a text by the loaded model's tokenizer; None: not available (company server, model not reachable)."""
         active = self._slot
-        if active.company_endpoint:
+        if active.company_endpoint or self._server_stopped(active):
             return None
         self.egress_guard.ensure_healthy()
         validate_loopback_endpoint(active.endpoint_url)
@@ -511,6 +517,7 @@ class LocalModelAdapter:
         id_slot: int | None = None,
         abandon_seconds: float | None = None,
         free_text: str = "",
+        grammar: str = "",
     ) -> dict[str, Any]:
         """Send constrained JSON-schema chat completion to loopback endpoint with bounded retries.
 
@@ -576,6 +583,8 @@ class LocalModelAdapter:
         if free_text:
             del payload["response_format"]
             payload["stop"] = [";"]  # the statement is over: nothing after it is read
+            if grammar:  # llama-server's own grammar: only the forms and names given can be written
+                payload["grammar"] = grammar
         if template_args:
             payload["ch" + "at_template_kwargs"] = dict(template_args)
         if id_slot is not None and not active.company_endpoint:  # the local server's place that holds this beginning
@@ -603,6 +612,8 @@ class LocalModelAdapter:
                     trace.append(record)
                 if deadline is not None:
                     call_timeout = max(0.0, min(call_timeout, deadline - time.monotonic()))
+                if self._server_stopped(active):
+                    raise ModelAdapterError(self.config_service.get_message("MSG-MOD-10", health_url=base_url))
                 try:
                     self.egress_guard.ensure_healthy()
                     request_done = threading.Event()
@@ -1119,11 +1130,17 @@ class LlamaServerProcess:
                 self.server_notice = None
 
     def stop(self) -> bool:
-        """Terminate llama-server cleanly, falling back to kill."""
+        """Terminate llama-server cleanly, falling back to kill. The port's permission ends after the process has: ending it
+        first made the app's own open connections to the running server break the network rule, which halts the app."""
         if self.egress_guard is not None:
             self.egress_guard.unregister_managed_process(self)
-            if self.port:
+        try:
+            return self._end_process()
+        finally:
+            if self.egress_guard is not None and self.port:
                 self.egress_guard.revoke_loopback_port(self.port)
+
+    def _end_process(self) -> bool:
         if self.proc is None:
             close_job_object(self.job_handle)
             self.job_handle = None

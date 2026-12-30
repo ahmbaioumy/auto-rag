@@ -181,6 +181,9 @@ class AskBack:
 
     # ---- entry -------------------------------------------------------------------------------------------------------------
 
+    def forget(self, key: tuple[str, str]) -> None:
+        self._dialogs.pop(key, None)
+
     def respond(self, question: str, principal_id: str, conversation_id: str,
                 run: Callable[[str], tuple[Any, Any]]) -> tuple[Any, Any, dict[str, object]]:
         """(the answer to show, what the run learned, extra audit fields). `run` is one full normal answer of the engine."""

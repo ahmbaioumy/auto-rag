@@ -15,20 +15,23 @@ import difflib
 import re
 import time
 from decimal import Decimal
+from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
-from autorag.engine import ask_back, compound, language, plan_list, plan_way, sql_notation
+from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
-from autorag.engine.config import get_message
+from autorag.engine.config import SETTINGS_FILE, get_message
+from autorag.tools.config_loader import shared_yaml
 
+_EXAMPLE_TEXTS = Path(__file__).resolve().parents[1] / "ui" / "core_settings_texts.yaml"
 STATUSES = ("CLARIFY", "MISSING", "UNSUPPORTED", "ANSWER")
 _SCHEMA = {"type": "object", "properties": {"reply": {"type": "string", "maxLength": 1500}}, "required": ["reply"],
            "additionalProperties": False}
@@ -268,9 +271,11 @@ class Layer:
                     keys[f"{link.child}.{link.column}"] = name
         return [replace(c, named_by=keys[c.id]) if c.id in keys and keys[c.id] != c.id else c for c in columns]
 
-    def card(self, table: str, examples: Mapping[str, Sequence[str]], periods: Mapping[str, str]) -> str:
+    def card(self, table: str, examples: Mapping[str, Sequence[str]], periods: Mapping[str, str],
+             turned: bool = False) -> str:
         parts = []
-        for identifier in self.columns(table):
+        columns = list(self.columns(table))
+        for identifier in columns[::-1] if turned else columns:
             entry = self.raw.get(identifier)
             column = identifier[len(table) + 1:]
             if entry is None or identifier not in self.shown:
@@ -292,7 +297,8 @@ class Layer:
             head += f"; {periods[table]}"
         return head + "): " + ", ".join(parts)
 
-    def cards(self, count: Any, budget: int, periods: Mapping[str, str]) -> str:
+    def cards(self, count: Any, budget: int, periods: Mapping[str, str], turned: bool = False,
+              only: Any = None) -> str:
         """The tables that fit the question first (the app's own search), their linked tables next, up to the budget."""
         examples: dict[str, list[str]] = {}
         names = {d.id: f"{d.table}.{d.column}" for d in self.catalogue.model.dimensions}
@@ -317,8 +323,10 @@ class Layer:
         order = dict.fromkeys(next((m[0] for m in parts.values() if t in m), t) for t in order)
         chosen: list[str] = []
         blocks: dict[str, str] = {}
+        if only:
+            order = dict.fromkeys(t for t in order if set(whole_of.get(t, ("", [t]))[1]) & only)
         for table in order:
-            block = self.card(table, examples, periods)
+            block = self.card(table, examples, periods, turned)
             if table in whole_of:
                 name, members = whole_of[table]
                 said = ", ".join(f'"{m.split(".")[-1]}"' for m in members)
@@ -333,6 +341,9 @@ class Layer:
         links = [f'"{called[k.child]}"."{k.column}" = "{called[k.parent]}"."{k.parent_column}"'
                  for k in self.links if k.child in blocks and k.parent in blocks and k.child not in later
                  and k.parent not in later]
+        if turned:  # the second reading: the same tables and links in another order
+            chosen.reverse()
+            links.reverse()
         return "\n".join([*(blocks[t] for t in chosen), "LINKS:", *dict.fromkeys(links)])
 
 
@@ -433,6 +444,13 @@ def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
     return used
 
 
+def _is_yes_no(layer: Layer, column: str) -> bool:
+    """A flag, whose "1" is said by naming the column. In any other column 0 or 1 is a number the question must hold."""
+    entry = layer.raw.get(column)
+    stored = layer.stored(column)
+    return (entry is not None and entry.role == gm.R_YESNO) or bool(stored) and {v.casefold() for v in stored} <= _YES_NO
+
+
 def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] | None = None,
             left_out: bool = True) -> list[str]:
     """Every part of the plan the question does not carry, and every name or value of the question the plan does not use."""
@@ -482,7 +500,7 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         column, value = item["column"], item["value"]
         if (column, value, item.get("op", "=")) in earlier:
             continue
-        if value.casefold() in _YES_NO:
+        if value.casefold() in _YES_NO and _is_yes_no(layer, column):
             said = layer.names_column(column)
         elif _month_word(layer, value, form):
             said = False
@@ -560,6 +578,12 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
         if table not in used and not (spread and table in whole_parents) and layer.names_table(table) and not set(name_stems(table)) & (taken | spoken_values) \
                 and not part_of_used(layer.table_compacts[table]):
             found.append((layer.title(table), "table", table))
+    # a list of the source that is not in the layer and is named: what stands in the layer cannot be what was asked about
+    for table in getattr(layer.catalogue, "absent_tables", ()):
+        parts = name_stems(table.rsplit(".", 1)[-1])
+        if parts and layer.names_table(table.rsplit(".", 1)[-1]) and not set(parts) & (taken | spoken_values) \
+                and not part_of_used("".join(parts)):
+            found.append((table.rsplit(".", 1)[-1], "table", table))
     reachable = set(used)
     for table in used:
         reachable |= {k.parent for k in layer.parents(table)}
@@ -801,6 +825,50 @@ class Reading:
 _PERIOD = ("year", "month", "from", "to")
 
 
+# ---- the order of the buttons -----------------------------------------------------------------------------------------------
+
+def evidence(layer: Layer, reading: Reading) -> tuple[int, int]:
+    """Less is better: names of the question the reading leaves unused, then parts it assumes."""
+    return len(unused(layer, reading.form)), len(reading.marks)
+
+
+def other_date(layer: Layer, form: Mapping[str, Any]) -> bool:
+    """The question names a date column and the period of the plan is read from another one."""
+    if not (form["year"] or form.get("from")):
+        return False
+    return any(kind == "column" and what in layer.raw and layer.raw[what].role == gm.R_DATE
+               for _word, kind, what in unused(layer, form))
+
+
+def ordered(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
+            read: Sequence[Reading] = ()) -> tuple[list[Reading], bool]:
+    """(the buttons in order, whether the first of them may stand first). `form`: the plan of the first reading; `read`:
+    what the two readings gave, one entry twice = they agree. Two readings that differ are both asked about and neither
+    stands first. The same reading twice stands first, unless the layer puts another one before it that carries the
+    question at least as well: with less left open that one stands first, with as much nothing does."""
+    out, first_ok = list(found), True
+    if len(read) == 2 and read[0].form != read[1].form:
+        out, first_ok = [*read, *(r for r in found if r not in read)], False
+    elif len(read) == 2:
+        mine = read[0]
+        if out[0].form != form and evidence(layer, out[0]) <= evidence(layer, mine):
+            first_ok = evidence(layer, out[0]) < evidence(layer, mine)
+        else:
+            out = [mine, *(r for r in found if r != mine)]
+    return out, first_ok and bool(out) and not other_date(layer, out[0].form)
+
+
+def difference_words(found: Sequence[Reading]) -> str:
+    """What the first two readings differ in, in the app's words."""
+    if len(found) < 2:
+        return get_message("CONFIRM-D-DATE")
+    one, two = found[0].form, found[1].form
+    groups = (("CONFIRM-D-FIGURE", ("operation", "column", "things")), ("CONFIRM-D-FILTER", ("filters",)),
+              ("CONFIRM-D-PERIOD", _PERIOD), ("CONFIRM-D-GROUP", ("per", "split", "having", "top", "low")))
+    said = [get_message(message) for message, keys in groups if any(one.get(k) != two.get(k) for k in keys)]
+    return ", ".join(said) or get_message("CONFIRM-D-FIGURE")
+
+
 def period_words(form: Mapping[str, Any]) -> str:
     months = language.load().months
 
@@ -846,12 +914,19 @@ class _Pending:
     sql: str = ""
 
 
+def _names_a_time(form: Mapping[str, Any]) -> bool:
+    return bool(form.get("year") or form.get("month")
+                or any(re.match(r"\d{4}-\d\d", str(f.get("value"))) for f in form.get("filters", ())))
+
+
 class ConfirmWay:
     def __init__(self, engine: Any, way: plan_way.PlanWay) -> None:
         self.engine, self.way = engine, way
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], tuple[str, str, dict[str, Any]]] = collections.OrderedDict()
         self._periods: dict[tuple[str, str], dict[str, str]] = {}
+        self._proven_before: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
+        self._examples: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
         self.last: dict[tuple[str, str], dict[str, Any]] = {}  # what the last turn read (tests and measurement)
 
     def on(self) -> bool:
@@ -860,6 +935,14 @@ class ConfirmWay:
     def forget(self, principal_id: str, conversation_id: str) -> None:
         self._pending.pop((principal_id, conversation_id), None)
         self._confirmed.pop((principal_id, conversation_id), None)
+        self._proven_before.pop((principal_id, conversation_id), None)
+
+    def follows(self, key: tuple[str, str]) -> bool:
+        """This conversation stands on a reading of this way: the next words may continue it."""
+        return key in self._confirmed or key in self._pending
+
+    def answered_without(self, key: tuple[str, str], question: str) -> None:
+        self._keep(self._proven_before, key, question)
 
     def _keep(self, store: "collections.OrderedDict[Any, Any]", key: Any, value: Any) -> None:
         store[key] = value
@@ -868,6 +951,53 @@ class ConfirmWay:
 
     def _set(self, key: str) -> int:
         return int(self.way._set(key))  # noqa: SLF001
+
+    # ---- the examples of this layer and the grammar of the notation ---------------------------------------------------------
+
+    def _on(self, choice: str) -> bool:
+        return str(self.way._ai(choice, choice)) == "on"  # noqa: SLF001
+
+    def examples(self, catalogue: Any, entries: Sequence[Mapping[str, Any]], members: Sequence[tuple[str, str]],
+                 periods: Mapping[str, str], principal_id: str) -> tuple:
+        """The example questions of the published layer for one person: made once for a layer and its rights. A change of
+        the layer (a meaning confirmed or withdrawn) or of the rights makes them anew; nothing of the old ones stays."""
+        layer = Layer(catalogue, entries, "", members, members)
+        key = (plan_way._mark(catalogue), principal_id, repr(self.engine._ask_back._access(principal_id)),  # noqa: SLF001
+               repr(sorted(periods.items())), repr(members))
+        found = self._examples.get(key)
+        if found is None:
+            texts = shared_yaml(_EXAMPLE_TEXTS)["example_sentence_forms"]
+            found, _left = build_examples.build(
+                layer, periods, texts, language.load().months, lambda sql: self._allowed(layer, sql, principal_id),
+                maximum=self._set("confirm_examples_max"), seconds=self._set("confirm_examples_seconds"))
+            self._keep(self._examples, key, found)
+        return found
+
+    def _allowed(self, layer: Layer, sql: str, principal_id: str) -> bool:
+        """The app's own reader, this person's rights and the layer's permissions take the statement as it is written."""
+        made = self._read(layer, sql)
+        if made[0] != "plan":
+            return False
+        e = self.engine
+        try:
+            for form, _joins in made[2]:
+                e._tls.catalogue = layer.catalogue  # noqa: SLF001
+                plan = cg.read_plan({k: v for k, v in form.items() if k != "low"} | ({"low": True} if form.get("low") else {}))
+                e._plan_rights(layer.catalogue, plan, principal_id)  # noqa: SLF001
+                cg.prepare(layer.catalogue, plan, operation_words=plan.operation)
+        except cg.Refused:
+            return False
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+        return True
+
+    @staticmethod
+    def _grammar(layer: Layer) -> str:
+        """The names of this person's layer as the only names the model can write."""
+        parts = layer.kept_in_parts()
+        tables = [t.split(".")[-1] for t in layer.tables] + list(parts)
+        columns = [i[len(t) + 1:] for t in layer.tables for i in layer.columns(t)]
+        return build_examples.grammar(tables, columns, STATUSES)
 
     # ---- a click --------------------------------------------------------------------------------------------------------
 
@@ -896,6 +1026,7 @@ class ConfirmWay:
         self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
+            self._proven_before.pop(key, None)
             return replace(out, read_note=reading.sentence)
         return out
 
@@ -1016,6 +1147,10 @@ class ConfirmWay:
         from autorag.engine.answer_engine import Answer, _Call
 
         e = self.engine
+        instead = getattr(e._tls, "instead", None) if message_id == "CONFIRM-UNSUPPORTED" else None  # noqa: SLF001
+        got = instead() if instead is not None else None
+        if got is not None:
+            return got
         out = e._worded(Answer(ar.REFUSAL, message_id=message_id, message=get_message(message_id, **fields)))  # noqa: SLF001
         e._record(principal_id, out, _Call())  # noqa: SLF001
         return out
@@ -1057,6 +1192,27 @@ class ConfirmWay:
         self._periods[key] = found
         return found
 
+    def beginnings(self, principal_id: str, ai: Any) -> list[str]:
+        """The system text this person's next questions start with (the whole layer fits), for the advance reading."""
+        e = self.engine
+        e._tls.catalogue = None  # noqa: SLF001
+        try:
+            catalogue = e.catalogue_now()
+            if not catalogue.entries:
+                return []
+            e._tls.catalogue, e._tls.ask_members = catalogue, None  # noqa: SLF001
+            entries = self.way._listing(catalogue, principal_id)  # noqa: SLF001
+            members = e._ask_back._members(principal_id)  # noqa: SLF001
+            layer = Layer(catalogue, entries, "", members)
+            if not layer.tables:
+                return []
+            periods = self._periods_of(catalogue, entries, principal_id)
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            cards = layer.cards(ai.count_tokens, self._set("confirm_card_tokens"), periods)
+            return [e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + cards]  # noqa: SLF001
+        finally:
+            e._tls.catalogue = None  # noqa: SLF001
+
     def answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                closed: Sequence[str] = ()) -> Any:
         """None: this way has nothing to say (no layer); the app's other way answers. `closed`: words of the question that
@@ -1082,18 +1238,37 @@ class ConfirmWay:
         if not layer.tables:
             return None
         periods = self._periods_of(catalogue, entries, principal_id)
+        near: tuple = ()
+        if self._on("confirm_examples"):
+            made_of_layer = self.examples(catalogue, entries, members, periods, principal_id)
+            near = build_examples.retrieve(layer, made_of_layer, lambda text: {stem(w) for w in _TOKEN.findall(text)},
+                                           self._set("confirm_examples_count"))
+        only = build_examples.near_tables(layer, near) if near else None
+        grammar = self._grammar(layer) if self._on("confirm_grammar") else ""
         e._tls.catalogue = catalogue  # noqa: SLF001
-        cards = Layer(catalogue, entries, dated, members).cards(ai.count_tokens, self._set("confirm_card_tokens"), periods)
-        system = e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + cards  # noqa: SLF001
+        prompt = e._service.load_prompt("chat_notation_prompt")  # noqa: SLF001
+        shown = []
+        if near:  # near examples of this data stand instead of the general ones of another database
+            prompt = prompt.split("\nEXAMPLES on another database")[0].rstrip()
+            shown = [shared_yaml(_EXAMPLE_TEXTS)["example_heading"],
+                     *(f"QUESTION: {x.question}\n{x.sql}" for x in reversed(near))]  # the nearest last
+        cards = Layer(catalogue, entries, dated, members).cards(ai.count_tokens, self._set("confirm_card_tokens"), periods,
+                                                                only=only)
+        system = prompt + "\n\nSCHEMA\n" + cards
         earlier = self._confirmed.get(key)
         lines = [f"EARLIER QUESTION: {earlier[0]}", f"EARLIER STATEMENT: {earlier[1]}"] if earlier else []
-        lines.append(f"QUESTION: {dated}")
+        if not earlier and key in self._proven_before:  # the app's own reading answered the turn before
+            lines = [f"EARLIER QUESTION: {self._proven_before[key]}"]
+        lines = [*shown, *lines, f"QUESTION: {dated}"]
         if said:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
         user = "\n".join(lines)
         seconds = self._set("confirm_model_seconds")  # ONE limit for the question: the try and every new try share it
+        read = getattr(ai, "has_read", None)
+        if read is not None and not read(system):  # first question on this text: the model reads it all first
+            seconds = max(seconds, self._set("confirm_first_read_seconds"))
         deadline = time.monotonic() + seconds
-        reply = self._ask(ai, user, principal_id, system, deadline)
+        reply = self._ask(ai, user, principal_id, system, deadline, grammar)
         if reply is None:
             if not self._ready(ai):
                 return None  # no model to ask: the app's other way answers
@@ -1102,28 +1277,48 @@ class ConfirmWay:
             return self._refuse(principal_id, "CONFIRM-AI-LATE" if late else "CONFIRM-AI-EMPTY")
         made = self._read(layer, reply)
         first = (reply, made[1] if made[0] == "refused" else "")
+
+        def read_again() -> tuple | None:
+            """(form, joins) of the same question read with the cards in another order; None: no plan of one statement."""
+            if str(self.way._ai("confirm_two_readings", "confirm_two_readings")) != "on":  # noqa: SLF001
+                return None
+            other = Layer(catalogue, entries, dated, members).cards(ai.count_tokens, self._set("confirm_card_tokens"),
+                                                                    periods, turned=True,
+                                                                    only=only)
+            began = time.monotonic()
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            second = self._ask(ai, user, principal_id,
+                               prompt + "\n\nSCHEMA\n" + other, deadline, grammar)
+            got = self._read(layer, second) if second is not None else ("",)
+            self.last[key] = {**self.last.get(key, {}), "second_reply": second or "",
+                              "second_seconds": round(time.monotonic() - began, 2)}
+            return got[2][0] if got[0] == "plan" and got[1] == compound.ONE else None
         for _again in range(self._set("confirm_repairs")):
             if made[0] != "refused":
                 break
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
-                              principal_id, system, deadline)
+                              principal_id, system, deadline, grammar)
             if again is None:
                 break
             reply = again
             made = self._read(layer, reply)
         self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1],
                           "why": made[1] if made[0] == "refused" else "",
-                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else []}
+                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else [],
+                          "examples": [x.question for x in near]}
         if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
             return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
+            if language.load().asks_for_latest(question) and not any(_names_a_time(form) for form, _ in made[2]):
+                # the latest value was asked: a figure over all dates is another one and is not offered
+                return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason="")
             kind, statements, group = made[1], made[2], made[3]
             if kind != compound.ONE:
                 return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply,
                                            earlier[2] if earlier else None)
             return self._offer(layer, question, principal_id, key, statements[0][0], statements[0][1], reply,
-                               earlier[2] if earlier else None)
+                               earlier[2] if earlier else None, read_again)
         if made[0] == "UNSUPPORTED" and _all_named(layer):  # a few words that are all names or values: which of these?
             return self._ask_which(layer, question, principal_id, key)
         if made[0] == "CLARIFY":
@@ -1137,13 +1332,13 @@ class ConfirmWay:
         ready = getattr(ai, "ready_adapter", None)
         return callable(ready) and ready() is not None and ai.enabled()
 
-    def _ask(self, ai: Any, user: str, principal_id: str, system: str, deadline: float) -> str | None:
+    def _ask(self, ai: Any, user: str, principal_id: str, system: str, deadline: float, grammar: str = "") -> str | None:
         seconds = deadline - time.monotonic()
         if seconds <= 0:
             return None
         got = ai.plan_form(user, principal_id, system_prompt=system, schema=_SCHEMA, think=False,
                            seconds=seconds, deadline=deadline, max_tokens=self._set("confirm_out_tokens"),
-                           schema_name="statement", free_text="reply")
+                           schema_name="statement", free_text="reply", **({"grammar": grammar} if grammar else {}))
         return str(got["reply"]) if got and got.get("reply") else None
 
     def _read(self, layer: Layer, reply: str) -> tuple:
@@ -1219,7 +1414,7 @@ class ConfirmWay:
         return Reading(form, tuple(joins), sentence, marks)
 
     def _offer(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], form: dict[str, Any],
-               joins: Any, reply: str, confirmed: Mapping[str, Any] | None) -> Any:
+               joins: Any, reply: str, confirmed: Mapping[str, Any] | None, read_again: Any = None) -> Any:
         found = [r for r in (self._reading(layer, f, joins, confirmed, principal_id) for f in readings(layer, form))
                  if r is not None]
         if not any(r.form == form for r in found):  # the model's own plan is refused: say the true reason, no substitute
@@ -1234,10 +1429,23 @@ class ConfirmWay:
         # statement itself, or that plan with the day the question says
         whole = not found[0].marks and all(r.marks for r in found[1:]) \
             and (found[0].form == form or found[0].form in day_readings(layer, form))
-        if whole or (len(found) == 1 and not found[0].marks):
+        if self._on("confirm_at_once") and (whole or (len(found) == 1 and not found[0].marks)):
             return self._figure(principal_id, key, question, found[0], reply)
-        return self._buttons(principal_id, key, question, found[: self._set("confirm_choices")], reply,
-                             get_message("CONFIRM-ASK"))
+        choices = self._set("confirm_choices")
+        both, read = list(found), []
+        second = read_again() if read_again is not None else None
+        if second is not None:
+            mine = next((r for r in found if r.form == form), None)
+            theirs = next((r for r in found if r.form == second[0]), None) \
+                or self._reading(layer, second[0], second[1], confirmed, principal_id)
+            if mine is not None and theirs is not None:
+                if theirs not in both:
+                    both.append(theirs)
+                read = [mine, theirs]
+        shown, first_ok = ordered(layer, both, form, read)
+        # what one reading alone would show: kept for the measurement, not for the person
+        self.last[key] = {**self.last.get(key, {}), "variants": {"one": (found[:choices], True)}}
+        return self._buttons(principal_id, key, question, shown[:choices], reply, get_message("CONFIRM-ASK"), first_ok)
 
     def _offer_several(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], kind: str,
                        statements: Sequence[tuple[dict[str, Any], Any]], group: str, reply: str,
@@ -1286,9 +1494,10 @@ class ConfirmWay:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
         reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
                           tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
-        if not marks:
+        if not marks and self._on("confirm_at_once"):
             return self._figure(principal_id, key, question, reading, reply)
-        return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"))
+        return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),
+                             not other_date(layer, reading.form))
 
     def _ask_which(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str]) -> Any:
         """The model cannot tell what is meant: up to three calculations out of the layer that the question names."""
@@ -1323,11 +1532,13 @@ class ConfirmWay:
                  for r in found]
         if not found:
             return self._refuse(principal_id, "CONFIRM-UNSURE")
+        # guesses out of the layer: where the first two carry the question equally, none of them stands first
+        first_ok = len(found) < 2 or evidence(layer, found[0]) != evidence(layer, found[1])
         return self._buttons(principal_id, key, question, found[: self._set("confirm_choices")], "",
-                             get_message("CONFIRM-CLARIFY"))
+                             get_message("CONFIRM-CLARIFY"), first_ok)
 
     def _buttons(self, principal_id: str, key: tuple[str, str], question: str, found: Sequence[Reading], sql: str,
-                 text: str) -> Any:
+                 text: str, first_ok: bool = True) -> Any:
         from autorag.engine.answer_engine import Answer, _Call
 
         e = self.engine
@@ -1336,7 +1547,12 @@ class ConfirmWay:
                            {r.sentence: r for r in found}, sql)
         self._keep(self._pending, key, pending)
         none = get_message("CONFIRM-NONE")
-        buttons = tuple(ask_back.Choice(s, s) for s in pending.shown) + (ask_back.Choice(none, none),)
+        buttons = tuple(ask_back.Choice(s, s) for s in pending.shown)
+        if first_ok:
+            buttons += (ask_back.Choice(none, none),)
+        else:  # nothing in the question decides: no reading stands first, and the text says what differs
+            buttons = (ask_back.Choice(none, none), *buttons)
+            text = get_message("CONFIRM-EQUAL", what=difference_words(found))
         resources = []
         for reading in found:
             forms = [reading.form, *(form for form, _ in reading.parts)]

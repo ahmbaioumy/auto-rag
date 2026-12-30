@@ -90,6 +90,8 @@ def numbers(text: str) -> list[str]:
 
 
 class Flow:
+    most_questions = 80
+
     def __init__(self, out: Path, size: str, months: bool = False) -> None:
         self.out, self.run, self.size, self.published = out, rs.Run(out), size, False
         self.months, self.granted, self.tables = months, list(rs.GRANTED), 6
@@ -430,7 +432,7 @@ class Flow:
         seen: list[str] = []
         clicks = 0
         self.wrong_suggestions: list[str] = []
-        while page.locator("input[name=question_id]").count() and len(seen) < 80:
+        while page.locator("input[name=question_id]").count() and len(seen) < self.most_questions:
             ident = page.locator("input[name=question_id]").first.get_attribute("value")
             title = " ".join(page.locator("main article h2").first.inner_text().split())
             if ident in seen:
@@ -475,6 +477,8 @@ class Flow:
                        rs.text("BUILD-REVIEW-READY") in page.locator("main").inner_text(), page.locator("main").inner_text()[:400]):
             self.why_no_figures()
             raise RuntimeError("no figures were prepared")
+        if not self.button(page, "BUILD-REVIEW-PUBLISH").count():
+            raise RuntimeError("nothing can be published: " + " ".join(page.locator("main").inner_text().split())[:600])
         self.press(page, self.button(page, "BUILD-REVIEW-PUBLISH"), SLOW)
         clicks += 1
         self.shot(page, "32-published")
@@ -730,10 +734,12 @@ class Flow:
         with self.part("right taken away"):
             ticked = [n for n in self.boxes if n.endswith("shipment")]
             self.set_right(ticked, False)
-            figure, said, status = self.ask(self.user, ASKED[0][1])
+            figure, said, status = self.ask(self.user, ASKED[0][1], follow=False)
             self.shot(self.user, "73-right-taken-away")
             self.ok("a right taken away refuses the user", bool(ticked) and status == 200
-                    and not rs.shows(said, self.sql(ASKED[0][2])[0][0]) and not numbers(figure), said)
+                    and not rs.shows(said, self.sql(ASKED[0][2])[0][0])
+                    # a question back may name another, still permitted figure; it shows none
+                    and (not numbers(figure) or "Is this what you mean" in said), said)
             self.set_right(ticked, True)
 
     def set_right(self, names: list[str], granted: bool) -> None:

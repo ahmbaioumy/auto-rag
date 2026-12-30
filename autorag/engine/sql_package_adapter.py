@@ -288,7 +288,8 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             grain=Grain(state="unknown", description=None, row_kind="unknown", identity_columns=(), period_column_id=None,
                         decision=Decision(id=registry.get_id("decision", (*table_path, "grain")), state="unknown", actor_id=None,
                             decided_at=None, answer_verbatim=None, proposal_hash=sha256_hex(canonical_json(table.model_dump(mode="json"))), evidence=(), dependencies=())),
-            presence=(), source_rows=None, copy_table_id=registry.get_id("copy-table", table_path), schema_hash=schema_hash)
+            presence=(), source_rows=None, copy_table_id=registry.get_id("copy-table", table_path), schema_hash=schema_hash,
+            schema_name=table.schema_name)
         part = Part(assembly_id=registry.get_id("assembly", table_path), index=0, count=1,
                     inventory_hash=assembly_inventory_hash("TABLE", payload),
                     column_ids=tuple(column.resource.id for column in columns), span_ids=())
