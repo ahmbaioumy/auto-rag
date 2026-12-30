@@ -69,3 +69,26 @@ def test_a_meaning_the_plan_cannot_hold_is_refused(statement):
 ])
 def test_the_exact_forms_still_pass(statement):
     assert sn.translate(statement, CARD, max_chars=1000).accepted
+
+
+def test_a_model_that_says_nothing_ends_the_question_truthfully():
+    """One question has one time limit; an empty or late reply is said as such and no second way is started."""
+    from autorag.engine.confirm_way import ConfirmWay
+
+    asked = []
+
+    class Silent:
+        def ready_adapter(self):
+            return object()
+
+        def enabled(self):
+            return True
+
+        def plan_form(self, *_args, seconds, deadline, **_more):
+            asked.append(seconds)
+            return None
+
+    way = ConfirmWay.__new__(ConfirmWay)
+    way._set = lambda key: 90
+    assert way._ready(Silent())
+    assert way._ask(Silent(), "q", "u", "s", __import__("time").monotonic() - 1) is None and not asked

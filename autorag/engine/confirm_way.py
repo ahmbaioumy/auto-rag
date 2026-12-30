@@ -13,6 +13,7 @@ import collections
 import datetime as _dt
 import difflib
 import re
+import time
 from decimal import Decimal
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
@@ -1020,9 +1021,15 @@ class ConfirmWay:
         if said:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
         user = "\n".join(lines)
-        reply = self._ask(ai, user, principal_id, system)
+        seconds = self._set("confirm_model_seconds")  # ONE limit for the question: the try and every new try share it
+        deadline = time.monotonic() + seconds
+        reply = self._ask(ai, user, principal_id, system, deadline)
         if reply is None:
-            return None
+            if not self._ready(ai):
+                return None  # no model to ask: the app's other way answers
+            # the model was asked and gave nothing: asking it again on another way would only make the person wait longer
+            late = time.monotonic() >= deadline - 1
+            return self._refuse(principal_id, "CONFIRM-AI-LATE" if late else "CONFIRM-AI-EMPTY")
         made = self._read(layer, reply)
         first = (reply, made[1] if made[0] == "refused" else "")
         for _again in range(self._set("confirm_repairs")):
@@ -1030,7 +1037,7 @@ class ConfirmWay:
                 break
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
-                              principal_id, system)
+                              principal_id, system, deadline)
             if again is None:
                 break
             reply = again
@@ -1055,9 +1062,17 @@ class ConfirmWay:
             return self._refuse(principal_id, "CONFIRM-MISSING")
         return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason=made[1])
 
-    def _ask(self, ai: Any, user: str, principal_id: str, system: str) -> str | None:
+    @staticmethod
+    def _ready(ai: Any) -> bool:
+        ready = getattr(ai, "ready_adapter", None)
+        return callable(ready) and ready() is not None and ai.enabled()
+
+    def _ask(self, ai: Any, user: str, principal_id: str, system: str, deadline: float) -> str | None:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            return None
         got = ai.plan_form(user, principal_id, system_prompt=system, schema=_SCHEMA, think=False,
-                           seconds=self._set("confirm_model_seconds"), max_tokens=self._set("confirm_out_tokens"),
+                           seconds=seconds, deadline=deadline, max_tokens=self._set("confirm_out_tokens"),
                            schema_name="statement", free_text="reply")
         return str(got["reply"]) if got and got.get("reply") else None
 
