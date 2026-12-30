@@ -149,7 +149,8 @@ def _facts_of(db: sqlite3.Connection, group_id: str, table: str) -> TopicFacts:
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
           "topic_coverage", "topic_blocks", "topic_code_coverage", "topic_links", "topic_lookups", "topic_unshared",
           "topic_state")
-_EMPTY = {"topic_tables": "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTEGER,identity_namespace TEXT",
+_EMPTY = {"topic_unshared": "group_id TEXT,name TEXT",
+          "topic_tables": "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTEGER,identity_namespace TEXT",
           "topic_columns": "group_id TEXT,column_id TEXT,name TEXT,sql_type TEXT,scale INTEGER",
           **{name: "group_id TEXT" for name in ("topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
                                                 "topic_coverage", "topic_blocks", "topic_code_coverage",

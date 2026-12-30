@@ -79,7 +79,7 @@ def tables(store, source, shown) -> set[str]:
 
 
 def numbers(engine, operation: str, column: str, **more):
-    plan = {"operation": operation, "column": column, "filters": [], "split": [], "year": None, "month": None,
+    plan = {"operation": operation, "column": column, "filters": [], "split": [], "year": 0, "month": 0,
             "top": 0, **more}
     found = engine.calculate(plan, "ann")
     return found
@@ -96,4 +96,33 @@ def test_a_table_without_a_date_is_published_and_answers(tmp_path_factory, order
     assert not listed.get("left"), listed
     counted = numbers(engine, gm.ROWS, "products")
     assert "30" in str(counted), counted
+    case.doCleanups()
+
+
+def test_sums_of_joined_tables_are_the_sums_of_the_source(tmp_path_factory):
+    """A second way: the source's own SUM. A child row never multiplies a parent's figure."""
+    case = unittest.TestCase()
+    folder = tmp_path_factory.mktemp("sums")
+    engine, *_ = publish(folder, orders=True, case=case)
+    with closing(sqlite3.connect(folder / "shop.sqlite")) as db:
+        for column in ("orders.freight", "order_lines.pieces"):
+            table, name = column.split(".")
+            expected = db.execute(f"SELECT SUM({name}) FROM {table}").fetchone()[0]
+            found = numbers(engine, gm.OP_SUM, column)
+            print(column, expected, found)
+            assert str(expected) in str(found).replace(",", ""), (column, expected, found)
+    case.doCleanups()
+
+
+def test_the_other_tables_are_published_when_no_topic_table_stands(tmp_path_factory, monkeypatch):
+    """A dated list whose figures fail the check must not take every other table with it."""
+    from types import SimpleNamespace
+
+    from autorag.engine import build_run
+
+    monkeypatch.setattr(build_run, "reconcile",
+                        lambda *a, **k: SimpleNamespace(ok=False, failures=("made to fail",)))
+    case = unittest.TestCase()
+    engine, *_ = publish(tmp_path_factory.mktemp("failed"), orders=True, case=case)
+    assert "30" in str(numbers(engine, gm.ROWS, "products"))
     case.doCleanups()

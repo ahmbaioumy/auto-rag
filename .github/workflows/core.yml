@@ -254,7 +254,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
+          python -m pytest -q -rs -p no:cacheprovider -o faulthandler_timeout=600 @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
     if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && !startsWith(github.ref_name, 'ci/core-chat-') }}

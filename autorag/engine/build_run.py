@@ -320,8 +320,10 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     for approved in maps:
         result = materialize(ready, approved, service=svc)
         scan_answers.block(ready, approved, unread, result.readiness, svc)
-        why = _unanswerable(result.readiness, svc) if reconcile(ready, approved, service=svc).ok else \
-            text(svc, "counts_do_not_match")
+        checked = reconcile(ready, approved, service=svc)
+        if not checked.ok:  # which check failed: counts and names only, no value of the data
+            logging.getLogger("autorag.build").warning("topic_counts_do_not_match %s", " | ".join(checked.failures))
+        why = _unanswerable(result.readiness, svc) if checked.ok else text(svc, "counts_do_not_match")
         if not why:
             used.append(approved)
             blocks += [b.reason for b in result.readiness.blocks]
@@ -340,7 +342,9 @@ def finish(root: Path, svc: Any, actor: str) -> str:
                        and c.id in ("copy", "shorter", "longer") for i in c.effect.target_ids)
     _used_tables(ready, packages, used, reasons, svc, copies, frozenset(as_they_are))
     # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
-    mark = layer_mark(used, ready) if used or not maps else NOTHING + combined_hash(maps)
+    mark = layer_mark(used, ready)  # no topic table stands: the other tables are still there as they are
+    if mark == NOTHING and maps:
+        mark = NOTHING + combined_hash(maps)
     journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)
     return mark
 
