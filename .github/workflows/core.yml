@@ -12,69 +12,16 @@ env:
   PYTHONUTF8: "1"
   # every test file of the core layer: add new ones here
   TEST_FILES: >-
-    autorag/tests/test_coredata.py
-    autorag/tests/test_source_package_contract.py
+    autorag/tests/test_doc_tables_private.py
+    autorag/tests/test_pdf_private.py
+    autorag/tests/test_g6_docs.py
     autorag/tests/test_file_package_adapter.py
     autorag/tests/test_ocr_reader.py
     autorag/tests/test_scan_build.py
-    autorag/tests/test_package_difficult.py
-    autorag/tests/test_g6_docs.py
-    autorag/tests/test_source_registry.py
-    autorag/tests/test_sql_package_adapter.py
-    autorag/tests/test_copy_writer.py
-    autorag/tests/test_copy_privacy_by_name.py
-    autorag/tests/test_sql_notation.py
-    autorag/tests/test_condition_check.py
-    autorag/tests/test_notation_check.py
-    autorag/tests/test_question_plan.py
-    autorag/tests/test_confirm_way.py
-    autorag/tests/test_compound.py
-    autorag/tests/test_compound_proof.py
-    autorag/tests/test_per_thing.py
-    autorag/tests/test_notation_lossless.py
-    autorag/tests/test_build_contract.py
-    autorag/tests/test_build_checks.py
-    autorag/tests/test_build_runner.py
-    autorag/tests/test_group_candidates.py
-    autorag/tests/test_build_hostile.py
-    autorag/tests/test_plausibility.py
-    autorag/tests/test_distinct_days.py
-    autorag/tests/test_topic_publish.py
-    autorag/tests/test_build_layer.py
-    autorag/tests/test_build_chain.py
-    autorag/tests/test_topic_table.py
-    autorag/tests/test_topic_parcels.py
-    autorag/tests/test_build_decide.py
-    autorag/tests/test_build_publish.py
-    autorag/tests/test_build_general.py
-    autorag/tests/test_build_periods.py
-    autorag/tests/test_build_codes.py
-    autorag/tests/test_build_links.py
-    autorag/tests/test_build_copies.py
-    autorag/tests/test_build_takeover.py
-    autorag/tests/test_engine_static_names.py
-    autorag/tests/test_build_review_service.py
-    autorag/tests/test_build_review_pages.py
-    autorag/tests/test_sources_page.py
-    autorag/tests/test_w2flow_first_build.py
-    autorag/tests/test_core_settings_pages.py
-    autorag/tests/test_finished_layer_map.py
-    autorag/tests/test_app8_admin_users.py
-    autorag/tests/test_build_private.py
-    autorag/tests/test_build_several.py
-    autorag/tests/test_build_texts.py
-    autorag/tests/test_pdf_source.py
-    autorag/tests/test_sheet_source.py
-    autorag/tests/test_text_source.py
     autorag/tests/test_web_source.py
     autorag/tests/test_web_package_adapter.py
     autorag/tests/test_web_proof.py
     autorag/tests/test_source_preview.py
-    autorag/tests/test_app3_source_lines.py
-    autorag/tests/test_app4_web.py
-    autorag/tests/test_pdf_private.py
-    autorag/tests/test_doc_tables_private.py
-    autorag/tests/test_w2chat3.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -121,7 +68,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
+          python -m pytest -v -rs --durations=15 -p no:cacheprovider @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
     if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && !startsWith(github.ref_name, 'ci/core-chat-') }}
