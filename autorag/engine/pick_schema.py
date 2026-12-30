@@ -1,85 +1,131 @@
-"""Small, rights-filtered choice schemas for deterministic calculation planning."""
+"""The lists the model chooses from (`chat.reading_way` = pick | both): a JSON schema for bound output.
+
+The menu holds only what the person may see, of the tables whose cards the model reads. The model writes no SQL: it names a
+calculation and points at tables and columns; `pick_compile` writes the statement. Stored values are offered as a list where a
+column has few of them."""
 from __future__ import annotations
 
-import json
-import re
-from typing import Any, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any, Mapping, Sequence
 
+from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 
-NOT_CLEAR = "not_clear"
-NOT_IN_DATA = "not_in_data"
-CHOICE_SENTINELS = (NOT_CLEAR, NOT_IN_DATA)
-TEMPLATES = (
-    "total", "count_of_lines", "count_of_things", "average_per_line", "average_per_thing",
-    "share", "ratio_of_sums", "smallest", "largest", "ranking", "per_period",
-    "compare_two_periods", "threshold_per_thing", "none_of_another_table", "at_least_one_of_another_table",
-    "one_stored_value_of_one_thing", "difference_of_two_dates", "compare_two_dates", "distinct_over_several_tables",
-)
-AVAILABLE_TEMPLATES = frozenset({"total", "count_of_lines", "count_of_things", "average_per_line",
-                                "smallest", "largest", "ranking", "per_period", "compare_two_periods"})
+NONE, NOT_CLEAR, NOT_IN_DATA = "none", "not_clear", "not_in_data"
+FIGURES = {"total": "SUM", "average": "AVG", "smallest": "MIN", "largest": "MAX"}
+PER_THING = {"per_thing_average": "AVG", "per_thing_smallest": "MIN", "per_thing_largest": "MAX"}
+CALCULATIONS = (*FIGURES, "count_rows", "count_different", *PER_THING, "things_having", "things_with", "things_without",
+                "share", "value_of_one", NOT_CLEAR, NOT_IN_DATA)
+COMPARISONS = ("=", "!=", "<", "<=", ">", ">=")
+MOST_VALUES = 40  # a column with more stored values is not listed value by value: the model writes the value
+MOST_CONDITIONS = 5
 
 
-def _enum(values: Sequence[str]) -> dict[str, Any]:
-    return {"type": "string", "enum": [*dict.fromkeys(values), *CHOICE_SENTINELS]}
+@dataclass(frozen=True)
+class Column:
+    table: str  # the name on the card
+    name: str
+    numeric: bool = False
+    date: bool = False
+    group: bool = False
+    identity: bool = False
+    operations: frozenset = frozenset()
+    values: tuple[str, ...] = ()
+    product: tuple[str, str] = ()  # the two columns of a price times its pieces
+
+    @property
+    def id(self) -> str:
+        return f"{self.table}.{self.name}"
 
 
-def _visible_entries(layer: Any, table_ids: Sequence[str] | None) -> list[Mapping[str, Any]]:
-    allowed = set(table_ids) if table_ids is not None else None
-    known_tables = set(layer.tables)
-    if allowed is not None and not allowed <= known_tables:
-        raise ValueError("table selection is outside this person's visible layer")
-    return [entry for entry in layer.entries if entry["table"] in known_tables
-            and (allowed is None or entry["table"] in allowed)]
+@dataclass
+class Menu:
+    tables: tuple[str, ...]
+    columns: dict[str, Column]  # "table.column" -> what may be said about it
+    links: tuple[tuple[str, str, str, str], ...] = ()  # (child table, column, parent table, column)
+    keys: dict[str, str] = field(default_factory=dict)  # table -> the column that tells its rows apart
 
 
-def make_schema(layer: Any, question: str, today: str, *, count_tokens: Callable[[str], int],
-                token_budget: int, table_ids: Sequence[str] | None = None) -> dict[str, Any]:
-    """Build stage one (tables) or stage two (details). `layer` must already be rights-filtered."""
-    if not isinstance(today, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", today):
-        raise ValueError("today must be an ISO calendar date")
-    entries = _visible_entries(layer, table_ids)
-    tables = sorted({entry["table"] for entry in entries})
-    if table_ids is None:
-        payload = {"stage": "tables", "today": today, "tables": _enum(tables)}
-    else:
-        columns = [entry for entry in entries if entry.get("kind") == gm.COLUMN]
-        measures = [entry for entry in entries if entry.get("kind") in (gm.COLUMN, gm.PRODUCT)]
-        ids = lambda items: [str(entry["id"]) for entry in items]
-        filter_ids = [str(entry["id"]) for entry in columns]
-        group_ids = [str(entry["id"]) for entry in columns if entry.get("group")]
-        date_ids = [str(entry["id"]) for entry in columns
-                    if layer.raw[str(entry["id"])].role == gm.R_DATE]
-        values = {identifier: layer.stored(identifier) for identifier in filter_ids}
-        properties: dict[str, Any] = {
-            "thing_counted": _enum([*tables, *ids(columns)]), "population": _enum(tables),
-            "measure": _enum(ids(measures)), "date_role": _enum(date_ids),
-            "period_kind": _enum(["all", "year", "month", "relative_days"]),
-            "period_value": {"type": "string"},
-            "filters": {"type": "array", "items": {"type": "object", "properties": {
-                "column": _enum(filter_ids), "comparison": _enum(["=", "!=", "<", "<=", ">", ">="]),
-                "value": {"type": "string"}, "question_words": {"type": "string"}},
-                "required": ["column", "comparison", "value", "question_words"], "additionalProperties": False}},
-            "grouping": _enum(group_ids), "order": _enum(["ascending", "descending"]),
-            "limit": {"type": "integer"}, "template": _enum(sorted(AVAILABLE_TEMPLATES)),
-            "second_period_kind": _enum(["year", "month"]), "second_period_value": {"type": "string"},
-        }
-        visible = {str(entry["id"]): {"name": str(entry.get("name", entry["id"])),
-                   "unit": str(entry.get("unit", "")), "meaning": str(entry.get("meaning", ""))[:120]}
-                   for entry in entries if entry.get("kind") in (gm.COLUMN, gm.PRODUCT)}
-        payload = {"stage": "details", "today": today, "question": question, "visible": visible,
-                   "not_available": [name for name in TEMPLATES if name not in AVAILABLE_TEMPLATES],
-                   "stored_values": values, "schema": {"type": "object", "properties": properties,
-                       "required": list(properties), "additionalProperties": False}}
-    encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    if count_tokens(encoded) > token_budget:
-        payload["over_budget"] = True
-    return payload
+def _short(identifier: str) -> str:
+    return identifier.rsplit(".", 1)[-1]
 
 
-def question_words(question: str, accounted: Sequence[str]) -> list[str]:
-    """Return question tokens not covered by the selected evidence phrases."""
-    tokens = re.findall(r"[^\W_]+|[^\w\s]", question.casefold(), re.UNICODE)
-    covered = {part.casefold() for phrase in accounted for part in re.findall(r"[^\W_]+|[^\w\s]", phrase,
-                                                                               re.UNICODE)}
-    return [token for token in tokens if token not in covered]
+def menu_of(layer: Any, chosen: Sequence[str], parts: Mapping[str, Sequence[str]]) -> Menu:
+    """`layer`: confirm_way.Layer (rights already applied). `chosen`: table ids of the cards; `parts`: name -> table ids of a
+    table kept in parts (offered under the one name the card gives it)."""
+    called = {t: _short(t) for t in chosen}
+    for name, members in parts.items():
+        if members[0] in called:
+            called[members[0]] = name
+    columns: dict[str, Column] = {}
+    keys: dict[str, str] = {}
+    for table, name in called.items():
+        for identifier in layer.columns(table):
+            entry, shown = layer.raw.get(identifier), layer.shown.get(identifier)
+            if entry is None or shown is None:
+                continue
+            kind = str(entry.column_type or "").split("(", 1)[0].strip().casefold()
+            column = Column(name, entry.column, numeric=kind in cg.mg._NUMERIC_TYPES,  # noqa: SLF001
+                            date=entry.role == gm.R_DATE, group=bool(shown["group"]), identity=entry.role == gm.R_ID,
+                            operations=frozenset(shown["operations"]),
+                            values=tuple(sorted(set(layer.stored(identifier)))))
+            columns[column.id] = column
+        key = cg._naming_key(layer.catalogue, layer.raw, table)  # noqa: SLF001
+        if key is not None:
+            keys[name] = key.column
+    for entry in layer.catalogue.entries:
+        if entry.kind == gm.PRODUCT and entry.id in layer.shown and entry.table in called and len(entry.parts) == 2:
+            column = Column(called[entry.table], entry.name, numeric=True,
+                            operations=frozenset(layer.shown[entry.id]["operations"]),
+                            product=(entry.parts[0][0], entry.parts[1][0]))
+            columns[column.id] = column
+    later = {t for members in parts.values() for t in members[1:]}
+    links = tuple(dict.fromkeys((called[k.child], k.column, called[k.parent], k.parent_column) for k in layer.links
+                                if k.child in called and k.parent in called and k.child not in later
+                                and k.parent not in later))
+    return Menu(tuple(dict.fromkeys(called.values())), columns, links, keys)
+
+
+def _one_of(values: Sequence[str]) -> dict[str, Any]:
+    return {"type": "string", "enum": list(dict.fromkeys(values))}
+
+
+def _object(properties: Mapping[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "properties": dict(properties), "required": list(properties), "additionalProperties": False}
+
+
+def _conditions(menu: Menu) -> dict[str, Any]:
+    plain = [c for c in menu.columns.values() if not c.date and not c.product]
+    listed = [c for c in plain if 0 < len(c.values) <= MOST_VALUES]
+    open_ = [c.id for c in plain if c not in listed]
+    branches = [_object({"words": {"type": "string"}, "column": _one_of([c.id]), "compare": _one_of(COMPARISONS),
+                         "value": _one_of(c.values)}) for c in listed]
+    if open_:
+        branches.append(_object({"words": {"type": "string"}, "column": _one_of(open_), "compare": _one_of(COMPARISONS),
+                                 "value": {"type": "string"}}))
+    if not branches:
+        return {"type": "array", "items": {"type": "string"}, "maxItems": 0}
+    return {"type": "array", "items": {"anyOf": branches}, "maxItems": MOST_CONDITIONS}
+
+
+def schema(menu: Menu) -> dict[str, Any]:
+    """The order of the fields is the order the model decides in."""
+    columns = list(menu.columns)
+    groups = [c.id for c in menu.columns.values() if c.group]
+    dates = [c.id for c in menu.columns.values() if c.date]
+    conditions = _conditions(menu)
+    return _object({
+        "calculation": _one_of(CALCULATIONS),
+        "of": _one_of([*menu.tables, *columns]),
+        "for_each_thing": _one_of([NONE, *menu.tables, *groups]),
+        "each_has": _object({"compare": _one_of((NONE, *COMPARISONS)), "number": {"type": "integer"}}),
+        "other_table": _one_of([NONE, *menu.tables]),
+        "conditions": conditions,
+        "part": conditions,
+        "date": _one_of([NONE, *dates]),
+        "periods": {"type": "array", "maxItems": 2,
+                    "items": _object({"from": {"type": "string"}, "to": {"type": "string"}})},
+        "group_by": _one_of([NONE, *(["year", "month"] if dates else []), *menu.tables, *groups]),
+        "top": {"type": "integer"},
+        "order": _one_of(["largest_first", "smallest_first"]),
+    })

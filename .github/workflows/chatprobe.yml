@@ -15,7 +15,7 @@ jobs:
   ask:
     if: ${{ contains(github.event.head_commit.message, '[probe]') }}
     runs-on: windows-latest
-    timeout-minutes: 190
+    timeout-minutes: 230
     strategy:
       fail-fast: false
       max-parallel: 8
@@ -49,13 +49,13 @@ jobs:
           git show 29f59493b78d2bc43d7e474a6f983ce9bcf3defe:scripts/bench/sentences.json > "$RUNNER_TEMP/new.json"
           cp scripts/bench/sentences.json "$RUNNER_TEMP/hard.json"
       - name: Ask
-        timeout-minutes: 180
+        timeout-minutes: 215
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           [ -f "$RUNNER_TEMP/${{ matrix.set }}.json" ] || echo "[]" > "$RUNNER_TEMP/${{ matrix.set }}.json"
-          python -u scripts/bench/chatmeasure.py --set ${{ matrix.set }} --model ${{ matrix.model }} --minutes 165 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out chatprobe-out
+          python -u scripts/bench/chatmeasure.py --set ${{ matrix.set }} --model ${{ matrix.model }} --ways sql,pick,both --minutes 200 --sqlite-dir bench-sqlite --sentences "$RUNNER_TEMP/${{ matrix.set }}.json" --model-cache .bench-models --out chatprobe-out
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

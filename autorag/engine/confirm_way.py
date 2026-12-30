@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import datetime as _dt
 import difflib
+import json
 import re
 import time
 from decimal import Decimal
@@ -20,7 +21,7 @@ from typing import Any, Mapping, Sequence
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
-from autorag.engine import ask_back, compound, language, plan_list, plan_way, sql_notation
+from autorag.engine import ask_back, compound, language, pick_compile, pick_schema, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
@@ -331,6 +332,7 @@ class Layer:
             chosen.append(table)
             blocks[table] = block
         chosen = [t for t in self.tables if t in blocks]  # the layer's own order: the same start for the model's cache
+        self.carded = (chosen[:], parts)  # what the model was shown: the lists of the pick way hold no other table
         called = {t: (whole_of[t][0] if t in whole_of else t.split(".")[-1]) for t in blocks}
         links = [f'"{called[k.child]}"."{k.column}" = "{called[k.parent]}"."{k.parent_column}"'
                  for k in self.links if k.child in blocks and k.parent in blocks and k.child not in later
@@ -806,6 +808,20 @@ class Reading:
 _PERIOD = ("year", "month", "from", "to")
 
 
+def _meaning(made: tuple) -> tuple:
+    """What a reading calculates, written one way: two ways of reading agree when this is the same."""
+    def one(form: Mapping[str, Any]) -> str:
+        kept = {k: v for k, v in form.items() if v not in (0, "", None, False, [], ())}
+        kept["filters"] = sorted((f["column"], f.get("op", "="), str(f["value"]).casefold()) for f in form["filters"])
+        kept["split"] = sorted(form["split"])
+        if not (form["year"] or form.get("from") or {cg.YEAR, cg.MONTH} & set(form["split"])):
+            kept.pop("date", None)  # a date column with no period changes no figure
+        return repr(sorted(kept.items()))
+
+    said = [one(form) for form, _joins in made[2]]
+    return made[1], tuple(said if made[1] in (compound.SHARE, compound.WITHOUT, compound.LOOKUP) else sorted(said))
+
+
 # ---- the order of the buttons -----------------------------------------------------------------------------------------------
 
 def evidence(layer: Layer, reading: Reading) -> tuple[int, int]:
@@ -905,6 +921,10 @@ class ConfirmWay:
 
     def on(self) -> bool:
         return str(self.way._ai("confirm_way", "confirm_way")) == "on"  # noqa: SLF001
+
+    def reading_way(self) -> str:
+        """How the model reads a question: it writes a statement (sql), it chooses from lists (pick), or both apart."""
+        return str(self.engine._service.engine_setting("chat", "reading_way"))  # noqa: SLF001
 
     def forget(self, principal_id: str, conversation_id: str) -> None:
         self._pending.pop((principal_id, conversation_id), None)
@@ -1130,63 +1150,111 @@ class ConfirmWay:
             return None
         periods = self._periods_of(catalogue, entries, principal_id)
         e._tls.catalogue = catalogue  # noqa: SLF001
-        cards = Layer(catalogue, entries, dated, members).cards(ai.count_tokens, self._set("confirm_card_tokens"), periods)
-        system = e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + cards  # noqa: SLF001
         earlier = self._confirmed.get(key)
         lines = [f"EARLIER QUESTION: {earlier[0]}", f"EARLIER STATEMENT: {earlier[1]}"] if earlier else []
         lines.append(f"QUESTION: {dated}")
         if said:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
         user = "\n".join(lines)
-        seconds = self._set("confirm_model_seconds")  # ONE limit for the question: the try and every new try share it
-        deadline = time.monotonic() + seconds
-        reply = self._ask(ai, user, principal_id, system, deadline)
-        if reply is None:
+        seconds = self._set("confirm_model_seconds")  # ONE limit for one way of reading: the try and every new try share it
+
+        def cards_of(turned: bool) -> tuple[str, Layer]:
+            shown = Layer(catalogue, entries, dated, members)
+            return shown.cards(ai.count_tokens, self._set("confirm_card_tokens"), periods, turned=turned), shown
+
+        def read(way: str, asked: str, turned: bool, deadline: float) -> tuple[str, tuple, str] | None:
+            """(the statement or the model's status line, what was made of it, the reply as given). None: no reply."""
+            cards, shown = cards_of(turned)
+            e._tls.catalogue = catalogue  # noqa: SLF001
+            if way == "sql":
+                system = e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + cards  # noqa: SLF001
+                reply = self._ask(ai, asked, principal_id, system, deadline)
+                return None if reply is None else (reply, self._read(layer, reply), reply)
+            chosen, parts = shown.carded
+            menu = pick_schema.menu_of(shown, chosen, {n: m for n, m in parts.items() if m[0] in chosen})
+            system = e._service.load_prompt("chat_pick_prompt") + "\n\nSCHEMA\n" + cards  # noqa: SLF001
+            choice = self._choose(ai, asked, principal_id, system, pick_schema.schema(menu), deadline)
+            if choice is None:
+                return None
+            written = pick_compile.write(menu, choice)
+            given = json.dumps(choice, ensure_ascii=False, separators=(",", ":"))
+            if written.status:
+                return written.status, (written.status, "", ""), given
+            if not written.sql:
+                return "", ("refused", written.why, ""), given
+            return written.sql, self._read(layer, written.sql), given
+
+        def turn(way: str) -> tuple[str, tuple, tuple, str, float] | None:
+            """One way of reading with its new tries: (statement, made, the first try, reply as given, the deadline)."""
+            deadline = time.monotonic() + seconds
+            got = read(way, user, False, deadline)
+            if got is None:
+                return None
+            statement, made, given = got
+            first = (given, made[1] if made[0] == "refused" else "")
+            for _again in range(self._set("confirm_repairs")):
+                if made[0] != "refused":
+                    break
+                more = (f"{user}\nYOUR {'STATEMENT' if way == 'sql' else 'CHOICE'}: {given}\n"
+                        f"The program cannot calculate it: {made[1]}\n"
+                        + ("Write a corrected statement that keeps every condition of the question." if way == "sql"
+                           else "Choose again and keep every condition of the question."))
+                again = read(way, more, False, deadline)
+                if again is None:
+                    break
+                statement, made, given = again
+            if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
+                made = ("closed", "", "")
+            return statement, made, first, given, deadline
+
+        chosen_way = self.reading_way()
+        began = time.monotonic()
+        turns = {name: turn(name) for name in (("sql", "pick") if chosen_way == "both" else (chosen_way,))}
+        answered = [name for name, found in turns.items() if found is not None]
+        if not answered:
             if not self._ready(ai):
                 return None  # no model to ask: the app's other way answers
             # the model was asked and gave nothing: asking it again on another way would only make the person wait longer
-            late = time.monotonic() >= deadline - 1
+            late = time.monotonic() - began >= seconds - 1
             return self._refuse(principal_id, "CONFIRM-AI-LATE" if late else "CONFIRM-AI-EMPTY")
-        made = self._read(layer, reply)
-        first = (reply, made[1] if made[0] == "refused" else "")
+        # the way that stands for the question: the first one with a plan
+        main = next((name for name in answered if turns[name][1][0] == "plan"), answered[0])
+        reply, made, first, given, deadline = turns[main]
+        other = next((turns[name] for name in answered if name != main and turns[name][1][0] == "plan"), None)
+        self.last[key] = {"reply": given, "status": made[0], "first": first[0], "first_why": first[1],
+                          "why": made[1] if made[0] == "refused" else "",
+                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else [],
+                          "ways": {name: {"status": found[1][0], "reply": found[3],
+                                          "plan": [f for f, _ in found[1][2]] if found[1][0] == "plan" else []}
+                                   for name, found in turns.items() if found is not None}}
 
         def read_again() -> tuple | None:
-            """(form, joins) of the same question read with the cards in another order; None: no plan of one statement."""
-            if str(self.way._ai("confirm_two_readings", "confirm_two_readings")) != "on":  # noqa: SLF001
+            """(form, joins) of the same question read a second time: by the other way, or by the same one with the cards
+            in another order. None: no plan of one statement."""
+            if other is not None:
+                return other[1][2][0] if other[1][1] == compound.ONE else None
+            if chosen_way == "both" or str(self.way._ai("confirm_two_readings", "confirm_two_readings")) != "on":  # noqa: SLF001
                 return None
-            other = Layer(catalogue, entries, dated, members).cards(ai.count_tokens, self._set("confirm_card_tokens"),
-                                                                    periods, turned=True)
-            began = time.monotonic()
-            e._tls.catalogue = catalogue  # noqa: SLF001
-            second = self._ask(ai, user, principal_id,
-                               e._service.load_prompt("chat_notation_prompt") + "\n\nSCHEMA\n" + other,  # noqa: SLF001
-                               deadline)
-            got = self._read(layer, second) if second is not None else ("",)
-            self.last[key] = {**self.last.get(key, {}), "second_reply": second or "",
-                              "second_seconds": round(time.monotonic() - began, 2)}
-            return got[2][0] if got[0] == "plan" and got[1] == compound.ONE else None
-        for _again in range(self._set("confirm_repairs")):
-            if made[0] != "refused":
-                break
-            again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
-                                  "Write a corrected statement that keeps every condition of the question.",
-                              principal_id, system, deadline)
-            if again is None:
-                break
-            reply = again
-            made = self._read(layer, reply)
-        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1],
-                          "why": made[1] if made[0] == "refused" else "",
-                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else []}
-        if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
+            began_again = time.monotonic()
+            second = read(chosen_way, user, True, deadline)
+            self.last[key] = {**self.last.get(key, {}), "second_reply": second[2] if second else "",
+                              "second_seconds": round(time.monotonic() - began_again, 2)}
+            found = second[1] if second else ("",)
+            return found[2][0] if found[0] == "plan" and found[1] == compound.ONE else None
+
+        if closed and made[0] != "plan":
             return self._refuse(principal_id, cg.PROTECTED)
+        confirmed = earlier[2] if earlier else None
         if made[0] == "plan":
             kind, statements, group = made[1], made[2], made[3]
+            if other is not None and _meaning(made) != _meaning(other[1]):
+                both = self._offer_both(layer, question, principal_id, key, (made, other[1]), reply, confirmed)
+                if both is not None:
+                    return both
             if kind != compound.ONE:
-                return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply,
-                                           earlier[2] if earlier else None)
-            return self._offer(layer, question, principal_id, key, statements[0][0], statements[0][1], reply,
-                               earlier[2] if earlier else None, read_again)
+                return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply, confirmed)
+            return self._offer(layer, question, principal_id, key, statements[0][0], statements[0][1], reply, confirmed,
+                               read_again)
         if made[0] == "UNSUPPORTED" and _all_named(layer):  # a few words that are all names or values: which of these?
             return self._ask_which(layer, question, principal_id, key)
         if made[0] == "CLARIFY":
@@ -1194,6 +1262,14 @@ class ConfirmWay:
         if made[0] == "MISSING":
             return self._refuse(principal_id, "CONFIRM-MISSING")
         return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason=made[1])
+
+    def _choose(self, ai: Any, user: str, principal_id: str, system: str, schema: Mapping[str, Any],
+                deadline: float) -> Mapping[str, Any] | None:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            return None
+        return ai.plan_form(user, principal_id, system_prompt=system, schema=schema, think=False, seconds=seconds,
+                            deadline=deadline, max_tokens=self._set("confirm_out_tokens"), schema_name="choice")
 
     @staticmethod
     def _ready(ai: Any) -> bool:
@@ -1318,6 +1394,35 @@ class ConfirmWay:
     def _offer_several(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], kind: str,
                        statements: Sequence[tuple[dict[str, Any], Any]], group: str, reply: str,
                        confirmed: Mapping[str, Any] | None) -> Any:
+        reading = self._several(layer, principal_id, kind, statements, group, confirmed)
+        if not isinstance(reading, Reading):
+            return reading  # the true reason
+        if not reading.marks:
+            return self._figure(principal_id, key, question, reading, reply)
+        return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),
+                             not other_date(layer, reading.form))
+
+    def _offer_both(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str],
+                    made: Sequence[tuple], reply: str, confirmed: Mapping[str, Any] | None) -> Any:
+        """The two ways read different calculations: both are asked about and neither stands first. None: one of them may
+        not be offered to this person (the other is then handled like any reading)."""
+        found: list[Reading] = []
+        for _plan, kind, statements, group in made:
+            if kind == compound.ONE:
+                reading = self._reading(layer, statements[0][0], statements[0][1], confirmed, principal_id)
+            else:
+                reading = self._several(layer, principal_id, kind, statements, group, confirmed)
+            if not isinstance(reading, Reading):
+                return None
+            found.append(reading)
+        if found[0].sentence == found[1].sentence:
+            return None
+        self.last[key] = {**self.last.get(key, {}), "differ": True}
+        return self._buttons(principal_id, key, question, found, reply, get_message("CONFIRM-ASK"), False)
+
+    def _several(self, layer: Layer, principal_id: str, kind: str, statements: Sequence[tuple[dict[str, Any], Any]],
+                 group: str, confirmed: Mapping[str, Any] | None) -> Any:
+        """The reading of a calculation of several statements, or the answer that says why it cannot be calculated."""
         e = self.engine
         top, low = statements[0][0].get("top", 0), bool(statements[0][0].get("low"))
         forms = [{k: v for k, v in form.items() if k != "low"} for form, _ in statements]
@@ -1360,12 +1465,8 @@ class ConfirmWay:
         marks = tuple(dict.fromkeys(marks))
         if marks:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
-        reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
-                          tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
-        if not marks:
-            return self._figure(principal_id, key, question, reading, reply)
-        return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),
-                             not other_date(layer, reading.form))
+        return Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
+                       tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
 
     def _ask_which(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str]) -> Any:
         """The model cannot tell what is meant: up to three calculations out of the layer that the question names."""

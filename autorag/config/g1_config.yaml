@@ -97,6 +97,12 @@ paths:
     recommended: "autorag/config/prompts/chat_notation.md"
     range: "a text file; the model gets it with the tables the person may see"
     topic: "answers"
+  chat_pick_prompt:
+    name: "Instructions for the chat model that chooses the calculation from lists"
+    default: "autorag/config/prompts/chat_pick.md"
+    recommended: "autorag/config/prompts/chat_pick.md"
+    range: "a text file; the model gets it with the tables the person may see"
+    topic: "answers"
   question_plan_prompt:
     default: "autorag/config/prompts/question_plan.md"
     description: "Default system prompt used by model_adapter when no explicit prompt file is supplied."
@@ -995,6 +1001,11 @@ join_evidence:
     integer: [int, integer, bigint, smallint, tinyint, mediumint, int2, int4, int8]
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
+chat:
+  # Topic: answers. Plain name: "How the AI reads a question". Default sql, recommended sql, range sql | pick | both.
+  # sql: the AI writes a statement. pick: it chooses from the lists of the tables. both: the two are read apart; where they
+  # differ, the person is asked.
+  reading_way: "sql"
 answer:
   max_empty_value_share: 0.05
   # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.

@@ -79,10 +79,20 @@ class Asked:
         way.on = lambda: True
         if not hasattr(ai, "systems"):
             real, ai.systems, ai.real = ai.plan_form, [], ai.plan_form
+            ai.memo, ai.saved = {}, 0.0
 
             def watched(question: str, principal: str, **more: Any) -> Any:
+                # the ways of reading are measured one after another: the same call is made once, its time counts for each
                 ai.systems.append(more["system_prompt"])
-                return real(question, principal, **more)
+                key = (question, principal, more["system_prompt"], json.dumps(more.get("schema"), sort_keys=True))
+                if key in ai.memo:
+                    got, took = ai.memo[key]
+                    ai.saved += took
+                    return got
+                began = time.monotonic()
+                got = real(question, principal, **more)
+                ai.memo[key] = (got, time.monotonic() - began)
+                return got
 
             ai.plan_form = watched
 
@@ -91,13 +101,15 @@ class Asked:
         place = (user, conversation)
         way.last.pop(place, None)
         way._pending.pop(place, None)  # noqa: SLF001
+        self.ai.saved = 0.0
         began = time.monotonic()
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
-        record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
+        record: dict[str, Any] = {"seconds": round(time.monotonic() - began + self.ai.saved, 2),
+                                  "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
                       why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
-                      way="confirm" if last else "other",
+                      way="confirm" if last else "other", ways=last.get("ways", {}), differ=bool(last.get("differ")),
                       second_reply=last.get("second_reply", ""), second_seconds=last.get("second_seconds", 0))
         if out.choices:
             none = get_message("CONFIRM-NONE")
@@ -212,11 +224,13 @@ def topic_questions(folder: Path) -> tuple[list[dict[str, Any]], Any, Any]:
 def run(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     A.STEP_SECONDS = 300  # a turn is up to two model calls on a slow machine; its seconds are reported as they are
-    out_file = args.out / f"chatmeasure-{args.set}.json"
-    records: list[dict[str, Any]] = []
+    ways = args.ways.split(",")
+    every: dict[str, list[dict[str, Any]]] = {name: [] for name in ways}
 
     def save() -> None:
-        out_file.write_text(json.dumps(records, indent=1, default=str) + "\n", encoding="utf-8")
+        for name, found in every.items():
+            (args.out / f"chatmeasure-{args.set}-{name}.json").write_text(
+                json.dumps(found, indent=1, default=str) + "\n", encoding="utf-8")
 
     databases: dict[str, Any] = {}
     server = None
@@ -259,47 +273,51 @@ def run(args: argparse.Namespace) -> int:
                 break
             name = row.get("database", "")
             one = asked[name]
-            try:
-                if args.set == "topic":
-                    kind, key, doubt = row["kind"], row["key"], ""
-                else:
-                    kind = R._sql_kind(row)  # noqa: SLF001
-                    key, doubt = R._key(databases[name].path, row)  # noqa: SLF001
-                if doubt:
-                    raise RuntimeError(f"doubtful key: {doubt}")
-                if args.set != "topic" and kind == "answer":
-                    key = with_ties(databases[name].path, str(row.get("sql") or row.get("expected")), key)
-                record = A.limited(one.ask, row["sentence"], root(row), kind, key)
-                record.update(kind=kind, key=[list(k) for k in key[:12]])
-            except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
-                traceback.print_exc()
-                record = {"outcome": "fault", "fault": f"{type(error).__name__}: {error}"[:300]}
-            record.update(id=row["id"], database=name, sentence=row["sentence"])
-            records.append(record)
-            save()
-            print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
-                  f"{record.get('message_id')} {record.get('verdict')} {record.get('reply', '')[:250]!r} "
-                  f"{record.get('marked', '')}", flush=True)
-        for kind in ("answer", "refuse", "ask"):
-            found = [r for r in records if r.get("kind") == kind]
-            if found:
-                counts = collections.Counter(r["outcome"] for r in found)
-                print(f"TOTAL {kind} {len(found)}: {dict(counts)}")
-                firsts = collections.Counter(first_of(r) for r in found)
-                print(f"SCORE {kind} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
-                      f"{firsts['refused']}; beside it: right at once {counts['right_at_once']}, right button offered "
-                      f"{counts['right_click']}; no reading first {sum(1 for r in found if r.get('no_first'))}")
-                for variant in ("one",):
-                    got = [r.get("variants", {}).get(variant) for r in found]
-                    firsts = collections.Counter(v["first"] if v else first_of(r) for v, r in zip(got, found))
-                    offered = sum(1 for v, r in zip(got, found)
-                                  if (v["offered"] if v else r["outcome"] == "right_click"))
-                    print(f"VARIANT {variant} {kind} {len(found)}: first button right {firsts['right']}, wrong "
-                          f"{firsts['wrong']}, refused {firsts['refused']}; right button offered {offered}")
-        seconds = [r["seconds"] for r in records if "seconds" in r] or [0]
-        late = sum(1 for r in records if r.get("message_id") == "CONFIRM-AI-LATE")
-        print(f"TOTAL model {args.model}: seconds median {statistics.median(seconds)} slowest {max(seconds)}, "
-              f"model too late {late}")
+            ai.memo.clear() if hasattr(ai, "memo") else None
+            for chosen in ways:
+                one.engine._confirm_way.reading_way = lambda chosen=chosen: chosen  # noqa: SLF001
+                records = every[chosen]
+                try:
+                    if args.set == "topic":
+                        kind, key, doubt = row["kind"], row["key"], ""
+                    else:
+                        kind = R._sql_kind(row)  # noqa: SLF001
+                        key, doubt = R._key(databases[name].path, row)  # noqa: SLF001
+                    if doubt:
+                        raise RuntimeError(f"doubtful key: {doubt}")
+                    if args.set != "topic" and kind == "answer":
+                        key = with_ties(databases[name].path, str(row.get("sql") or row.get("expected")), key)
+                    record = A.limited(one.ask, row["sentence"], f"{root(row)}:{chosen}", kind, key)
+                    record.update(kind=kind, key=[list(k) for k in key[:12]])
+                except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
+                    traceback.print_exc()
+                    record = {"outcome": "fault", "fault": f"{type(error).__name__}: {error}"[:300]}
+                record.update(id=row["id"], database=name, sentence=row["sentence"])
+                records.append(record)
+                save()
+                print(f"SENT {chosen} {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
+                      f"{record.get('message_id')} {record.get('reply', '')[:250]!r} {record.get('marked', '')}", flush=True)
+        for way_name, records in every.items():
+            for kind in ("answer", "refuse", "ask"):
+                found = [r for r in records if r.get("kind") == kind]
+                if found:
+                    counts = collections.Counter(r["outcome"] for r in found)
+                    print(f"TOTAL {way_name} {kind} {len(found)}: {dict(counts)}")
+                    firsts = collections.Counter(first_of(r) for r in found)
+                    print(f"SCORE {way_name} {kind} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
+                          f"{firsts['refused']}; beside it: right at once {counts['right_at_once']}, right button offered "
+                          f"{counts['right_click']}; no reading first {sum(1 for r in found if r.get('no_first'))}")
+                    for variant in ("one",):
+                        got = [r.get("variants", {}).get(variant) for r in found]
+                        firsts = collections.Counter(v["first"] if v else first_of(r) for v, r in zip(got, found))
+                        offered = sum(1 for v, r in zip(got, found)
+                                      if (v["offered"] if v else r["outcome"] == "right_click"))
+                        print(f"VARIANT {way_name} {variant} {kind} {len(found)}: first button right {firsts['right']}, wrong "
+                              f"{firsts['wrong']}, refused {firsts['refused']}; right button offered {offered}")
+            seconds = [r["seconds"] for r in records if "seconds" in r] or [0]
+            late = sum(1 for r in records if r.get("message_id") == "CONFIRM-AI-LATE")
+            print(f"TOTAL model {args.model} way {way_name}: seconds median {statistics.median(seconds)} slowest {max(seconds)}, "
+                  f"model too late {late}")
     finally:
         save()
         if server is not None:
@@ -312,7 +330,7 @@ def run(args: argparse.Namespace) -> int:
                 traceback.print_exc()
         for database in databases.values():
             database.bench.close()
-    return 0 if any(r["outcome"] != "fault" for r in records) else 1
+    return 0 if any(r["outcome"] != "fault" for found in every.values() for r in found) else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -323,6 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--minutes", type=float, default=0)
+    parser.add_argument("--ways", default="sql", help="ways of reading, comma apart: sql, pick, both")
     parser.add_argument("--model", default="8b", help="a key of `models` in scripts/bench/settings.yaml")
     return run(parser.parse_args(argv))
 
