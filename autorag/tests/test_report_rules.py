@@ -44,9 +44,9 @@ def app(tmp_path_factory):
     made = build([source], svc=svc, data=data)
     store = KnowledgeStore(replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
     service = BuildReviewService(data, svc=svc)
-    held = SimpleNamespace(layer=None, engine=None)
+    held = SimpleNamespace(layer=None, engine=None, admin=None)
     words = Words(svc)
-    rules = report_rules.ReportRules(svc, data, engine=lambda: held.engine, say=words, private=service)
+    rules = report_rules.ReportRules(svc, data, engine=lambda: held.engine, say=words, private=service, knowledge=lambda: held.admin)
     rules.store = store
     auth = tr._auth(case)  # noqa: SLF001
 
@@ -56,9 +56,9 @@ def app(tmp_path_factory):
         source_, shown = held.layer
         auth.grant_resource("analyst", [source_.source_id])
         gate = af.make_gate(shown, AuthPolicySource(auth))
-        held.engine = app_main.build_source_components(
+        held.engine, _entry, held.admin = app_main.build_source_components(
             source_, store=store, config=shown.load(), config_service=shown, pack={}, egress=egress,
-            audit=AuditStore(folder / "audit.sqlite"), gate=gate, auth=auth)[0]
+            audit=AuditStore(folder / "audit.sqlite"), gate=gate, auth=auth)
 
     service.publisher = rules.publisher = publisher
     service.served = lambda: str((layer_publish.served_record(store) or {}).get("map", ""))
@@ -141,10 +141,16 @@ def test_a_rule_that_needs_a_closed_column_asks_why_and_opens_with_one_click(app
     assert rules.decide(who, asked["id"], "open") == "saved"
 
 
-def test_saved_sql_is_read_and_a_column_that_looks_like_people_is_said(app):
+def test_saved_sql_is_read_and_a_column_that_looks_like_people_asks_why_and_opens_with_one_click(app):
     rules, who = app.rules, app.who
     rules.add({"agents.sql": b"SELECT AgentName, COUNT(*) AS CallsByAgent FROM Calls GROUP BY AgentName"})
-    items = {i["name"]: i for r in rules.overview()["reports"] for i in r["items"] if r["name"] == "agents.sql"}
-    print(items)
-    assert items["calls by agent"]["state"] in ("question", "closed")
-    print(rules.question(items["calls by agent"]["link"], who))
+    items = [i for r in rules.overview(who)["reports"] for i in r["items"] if r["name"] == "agents.sql"]
+    assert [i["state"] for i in items] == ["closed"]
+    asked = rules.question(items[0]["link"], who)
+    assert "Calls.AgentName" in asked["title"] and "describes a person" in asked["text"]
+    assert [value for value, _label in asked["choices"]] == ["open", "later"]
+    assert rules.decide(who, asked["id"], "open") == "saved"
+    after = rules.question(items[0]["link"], who)
+    print(after)
+    assert after["sides"][0]["number"] == "75"
+    assert rules.decide(who, after["id"], "yes") == "saved"

@@ -63,7 +63,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         question = request.query_params.get("question", "")
         try:
             data = await run_in_threadpool(service.question, question, admin) if question \
-                else await run_in_threadpool(service.overview)
+                else await run_in_threadpool(service.overview, admin)
         except Exception:  # noqa: BLE001 - the page says so; the layer in use is untouched
             data = {"screen": "error"}
         return shown(request, token, data)
