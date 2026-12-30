@@ -142,6 +142,7 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
                  "source_changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
                  "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
+    "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
     "filter_elsewhere": MSG_FILTER_ELSEWHERE,
@@ -1595,6 +1596,9 @@ class AnswerEngine:
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.unnamed and out.message_id is None:
                 notes = (*out.answer_notes, AnswerNote("only_number", (), "CAT-NOTE-ONLY-NUMBER"))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+            if prepared.union is not None and out.message_id is None and (remarks := shapes.remarks(self, prepared, principal_id)):
+                notes = (*out.answer_notes, *(AnswerNote(kind, values, message) for kind, values, message in remarks))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
                 notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))

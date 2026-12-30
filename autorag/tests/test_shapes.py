@@ -280,3 +280,133 @@ def test_different_things_two_links_away(traders, lending):
     for app, statement in ((traders, f"SELECT COUNT(DISTINCT m.maker_name) FROM {goods}"),
                            (lending, f"SELECT COUNT(DISTINCT p.press_name) FROM {lent}")):
         assert _ran(app, statement)[0] is None, statement  # equal names are different things
+
+
+# ---- shape 3: two dates of one record ------------------------------------------------------------------------------------------
+
+def _moment(rng: random.Random, number: int) -> str:
+    if number % 17 == 0:
+        return "2024-02-29 00:00:00"  # leap day, midnight
+    if number % 13 == 0:
+        return f"2024-03-{number % 27 + 1:02d} 00:00:00"
+    return (_dt.datetime(2024, 1, 1) + _dt.timedelta(seconds=rng.randrange(0, 200 * 86400))).isoformat(" ")
+
+
+def _delivery(db) -> None:
+    """Dates without a time: ordered, promised, delivered; delivered is sometimes empty and sometimes before ordered."""
+    rng = random.Random(31)
+    db.execute("CREATE TABLE parcels (parcel_id INTEGER PRIMARY KEY, carrier TEXT NOT NULL, ordered_date DATE NOT NULL, "
+               "promised_date DATE NOT NULL, delivered_date DATE)")
+    db.execute("CREATE TABLE parcel_events (event_id INTEGER PRIMARY KEY, parcel_id INTEGER NOT NULL REFERENCES parcels, "
+               "note TEXT NOT NULL)")
+    rows = []
+    for number in range(1, 201):
+        start = _dt.date(2024, 1, 20) + _dt.timedelta(rng.randrange(60))
+        promised = start + _dt.timedelta(rng.randrange(1, 10))
+        done = None if number % 11 == 0 else start + _dt.timedelta(rng.randrange(-2, 15))
+        rows.append((number, ("Red", "Blue", "Green")[number % 3], start.isoformat(), promised.isoformat(),
+                     None if done is None else done.isoformat()))
+    db.executemany("INSERT INTO parcels VALUES (?,?,?,?,?)", rows)
+    db.executemany("INSERT INTO parcel_events VALUES (?,?,?)",  # doubled child rows change nothing
+                   [(i, rng.randrange(1, 201), "seen") for i in range(1, 601)])
+
+
+def _helpdesk(db) -> None:
+    """Moments to the second: opened and closed, some across midnight, some still open."""
+    rng = random.Random(32)
+    db.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, team TEXT NOT NULL, opened_at DATETIME NOT NULL, "
+               "closed_at DATETIME)")
+    rows = []
+    for number in range(1, 181):
+        opened = _dt.datetime.fromisoformat(_moment(rng, number))
+        if number % 7 == 0:
+            opened = opened.replace(hour=23, minute=59, second=59)
+        closed = None if number % 9 == 0 else opened + _dt.timedelta(seconds=rng.choice((1, 90, 3600, 86400, 200000)))
+        rows.append((number, ("A", "B")[number % 2], opened.isoformat(" "), closed and closed.isoformat(" ")))
+    db.executemany("INSERT INTO calls VALUES (?,?,?,?)", rows)
+
+
+@pytest.fixture(scope="module")
+def parcels(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "parcels", _delivery)
+    yield app
+    world.close()
+
+
+@pytest.fixture(scope="module")
+def helpdesk(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "helpdesk", _helpdesk)
+    yield app
+    world.close()
+
+
+DAYS = "CAST(julianday({end}) - julianday({start}) AS INTEGER)"
+SECONDS = "(CAST(strftime('%s', {end}) AS INTEGER) - CAST(strftime('%s', {start}) AS INTEGER))"
+
+
+def test_later_than_and_days_between(parcels):
+    days = DAYS.format(start="ordered_date", end="delivered_date")
+    _check(parcels, "SELECT COUNT(*) FROM parcels WHERE delivered_date > promised_date",
+           "SELECT COUNT(*) FROM parcels WHERE delivered_date > promised_date")
+    _check(parcels, "SELECT COUNT(*) FROM parcels WHERE delivered_date = promised_date",
+           "SELECT COUNT(*) FROM parcels WHERE delivered_date = promised_date")
+    _check(parcels, "SELECT carrier, COUNT(*) FROM parcels WHERE delivered_date > promised_date GROUP BY carrier",
+           "SELECT carrier, COUNT(*) FROM parcels WHERE delivered_date > promised_date GROUP BY carrier")
+    _check(parcels, "SELECT AVG(DATEDIFF(day, ordered_date, delivered_date)) FROM parcels",
+           f"SELECT AVG({days}) FROM parcels")
+    _check(parcels, "SELECT MIN(DATEDIFF(day, ordered_date, delivered_date)) FROM parcels",
+           f"SELECT MIN({days}) FROM parcels")
+    _check(parcels, "SELECT carrier, MAX(DATEDIFF(day, ordered_date, delivered_date)) FROM parcels GROUP BY carrier",
+           f"SELECT carrier, MAX({days}) FROM parcels GROUP BY carrier")
+    _check(parcels, "SELECT COUNT(*) FROM parcels WHERE DATEDIFF(day, ordered_date, delivered_date) > 7",
+           f"SELECT COUNT(*) FROM parcels WHERE {days} > 7")
+
+
+def test_elapsed_time_and_midnight(helpdesk):
+    seconds = SECONDS.format(start="opened_at", end="closed_at")
+    for unit, size in (("second", 1), ("minute", 60), ("hour", 3600)):
+        _check(helpdesk, f"SELECT SUM(DATEDIFF({unit}, opened_at, closed_at)) FROM calls",
+               f"SELECT SUM({seconds} / {size}.0) FROM calls")
+    _check(helpdesk, "SELECT AVG(DATEDIFF(day, opened_at, closed_at)) FROM calls",  # calendar days: 23:59:59 + 1 s is one
+           "SELECT AVG(" + DAYS.format(start="date(opened_at)", end="date(closed_at)") + ") FROM calls")
+    _check(helpdesk, "SELECT COUNT(*) FROM calls WHERE DATEDIFF(hour, opened_at, closed_at) >= 24",
+           f"SELECT COUNT(*) FROM calls WHERE {seconds} >= 86400")
+    _check(helpdesk, "SELECT team, COUNT(*) FROM calls WHERE DATEDIFF(day, opened_at, closed_at) = 1 GROUP BY team",
+           "SELECT team, COUNT(*) FROM calls WHERE " + DAYS.format(start="date(opened_at)", end="date(closed_at)")
+           + " = 1 GROUP BY team")
+
+
+def test_empty_and_negative_are_said_and_the_unit_is_said(parcels):
+    _path, engine, user = parcels
+    engine._tls.catalogue = None  # noqa: SLF001
+    statement = "SELECT AVG(DATEDIFF(day, ordered_date, delivered_date)) FROM parcels"
+    out = engine._confirm_way.answer("What is the average number of days to deliver?", user, "gap-1",  # noqa: SLF001
+                                     _Says(statement))
+    assert out.choices and "calendar days" in out.choices[0].label, out
+    engine._tls.catalogue = None  # noqa: SLF001
+    out = engine._confirm_way.clicked(out.choices[0].label, user, "gap-1")  # noqa: SLF001
+    said = " ".join(out.note_texts)
+    empty = _hand(parcels, "SELECT COUNT(*) FROM parcels WHERE delivered_date IS NULL")[0][1]
+    early = _hand(parcels, "SELECT COUNT(*) FROM parcels WHERE delivered_date < ordered_date")[0][1]
+    assert f"{empty} have one of the two dates empty" in said and f"{early} have the second date before" in said, said
+
+
+def test_the_time_for_the_server_passes_the_guard(parcels):
+    """The SQL Server form of the same plan is one the read-only guard accepts."""
+    from sqlglot import exp
+
+    from autorag.engine import metric_guards as mg
+    from autorag.engine.sql_guard import validate_and_bound_sql
+
+    for kind in ("day", "second", "hour"):
+        gap = exp.Anonymous(this=mg.GAP, expressions=[exp.Literal.string(kind), exp.column("a", table="t"),
+                                                      exp.column("b", table="t")])
+        plan = exp.select(exp.alias_(exp.Sum(this=gap), "value")).from_(exp.table_("t"))
+        sql = mg.Decision(True, plan=plan, columns=("value",)).sql("tsql")
+        assert "DATEDIFF" in sql.upper(), sql
+        validate_and_bound_sql(sql, allowed_tables=["t"], dialect="tsql")
+
+
+def test_dates_of_two_records_are_not_compared(parcels):
+    assert _ran(parcels, "SELECT COUNT(*) FROM parcels p JOIN parcel_events e ON e.parcel_id = p.parcel_id "
+                         "WHERE e.note > p.ordered_date")[0] is None

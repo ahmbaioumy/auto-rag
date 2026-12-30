@@ -136,6 +136,7 @@ class Table:
     date_via: tuple[str, str, str, str] | None = None
     parts: tuple[str, ...] = ()  # other tables that hold rows of this one table (kept in parts)
     keep: tuple[str, ...] = ()  # the columns the calculation reads, when the rows are read through `derived_source`
+    gaps: tuple[tuple[str, str, str, str], ...] = ()  # (column made, kind, from, to): times between two dates of one row
 
 
 ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
@@ -170,7 +171,12 @@ def derived_source(table: Table, alias: str) -> exp.Expression:
     rows: exp.Expression | None = None
     for index, name in enumerate((table.name, *table.parts)):
         own = f"gm_u{index}"
-        read = [exp.alias_(exp.column(c, table=own), c) for c in table.keep] or [exp.alias_(exp.Literal.number(1), "gm_one")]
+        # parts name their columns (their order may differ); a single table hands on every column, as a row rule may need it
+        read = [exp.alias_(exp.column(c, table=own), c) for c in table.keep] if table.parts else [exp.Star()]
+        read += [exp.alias_(exp.Anonymous(this=GAP, expressions=[exp.Literal.string(kind), exp.column(a, table=own),
+                                                                exp.column(b, table=own)]), made)
+                 for made, kind, a, b in table.gaps]
+        read = read or [exp.alias_(exp.Literal.number(1), "gm_one")]
         one = exp.select(*read).from_(_table_node(name).as_(own))
         rows = one if rows is None else exp.union(rows, one, distinct=False)
     assert rows is not None
@@ -320,10 +326,48 @@ class Decision:
         if self.plan is None:
             raise ValueError(self.reason or "refused")
         if str(dialect).lower() in _TSQL_NAMES:
-            return _for_tsql(self.plan).sql(dialect=dialect)
+            return _for_tsql(_gaps(self.plan, tsql=True)).sql(dialect=dialect)
         if str(dialect).lower() == "sqlite":
-            return _count_by_value_index(self.plan).sql(dialect=dialect)
+            return _count_by_value_index(_gaps(self.plan, tsql=False)).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+GAP = "GM_GAP"  # the time from one date of a row to another, written per database when the query is sent
+GAP_SECONDS = {"second": 1, "minute": 60, "hour": 3600}  # elapsed time; "day" counts calendar days
+
+
+def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
+    """GM_GAP(kind, from, to) as the database calculates it. Empty when one of the two is empty; negative when `to` is first."""
+    def seconds(start: exp.Expression, end: exp.Expression) -> exp.Expression:
+        if tsql:
+            return exp.Anonymous(this="DATEDIFF", expressions=[exp.var("second"), start, end])
+
+        def at(value: exp.Expression) -> exp.Expression:  # whole seconds: a float difference of days is never cut off
+            day = exp.Anonymous(this="julianday", expressions=[value])
+            return exp.cast(exp.Paren(this=exp.Add(this=exp.Mul(this=day, expression=exp.Literal.number(86400)),
+                                                   expression=exp.Literal.number("0.5"))), "BIGINT")
+
+        return exp.Paren(this=exp.Sub(this=at(end), expression=at(start)))
+
+    def convert(node: exp.Expression) -> exp.Expression:
+        if not (isinstance(node, exp.Anonymous) and str(node.this) == GAP):
+            return node
+        kind, start, end = node.expressions[0].this, node.expressions[1].copy(), node.expressions[2].copy()
+        if kind != "day":
+            found = seconds(start, end)
+            size = GAP_SECONDS[kind]
+            return found if size == 1 else exp.Paren(this=exp.Div(this=found, expression=exp.Literal.number(f"{size}.0")))
+        if tsql:
+            return exp.Anonymous(this="DATEDIFF", expressions=[exp.var("day"), start, end])
+
+        def day(value: exp.Expression) -> exp.Expression:
+            return exp.Anonymous(this="julianday", expressions=[exp.Anonymous(this="date", expressions=[value])])
+
+        return exp.cast(exp.Paren(this=exp.Sub(this=day(end), expression=day(start))), "BIGINT")
+
+    if not any(str(node.this) == GAP for node in plan.find_all(exp.Anonymous)):
+        return plan
+    return plan.copy().transform(convert)
 
 
 def _count_by_value_index(plan: exp.Expression) -> exp.Expression:
@@ -610,7 +654,7 @@ class _World:
         dated = self.tables.get(table)
         if dated is not None and dated.date_via:
             return dated_source(dated, alias)  # type: ignore[return-value]
-        if dated is not None and (dated.parts or dated.keep):
+        if dated is not None and (dated.parts or dated.keep or dated.gaps):
             return derived_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
 

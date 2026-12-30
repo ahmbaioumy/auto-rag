@@ -460,6 +460,7 @@ def layer(catalogue: Any, allowed: Any, may_read: Any = None) -> list[dict[str, 
 
 def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
+    catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
     names = [plan.column, *(c for c, _ in plan.filters), *plan.groups, *([plan.date_column] if plan.date_column else [])]
     if plan.per and getattr(known.get(plan.per), "kind", "") == gm.COLUMN:  # things told apart by a column: it is read
@@ -471,7 +472,10 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
             raise Refused(UNKNOWN, name=name)
         if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
             raise Refused(PROTECTED)  # never the name of the column or of its table
-        out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
+        if entry.kind == gm.PRODUCT or shapes.is_gap(name):  # what it is made of
+            out += [(entry.table, c) for c, _ in entry.parts]
+        else:
+            out.append((entry.table, entry.column))
     if plan.parts:  # the person needs the same right on every part
         base = known[plan.column].table
         out += [(part, c) for part in plan.parts for table, c in out if table == base]
@@ -480,6 +484,7 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
 
 def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepared:
     """Refuses what the catalogue does not allow, with the true reason. `operation_words`: how the operation is named."""
+    catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
     columns = named_columns(catalogue, plan)
     entry = known[plan.column]
@@ -644,7 +649,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             if found in taken or any(found == k.id for k in keys):
                 found = f"{other.table}_{other.column}".casefold()
             keys.append(mg.Dimension(found, other.table, other.column, other.column_type))
-            needed.append((other.table, other.column))
+            if not shapes.is_gap(name):
+                needed.append((other.table, other.column))
         if is_number:
             literal[found] = (value, True)
         elif name in typed:
@@ -791,4 +797,4 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)
-    return shapes.together(catalogue, prepared) if plan.parts else prepared
+    return shapes.derived(catalogue, prepared)

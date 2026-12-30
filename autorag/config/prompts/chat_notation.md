@@ -13,6 +13,9 @@ THE STATEMENT
 - Things that appear on several rows are counted with COUNT(DISTINCT key column).
 - WHERE: conditions joined by AND only; each compares one column with one value: = <> < <= > >=.
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
+- A time between two dates of one row is DATEDIFF(day, start_column, end_column) (calendar days), or with hour, minute or
+  second for elapsed time; use it inside AVG, SUM, MIN or MAX, or compare it with a number in WHERE. "Later than" or
+  "before" between two dates of one row: WHERE end_column > start_column.
 - Compare a text column with a stored value written exactly as stored.
 - GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too.
 - "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N

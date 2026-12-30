@@ -12,6 +12,7 @@ from sqlglot.dialects.tsql import TSQL
 
 from autorag.engine import catalogue as cg
 from autorag.engine import metric_guards as mg
+from autorag.engine import shapes
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,7 @@ _REASONS: Mapping[str, str] = {
     "empty_link": "The app cannot join over a link with empty or unmatched rows yet.",
     "several_links": "Two connections lead to that table, so the app cannot tell which one is meant.",
     "entity_grouping": "The app groups things with names one by one, not by equal names.",
+    "gap": "A time between two dates is DATEDIFF(day, hour, minute or second, earlier date, later date) of two dates of one row.",
     "exact_time": "This date also holds the time of day: write one day as date >= 'day' AND date < 'the next day'.",
     "tie_order": "The app cannot break ties or order empty figures another way: order by the figure only.",
 }
@@ -359,6 +361,29 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         date_columns[column.id] = column
         return parts, form, column
 
+    def gap(kind: str, start: Column, end: Column) -> Column:
+        """The time between two dates of one row of one table, as a column of the plan."""
+        ends = [_last(column.id) for column in (start, end)]
+        if not (start.date and end.date and start.id != end.id and _table_of(start) == _table_of(end)) \
+                or any(mark in name for name in ends for mark in ".~"):
+            raise _Reject("gap")
+        return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "INTEGER" if kind in ("day", "second")
+                      else "REAL", True, frozenset({"sum", "average", "smallest", "largest"}))
+
+    def written_gap(node: Any) -> Column | None:
+        """DATEDIFF(unit, start, end), written GM_GAP before parsing."""
+        if not isinstance(node, exp.Anonymous) or str(node.this).upper() != mg.GAP:
+            return None
+        arguments = node.expressions
+        if len(arguments) != 3 or not isinstance(arguments[0], exp.Column) or arguments[0].args.get("table") is not None:
+            raise _Reject("gap")
+        used(node)
+        used(arguments[0])
+        kind = used.name(arguments[0].this).casefold()
+        if kind != "day" and kind not in mg.GAP_SECONDS:
+            raise _Reject("gap")
+        return gap(kind, bind(arguments[1]), bind(arguments[2]))
+
     # ---- the figure ----------------------------------------------------------------------------------------------------
     aliases: list[str] = []
     fields: list[Any] = []
@@ -435,7 +460,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             if selected is None:
                 raise _Reject("bad_type")
         else:
-            selected = bind(argument)
+            selected = written_gap(argument) or bind(argument)
         if not base_column(selected):
             raise _Reject("unsupported_shape")  # a figure of a table above the root would be added once per root row
         if not _numeric(selected):
@@ -496,6 +521,18 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
 
     def one_side(left: Any, right: Any, op: str) -> None:
         left, right = plain(left), plain(right)
+        if isinstance(left, exp.Column) and isinstance(right, exp.Column):  # "later than promised": two dates of one row
+            first, second = bind(left), bind(right)
+            kind = "second" if all("time" in c.type.casefold() for c in (first, second)) else "day"
+            filters.append({"column": gap(kind, second, first).id, "value": "0", "op": op})
+            return
+        between = written_gap(left)
+        if between is not None:
+            if not isinstance(right, exp.Literal) or right.is_string or not cg._STORED_NUMBER.fullmatch(str(right.this)):  # noqa: SLF001
+                raise _Reject("unsupported_value")
+            used(right)
+            filters.append({"column": between.id, "value": str(right.this), "op": op})
+            return
         if not isinstance(right, exp.Literal):
             raise _Reject("unsupported_value")
         used(right)
@@ -861,6 +898,8 @@ def _nested(text: str) -> exp.Select | None:
 def translate(text: str, card: Relation, *, max_chars: int) -> Translation:
     """Return an exact catalogue PLAN or a user-displayable refusal; never execute or repair SQL."""
     try:
+        if len(text) <= max_chars:
+            text, max_chars = shapes.marked(text), len(shapes.marked(text))
         nested = _nested(text) if len(text) <= max_chars else None
         plan, whole = _per_thing(nested, card, max_chars) if nested is not None else _translate(text, card, max_chars)
         return Translation(plan=plan, joins=whole)

@@ -1339,7 +1339,7 @@ class ConfirmWay:
         sql, _, after = text[start.start():].split("```")[0].partition(";")
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
-        sql = sql.strip()
+        sql = shapes.marked(sql.strip())
         groups = layer.kept_in_parts()
         flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
         taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
