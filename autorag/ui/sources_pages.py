@@ -114,6 +114,7 @@ class SourcesController:
         self._stop = threading.Event()
         self._tables: list[dict[str, Any]] = []
         self._excel_pending: dict[str, dict[str, Any]] = {}
+        self._listed: dict[str, list[dict[str, Any]]] = {}  # last table list per connection, for use during a Build
         self._picker_lock = threading.Lock()
         self.open_file_dialog = open_file_dialog
         saved_state = self._read_state()
@@ -703,6 +704,15 @@ class SourcesController:
         entry = next((item for item in self._connections() if str(item.get("id") or "") == ident), None)
         if entry is None:
             raise ValueError("connection_not_found")
+        # Every read of the list is one audited query per table and waits for the audit log while a Build writes
+        # it: the page then took seconds. A running Build does not change the list, so the last one is shown.
+        key = json.dumps(entry, sort_keys=True, default=str)
+        if self._state.get("state") == "running" and key in self._listed:
+            return self._listed[key]
+        self._listed[key] = self._read_tables(entry)
+        return self._listed[key]
+
+    def _read_tables(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
         connector = self._connector(entry)
         try:
             status = connector.test_connection()
