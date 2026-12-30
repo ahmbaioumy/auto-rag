@@ -159,6 +159,20 @@ class SourcePreviewTests(unittest.TestCase):
             self.assertEqual(empty["row_count"], {"value": 0})
             self.assertEqual(empty["rows"], [])
 
+    def test_a_number_that_points_at_a_place_is_open_in_a_table_of_persons(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "contacts.sqlite"
+            with closing(sqlite3.connect(source)) as db, db:
+                db.execute("CREATE TABLE contact (contact_id INTEGER PRIMARY KEY, email TEXT, note TEXT, street TEXT, "
+                           "depot_id INTEGER, agent_id INTEGER)")
+                db.executemany("INSERT INTO contact VALUES (?, ?, ?, ?, ?, ?)",
+                               [(i, "a{}@example.invalid".format(i), "called about a parcel", "1 Low Road",
+                                 i % 12 + 1, i % 12 + 1) for i in range(1, 25)])
+            result = read_sql_table(controller_for(source), "invented", "main.contact", 10)
+            covered = {column["name"]: column["covered"] for column in result["columns"]}
+            self.assertEqual(covered, {"contact_id": False, "email": True, "note": True, "street": True,
+                                       "depot_id": False, "agent_id": True}, result)
+
     def test_sql_table_pages_cover_two_hundred_names(self):
         rows = [{"name": "table_{:03d}".format(index), "columns": [{"name": "id", "type": "int"}],
                  "rows": [], "row_count": 0} for index in range(200)]

@@ -163,6 +163,15 @@ def _a_thing(name: str, settings: Any) -> bool:
     return bool(said) and said <= settings.person_thing_words
 
 
+def _number_of_a_thing(name: str, item: Mapping[str, Any], settings: Any) -> bool:
+    """A number named like the key of a place or a thing ("depot_id"): it points there, also where no link is declared.
+    The word before "id" decides, so "agent_id" or "branch_manager_id" stay closed."""
+    words = gm.words_of(name)
+    return (len(words) > 1 and words[-1].casefold() in settings.key_words and not gm.about_persons(words[-2], settings)
+            and gm.names_one_of(words[-2], settings.lookup_words | settings.thing_words, settings)
+            and set(item.get("value_kinds") or ()) <= {"number"})
+
+
 def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str], foreign_keys: Collection[str],
                                settings: Any, rows: int | None, table: str) -> set[str]:
     """The columns of a table of persons without evidence of their own: the table alone protects nothing."""
@@ -190,7 +199,7 @@ def _person_table_open_columns(columns: Mapping[str, Any], keys: Collection[str]
         distinct = item.get("distinct_count")
         counted = rows and _is_int(distinct)
         said = {w.casefold() for w in gm.words_of(name)}  # the words alone, no two of them written as one
-        if name in keys or name in foreign_keys:
+        if name in keys or name in foreign_keys or _number_of_a_thing(name, item, settings):
             opened.add(name)
         elif item.get("date_candidate") is True and not parts & (settings.personal_words | settings.person_part_words):
             opened.add(name)

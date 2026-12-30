@@ -519,6 +519,12 @@ def main(mode: str, out_arg: str) -> int:
             question("User 5 forbidden table", "What is total staff cost in March 2025?", "user-5-no-right",
                      lambda asked, answer: (refused_without_naming(answer, (svc.get_message("MSG-ACL-01"), rs.text("PLAN-SAY-NOT-FOUND"))),
                                      "WRONG NUMBER (the user may not see it)" if rs.shows(answer, forbidden) else ""))
+            # the saved chat opened again: the greeting has no line under it that speaks of a record
+            walk.begin("User 5b saved greeting opened again", "form[action='/ask']")
+            talk = user.locator("#answer input[name=conversation_id]").last.input_value()
+            user.goto(url + "/chat?conversation_id=" + talk)
+            saved = user.locator("article").first.inner_text()
+            walk.done(rs.text("UI-CHAT-HIDDEN-GONE") not in saved, "user-5b-saved-greeting", soft=True, text=saved)
             waiting = rs.text("MSG-AI-09")
             until, ready = time.monotonic() + float(os.environ.get("WALK2_AI_WAIT", "600")), False
             while time.monotonic() < until and not ready:  # the same question until the answer no longer says "getting ready"

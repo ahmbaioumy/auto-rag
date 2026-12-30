@@ -182,6 +182,16 @@ class AfterARestart(unittest.TestCase):
         self.assertNotIn(self.gone, page)
         self.assertIn('class="answer-date"', _last_answer(page))
 
+    def test_a_saved_greeting_has_no_line_under_it(self) -> None:
+        conversation = _conversation(_ask(self, self.client, "Hello"))
+        for again in (False, True):
+            if again:
+                self.restart()
+            page = _reopen(self.client, conversation)
+            self.assertIn("A greeting. It used no data.", page)
+            self.assertNotIn(self.said("UI-CHAT-HIDDEN-GONE"), page)
+            self.assertNotIn(self.gone, page)
+
     def test_it_stays_shown_after_a_second_restart(self) -> None:
         self.restart()
         self.open()

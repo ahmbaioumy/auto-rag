@@ -191,6 +191,15 @@ def choice_form(t: Say, csrf: str, kind: str, name: str, used: bool, connection:
                      t("UI-SOURCE-PREVIEW-LEAVE" if used else "UI-SOURCE-PREVIEW-USE"))
 
 
+def _pdf_choice(t: Say, csrf: str, name: str, used: bool, readable: bool | None) -> str:
+    """A chosen PDF file is said to be used only after somebody opened it and it could be read."""
+    said = choice_form(t, csrf, "pdf", name, used)
+    if not used or readable:
+        return said
+    key = "UI-SOURCE-PREVIEW-NOT-OPENED" if readable is None else "UI-SOURCE-PREVIEW-USED-BROKEN"
+    return said.replace(t("UI-SOURCE-PREVIEW-USED"), t(key), 1)
+
+
 def _item(label: str, href: str, choice: str) -> str:
     return '<li><a href="{}">{}</a> — {}</li>'.format(esc(href), esc(label), choice)
 
@@ -198,7 +207,7 @@ def _item(label: str, href: str, choice: str) -> str:
 def render_catalog(t: Say, csrf: str, min_font_px: int, *, tables: Mapping[str, Any] | None, chosen: set[str],
                    connection: str = "", search: str = "", workbook: str = "", folder_files: Sequence[str] = (),
                    chosen_files: Sequence[str] = (), web: Sequence[Mapping[str, str]] = (), problem: str = "",
-                   connections: Sequence[Mapping[str, str]] = ()) -> str:
+                   connections: Sequence[Mapping[str, str]] = (), read: Mapping[str, bool] | None = None) -> str:
     body = '<p role="alert">{}</p>'.format(why(t, problem)) if problem else ""
     if workbook:
         body += '<h2>{}</h2><p><a href="{}?excel=1">{}</a></p><p>{}</p>'.format(
@@ -230,7 +239,7 @@ def render_catalog(t: Say, csrf: str, min_font_px: int, *, tables: Mapping[str, 
     if folder_files:
         body += "<h2>{}</h2><ul>{}</ul>".format(t("UI-SOURCE-PREVIEW-PDFS"), "".join(
             _item(name, "{}?pdf={}".format(PAGE, quote_plus(name)),
-                  choice_form(t, csrf, "pdf", name, name in chosen_files)) for name in folder_files))
+                  _pdf_choice(t, csrf, name, name in chosen_files, (read or {}).get(name))) for name in folder_files))
     if web:
         body += "<h2>{}</h2><ul>{}</ul>".format(t("UI-SOURCE-PREVIEW-WEB"), "".join(
             _item(row["address"], "{}?web={}".format(PAGE, row["key"]),
@@ -268,7 +277,18 @@ def _pending_workbook(controller: Any, admin: str) -> Mapping[str, Any] | None:
     return pending if pending and pending.get("admin") == admin else None
 
 
+def _stamp(folder: str, name: str) -> tuple[str, int, int]:
+    """One file as it is now: a changed file counts as not opened."""
+    try:
+        found = (Path(folder) / name).stat()
+    except OSError:
+        return (name, 0, 0)
+    return (str(Path(folder) / name), found.st_size, found.st_mtime_ns)
+
+
 def register(app: FastAPI, ctx: AdminContext, controller: Any) -> None:
+    opened: dict[tuple[str, int, int], bool] = {}  # PDF files looked at since the start: could it be read
+
     def say(key: str, **values: Any) -> str:
         return esc(_text(ctx.config, key, **values))
 
@@ -301,6 +321,7 @@ def register(app: FastAPI, ctx: AdminContext, controller: Any) -> None:
             if name not in found["files"]:
                 return render_file({"source": name, "unreadable": True, "reason": "source_missing"}, t, px)
             result = preview_file(Path(found["folder"]) / name, kind="pdf", privacy_policy=policy, limits=limits)
+            opened[_stamp(found["folder"], name)] = not result.get("unreadable")
             return render_file(result, t, px, choice="<p>{}</p>".format(
                 choice_form(t, csrf, "pdf", name, name in found["selected"])))
         if query.get("web"):
@@ -339,6 +360,8 @@ def register(app: FastAPI, ctx: AdminContext, controller: Any) -> None:
         return render_catalog(t, csrf, px, tables=tables, chosen=chosen, connection=connection, search=search,
                               workbook=str(pending.get("filename") or "") if pending else "",
                               folder_files=pdfs["files"], chosen_files=pdfs["selected"], web=web, problem=problem,
+                              read={name: opened[stamp] for name in pdfs["files"]
+                                    if (stamp := _stamp(pdfs["folder"], name)) in opened},
                               connections=[{"id": str(c.get("id") or ""), "name": str(c.get("name") or c.get("id") or "")}
                                            for c in controller._connections()])
 

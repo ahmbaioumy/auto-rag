@@ -16,6 +16,7 @@ from autorag.engine.source_package import (
     Part, Profile, Resource, Rights, Scalar, Span, TablePayload, TextPayload, TypeSpec, Version,
     assembly_inventory_hash, package_hash,
 )
+from autorag.engine.file_private import ColumnRule
 from autorag.engine.pdf_source import read_pdf
 from autorag.engine.sensitive import SensitivePolicy, build_floor_policy
 from autorag.engine.sheet_source import read_workbook
@@ -220,7 +221,8 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
     if result.scan_tables:
         return _with_scan_tables(result, source_path, registry=registry, context=context,
                                  confirmed_tables=tuple(confirmed_tables))
-    if suffix == ".pdf" and result.packages:
+    # a PDF may be nothing but a table with a private column: no page words are kept, the typed table still is
+    if suffix == ".pdf" and (result.packages or not any(unit.state == "unreadable" for unit in result.coverage.units)):
         return _with_pdf_tables(result, source_path, registry=registry, context=context,
                                 confirmed_tables=tuple(confirmed_tables))
     return result
@@ -442,7 +444,10 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
         identity_path = (*table_path, str(column.position))
         decision = context.privacy_decisions.get(("column", *identity_path))
         sensitive_name = bool(policy.name_match(column.name))
-        privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
+        about_a_person = decision is None and ColumnRule(context.svc, policy).private(
+            column.name, [row.cells[index].value for row in table._typed() if row.cells[index].state == "value"
+                          and isinstance(row.cells[index].value, str)], path.stem)
+        privacy = "private" if sensitive_name or about_a_person or decision == "private" else (decision or "unclassified")
         if privacy == "unclassified" and context.judge_values:
             privacy = _judged(context, table, index, column.name)
         elif privacy == "unclassified" and decision is None and context.row_sink is not None:
