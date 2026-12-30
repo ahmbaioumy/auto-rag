@@ -30,7 +30,6 @@ from autorag.engine.build_prompts import Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.build_runner import ModelFailure, Stats, build_chain
-from autorag.engine.metadata_contract import MetadataDecision, MetadataRowDecision
 from autorag.engine.metadata_exchange import ExchangeLimits, read_file
 from autorag.engine.metadata_inventory import build_inventory
 from autorag.engine.metadata_review import MetadataReviewService
@@ -295,12 +294,10 @@ def test_metadata_choice_keeps_the_old_published_answer_running(built):
                      ".csv", ExchangeLimits(100000, 100000, 10, 1000), delimiter=",", encoding="utf-8")
     review = MetadataReviewService(built["data"] / built["svc"].engine_setting(
         "metadata_exchange", "review_database_filename"),
-        busy_timeout_seconds=built["svc"].engine_setting("web", "db_busy_timeout_sec"))
+        busy_timeout_seconds=built["svc"].engine_setting("g9_security", "db_busy_timeout_sec"))
     review.stage_upload(rows, current, actor_id="admin-a")
-    row = review.pending_rows(current)[0]
-    decision = MetadataRowDecision(item_id=entry.item_id, comparison_hash=row.comparison_hash,
-        fields=(MetadataDecision(field_name="description", state="taken", value="admin reviewed description"),))
-    assert review.submit_decisions((decision,), current, actor_id="admin-b") == 1
+    row = review.review(current)[1].rows[0]
+    assert review.submit({1: ("take", row.comparison_hash)}, current, actor_id="admin-b") == 1
     new_data = carried(built["data"])
     sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
                for name, path in built["databases"].items()]

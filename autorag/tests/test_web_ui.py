@@ -873,13 +873,15 @@ class WebUiTests(unittest.TestCase):
                        "/admin/understood/unpublish", "/admin/setup/check", "/admin/setup/own-number",
                        "/admin/model/answers",
                        "/admin/report-rules/add", "/admin/report-rules/answer", "/admin/report-rules/publish",
+                       "/admin/metadata-list/upload", "/admin/metadata-list/decide",
                        *("/admin/build-review/" + name for name in ("answer", "batch", "private", "finish", "publish", "retry", "use-anyway")))
         core = "/admin/core-settings"
         admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
                       "/admin/understood", "/admin/setup/check", "/admin/setup/publish",
                       "/admin/build-review", "/admin/build-review/private", "/admin/chat-feedback",
-                      "/admin/report-rules", "/admin/report-rules/add")
+                      "/admin/report-rules", "/admin/report-rules/add",
+                      "/admin/metadata-list", "/admin/metadata-list/export.csv", "/admin/metadata-list/export.xlsx")
         admin_gets += tuple(core + tail for tail in ("", "/group/{group}", "/instructions", "/file", "/export"))
         expected_routes |= {("GET", "/"), *(("GET", path) for path in admin_gets), *(("POST", path) for path in admin_posts)}
         actual_routes = {(method, route.path) for route in app.routes if getattr(route, "methods", None)
