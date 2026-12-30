@@ -592,7 +592,8 @@ def answer_first_way(service: BuildReviewService) -> None:
         if item.get("entries"):
             service.confirm_list("admin", item["id"], item["proposal_hash"], [e["key"] for e in item["entries"]])
             continue
-        choice = "complete" if item["kind"] == "coverage" else item["choices"][0]["id"]  # the shop is closed after the 27th
+        ids = [c["id"] for c in item["choices"]]
+        choice = "complete" if "complete" in ids else ids[0]  # the shop is closed after the 27th
         result, _ = service.answer("admin", item["id"], item["proposal_hash"], choice, {}, False)
         if result == "confirm":
             service.answer("admin", item["id"], item["proposal_hash"], choice, {}, True)
