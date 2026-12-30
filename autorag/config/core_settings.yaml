@@ -11,6 +11,11 @@ shown:
   build.connect_variants: {min: 1, max: 6, rare: true, unit: columns}
   build.text_link_pairs: {min: 1, max: 4, rare: true, unit: pairs}
   build.examples: {min: 0, max: 3, unit: values}
+  build.example_max_per_layer: {min: 1, max: 5000, rare: true, unit: examples}
+  build.example_time_seconds: {min: 1, max: 120, rare: true, unit: seconds}
+  build.example_notation_chars: {min: 64, max: 20000, rare: true, unit: letters}
+  build.example_retrieval_limit: {min: 3, max: 5, unit: examples}
+  build.example_retrieval_minimum: {min: 3, max: 5, unit: examples}
   build.instruction_tokens: {min: 256, max: 4096, rare: true, unit: pieces}
   build.evidence_tokens: {min: 256, max: 16384, rare: true, unit: pieces}
   build.output_tokens: {min: 256, max: 8192, rare: true, unit: pieces}

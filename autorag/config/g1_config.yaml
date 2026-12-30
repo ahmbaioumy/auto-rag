@@ -2638,6 +2638,41 @@ build:
     range: "0..3"
     help: "Example values shown for one column."
     topic: "build"
+  example_max_per_layer:
+    name: "Most examples made for one confirmed layer"
+    default: 160
+    recommended: 160
+    range: "1..5000"
+    help: "Bounds the saved example count and work in one Build."
+    topic: "build"
+  example_time_seconds:
+    name: "Time spent making examples"
+    default: 8
+    recommended: 8
+    range: "1..120"
+    help: "Bounds the time spent making examples in one Build."
+    topic: "build"
+  example_notation_chars:
+    name: "Longest example calculation"
+    default: 2000
+    recommended: 2000
+    range: "64..20000"
+    help: "Bounds checker work by limiting notation length."
+    topic: "build"
+  example_retrieval_limit:
+    name: "Examples supplied with a question"
+    default: 4
+    recommended: 4
+    range: "3..5"
+    help: "Keeps supplied context small while limiting the number of examples."
+    topic: "build"
+  example_retrieval_minimum:
+    name: "Fewest examples needed for a match"
+    default: 3
+    recommended: 3
+    range: "3..5"
+    help: "Avoids supplying too few examples to provide a useful comparison."
+    topic: "build"
   instruction_tokens:
     name: "Room for instructions"
     default: 1280
