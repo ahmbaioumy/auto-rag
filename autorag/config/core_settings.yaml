@@ -50,6 +50,8 @@ shown:
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
   build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
   build.profile_values: {min: 2, max: 1000, rare: true, unit: values}
+  report_rules.enabled: {}
+  report_rules.page_size: {min: 5, max: 200, rare: true, unit: rows}
   build_route.new_build: {}
   build_route.file_max_rows: {min: 1, max: 5000000, unit: rows}
   build_route.file_max_columns: {min: 1, max: 2000, unit: columns}
@@ -188,6 +190,11 @@ shown:
   update.retry_base_wait_minutes: {min: 1, max: 120, unit: minutes}
   doc_retrieval.pdf_search_min_word_share: {min: 10, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
+  answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
+  answer.confirm_model_seconds: {min: 10, max: 300, rare: true, unit: seconds}
+  answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
+  answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
+  answer.confirm_choices: {min: 1, max: 5, rare: true}
   chat_history.max_turns: {min: 1, max: 10000, unit: answers}
   chat_history.retention_days: {min: 1, max: 3650, unit: days}
   chat_history.feedback_admin_visible: {protects: privacy}
@@ -430,3 +437,6 @@ left_out:
       - generated_measures.person_model_reason_length
       - generated_measures.date_year_digits
       - update.stop_join_seconds
+  - reason: "Only this one value gets a calculation form, so there is nothing to choose."
+    settings:
+      - build.sql_dialect

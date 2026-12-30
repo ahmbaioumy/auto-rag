@@ -1499,9 +1499,9 @@ answer:
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
   # Topic: answers. Plain name: "Ask me to confirm what is calculated". The model reads the question with the cards of the
-  # layer, the app says its reading; what the question does not carry waits for a click. Default off, recommended off (until
-  # the measured numbers are better than without it), range on | off.
-  confirm_way: "off"
+  # layer, the app says its reading; what the question does not carry waits for a click. Default on, recommended on (owner:
+  # unsure = "Do you mean X?"), range on | off.
+  confirm_way: "on"
   # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
   # the model). Larger reads more tables and takes longer.
   confirm_card_tokens: 2500
@@ -2834,6 +2834,11 @@ numbers:
     range: [1024, 1048576]
     topic: "model"
 
+# Rules from the administrator's reports (macros, saved SQL, formulas). The files are read, never run.
+report_rules:
+  enabled: true
+  page_size: 25
+
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
   new_build: false
@@ -2915,6 +2920,13 @@ web_read:
     help: "Made by the Build, taken over at Publish."
     topic: "web sources"
 build:
+  sql_dialect:
+    name: "SQL dialect of the report queries"
+    default: "tsql"
+    recommended: "tsql"
+    range: "tsql"
+    help: "Report queries are read as Microsoft SQL Server writes them: the live source and the stored procedures of the first companies are SQL Server, and the calculation form is written in its notation. Another dialect is read for the inventory only and gets no calculation form."
+    topic: "build"
   read_columns:
     name: "Columns of one table in one call to the AI"
     default: 4

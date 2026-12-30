@@ -54,6 +54,7 @@ class TopicFacts:
             if entry and name(entry) in self.private:
                 why = str(ConfigService().engine_setting("topic_table", "texts")["private_column"])
                 raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
+    named: dict[str, str] = field(default_factory=dict)  # id column -> the approved column that is the NAME of that thing
 
     def unproven_state(self) -> str:
         """Why no figure of this list of states is given ("" = it is one that is proven, or no such list)."""

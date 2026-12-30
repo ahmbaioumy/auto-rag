@@ -209,6 +209,12 @@ class TestCIWorkflow(unittest.TestCase):
         overlap = set(ci_reqs) & set(nodeps_reqs)
         self.assertFalse(overlap, f"Wheels duplicated across requirements-ci.txt and requirements-nodeps.txt: {sorted(overlap)}")
 
+        # the macro readers: a third pinned file (--no-deps, GPL part removed after install), same hashes
+        rules_reqs = self._parse_pinned_requirements(_REQUIREMENTS_CI_PATH.with_name("requirements-rules.txt"))
+        self.assertFalse(set(rules_reqs) & (set(ci_reqs) | set(nodeps_reqs)), "rule wheels pinned twice")
+        for key, sha in rules_reqs.items():
+            self.assertEqual(manifest_wheels.pop(key, None), sha, f"manifest differs for {key[0]}=={key[1]}")
+
         for key, manifest_sha in manifest_wheels.items():
             in_ci = key in ci_reqs
             in_nodeps = key in nodeps_reqs

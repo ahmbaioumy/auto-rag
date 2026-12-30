@@ -1,0 +1,13 @@
+# Readers for macros (rule_vba_file). Not yet part of the product install: nothing in the app uses them.
+# Install with --no-deps: oletools asks for pcodedmp (GPL-3.0), which is deliberately left out, and for
+# easygui and msoffcrypto-tool, which olevba does not need. After installing, delete
+# oletools/thirdparty/xxxswf and oletools/pyxswf.py: that part of the oletools wheel is GPL-3.0.
+# openpyxl (MIT) and et_xmlfile (MIT) are pinned in requirements-ci.txt.
+oletools==0.60.2 \
+    --hash=sha256:72ad8bd748fd0c4e7b5b4733af770d11543ebb2bf2697455f99f975fcd50cc96
+olefile==0.47 \
+    --hash=sha256:543c7da2a7adadf21214938bb79c83ea12b473a4b6ee4ad4bf854e7715e13d1f
+pyparsing==3.3.4 \
+    --hash=sha256:908d480b884e4c8418067f47abf4c4a90ac920b2b4e9436d6ca18080337b2dac
+colorclass==2.2.2 \
+    --hash=sha256:6f10c273a0ef7a1150b1120b6095cbdd68e5cf36dfd5d0fc957a2500bbf99a55

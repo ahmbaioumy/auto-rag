@@ -115,6 +115,7 @@ class LayerSettings:
 def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
                   data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
                   audit: Any = None, packages: Sequence[Any] = (),
+                  extra: dict[str, bytes] | None = None,
                   passages: Path | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
@@ -149,7 +150,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
                            ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.combined_hash(maps)}).encode("utf-8")},
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.combined_hash(maps)}).encode("utf-8"), **(extra or {})},
                                 streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -216,7 +217,7 @@ def served_record(store: KnowledgeStore) -> dict[str, Any] | None:
 
 
 def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, actor: str,
-                audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
+                audit: Any = None, extra: dict[str, bytes] | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
     root = Path(root)
     outcome, packages, maps = build_run.approve_all(root, svc)
@@ -229,7 +230,7 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
-                         audit=audit, packages=packages,
+                         audit=audit, packages=packages, extra=extra,
                          passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
                          else None)
     refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this

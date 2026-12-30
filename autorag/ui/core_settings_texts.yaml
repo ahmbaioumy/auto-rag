@@ -52,6 +52,8 @@ settings:
   build.text_change_share: ["Rows allowed on the wrong side of a document date", "A list counts as before or after a date of a document when at most this share of its rows is on the other side.", "Lists with mixed dates are still placed.", "Only clearly placed lists are used."]
   build.code_share_points: ["Show a code when its share moves by", "A code that keeps its letter but becomes much more or less frequent is shown to you.", "Only big moves are shown.", "Smaller moves are shown too."]
   build.code_share_times: ["Show a code when its share changes by this factor", "The share of a code must also grow or shrink by this factor before it is shown to you.", "Fewer codes are shown.", "More codes are shown."]
+  report_rules.enabled: ["Learn calculations from your reports", "You can add workbooks with macros and SQL files. The app reads them, never runs them, and asks you before a calculation is used.", "On: the page Report calculations is shown.", "Off: no report is read."]
+  report_rules.page_size: ["Report calculations per page", "How many calculations of your reports are shown on one page.", "Longer pages.", "Shorter pages, more clicks."]
   build_route.new_build: ["Use the new way of reading data", "Switches reading your data to the new way, where you answer questions before anything is used.", "On: the next Build uses the new way.", "Off: the next Build works as before."]
   build_route.file_max_rows: ["Most rows in one file", "A file with more rows is not read.", "Bigger files are accepted, reading takes longer.", "Large files are refused."]
   build_route.file_max_columns: ["Most columns in one file", "A file with more columns is not read.", "Wider files are accepted.", "Wide files are refused."]

@@ -60,3 +60,9 @@
 - tzlocal-5.4.5-py3-none-any.whl: MIT
 - tzdata-2026.6-py2.py3-none-any.whl: Apache-2.0
 - urllib3-2.8.1-py3-none-any.whl: MIT
+
+## Readers for macros (2026-12-30, requirements-rules.txt; not yet in offline_manifest.json)
+- oletools-0.60.2-py2.py3-none-any.whl: BSD-2-Clause, EXCEPT its folder oletools/thirdparty/xxxswf (GPL-3.0), which is deleted after installing together with oletools/pyxswf.py; installed without pcodedmp (GPL-3.0)
+- olefile-0.47-py2.py3-none-any.whl: BSD-2-Clause
+- pyparsing-3.3.4-py3-none-any.whl: MIT
+- colorclass-2.2.2-py2.py3-none-any.whl: MIT

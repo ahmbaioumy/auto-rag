@@ -26,7 +26,8 @@ _CONFIG = Path(__file__).resolve().parents[1] / "config"
 _G1 = _CONFIG / "g1_config.yaml"
 _RULES = _CONFIG / "core_settings.yaml"
 SECTIONS = ("build", "build_route", "web_read", "topic_table", "copy_writer", "generated_measures", "answer", "update",
-            "doc_ingest", "doc_retrieval", "chat_history")
+            "doc_ingest", "doc_retrieval", "chat_history",
+            "report_rules")
 PROMPTS = ("build_read_table_prompt", "build_read_text_prompt", "build_connect_columns_prompt",
            "build_connect_text_prompt", "build_question_wording_prompt")
 LINE_ITEMS, LINE_LETTERS = 12, 100  # a "short list": the app's own limit for what one page can hold
