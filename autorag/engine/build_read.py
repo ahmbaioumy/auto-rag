@@ -11,6 +11,7 @@ from autorag.engine.build_contract import (
 )
 from autorag.engine.build_prompts import Instructions, schema
 from autorag.engine.build_runner import Call, Model, Stats, run_unit
+from autorag.engine.group_candidates import cryptic, not_english
 from autorag.engine.package_render import Slice, table_slices, text_slices
 from autorag.engine.source_package import Dependency, Envelope, Evidence
 
@@ -116,6 +117,18 @@ def not_a_unit(value: str, settings: dict[str, Any]) -> bool:
 
 
 VAGUE = "only a general word for a unit"
+REPEATS = "only repeats the name"
+
+
+def _plain_words(text: str) -> set[str]:
+    words = re.findall(r"[^\W_]+", text.casefold())
+    return {w[2:] if len(w) > 4 and w.startswith("\u0627\u0644") else w for w in words if w not in ("the", "of", "a", "an")}
+
+
+def repeats_name(value: str, name: str) -> bool:
+    """A reading that only says the name again explains nothing where the name itself is not understood (another
+    language, or no word at all)."""
+    return (not_english(name) or cryptic(name)) and _plain_words(value) <= _plain_words(name)
 
 
 def vague_unit(value: str, source: str, settings: dict[str, Any]) -> bool:
@@ -131,6 +144,7 @@ def read_table(work: Work, package: Envelope, only: frozenset[str] | None = None
     claims: list[Claim] = []
     comments = {column.resource.id: column.comment for column in package.payload.columns}
     lines = {column.resource.id: f"{column.resource.name} {column.comment or ''}" for column in package.payload.columns}
+    names = {column.resource.id: column.resource.name for column in package.payload.columns}
     for part in table_slices(package, work.settings, work.tokenizer, only, table_level):
         expected = {item.handle: (item.subject, item.field) for item in part.items}
         handles = tuple(expected)
@@ -147,6 +161,8 @@ def read_table(work: Work, package: Envelope, only: frozenset[str] | None = None
                     reason = item.assertion.unknown_reason
                     if item.field == "meaning" and value is not None:
                         value = supported_text(value, comments.get(subject))
+                        if subject in names and repeats_name(value, names[subject]):
+                            value, reason = None, REPEATS
                     if item.field == "unit" and value is not None and not_a_unit(value, work.settings):
                         value, reason = None, "not a unit"
                     if item.field == "unit" and value is not None and vague_unit(value, lines.get(subject, ""), work.settings):

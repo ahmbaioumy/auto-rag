@@ -6,7 +6,9 @@ import html
 import json
 import re
 import unittest
+from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import yaml
@@ -57,6 +59,11 @@ class OneList(unittest.TestCase):
             for choice in rule.choices:
                 self.assertIn(choice, pages.texts()["choices"], rule.dotted)
         self.assertEqual(set(pages.texts()["settings"]), set(core_options.rules()))
+
+    def test_every_share_is_shown_as_percent(self):
+        for rule in core_options.rules().values():
+            if rule.unit == "share":
+                self.assertEqual(rule.scale, 0.01, rule.dotted)
 
     def test_which_sections_can_be_changed_stands_in_one_place(self):
         self.assertEqual(sorted(s for _title, sections in pages.GROUPS.values() for s in sections),
@@ -140,6 +147,123 @@ class Pages(unittest.TestCase):
         self.assertIn("Smallest group of people shown", found)
         self.assertNotIn("Columns read in one go", found)
         self.assertIn("Settings found: 0", self.get("?q=min_persons_in_group"))
+
+    def test_share_settings_are_percent_and_round_trip_without_rounding(self):
+        page = self.get("/group/checks")
+        self.assertIn('name="v:generated_measures.person_value_share" type="number"', page)
+        self.assertIn("%", page)
+        self.assertIn("From 0 to 100 %", page)
+        field = "v:generated_measures.person_value_share"
+        response = self.send("/group/checks", {field: "5"})
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.8)
+        self.assertEqual(self.send("/confirm", {"marker": self.marker(response)}).status_code, 303)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.05)
+        self.assertIn('value="5"', self.get("/group/checks"))
+        response = self.send("/group/checks", {field: "5.1234567"})
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.05)
+        self.assertEqual(self.send("/confirm", {"marker": self.marker(response)}).status_code, 303)
+        self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.051234567)
+        self.assertIn('value="5.1234567"', self.get("/group/checks"))
+        for bad in ("abc", "101"):
+            response = self.send("/group/checks", {field: bad})
+            self.assertEqual(response.status_code, 400)
+            self.assertAlmostEqual(self.svc.engine_setting("generated_measures", "person_value_share"), 0.051234567)
+
+    def test_protection_warning_is_once_and_confirmation_is_still_required(self):
+        page = self.get("/group/checks")
+        self.assertEqual(page.count("CORE-PROTECTED-WARNING"), 0)
+        self.assertEqual(page.count("privacy of people"), 1)
+        self.assertIn("protects people's privacy", html.unescape(page))
+        first = self.send("/group/checks", {"v:generated_measures.min_persons_in_group": "3"})
+        marker = self.marker(first)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "min_persons_in_group"), 5)
+        self.assertEqual(self.send("/confirm", {"marker": marker}).status_code, 303)
+        self.assertEqual(self.svc.engine_setting("generated_measures", "min_persons_in_group"), 3)
+
+    def test_chat_settings_are_grouped_and_search_link_opens_the_closed_group(self):
+        page = self.get("/group/chat")
+        self.assertEqual(page.split('<details class="more', 1)[0].count('<article class="opt"'), 8)
+        self.assertGreater(page.count('<details class="more'), 0)
+        found = self.get("?q=whole question")
+        match = re.search(r'href="(/admin/core-settings/group/chat\?at=answer\.read_whole_sentence#[^"]+)"', found)
+        self.assertIsNotNone(match)
+        opened = self.get(match.group(1).split("#")[0].removeprefix(BASE))
+        self.assertTrue(self.is_open(opened, "answer.read_whole_sentence"))
+        self.assertFalse(self.is_open(page, "answer.read_whole_sentence"))
+
+    def is_open(self, page, dotted):
+        """Whether the setting is visible at the start: outside every list, or in one that stays open with the script."""
+        before = page[:page.index('id="o-s-{}"'.format(dotted.replace(".", "-")))]
+        start = before.rfind("<details")
+        if start < before.rfind("</details>") or start < 0:
+            return True
+        tag = before[start:before.index(">", start) + 1]
+        return " open" in tag and "data-close" not in tag
+
+    def test_every_percent_comes_back_as_typed(self):
+        ctx = SimpleNamespace(config=self.svc)
+        dotted = "generated_measures.person_value_share"
+        rule = core_options.rules()[dotted]
+        for tenth in range(1, 1001):
+            text = format((Decimal(tenth) / 10).normalize(), "f")
+            changes, errors = pages.read_form(ctx, "checks", {"v:" + dotted: text})
+            self.assertEqual(errors, {}, text)
+            stored = changes.get(dotted, self.svc.engine_setting("generated_measures", "person_value_share"))
+            self.assertEqual(stored, float(Decimal(text) / 100), text)
+            self.assertEqual(pages.shown(ctx, rule, stored), text)
+
+    def test_a_size_is_stored_whole_and_a_fraction_that_does_not_fit_is_said(self):
+        ctx = SimpleNamespace(config=self.svc)
+        for dotted, text, stored in (("build_route.file_max_bytes", "1.5", 1_500_000),
+                                     ("topic_table.build_cache_kib", "2.5", 2560),
+                                     ("copy_writer.largest_copy_bytes", "1.5", 1_572_864)):
+            group = pages.group_of(core_options.rules()[dotted])
+            changes, errors = pages.read_form(ctx, group, {"v:" + dotted: text})
+            self.assertEqual((changes, errors), ({dotted: stored}, {}))
+            self.assertIs(type(changes[dotted]), int)
+        for dotted, text in (("build_route.file_max_bytes", "1.0000001"), ("topic_table.build_cache_kib", "2.0001"),
+                             ("copy_writer.largest_copy_bytes", "1.1")):
+            group = pages.group_of(core_options.rules()[dotted])
+            changes, errors = pages.read_form(ctx, group, {"v:" + dotted: text})
+            self.assertEqual(changes, {})
+            self.assertIn("cannot be stored exactly", errors[dotted])
+
+    def test_an_error_in_a_closed_list_opens_it_and_takes_the_focus(self):
+        page = self.get("/group/chat")
+        for start in ('<details class="more chat-more"', '<details class="more"'):
+            inside = page[page.index(start):]
+            dotted = re.search(r'name="v:([^"]+)" type="number"', inside).group(1)
+            self.assertFalse(self.is_open(page, dotted), dotted)
+            response = self.send("/group/chat", {"v:" + dotted: "abc"})
+            self.assertEqual(response.status_code, 400)
+            self.assertTrue(self.is_open(response.text, dotted), dotted)
+            self.assertIn('autofocus name="v:{}"'.format(dotted), response.text)
+            self.assertEqual(response.text.count(" autofocus "), 1)
+
+    def test_a_second_yes_leads_back_to_the_setting_in_its_list(self):
+        dotted = "generated_measures.person_distinct_share"
+        where = "at={0}#o-s-{1}".format(dotted, dotted.replace(".", "-"))
+        first = self.send("/group/checks", {"v:" + dotted: "33"})
+        self.assertIn("/group/checks?" + where, first.text)  # cancel
+        done = self.send("/confirm", {"marker": self.marker(first)})
+        self.assertEqual(done.headers["location"], BASE + "/group/checks?saved=1&" + where)
+        page = self.get("/group/checks?saved=1&at=" + dotted)
+        self.assertTrue(self.is_open(page, dotted))
+        self.assertFalse(self.is_open(self.get("/group/checks"), dotted))
+
+    def test_a_refused_form_keeps_switches_as_they_were_set(self):
+        response = self.send("/group/reading", {"v:build.read_columns": "99", "h:build_route.new_build": "1",
+                                                "v:build_route.new_build": "on"})
+        self.assertEqual(response.status_code, 400)
+        self.assertRegex(response.text, r'name="v:build_route\.new_build" value="on" checked')
+
+    def test_the_lists_are_open_without_the_script_and_the_script_is_there(self):
+        page = self.get("/group/chat")
+        lists = re.findall(r"<details class=\"more[^>]*>", page)
+        self.assertGreater(len(lists), 1)
+        self.assertTrue(all(tag.endswith(" open data-close>") for tag in lists), lists)
+        self.assertIn('<script src="/static/lists.js" defer></script>', page)
+        self.assertEqual(self.admin.get("/static/lists.js", headers=_HOST).status_code, 200)
 
     def test_only_an_administrator_with_the_form_token_changes_something(self):
         user = self.world.signed_in("ann")

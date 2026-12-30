@@ -15,6 +15,7 @@ from autorag.engine.build_contract import (
 from autorag.engine.build_connect import Canonical, ConnectedGroup
 from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, month_span, ordered
 from autorag.engine.build_prompts import texts
+from autorag.engine.group_candidates import cryptic, not_english, stem
 from autorag.engine.package_render import column_line
 from autorag.engine.source_package import Dependency, Evidence
 
@@ -124,23 +125,26 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     periods_of = {m.id: m.period for g in groups for m in g.members}
 
     def group_line(group: ConnectedGroup) -> str:
-        names = sorted({m.name for m in group.members})
-        periods = sorted(m.period for m in group.members if m.period)
-        if group.series and periods:
+        sure = [m for m in group.members if m.id not in group.doubtful]
+        names = sorted({m.name for m in sure})
+        periods = sorted(m.period for m in sure if m.period)
+        if len(periods) >= 2:
             return f"{names[0]} … {names[-1]}: " + _t("BUILD-M-MONTHS", first=_month(periods[0], ""),
-                                                      last=_month(periods[-1], ""), count=len(group.members))
-        return f"{', '.join(names)} ({len(group.members)})"
+                                                      last=_month(periods[-1], ""), count=len(sure))
+        return f"{', '.join(names)} ({len(sure)})"
 
     many = tuple(g for g in groups if len(g.members) > 1)
     review = None
     if many:
-        monthly = any(m.period for g in many for m in g.members)
-        tables = tuple(m.id for g in many for m in g.members)
+        monthly = any(m.period for g in many for m in g.members if m.id not in g.doubtful)
+        tables = tuple(m.id for g in many for m in g.members if m.id not in g.doubtful)
         review = build.add("membership", tables, _t("BUILD-Q-MEMBERS" if monthly else "BUILD-Q-MEMBERS-LISTS", groups="\n".join(group_line(g) for g in many)),
                            build.span(tables, [periods_of[t] for t in tables if periods_of[t]]),
                            (("yes", "BUILD-A-YES", _t("BUILD-C-MEMBERS"), "select_members", tables, ()),
                             ("separate", "BUILD-A-SEPARATE", _t("BUILD-C-SEPARATE"), "reject", tables, ())))
     base = (review,) if review else ()
+    for group in groups:
+        _left_out(build, group, periods_of, base)
 
     # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
     identity_of: dict[int, Question] = {}
@@ -293,6 +297,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
 
     if topic is None:
         return tuple(build.questions)
+    _unread(build, claims, topic, periods_of, base)
     _documents(build, findings, topic, periods_of, base)
     for source, names in findings.missing_lists:
         ids = tuple(m.id for m in topic.members)
@@ -330,6 +335,50 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   (("out", "BUILD-A-OUT", _t("BUILD-C-OUT"), "select_members", overlap.member_ids, (_s("excluded"),)),
                    ("more", "BUILD-A-MORE", _t("BUILD-C-MORE"), "reject", overlap.member_ids, ())), after=base)
     return tuple(build.questions)
+
+
+def _left_out(build, group, periods_of, base) -> None:
+    """A list that looks like these lists but was not joined by name and fields: never silently left out."""
+    sure = [m for m in group.members if m.id not in group.doubtful]
+    if not group.doubtful or not sure:
+        return
+    by_stem: dict[str, list] = {}
+    for member in group.members:
+        if member.id in group.doubtful:
+            by_stem.setdefault(stem(member.name), []).append(member)
+    columns = lambda m: [c.resource.name for c in sorted(m.package.payload.columns, key=lambda c: c.ordinal)]
+    for key, found in sorted(by_stem.items()):
+        theirs, ours = columns(found[0]), columns(sure[0])
+        folded = lambda names: [n.casefold() for n in names]
+        reasons = []
+        if key not in {stem(m.name) for m in sure}:
+            reasons.append(_t("BUILD-M-LEFT-NAME"))
+        other = [n for n in theirs if n.casefold() not in folded(ours)]
+        if other:
+            reasons.append(_t("BUILD-M-LEFT-FIELDS", names=", ".join(f'"{n}"' for n in other)))
+        elif folded(theirs) != folded(ours):
+            reasons.append(_t("BUILD-M-LEFT-ORDER"))
+        ids = tuple(m.id for m in found)
+        names = ", ".join(sorted({m.name for m in found}))
+        build.add("membership", ("left", *ids),
+                  _t("BUILD-Q-LEFT-OUT", names=names, main=", ".join(sorted({m.name for m in sure})[:3]),
+                     reason="; ".join(reasons) or _t("BUILD-M-LEFT-OTHER")),
+                  build.span(ids, [periods_of[t] for t in ids if periods_of[t]]),
+                  (("belongs", "BUILD-A-BELONGS", _t("BUILD-C-BELONGS"), "select_members", ids, ()),
+                   ("out", "BUILD-A-SOMETHING-ELSE", _t("BUILD-C-SOMETHING-ELSE"), "select_members", ids, (_s("excluded"),))),
+                  build.evidence(group, [(m.id, m.package.payload.columns[0]) for m in found[:3]]), after=base)
+
+
+def _unread(build, claims, topic, periods_of, base) -> None:
+    """Fields whose name says nothing to a reader of English and for which nothing else gave a meaning."""
+    unread = [c for c in topic.canonicals if not c.private and all(not_english(n) or cryptic(n) for n in c.names)
+              and not any(claims.get(x.resource.id, {}).get("meaning") for x in c.members.values())]
+    if not unread:
+        return
+    ids = tuple(x.resource.id for c in unread for x in c.members.values())
+    build.add("mapping", ("unread", *ids), _t("BUILD-Q-UNREAD", names=", ".join(f'"{c.name}"' for c in unread)),
+              build.span(ids, []), (("leave", "BUILD-A-KEEP-NAMES", _t("BUILD-C-KEEP-NAMES"), "other", ids, ()),),
+              after=base, other=(ids, ()))
 
 
 def _day(day: dt.date) -> str:

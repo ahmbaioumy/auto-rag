@@ -1,6 +1,13 @@
 web:
   max_request_body_bytes: 1024
   max_question_chars: 200
+  chat_open_settings:
+    name: "Chat settings shown at the start"
+    default: 8
+    recommended: 8
+    range: [1, 8]
+    topic: "Chat settings"
+    help: "The first few common chat choices are open; the rest stay grouped until needed."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
@@ -1324,6 +1331,13 @@ ai:
     range: ["on", "off"]
     topic: "AI model"
     help: "Off: the app reads the question itself and asks the model only when it has to. On: the model leads the chat and asks back until the question is clear; numbers still come from the data."
+  confirm_way:
+    name: "Ask me to confirm what is calculated"
+    default: "off"
+    recommended: "off"
+    range: ["on", "off"]
+    topic: "AI model"
+    help: "Off: the app answers as before. On: the app says in one sentence what it will calculate; what the question did not say is marked as assumed and waits for a click. Numbers still come from the data."
   closes_columns:
     name: "AI closes columns by itself"
     default: false

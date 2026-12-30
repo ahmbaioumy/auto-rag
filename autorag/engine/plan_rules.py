@@ -64,10 +64,12 @@ def only_ranked_numbers(question: str, words: Mapping[str, Any]) -> bool:
 
 
 def completed(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
-              words: Mapping[str, Any]) -> dict[str, Any]:
+              words: Mapping[str, Any], *, notation: bool = False) -> dict[str, Any]:
     """What the question says and a plan may not lose, written by code: the year and month, "the most" without a number is
     the first one, and a table named where a column is needed is its one name column."""
     form = dict(form)
+    if notation:
+        return form
     years = _YEAR.findall(question)
     if years and form.get("column") != cg.NONE:
         months = qp._months_named(question)  # noqa: SLF001
@@ -353,6 +355,11 @@ def unaccounted_words(original: str, form: Mapping[str, Any], entries: Sequence[
     return tuple(dict.fromkeys(out))
 
 
+_READING_FIELDS = ("operation", "column", "date", "year", "month", "top", "per", "counts", "of", "split", "filters",
+                   "typed", "compare", "grain", "unit", "population",
+                   "from", "to", "low")
+
+
 def same_to_read(left: Mapping[str, Any], right: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> bool:
     """Compare calculation meaning while keeping groups from different tables distinct."""
     known = {entry["id"]: entry for entry in entries}
@@ -361,16 +368,26 @@ def same_to_read(left: Mapping[str, Any], right: Mapping[str, Any], entries: Seq
         entry = known.get(identifier, {})
         return (entry.get("table", ""), identifier)
 
-    keys = ("operation", "column", "date", "year", "month", "top", "per", "counts", "of")
+    keys = tuple(key for key in _READING_FIELDS if key not in ("split", "filters", "typed", "compare"))
     if any(left.get(key, cg.NONE if key == "per" else 0 if key in ("year", "month", "top") else "") !=
            right.get(key, cg.NONE if key == "per" else 0 if key in ("year", "month", "top") else "") for key in keys):
         return False
     if sorted(group(item) for item in left.get("split", ())) != sorted(group(item) for item in right.get("split", ())):
         return False
-    def filters(form: Mapping[str, Any]) -> list[tuple[str, str, str]]:
+    def filters(form: Mapping[str, Any]) -> list[tuple[str, str, str, str, str, str]]:
         return sorted((known.get(item.get("column", ""), {}).get("table", ""), item.get("column", ""),
-                       str(item.get("value", "")).casefold()) for item in form.get("filters", ()))
-    return filters(left) == filters(right)
+                       item.get("op", "="), str(item.get("value", "")).casefold(), str(item.get("kind", "")),
+                       str(item.get("raw", "")).casefold()) for item in form.get("filters", ()))
+    if filters(left) != filters(right):
+        return False
+
+    def typed(form: Mapping[str, Any]) -> tuple[tuple[str, str, str], ...]:
+        return tuple(sorted((str(column), str(value), str(kind)) for column, value, kind in form.get("typed", ())))
+
+    def compared(form: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
+        return tuple(sorted((str(column), str(operator)) for column, operator in form.get("compare", ())))
+
+    return typed(left) == typed(right) and compared(left) == compared(right)
 
 
 def shared_out(entries: Sequence[Mapping[str, Any]], group: str) -> list[Mapping[str, Any]]:
