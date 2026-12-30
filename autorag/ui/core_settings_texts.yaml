@@ -185,7 +185,7 @@ units:
   values: "values"
   seconds: "seconds"
   replies: "replies"
-  share: "of 1 (0.5 = half)"
+  share: "%"
   months: "months"
   letters: "letters"
   rows: "rows"

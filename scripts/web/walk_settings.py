@@ -37,7 +37,9 @@ LAYOUT = """() => {
     if (own && parseFloat(style.fontSize) < 16) found.push('text of ' + style.fontSize + ': ' + el.textContent.trim().slice(0, 60));
     if (['BUTTON', 'A', 'TD', 'TH', 'H1', 'H2', 'LABEL', 'LI', 'P'].includes(el.tagName) && el.scrollWidth > el.clientWidth + 2
         && el.clientWidth > 0) found.push('cut off: ' + el.textContent.trim().slice(0, 60));
-    if (el.classList.contains('table-scroll') && el.scrollWidth > el.clientWidth + 2) found.push('a table does not fit');
+    // a phone lets a wide table scroll inside its own box; on a desk screen it has to fit
+    if (window.innerWidth > 500 && el.classList.contains('table-scroll') && el.scrollWidth > el.clientWidth + 2)
+      found.push('a table does not fit');
   }
   return found;
 }"""
@@ -115,7 +117,7 @@ class Pages:
     def look(self, name: str, keys=(), one_red: bool = True) -> None:
         self.number += 1
         name = f"{self.number:02d}-{name}"
-        for width in (1100, 1400):
+        for width in (390, 1100, 1400):
             self.page.set_viewport_size({"width": width, "height": 800})
             self.page.screenshot(path=str(self.out / f"{name}-{width}.png"), full_page=True)
             self.page.screenshot(path=str(self.out / f"{name}-{width}-top.png"))
@@ -208,6 +210,55 @@ def main(out_arg: str) -> int:
             for group in ("reading", "joining", "checks", "chat", "copy", "pages"):
                 page.goto(f"{url}{BASE}/group/{group}")
                 pages.look(f"group-{group}", keys)
+            page.goto(f"{url}{BASE}/group/chat")
+            pages.check("chat-groups-closed", page.locator("main article.opt:visible").count() <= 8
+                        and page.locator("main details.more").count() > 0,
+                        "no more than eight chat settings are open by default")
+            page.goto(f"{url}{BASE}?q=whole+question")
+            chat_hit = page.locator("main a[href*='/group/chat?at=']").first
+            pages.check("chat-search", chat_hit.count() == 1, "search finds a setting inside a closed chat group")
+            if chat_hit.count():
+                chat_hit.click()
+                pages.check("chat-search-open", page.locator("main details.chat-more[open]").count() > 0,
+                            "search opens the group containing the setting")
+                pages.look("chat-search-open")
+            # an error inside a closed list: open, in view, nothing lost
+            page.goto(f"{url}{BASE}/group/chat")
+            group = page.locator("main details.chat-more:has(input[type=number])").first
+            field = group.locator("input[type=number]").first.get_attribute("name")
+            group.locator("summary").first.click()
+            page.locator(f"input[name='{field}']").fill("100000000")
+            group.locator("summary").first.click()
+            pages.press(pages.button("CORE-SAVE"))
+            wrong = page.locator(f"input[name='{field}']")
+            page.wait_for_timeout(300)
+            pages.check("error-in-list", wrong.is_visible() and wrong.input_value() == "100000000" and wrong.evaluate(
+                "el => { const box=el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }"),
+                "a refused value inside a list is open, in view and still as typed")
+            page.screenshot(path=str(out / "error-in-list-1100-view.png"))
+            pages.look("error-in-list", keys)
+            # two clicks on Save before the answer is there: one request
+            sent = []
+            page.on("request", lambda request: sent.append(request.url) if request.method == "POST" else None)
+            page.goto(f"{url}{BASE}/group/reading")
+            with page.expect_navigation():
+                page.evaluate("setTimeout(() => { const f = document.querySelector('form.core-form');"
+                              " f.requestSubmit(); f.requestSubmit(); }, 0)")
+            page.wait_for_load_state("load")
+            pages.check("sent-once", len(sent) == 1, f"a second click does not send the form again ({len(sent)} sent)")
+            # without JavaScript every list is open
+            plain = browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state(),
+                                        viewport={"width": 390, "height": 800}).new_page()
+            plain.goto(f"{url}{BASE}/group/chat")
+            pages.check("no-script", plain.locator("main article.opt:visible").count()
+                        == plain.locator("main article.opt").count() > 8, "without JavaScript every chat setting is shown")
+            plain.context.close()
+            page.goto(f"{url}{BASE}/group/checks")
+            page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+            pages.check("sticky-save", page.locator("main form.core-form .save-bar > button").evaluate(
+                "el => { const box=el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }"),
+                "the single save button stays on screen at the end of a long settings page")
+            pages.look("sticky-save")
             page.goto(f"{url}{BASE}/group/checks?open=1")
             pages.look("group-checks-more-open", keys)
             page.goto(url + BASE + "/instructions")
@@ -215,6 +266,23 @@ def main(out_arg: str) -> int:
             page.goto(url + BASE + "?q=people")
             pages.look("search", keys)
             # change and save
+            page.goto(url + BASE + "/group/checks")
+            page.fill("input[name='v:generated_measures.person_value_share']", "5")
+            pages.press(pages.button("CORE-SAVE"))
+            pages.look("share-confirm", keys)
+            pages.check("share-confirm", abs(saved("generated_measures", "person_value_share") - 0.8) < 1e-12,
+                        "the protected percent waits for confirmation")
+            pages.press(pages.button("CORE-CONFIRM"))
+            page.goto(url + BASE + "/group/checks")
+            pages.look("share-percent", keys)
+            pages.check("share-percent", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
+                        "five percent is stored as the original fraction")
+            page.goto(url + BASE + "/group/checks")
+            page.fill("input[name='v:generated_measures.person_value_share']", "101")
+            pages.press(pages.button("CORE-SAVE"))
+            pages.look("share-refused", keys)
+            pages.check("share-refused", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
+                        "a percentage outside the allowed range is refused")
             page.goto(url + BASE + "/group/reading")
             page.fill("input[name='v:build.read_columns']", "99")
             pages.press(pages.button("CORE-SAVE"))
@@ -244,8 +312,21 @@ def main(out_arg: str) -> int:
             pages.look("after-start-again", keys)
             kept = (page.input_value("input[name='v:build.read_columns']") == "2"
                     and page.is_checked("input[name='v:build_route.new_build']")
-                    and saved("generated_measures", "min_persons_in_group") == 7)
-            pages.check("start-again", kept, "the three values are still there")
+                    and saved("generated_measures", "min_persons_in_group") == 7
+                    and abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12)
+            pages.check("start-again", kept, "the saved values are still there")
+            # a second yes for a setting inside a closed list leads back to it
+            page.goto(url + BASE + "/group/checks")
+            page.locator("main details.more > summary").click()
+            page.fill("input[name='v:generated_measures.person_distinct_share']", "33")
+            pages.press(pages.button("CORE-SAVE"))
+            pages.press(pages.button("CORE-CONFIRM"))
+            back = page.locator("input[name='v:generated_measures.person_distinct_share']")
+            page.wait_for_timeout(300)
+            pages.check("back-to-setting", back.is_visible() and back.input_value() == "33" and back.evaluate(
+                "el => { const box=el.getBoundingClientRect(); return box.top >= 0 && box.bottom <= innerHeight; }"),
+                "after the second yes the setting is open and in view")
+            page.screenshot(path=str(out / "back-to-setting-1100-view.png"))
             # export, import with its preview
             page.goto(url + BASE + "/file")
             pages.look("file", keys)
@@ -271,8 +352,27 @@ def main(out_arg: str) -> int:
             finished_layer.save(settings_file, finished_layer.facts(*invented()))
             page.goto(url + "/admin/data")
             pages.look("data-page")
+            pages.check("data-columns", page.locator("details.layer-table:not([open])").count() == 1
+                        and page.locator("details.layer-column").count() == 120
+                        and page.locator("details.layer-column:visible").count() == 1,
+                        "the column that needs attention is visible, the 119 finished ones are closed")
+            pages.check("data-search", page.locator("input.layer-search").count() == 1,
+                        "the finished table has a column search")
+            page.locator("input.layer-search").fill("Order figure 119")
+            pages.check("data-search-result", page.locator("details.layer-column:visible").count() == 1,
+                        "column search filters the closed list")
+            pages.look("data-search")
+            page.locator("input.layer-search").fill("")
+            page.locator("details.layer-table > summary").click()
+            pages.look("data-list-open")
             page.locator("details.layer-column", has_text="Order figure 0").first.locator("summary").click()
             pages.look("data-page-column-open")
+            plain = browser.new_context(java_script_enabled=False, storage_state=page.context.storage_state()).new_page()
+            plain.goto(url + "/admin/data")
+            pages.check("no-script-data", plain.locator("details.layer-column:visible").count() == 120
+                        and not plain.locator("input.layer-search").is_visible(),
+                        "without JavaScript the list is open and there is no dead search box")
+            plain.context.close()
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join(pages.findings) + "\n", encoding="utf-8")
