@@ -23,6 +23,26 @@ HIDDEN_WORD = "private-secret"  # invented test value
 LONG_WORD = "long-invented-" * 200  # invented test value
 
 
+class TableListDuringBuildTests(unittest.TestCase):
+    def test_a_running_build_shows_the_list_read_before_without_asking_the_database(self) -> None:
+        from autorag.ui.sources_pages import SourcesController
+
+        controller = SourcesController.__new__(SourcesController)
+        controller._listed, controller._state = {}, {}
+        entry = {"id": "a", "dialect": "sqlite", "path": "one"}
+        controller._connections = lambda: [entry]
+        controller._read_tables = Mock(return_value=[{"name": "t", "columns": 1}])
+        controller.list_tables("a")
+        controller.list_tables("a")
+        self.assertEqual(controller._read_tables.call_count, 2)  # no Build: always fresh
+        controller._state = {"state": "running"}
+        self.assertEqual(controller.list_tables("a"), [{"name": "t", "columns": 1}])
+        self.assertEqual(controller._read_tables.call_count, 2)
+        entry["path"] = "two"  # a changed connection is read again
+        controller.list_tables("a")
+        self.assertEqual(controller._read_tables.call_count, 3)
+
+
 class SourcesViewTests(unittest.TestCase):
     def test_step_two_type_page_has_one_password_field_and_unique_ids(self) -> None:
         html = build_page([], [], (), {}, lambda key, **values: key, kind="sql_server")
