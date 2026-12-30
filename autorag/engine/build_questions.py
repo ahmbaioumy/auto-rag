@@ -234,13 +234,13 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
 
     # the clear matches of all groups as one list
     clear, lines, listed = [], [], []
+    held, only_new = set(settings.get("held_columns") or ()), True
     for group in groups:
-        if len(group.members) == 1:  # a list that stands alone has no other month to differ from: not asked
-            continue
+        single = len(group.members) == 1  # no other month to differ from: only a column an update found new is asked
         found, kinds = [], []
         for canonical in group.canonicals:
             ids = [c.resource.id for c in canonical.members.values()]
-            if (len(canonical.members) > 1 and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
+            if ((held & set(ids) if single else len(canonical.members) > 1) and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
                     and canonical.id not in findings.code_pages):
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns
@@ -248,7 +248,8 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                 mark = f" {_t('BUILD-M-PRIVATE-MARK')}" if canonical.private else ""
                 found.append(f'"{canonical.name}" ({len(canonical.members)}/{len(group.members)}){mark}')
                 kinds.append((_kind(canonical), len(canonical.members), f'"{canonical.name}"{mark}'))
-        if len(found) >= int(settings["clear_list_group_from"]):
+        only_new = only_new and (single or not found)
+        if not single and len(found) >= int(settings["clear_list_group_from"]):
             lines.append(_grouped(group.members[0].name, len(group.members), kinds))
         elif found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
@@ -257,7 +258,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
         taken = _t("BUILD-M-TAKEN", count=findings.taken) if findings.taken else ""
         without = ((("without", "BUILD-A-WITHOUT", _t("BUILD-C-WITHOUT"), "set_mapping", clear, tuple(listed)),)
                    if readings else ())
-        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken + readings, build.span(clear, []),
+        build.add("mapping", clear, _t("BUILD-Q-NEW" if only_new else "BUILD-Q-CLEAR", list="\n".join(lines)) + taken + readings, build.span(clear, []),
                   (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)), *without,
                    ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", clear, ())), after=base)
 

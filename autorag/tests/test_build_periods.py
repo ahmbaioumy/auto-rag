@@ -319,3 +319,18 @@ def test_lists_that_record_the_same_days_are_different_lists_not_a_series():
     assert not same_days((table("old_orders"), table("new_orders")), later)
     months = (table("orders_2024_01"), table("orders_2024_02"))
     assert not same_days(months, {t.id: year for t in months})
+
+
+def test_a_column_an_update_found_new_is_held_until_the_admin_confirms_it():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine import build_decide, refresh_wire
+
+    def package(columns):
+        return NS(resource_id="t1", payload_kind="TABLE", payload=NS(table=NS(name="visits"), columns=[
+            NS(resource=NS(id=f"t1.{c}", name=c)) for c in columns]))
+
+    assert refresh_wire.new_columns([package(["when"])], [package(["when", "fee"])]) == {"t1.fee": "visits.fee"}
+    columns = [NS(id=name, refused=False, yes=[], ids=lambda name=name: {f"t1.{name}"}) for name in ("when", "fee")]
+    topic, findings = NS(members=["visits"], canonicals=[]), NS(code_pages={})
+    assert build_decide._alone(topic, NS(questions=[]), findings, columns, frozenset({"t1.fee"})) == {"when"}

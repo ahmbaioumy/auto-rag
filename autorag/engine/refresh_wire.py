@@ -380,6 +380,14 @@ def table_series(packages: Sequence[Any]) -> dict[str, tuple[str, frozenset[str]
             for p in packages if p.payload_kind == "TABLE"}
 
 
+def new_columns(old: Sequence[Any], new: Sequence[Any]) -> dict[str, str]:
+    """{column id: "table.column"} of the columns a table has now and did not have before (a new table is not meant)."""
+    before = {p.resource_id: {c.resource.id for c in p.payload.columns} for p in old if p.payload_kind == "TABLE"}
+    return {c.resource.id: f"{p.payload.table.name}.{c.resource.name}" for p in new
+            if p.payload_kind == "TABLE" and p.resource_id in before
+            for c in p.payload.columns if c.resource.id not in before[p.resource_id]}
+
+
 def month_changes(old: Sequence[Any], new: Sequence[Any]) -> tuple[frozenset[str], frozenset[str]]:
     """(added, gone) ids. Added counts only a further table of a series that was there (the next month): any other new
     table or column is asked about."""
@@ -562,8 +570,11 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         raise
     if built.failed_units:
         raise UpdateStopped("failed", "UI-UPDATE-AI-FAILED")
-    open_questions = carry_answers(journal, before,
-                                   *month_changes(packages_before, build_run.load_packages(root, svc)))
+    packages_now = build_run.load_packages(root, svc)
+    held = {**build_run.held_columns(root), **new_columns(packages_before, packages_now)}
+    build_run.keep_held(root, held)
+    _save(root, held_columns=sorted(held.values()))
+    open_questions = carry_answers(journal, before, *month_changes(packages_before, packages_now))
     common = {"tables_read": found["read"], "tables_changed": tuple(found["changed"]), "built": True,
               "calls": built.calls}
     if open_questions:

@@ -185,7 +185,7 @@ def _columns(topic, given: _Answers) -> list[_Column]:
     return found
 
 
-def _alone(topic, given: _Answers, findings, columns) -> set[str]:
+def _alone(topic, given: _Answers, findings, columns, held: frozenset[str] = frozenset()) -> set[str]:
     """The fields of a single list that no question is about: they need no answer to be used."""
     if len(topic.members) != 1:
         return set()
@@ -202,11 +202,11 @@ def _alone(topic, given: _Answers, findings, columns) -> set[str]:
     asked |= markers.get("replace", set()) - markers.get("both", set())  # the field that marks a later line
     changed = {c.id for c in topic.canonicals if c.changes or len(c.names) != 1}
     return {c.id for c in columns if not c.refused and not c.yes and c.id not in findings.code_pages
-            and c.id not in changed and not c.ids() & asked}
+            and c.id not in changed and not c.ids() & (asked | held)}
 
 
 def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope], facts: Any, *, actor: str,
-           at: dt.datetime) -> ApprovedMap:
+           at: dt.datetime, held: frozenset[str] = frozenset()) -> ApprovedMap:
     """`outcome`: what the Build found and asked; `answers`: question id -> the admin's answer."""
     findings = outcome.findings
     if findings is None or findings.topic is None:
@@ -441,7 +441,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         for column_id, (_name, meaning, unit) in findings.unproven.items():
             meanings.update({column_id: None} if meaning else {})
             units.update({column_id: None} if unit else {})
-    alone = _alone(topic, given, findings, columns)
+    alone = _alone(topic, given, findings, columns, held)
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())

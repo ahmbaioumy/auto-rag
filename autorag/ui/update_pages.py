@@ -287,6 +287,10 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
     waiting = snapshot.get("new_columns") or 0
     new_columns = '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
+    held = (layer or {}).get("held_columns") or ()
+    if held:
+        new_columns += '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
+            _t(ctx, "UI-UPDATE-HELD-COLUMNS", names=", ".join(held)))
     panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
     panel = _pdf_notice(ctx) + panel
     return ('<script src="/static/refresh.js" defer></script><p><a href="/admin">{}</a></p><h1>{}</h1><p>{}</p><p>{}</p>{}'
