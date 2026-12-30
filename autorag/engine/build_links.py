@@ -108,7 +108,7 @@ def _fitting(canonicals, package, key: str) -> list[Any]:
 
 
 def undeclared(topic, packages, facts, settings) -> tuple[list[Link], int]:
-    """Links over two or more columns that no source declares: (the proven ones, how many candidates were not examined).
+    """Links that no source declares (one column: only to the record number of a list, under the same name): (the proven ones, how many candidates were not examined).
 
     Names say where to look (cheap, also with many tables); only the data says yes: the whole key stands once in the list,
     and enough lines find their entry."""
@@ -126,7 +126,8 @@ def undeclared(topic, packages, facts, settings) -> tuple[list[Link], int]:
             continue
         seen.add(name)
         by_id = {c.resource.id: c.resource.name for c in package.payload.columns}
-        keys = [tuple(by_id[c] for c in key.columns if c in by_id) for key in package.payload.keys if len(key.columns) > 1]
+        keys = [tuple(by_id[c] for c in key.columns if c in by_id) for key in package.payload.keys
+                if len(key.columns) > 1 or key.kind == "primary" and [by_id.get(c, "").casefold() for c in key.columns] != ["id"]]
         if not keys and not package.payload.keys:
             # no key is declared (a file): pairs of columns the topic also names, if neither is a key alone
             shared = [c.resource.name for c in package.payload.columns if _fitting(topic.canonicals, package, c.resource.name)]
@@ -143,7 +144,7 @@ def undeclared(topic, packages, facts, settings) -> tuple[list[Link], int]:
         got = measure(topic, vias, name, key, packages, facts, limit)
         if got is None or not got.unique or not got.rows or got.matched < share * got.rows:
             continue
-        if _part_alone(name, key, packages, facts, limit):
+        if len(key) > 1 and _part_alone(name, key, packages, facts, limit):
             continue  # one of the columns is a key by itself: the pair says nothing more than it does
         if not any(p.target == name and set(p.vias) == set(vias) for p in proven):
             proven.append(Link(vias, name, key, got))

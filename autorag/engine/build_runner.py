@@ -467,19 +467,31 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     meanings, identity = supported_claims(claims)
     over_time = {t.id for t in described if dated(t)}
     activities = [g for g in ordered(groups) if any(m.period or m.id in over_time for m in g.members)]
-    several = len(activities) > 1
+    def surveyed(unit):
+        return survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
+                      passages(texts), [link for group in unit for link in group.text_links])
+
+    # a list that another one points to, or that spells out its codes, explains: it is no activity of its own
+    own: list[tuple[Any, Any]] = []
+    explaining: set[str] = set()
+    for group in activities if len(activities) > 1 else ():
+        if own and {m.name for m in group.members} <= explaining:
+            continue
+        found = surveyed([group])
+        own.append((group, found))
+        explaining |= set(found.link_targets) | set(found.used_lists)
+    several = len(own) > 1
     units: list[tuple[Any, list[Any]]] = []
     questions_by_id: dict[str, Any] = {}
-    for unit in ([[g] for g in activities] if several else [groups]):
+    for unit, findings in [([g], f) for g, f in own] if several else [(groups, surveyed(groups))]:
         inside = {m.id for g in unit for m in g.members}
-        findings = survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
-                          passages(texts), [link for group in unit for link in group.text_links])
         findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
         findings.periods = [u for u in unsure_periods if not several or u.table_id in inside]
         findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
         step("BUILD-S-ASK")
         asked = registry.handler("ASK")(unit, meanings, work.settings, findings, scan_cells)
-        questions_by_id.update({q.id: q for q in asked})
+        for question in asked:  # the same question of two groups is asked once, where it came first
+            questions_by_id.setdefault(question.id, question)
         units.append((findings, [q.id for q in asked]))
     questions = tuple(questions_by_id.values())
     findings = units[0][0]

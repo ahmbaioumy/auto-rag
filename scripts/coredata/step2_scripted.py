@@ -176,8 +176,10 @@ class ScriptedAdmin:
         if kind == "identity":
             return "yes" if names == {"call_id"} else "no"
         if kind == "correction":
-            return "one" if question.choices[0].id == "one" else "replace"
+            return next(c for c in ("one", "separate", "replace") if c in ids)
         if kind == "mapping":
+            if "leave" in ids:  # nothing says what the fields hold
+                return "leave"
             if question.wording.startswith("Do these differently"):
                 return "yes" if len({truth.concept(n) for n in names}) == 1 else "no"
             return "yes"
@@ -187,7 +189,7 @@ class ScriptedAdmin:
         if kind == "codes":
             return "right" if "right" in ids else "leave" if "leave" in ids else "other"
         if kind == "coverage":
-            return "through" if "through" in ids else "keep"
+            return next(c for c in ("through", "rows", "keep") if c in ids)
         return "yes"
 
 

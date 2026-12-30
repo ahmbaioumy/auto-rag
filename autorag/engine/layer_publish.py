@@ -141,7 +141,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if svc.settings_file() is not None:  # what the data page says about the table now in use
-        finished_layer.save(svc.settings_file(), finished_layer.facts(maps[0], readiness[0], packages))
+        first, *more = [finished_layer.facts(one, ready_of, packages) for one, ready_of in zip(maps, readiness)]
+        finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
 
