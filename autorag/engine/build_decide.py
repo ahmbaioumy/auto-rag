@@ -113,6 +113,12 @@ class _Decisions:
                         evidence=self.evidence(question),
                         dependencies=(Dependency(kind="decision", id=question.id, revision=question.proposal_hash),))
 
+    def alone(self, column_id: str, package: Envelope) -> Decision:
+        """A field of a list that stands alone: nothing it could differ from, so nothing was asked."""
+        return Decision(id=f"alone:{column_id}", state="approved", actor_id=self.actor, decided_at=self.at,
+                        answer_verbatim=None, proposal_hash=sha256_hex(column_id), evidence=(),
+                        dependencies=(Dependency(kind="content", id=package.package_id, revision=package.package_hash),))
+
     def open(self, name: str) -> Decision:
         return Decision(id=f"open:{name}", state="proposed", actor_id=None, decided_at=None, answer_verbatim=None,
                         proposal_hash=sha256_hex(name), evidence=(), dependencies=())
@@ -177,6 +183,24 @@ def _columns(topic, given: _Answers) -> list[_Column]:
             found.remove(column)
             found += [make(column, members) for members in pieces.values()]
     return found
+
+
+def _alone(topic, given: _Answers, findings, columns) -> set[str]:
+    """The fields of a single list that no question is about: they need no answer to be used."""
+    if len(topic.members) != 1:
+        return set()
+    asked: set[str] = set()
+    markers: dict[str, set[str]] = {}
+    for question in given.questions:
+        for choice in question.choices:
+            if choice.effect.kind == "set_codes" or (question.kind in ("mapping", "conflict", "codes")):
+                asked.update(choice.effect.target_ids)
+            if choice.effect.kind == "set_correction_rule":
+                markers.setdefault(choice.id, set()).update(choice.effect.target_ids)
+    asked |= markers.get("replace", set()) - markers.get("both", set())  # the field that marks a later line
+    changed = {c.id for c in topic.canonicals if c.changes or len(c.names) != 1}
+    return {c.id for c in columns if not c.refused and not c.yes and c.id not in findings.code_pages
+            and c.id not in changed and not c.ids() & asked}
 
 
 def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope], facts: Any, *, actor: str,
@@ -415,6 +439,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         for column_id, (_name, meaning, unit) in findings.unproven.items():
             meanings.update({column_id: None} if meaning else {})
             units.update({column_id: None} if unit else {})
+    alone = _alone(topic, given, findings, columns)
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())
@@ -427,7 +452,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             id=column.id, name=column.name, type=_type(kind, places), meaning=meaning or column.name,
             unit=None if unit == "none" else unit, aliases=tuple(dict.fromkeys(c.resource.name for c in sources[1:]
                                                                                if c.resource.name != column.name)),
-            decision=decisions.yes(column.yes[0]) if approved else decisions.open(column.id)))
+            decision=decisions.yes(column.yes[0]) if approved else
+            decisions.alone(column.id, first_package) if column.id in alone else decisions.open(column.id)))
         if kind == "decimal":
             encodings.append(NumericEncoding(canonical_column_id=column.id, encoding="int64_scaled", decimal_scale=places,
                                              exact_cast_policy="exact_only", aggregate_implementation="exact"))

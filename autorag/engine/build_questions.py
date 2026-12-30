@@ -235,10 +235,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # the clear matches of all groups as one list
     clear, lines, listed = [], [], []
     for group in groups:
+        if len(group.members) == 1:  # a list that stands alone has no other month to differ from: not asked
+            continue
         found, kinds = [], []
         for canonical in group.canonicals:
             ids = [c.resource.id for c in canonical.members.values()]
-            if ((len(canonical.members) > 1 or len(group.members) == 1) and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
+            if (len(canonical.members) > 1 and len(canonical.names) == 1 and not canonical.changes and not set(ids) & markers
                     and canonical.id not in findings.code_pages):
                 clear += ids
                 # one entry of the list the admin can take out: its name, the lists it stands in, its columns
