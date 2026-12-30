@@ -290,6 +290,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
     from autorag.engine.build_findings import survey
+    from autorag.engine.build_periods import resolve
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
@@ -342,11 +343,13 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             group = replace(group, text_links=links)
         groups.append(group)
 
+    groups, unsure_periods = resolve(groups, facts)
     claims = checked_units(claims, groups, facts, work.settings)
     meanings, identity = supported_claims(claims)
     findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
                       passages(texts), [link for group in groups for link in group.text_links])
     findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+    findings.periods = unsure_periods
     findings.taken = sum(len(take.taken) for take in takes.values())
     questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)

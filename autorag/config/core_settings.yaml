@@ -167,6 +167,7 @@ left_out:
       - build.not_units
       - build.vague_units
       - build.money_units
+      - build.period_words
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
       - build_route.journal_file

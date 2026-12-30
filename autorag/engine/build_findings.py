@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import build_texts
+from autorag.engine.build_periods import gaps, name_token, span as month_span
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
 from autorag.engine.source_package import Envelope
 
@@ -69,7 +70,8 @@ class Findings:
     date_columns: tuple[str, ...] = ()  # canonical ids that can say when an event was
     code_pages: dict[str, CodePage] = field(default_factory=dict)
     partial: tuple[Partial, ...] = ()
-    missing_months: tuple[str, ...] = ()
+    missing_months: tuple[str, ...] = ()  # days no list covers: months, or first/after (build_periods)
+    periods: tuple = ()  # lists whose period is not proven (`build_periods.Unsure`)
     overlaps: tuple[Overlap, ...] = ()
     brought: tuple[Brought, ...] = ()
     taken: int = 0  # columns not read by the AI again, because they are demonstrably the same as a read one
@@ -96,11 +98,6 @@ def identity_of(group: ConnectedGroup):
     return canonicals[best], repeats
 
 
-def month_span(period: str) -> tuple[dt.date, dt.date]:
-    first = dt.date(int(period[:4]), int(period[5:]), 1)
-    return first, dt.date(first.year + first.month // 12, first.month % 12 + 1, 1)
-
-
 def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]], packages: Mapping[str, Envelope],
            facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = (),
            passages: Sequence[Any] = (), links: Sequence[Mapping[str, Any]] = ()) -> Findings:
@@ -123,13 +120,9 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
             found.code_pages[canonical.id] = page
             if page.list_name:
                 found.used_lists.add(page.list_name)
-    periods = sorted({m.period for m in topic.members if m.period})
-    if periods:
-        all_months, day = [], month_span(periods[0])[0]
-        while day <= month_span(periods[-1])[0]:
-            all_months.append(day.isoformat()[:7])
-            day = month_span(all_months[-1])[1]
-        found.missing_months = tuple(m for m in all_months if m not in periods)
+    # a list not yet decided counts with its rows' days and with its name's: no gap is claimed where it may stand
+    covered = [p for m in topic.members for p in ((m.period,) if m.period else (m.held, m.held and name_token(m.name))) if p]
+    found.missing_months = tuple(gaps(covered))
     if len(found.date_columns) == 1:
         found.partial = _partial(topic, found.date_columns[0], facts, lists, settings, found.used_lists)
     if identity:
