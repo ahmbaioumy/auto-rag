@@ -2159,10 +2159,11 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     if lines:  # under the figure: where exactly it came from, from the executed calculation (21.1)
         cards, seen = [], set()
         for item in lines:
-            figure = (("UI-SOURCE-FIGURE", str(item.get("measure", ""))),) if len(lines) > 1 else ()
+            figure = (("UI-SOURCE-FIGURE", str(item.get("measure", ""))),)
             rows = item.get("rows")
             own = (("UI-SOURCES", _source_place(config, item)),
-                   ("UI-SOURCE-FILTERS", str(item.get("said") or "") or _text(config, "UI-SOURCE-NO-FILTERS")),
+                   ("UI-SOURCE-FILTERS", str(item.get("said") or item.get("filters") or "")
+                    or _text(config, "UI-SOURCE-NO-FILTERS")),
                    ("UI-PERIOD", _readable_days(config, str(item.get("period", "") or period))),
                    ("UI-SOURCE-ROWS", "{:,}".format(rows) if isinstance(rows, int) else ""),
                    ("UI-READING-TIME", _local_time(config, str(item.get("read_at") or read))))

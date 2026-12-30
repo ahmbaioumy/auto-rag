@@ -30,7 +30,8 @@ def _frame(t: Say, min_font_px: int, body: str, back: str = "") -> str:
     links = ('<p><a href="{}">{}</a></p>'.format(PAGE, t("UI-SOURCE-PREVIEW-ALL")) if back else "")
     links += '<p><a href="/admin/sources">{}</a></p>'.format(t("UI-SOURCE-PREVIEW-RETURN"))
     return ('<style>.source-preview,.source-preview *{{font-size:max({px}px,1em)}}'
-            '.source-preview .scroll{{overflow-x:auto}}.source-preview td,.source-preview th{{vertical-align:top}}'
+            '.source-preview .scroll{{overflow-x:auto}}.source-preview td,.source-preview th{{vertical-align:top;white-space:nowrap;'
+            'overflow-wrap:normal;word-break:normal}}'
             '.source-preview li{{margin-bottom:.5rem}}.source-preview li form{{display:inline;margin-left:.75rem}}</style>'
             '<div class="admin-forms source-workflow source-preview"><h1>{title}</h1><p>{readonly}</p>{body}{links}</div>'
             ).format(px=int(min_font_px), title=t("UI-SOURCE-PREVIEW-TITLE"), readonly=t("UI-SOURCE-PREVIEW-READONLY"),
@@ -81,7 +82,7 @@ def render_grid(table: Mapping[str, Any], t: Say) -> str:
     head = "".join('<th>{}<br><small>{}</small></th>'.format(esc(column["name"]), _kind_words(t, column["type"]))
                    for column in columns)
     if columns:
-        out.append('<div class="scroll"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        out.append('<div class="scroll" tabindex="0"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
             head, "".join(rows)))
         out.append("<p>{}</p>".format(t("UI-SOURCE-PREVIEW-SHOWN", count=len(rows)) if rows
                                       else t("UI-SOURCE-PREVIEW-NO-ROWS")))

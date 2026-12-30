@@ -210,15 +210,16 @@ def main(out_arg: str) -> int:
             look("after-leave-out", ("Left out",))
             pages.press(page.locator("li", has_text="returns_log").locator("button"))
 
-            page.goto(url + "/admin/sources?add=1&kind=sqlite")  # the "Add" link sits in a closed fold
+            page.goto(url + "/admin/sources")  # one database at a time: the small one is removed first
+            page.evaluate("() => document.querySelectorAll('details').forEach(fold => fold.open = true)")
+            gone = page.locator("form[action='/admin/sources/remove']").first
+            gone.locator("input[type=checkbox]").check()
+            pages.press(gone.locator("button"))
+            page.goto(url + "/admin/sources?add=1&kind=sqlite")
             page.fill("#sqlite-name", "many")
             page.fill("#sqlite-database", str(large))
             pages.press(page.locator("#sqlite-source-form button[type=submit]"))
             page.goto(preview)
-            look("two-connections", ("many",))
-            link = page.get_by_role("link", name="many", exact=True)
-            if link.count():
-                pages.press(link)
             look("two-hundred-tables", ("Tables: 200",))
             pages.press(page.get_by_role("link", name="Next page"))
             look("two-hundred-page-2", ("Page 2",))

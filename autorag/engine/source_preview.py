@@ -208,6 +208,9 @@ def read_sql_table(controller: Any, connection_id: str, table_name: str, row_lim
             samples = [dict(row) for row in reader.execute_query(sql)]
         policy = configured_privacy_policy(controller.svc)
         for column in columns:
+            # discovery keeps no value of a column that may be about a person: said as covered, never shown as empty
+            if samples and not column["unreadable"] and not any(column["name"] in sample for sample in samples):
+                column["covered"] = True
             if not column["covered"] and any(policy.value_class(sample.get(column["name"])) for sample in samples):
                 column["covered"] = True
         rows = []

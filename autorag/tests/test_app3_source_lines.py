@@ -74,7 +74,17 @@ class SourceLineTests(unittest.TestCase):
         from autorag.engine import policy_gate as pg
 
         world = te.World(self)
-        answers = app_main.Answers(_engine(world), None, world.gate)
+        class Entry(te.Entrypoint):  # adds what the app's release record reads and the G5 double lacks
+            def current_hidden_names(self) -> tuple[str, ...]:
+                return ()
+
+            def hidden_names_key(self, names) -> str:
+                return "|".join(sorted(names))
+
+            def release_identity(self, handoff):
+                return self.prepare(handoff.question, handoff.principal_id).cache_identity
+
+        answers = app_main.Answers(_engine(world), None, world.gate, entrypoint=Entry(world.gate, world.store))
         out = answers.ask("ann", "c1", "What is AHT for Tier1?")
         shown = {"text": out.text, "release_id": out.release_id, "note_texts": list(out.note_texts)}
         self.assertTrue(out.source_lines, out)

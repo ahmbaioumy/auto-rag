@@ -225,6 +225,18 @@ class SourcePreviewTests(unittest.TestCase):
             result = preview_file(source, kind="csv", privacy_policy=Policy(), limits=PREVIEW_LIMITS)
             self.assertNotIn("secret-word", str(result))
 
+    def test_a_column_discovery_keeps_no_value_of_is_said_as_covered_never_shown_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            source = Path(folder) / "calls.sqlite"
+            with closing(sqlite3.connect(source)) as writable, writable:
+                writable.execute("CREATE TABLE contact (contact_id INTEGER PRIMARY KEY, email TEXT, note TEXT)")
+                writable.executemany("INSERT INTO contact VALUES (?, ?, ?)",
+                                     [(i, "a{}@example.invalid".format(i), "called about a parcel") for i in range(1, 41)])
+            result = read_sql_table(controller_for(source), "invented", "main.contact", 5)
+            for index, column in enumerate(result["columns"]):
+                if not column["covered"]:
+                    self.assertTrue(all(row[index] is not None for row in result["rows"]), (column, result))
+
     def test_display_choices_are_not_persisted_in_preview_result(self):
         result = preview_sql_tables([], page_size=10)
         self.assertNotIn("selected", result)
