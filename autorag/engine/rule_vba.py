@@ -314,9 +314,44 @@ class _Reader:
             return self.hole("cell", cell, line)
         if is_name(words[0]):
             if words[1] == "(":
-                return self.hole("function", words[0], line)
+                replaced = self.replaced(words, state, line)
+                return replaced or self.hole("function", words[0], line)
             return self.hole("variable", "".join(words), line)
         return self.hole("function", "expression", line)
+
+    def replaced(self, words: list[str], state: _State, line: int) -> _Value | None:
+        """Replace(template, "written search", value) on a template that is fully written in the code."""
+        if bare_name(words[0]) != "replace" or "replace" in self.project or _closing(words, 1) != len(words) - 1:
+            return None
+        arguments = _split_top(words[2:-1], ",")
+        if len(arguments) != 3 or not self.binary_compare:
+            return None
+        template, search, value = (self.expression(part, state, line) for part in arguments)
+        if len(search.options) != 1 or search.options[0].holes or not search.options[0].text:
+            return None
+        if any(option.holes for option in template.options):
+            return None
+        options: dict[tuple, _Option] = {}
+        for first in template.options:
+            pieces = first.text.split(search.options[0].text)
+            for second in value.options:
+                used = len(pieces) > 1
+                condition = " and ".join(part for part in (first.condition, second.condition if used else "") if part)
+                option = _Option(second.text.join(pieces), second.holes if used else (), condition)
+                options.setdefault((option.text, option.holes), option)
+        if len(options) > self.settings.maximum_texts_per_variable:
+            return None
+        return _Value(tuple(options.values()), template.lines | search.lines | value.lines | {line})
+
+    def joined_array(self, words: list[str]) -> list[str]:
+        """Excel joins the parts of CommandText = Array(...) without anything between them."""
+        if (len(words) < 3 or bare_name(words[0]) != "array" or "array" in self.project or words[1] != "("
+                or _closing(words, 1) != len(words) - 1):
+            return words
+        joined: list[str] = []
+        for part in _split_top(words[2:-1], ","):
+            joined += (["&"] if joined else []) + ["(", *part, ")"]
+        return joined or words
 
     def with_prefix(self, words: list[str]) -> list[str]:
         if words and words[0] == "." and self.with_stack:
@@ -365,6 +400,8 @@ class _Reader:
     # ----- queries -----
 
     def record(self, words: list[str], state: _State, statement: Statement, kind: str, subject: str = "") -> None:
+        if kind in {"command_text", "query_table"}:
+            words = self.joined_array(words)
         value = self.expression(words, state, statement.first)
         if statement.broken:
             value = self.hole("function", "broken_text", statement.first)
@@ -521,7 +558,7 @@ class _Reader:
         if head in {"dim", "const", "static", "redim"}:
             self.declare(words, state, statement)
             return
-        if head in {"mid", "lset", "rset", "input", "line", "get", "erase"} and len(words) > 1:
+        if head in {"mid", "lset", "rset", "input", "line", "get", "erase"} and len(words) > 1 and words[1] != "=":
             for word in words[1:]:
                 if is_name(word) and bare_name(word) in state.values:
                     self.forget(bare_name(word), state, line, word)
@@ -809,6 +846,7 @@ def parse_vba_text(source: str, module: str, project_procedures: Iterable[str] =
     project.update(match.group(2).casefold() for item in items if (match := _PROC.match(item.text)))
     module_unsure = "conditional_compilation" if any(item.text.startswith("#") for item in items) else ""
     reader = _Reader(module, project, settings, _secret_lines(redacted))
+    reader.binary_compare = not any(re.match(r"(?i)^\s*Option\s+Compare\s+(?!Binary\b)", item.text) for item in items)
     reader.silent = {name.casefold() for name in project_silent} | silent_procedures(redacted.text, project)
     physical = redacted.text.splitlines()
 

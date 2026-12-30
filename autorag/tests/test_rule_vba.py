@@ -184,3 +184,39 @@ def test_vba_small_hand_checked_macro_table():
             assert actual is not None
             assert actual.text.startswith(expected)
             assert actual.state == state
+
+
+def _only(source):
+    queries = parse_vba_text(source, "m.bas").queries
+    assert len(queries) == 1
+    return queries[0]
+
+
+def test_command_text_array_is_joined_without_a_separator():
+    query = _only('Sub A()\n  With ActiveSheet.QueryTables.Add(Connection:="ODBC;DSN=x", Destination:=Range("A1"))\n'
+                  '    .CommandText = Array("SELECT COUNT(*) FROM d", "bo.T")\n  End With\nEnd Sub\n')
+    assert (query.state, query.text) == ("resolved", "SELECT COUNT(*) FROM dbo.T")
+
+
+def test_replace_on_a_written_template_keeps_the_missing_value():
+    query = _only('Const BASE As String = "SELECT A FROM T WHERE D = \'{D}\'"\nSub A()\n'
+                  '  cn.Execute Replace(BASE, "{D}", Range("B2").Value)\nEnd Sub\n')
+    assert query.state == "unresolved" and query.text == "SELECT A FROM T WHERE D = '{{cell:B2}}'"
+    written = _only('Sub A()\n  cn.Execute Replace("SELECT A FROM {T}", "{T}", "dbo.X")\nEnd Sub\n')
+    assert (written.state, written.text) == ("resolved", "SELECT A FROM dbo.X")
+    text_compare = _only('Option Compare Text\nSub A()\n  cn.Execute Replace("SELECT A FROM {t}", "{T}", "X")\nEnd Sub\n')
+    assert text_compare.state == "unresolved"
+
+
+def test_variable_named_line_is_an_assignment_not_line_input():
+    query = _only('Sub A()\n  Dim line As String\n  line = Trim(Range("B2").Value)\n'
+                  '  cn.Execute "SELECT A FROM T WHERE L = \'" & line & "\'"\nEnd Sub\n')
+    assert query.state == "unresolved" and "''" not in query.text
+
+
+def test_independent_macros_no_query_is_wrongly_complete():
+    from scripts.coredata.vba_corpus_check import measure
+    counts, wrong, _, lost = measure()
+    assert wrong == [] and lost == []
+    assert counts["full_known_live_complete"] == counts["full_known_live"]
+    assert counts["unread_live"] <= 1

@@ -333,6 +333,10 @@ class App:
             plain = text.replace("[dbo].", "").replace("dbo.", "")
             translated = sql_notation.translate(plain, card, max_chars=len(plain))
             if not translated.accepted:
+                if translated.refusal.code == "unknown_name":
+                    say("card columns: " + " ".join(sorted(c.id for c in card.columns)))
+                    say("card links: " + " ".join(f"{k.child_relation}.{k.child_column}>{k.parent_relation}.{k.parent_column}"
+                                                  for k in card.links))
                 raise NotCalculated(f"notation {translated.refusal.code}: {plain}")
             rows, _, refusal = notation_check._calculate(engine, self.bench.user, translated.plan,  # noqa: SLF001
                                                          translated.joins)
