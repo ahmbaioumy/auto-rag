@@ -289,7 +289,7 @@ def run(args: argparse.Namespace) -> int:
                 print(f"SCORE {kind} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
                       f"{firsts['refused']}; beside it: right at once {counts['right_at_once']}, right button offered "
                       f"{counts['right_click']}; no reading first {sum(1 for r in found if r.get('no_first'))}")
-                for variant in ("one", "one_ordered", "two", "two_ordered"):
+                for variant in ("one",):
                     got = [r.get("variants", {}).get(variant) for r in found]
                     firsts = collections.Counter(v["first"] if v else first_of(r) for v, r in zip(got, found))
                     offered = sum(1 for v, r in zip(got, found)

@@ -98,8 +98,8 @@ def test_a_condition_nobody_asked_for_is_marked_and_can_be_left_out(shop):
     out, _last, _model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "b")
     labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
     assumed = get_message("CONFIRM-ASSUMED", what="")
-    assert len(labels) == 2 and assumed not in labels[0] and assumed in labels[1], labels  # nothing assumed stands first
-    assert _click(shop, "b", labels[0]) == [600]
+    assert len(labels) == 2 and assumed in labels[0] and assumed not in labels[1], labels
+    assert _click(shop, "b", labels[1]) == [600]
 
 
 def test_lines_and_the_things_they_belong_to_are_both_offered(shop):

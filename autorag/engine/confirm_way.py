@@ -821,21 +821,22 @@ def other_date(layer: Layer, form: Mapping[str, Any]) -> bool:
                for _word, kind, what in unused(layer, form))
 
 
-def ordered(layer: Layer, found: Sequence[Reading], read: Sequence[Reading] = ()) -> tuple[list[Reading], bool]:
-    """(the buttons in order, whether the first of them may stand first). `read`: what the two readings of the model gave;
-    one entry twice = they agree. Nothing to prefer one by: no reading stands first."""
-    agreed = len(read) == 2 and read[0].form == read[1].form
-
-    def key(reading: Reading) -> tuple:
-        said = any(reading.form == r.form for r in read)
-        # two readings that differ are both asked about, before what only the layer offers
-        return (0 if said and not agreed else 1, *evidence(layer, reading), 0 if said and agreed else 1)
-
-    out = sorted(found, key=key)
-    if not out:
-        return out, False
-    tied = len(out) > 1 and key(out[0]) == key(out[1])
-    return out, not tied and not other_date(layer, out[0].form)
+def ordered(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
+            read: Sequence[Reading] = ()) -> tuple[list[Reading], bool]:
+    """(the buttons in order, whether the first of them may stand first). `form`: the plan of the first reading; `read`:
+    what the two readings gave, one entry twice = they agree. Two readings that differ are both asked about and neither
+    stands first. The same reading twice stands first, unless the layer puts another one before it that carries the
+    question at least as well: with less left open that one stands first, with as much nothing does."""
+    out, first_ok = list(found), True
+    if len(read) == 2 and read[0].form != read[1].form:
+        out, first_ok = [*read, *(r for r in found if r not in read)], False
+    elif len(read) == 2:
+        mine = read[0]
+        if out[0].form != form and evidence(layer, out[0]) <= evidence(layer, mine):
+            first_ok = evidence(layer, out[0]) < evidence(layer, mine)
+        else:
+            out = [mine, *(r for r in found if r != mine)]
+    return out, first_ok and bool(out) and not other_date(layer, out[0].form)
 
 
 def difference_words(found: Sequence[Reading]) -> str:
@@ -1299,7 +1300,6 @@ class ConfirmWay:
         if whole or (len(found) == 1 and not found[0].marks):
             return self._figure(principal_id, key, question, found[0], reply)
         choices = self._set("confirm_choices")
-        one, one_first = ordered(layer, found)
         both, read = list(found), []
         second = read_again() if read_again is not None else None
         if second is not None:
@@ -1310,14 +1310,9 @@ class ConfirmWay:
                 if theirs not in both:
                     both.append(theirs)
                 read = [mine, theirs]
-        shown, first_ok = ordered(layer, both, read)
-        # what stood here before and what each rule alone would show: kept for the measurement, not for the person
-        agreed = bool(read) and read[0].form == read[1].form
-        head = [read[0]] if agreed else read
-        self.last[key] = {**self.last.get(key, {}), "variants": {
-            "one": (found[:choices], True), "one_ordered": (one[:choices], one_first),
-            "two": ([*head, *(r for r in both if r not in head)][:choices], agreed or not read),
-            "two_ordered": (shown[:choices], first_ok)}}
+        shown, first_ok = ordered(layer, both, form, read)
+        # what one reading alone would show: kept for the measurement, not for the person
+        self.last[key] = {**self.last.get(key, {}), "variants": {"one": (found[:choices], True)}}
         return self._buttons(principal_id, key, question, shown[:choices], reply, get_message("CONFIRM-ASK"), first_ok)
 
     def _offer_several(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], kind: str,
@@ -1405,8 +1400,9 @@ class ConfirmWay:
                  for r in found]
         if not found:
             return self._refuse(principal_id, "CONFIRM-UNSURE")
-        shown, first_ok = ordered(layer, found)
-        return self._buttons(principal_id, key, question, shown[: self._set("confirm_choices")], "",
+        # guesses out of the layer: where the first two carry the question equally, none of them stands first
+        first_ok = len(found) < 2 or evidence(layer, found[0]) != evidence(layer, found[1])
+        return self._buttons(principal_id, key, question, found[: self._set("confirm_choices")], "",
                              get_message("CONFIRM-CLARIFY"), first_ok)
 
     def _buttons(self, principal_id: str, key: tuple[str, str], question: str, found: Sequence[Reading], sql: str,
