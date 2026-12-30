@@ -8,6 +8,7 @@ After the walk every file of the app's data folder, the work folder and the serv
 """
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import os
@@ -35,6 +36,22 @@ HTML = ("<html><head><title>Depot news</title></head><body><h1>Depot news</h1><p
         f"<p>Write to {PRIVATE[0]} for a visit.</p><table><caption>parcels by day</caption><tr><th>day</th><th>parcels</th>"
         "</tr>" + "".join(f"<tr><td>2025-03-{i + 1:02d}</td><td>{40 + i}</td></tr>" for i in range(14))
         + "</table></body></html>")
+
+SEND_WORKBOOK = """([name, data]) => {
+  const form = document.createElement('form');
+  form.method = 'post';
+  form.action = '/admin/sources/excel/preview';
+  const csrf = document.querySelector('input[name=csrf_token]').value;
+  for (const [key, value] of [['csrf_token', csrf], ['workbook_name', name], ['workbook_data', data]]) {
+    const field = document.createElement('input');
+    field.type = 'hidden';
+    field.name = key;
+    field.value = value;
+    form.appendChild(field);
+  }
+  document.body.appendChild(form);
+  form.submit();
+}"""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -80,11 +97,7 @@ def files(work: Path) -> dict[str, Path]:
     book = Workbook()
     sheet = book.active
     sheet.title = "March sales"
-    sheet.append(["Shop", "Sales", None, "Customer email"])
-    sheet.append([None, "Units", "Amount", None])
-    sheet.merge_cells("A1:A2")
-    sheet.merge_cells("B1:C1")
-    sheet.merge_cells("D1:D2")
+    sheet.append(["Shop", "Units", "Amount", "Customer email"])
     for i in range(14):
         sheet.append([f"Shop {i % 4 + 1}", i + 1, (i + 1) * 3.5, PRIVATE[i % 6]])
     sheet.append(["Shop 9", 2, "=B17*3", PRIVATE[1]])  # a formula that was never calculated
@@ -93,9 +106,18 @@ def files(work: Path) -> dict[str, Path]:
     hidden.append(["Item", "Price"])
     hidden.append(["Box", 4])
     hidden.append(["Bag", 2])
-    out = {"excel": folder / "sales.xlsx", "csv": folder / "visits.csv", "damaged": folder / "damaged.xlsx",
+    heads = Workbook()
+    heads.active.title = "March sales"
+    heads.active.append(["Shop", "Sales", None])
+    heads.active.append([None, "Units", "Amount"])
+    heads.active.merge_cells("A1:A2")
+    heads.active.merge_cells("B1:C1")
+    for i in range(6):
+        heads.active.append([f"Shop {i + 1}", i + 1, (i + 1) * 3.5])
+    out = {"merged": folder / "merged-heads.xlsx", "excel": folder / "sales.xlsx", "csv": folder / "visits.csv", "damaged": folder / "damaged.xlsx",
            "locked": folder / "locked.xlsx", "pdfs": pdfs}
     book.save(out["excel"])
+    heads.save(out["merged"])
     out["csv"].write_text("day;place;visitor email;count\n" + "".join(
         f"2025-03-{i + 1:02d};North;{PRIVATE[i % 6]};{i + 3}\n" for i in range(15)), encoding="utf-8")
     out["damaged"].write_bytes(b"PK\x03\x04 this is not a whole workbook")
@@ -229,14 +251,15 @@ def main(out_arg: str) -> int:
 
             def upload(path: Path) -> None:
                 page.goto(url + "/admin/sources?add=1&kind=excel")
-                fold = page.locator("details:has(#excel-upload-form) > summary")
-                fold.click()
-                page.set_input_files("#excel-workbook", str(path))
-                pages.press(page.locator("#excel-upload-form button"))
+                # the page offers no second file while one is being looked at, so the walk posts the form's own fields
+                with page.expect_navigation():
+                    page.evaluate(SEND_WORKBOOK, [path.name, base64.b64encode(path.read_bytes()).decode("ascii")])
 
+            upload(made["merged"])  # merged headings: the app refuses the file at upload and says why
+            look("excel-merged-heads-refused", ("merged cells",))
             upload(made["excel"])
             page.goto(preview + "?excel=1")
-            look("excel-hidden-sheet-merged-heads", ("Old prices", "hidden sheet", "Sales / Units", "no saved value", "covered"))
+            look("excel-hidden-sheet", ("Old prices", "hidden sheet", "no saved value", "covered"))
             upload(made["csv"])
             page.goto(preview + "?excel=1")
             look("csv", ("semicolons", "covered"))
