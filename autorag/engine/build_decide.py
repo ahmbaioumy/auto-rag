@@ -409,9 +409,9 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         period = period_of.get(table_id)
         span = month_span(period) if period and inside else (None, None)
         said = belongs.get(table_id) if table_id in topic.doubtful else members_question if members_yes else None
-        state = "excluded" if not inside else ("approved" if said else "proposed")
+        state = "excluded" if not inside else ("approved" if said and period else "proposed")  # no days: not counted, named
         decision = (decisions.yes(excluded[table_id]) if not inside else
-                    decisions.yes(said) if said else decisions.open(table_id))
+                    decisions.yes(said) if state == "approved" else decisions.open(table_id))
         members.append(Member(table_id=table_id, source_id=package.source_id, schema_hash=package.payload.schema_hash,
                               content_hash=package.content_fingerprint, period_start=_utc(span[0]),
                               period_end=_utc(span[1]), period_meaning="data of the period" if span[0] else None,

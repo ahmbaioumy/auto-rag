@@ -256,3 +256,14 @@ def test_a_reading_without_evidence_is_asked_and_a_named_or_documented_one_is_no
               "z": {"meaning": "school identifier", "unit": "crowns"}, "d": {"meaning": "pupil number"}}
     said = [NS(text="The column f1 is the pupil number.")]
     assert _unproven(topic, claims, said) == {"z": ("zq7", "school identifier", "crowns")}
+
+
+def test_a_list_whose_days_nobody_decided_stops_no_publish(tmp_path):
+    from autorag.engine.mapped_reconcile import reconcile
+
+    lists = [("{t}_2025_01", "2025-01-01", "2025-02-01"), ("{t}_2025_02", "2025-02-01", "2025-03-01"),
+             ("{t}_latest", "2025-04-01", "2025-05-01")]
+    world, _outcome, approved, result, target = run(tmp_path, "gym", lists, coverage=("dont_know",))
+    report = reconcile(target, approved)
+    assert report.ok, report.failures
+    assert total(world, approved, result, target, _d("2025-01-01"), _d("2025-02-01"))[0] != "complete"
