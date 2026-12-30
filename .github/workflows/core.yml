@@ -47,6 +47,7 @@ env:
     autorag/tests/test_topic_parcels.py
     autorag/tests/test_build_decide.py
     autorag/tests/test_build_publish.py
+    autorag/tests/test_build_plain.py
     autorag/tests/test_build_general.py
     autorag/tests/test_build_periods.py
     autorag/tests/test_build_codes.py

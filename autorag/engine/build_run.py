@@ -22,6 +22,7 @@ from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
+from autorag.engine import plain_tables
 from autorag.engine.build_periods import add_months
 from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
 from autorag.engine.build_read import Work
@@ -179,6 +180,15 @@ def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], A
 NOTHING = "nothing:"  # the mark of a prepared Build in which no table can be answered
 
 
+def layer_mark(maps: Sequence[Any], ready: Path) -> str:
+    """What the admin publishes: the maps of the topics, or (no table with a date) the tables as they are."""
+    if maps:
+        return combined_hash(maps)
+    with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        found = plain_tables.chosen(db)
+    return "plain:" + sha256_hex("|".join(sorted(found)).encode("utf-8")) if found else NOTHING
+
+
 def combined_hash(maps: Sequence[Any]) -> str:
     return maps[0].map.hash if len(maps) == 1 else sha256_hex("|".join(m.map.hash for m in maps).encode("utf-8"))
 
@@ -208,6 +218,8 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
              for found, ids in outcome.units] or [outcome]
     maps, failed = [], []
     for unit in units:
+        if unit.findings is None or unit.findings.topic is None:
+            continue  # no table records anything over time: there is no topic, only tables as they are
         try:
             maps.append(decide(unit, {q.id: answers[q.id] for q in unit.questions if q.id in answers}, packages, facts,
                                actor=last.actor_id if last else "", at=at,
@@ -224,7 +236,8 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
 def prepared(ready: Path, maps: Sequence[Any]) -> tuple[Any, ...]:
     """The maps whose table stands in the prepared copy: what Publish takes."""
     with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
-        held = {(group, mark) for group, mark in db.execute("SELECT group_id,map_hash FROM topic_tables")}
+        held = {(group, mark) for group, mark in db.execute("SELECT group_id,map_hash FROM topic_tables")} \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_tables'").fetchone() else set()
     return tuple(m for m in maps if (m.map.group.id, m.map.hash) in held)
 
 
@@ -246,16 +259,19 @@ def _unanswerable(readiness: Any, svc: Any) -> str:
 
 
 def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any], reasons: Mapping[str, str],
-                 svc: Any) -> None:
+                 svc: Any, copies: frozenset[str] = frozenset()) -> None:
     """Every table the admin chose ends in exactly one place: used, a list that explains others, or left out with why."""
     member = {m.table_id for one in maps for m in one.map.group.members if m.state == "approved"}
     explains = {t.table_id for one in maps for rule in one.lookups for t in rule.targets}
+    grouped = {m.table_id for one in maps for m in one.map.group.members if m.state != "excluded"}
     rows = []
     for package in packages:
         if package.payload_kind != "TABLE":
             continue
         table = package.resource_id
-        role = "used" if table in member else "explains" if table in explains else "left"
+        # every table the admin did not leave out is in the layer; one that is counted in a topic stands there only
+        role = "used" if table in member else "left" if table in reasons or table in copies else \
+            "explains" if table in explains else "left" if table in grouped else "listed"
         why = "" if role != "left" else reasons.get(table) or text(svc, "not_taken_in")
         rows.append((table, package.payload.table.name, role, why))
     with closing(sqlite3.connect(ready)) as db, db:
@@ -306,9 +322,13 @@ def finish(root: Path, svc: Any, actor: str) -> str:
         for member in approved.map.group.members:
             reasons[member.table_id] = why
             blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
-    _used_tables(ready, packages, used, reasons, svc)
+    answered = {key: record["choice_id"] for key, record in records.items()}
+    copies = frozenset(i for q in _outcome.questions for c in q.choices
+                       if c.effect.kind == "select_members" and c.id == answered.get(q.id)
+                       and c.id in ("copy", "shorter", "longer") for i in c.effect.target_ids)
+    _used_tables(ready, packages, used, reasons, svc, copies)
     # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
-    mark = combined_hash(used) if used else NOTHING + combined_hash(maps) if maps else NOTHING
+    mark = layer_mark(used, ready) if used or not maps else NOTHING + combined_hash(maps)
     journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)
     return mark
 

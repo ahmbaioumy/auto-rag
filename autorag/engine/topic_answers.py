@@ -14,6 +14,7 @@ from typing import Any
 
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
+from autorag.engine import plain_tables
 from autorag.engine import private_codes
 from autorag.engine.config import ConfigService
 from autorag.engine.execution_map import Readiness, check_period, read_readiness
@@ -91,9 +92,10 @@ def _quote(name: str) -> str:
 class TopicSet:
     """Several topic tables in one layer: each plan is checked against what is proven in the table it reads."""
 
-    def __init__(self, held: dict[str, TopicFacts]) -> None:
+    def __init__(self, held: dict[str, TopicFacts], plain: dict[tuple[str, str], int] | None = None) -> None:
         self.held = held
         self.scales = {key: places for one in held.values() for key, places in one.scales.items()}
+        self.scales.update({key: places for key, places in (plain or {}).items() if places})  # tables beside the topics
 
     def of(self, table: str) -> TopicFacts | None:
         return self.held.get(table)
@@ -118,7 +120,10 @@ def facts(path: str | Path) -> TopicFacts | TopicSet:
     with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
         held = {table: _facts_of(db, group_id, table)
                 for group_id, table in db.execute("SELECT group_id,table_name FROM topic_tables").fetchall()}
-    return next(iter(held.values())) if len(held) == 1 else TopicSet(held)
+        plain = {(table, name): int(scale) for table, name, scale in db.execute(
+            "SELECT table_name,column_name,scale FROM topic_plain").fetchall()} \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_plain'").fetchone() else {}
+    return next(iter(held.values())) if len(held) == 1 and not plain else TopicSet(held, plain)
 
 
 def _facts_of(db: sqlite3.Connection, group_id: str, table: str) -> TopicFacts:
@@ -144,9 +149,15 @@ def _facts_of(db: sqlite3.Connection, group_id: str, table: str) -> TopicFacts:
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
           "topic_coverage", "topic_blocks", "topic_code_coverage", "topic_links", "topic_lookups", "topic_unshared",
           "topic_state")
+_EMPTY = {"topic_tables": "group_id TEXT,table_name TEXT,map_hash TEXT,rows INTEGER,identity_namespace TEXT",
+          "topic_columns": "group_id TEXT,column_id TEXT,name TEXT,sql_type TEXT,scale INTEGER",
+          **{name: "group_id TEXT" for name in ("topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
+                                                "topic_coverage", "topic_blocks", "topic_code_coverage",
+                                                "topic_links")}}
 
 
-def write_files(copy_path: str | Path, folder: str | Path, *tables: str) -> tuple[Path, Path]:
+def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
+                plain: Any = ()) -> tuple[Path, Path]:
     """(the topic file, the facts file). The topic file holds only the one table with its indexes: it is what questions
     read. What says how far it is proven stands beside it. No source table and no other column of the copy goes along."""
     topic, held = Path(folder) / FILE_NAME, Path(folder) / FACTS_NAME
@@ -158,6 +169,9 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str) -> tupl
             found = db.execute("SELECT sql FROM src.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
             if found is None and name in ("topic_lookups", "topic_state"):
                 continue  # a copy made before these were kept
+            if found is None and not tables:
+                db.execute(f"CREATE TABLE {name} ({_EMPTY[name]})")  # no topic at all: nothing to prove, nothing named
+                continue
             if found is None:
                 raise ValueError(f"topic_copy_incomplete:{name}")
             db.execute(found[0])
@@ -174,11 +188,17 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str) -> tupl
             # a decimal kept as a whole number is declared as the decimal it is
             definitions = ",".join(f"{_quote(n)} {f'DECIMAL_SCALED(18,{scale})' if scale and kind == 'INTEGER' else kind}"
                                    for n, kind, scale in columns)
-            db.execute(f"CREATE TABLE {_quote(table)} ({definitions})")
+            links = next((e["links"] for e in plain if e.get("topic") and e["name"] == table), ())
+            db.execute(f"CREATE TABLE {_quote(table)} ({definitions}{plain_tables.foreign_keys(links)})")
             names = ",".join(_quote(n) for n, _k, _s in columns)
             db.execute(f"INSERT INTO main.{_quote(table)} ({names}) SELECT {names} FROM src.{_quote(table)} ORDER BY rowid")
             for statement, in db.execute("SELECT sql FROM src.sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
                                          (table,)).fetchall():
                 db.execute(statement)
+        described = plain_tables.write(db, plain)
         db.commit()
+    if described:
+        with closing(sqlite3.connect(held)) as db, db:
+            db.execute("CREATE TABLE topic_plain (table_name TEXT,column_name TEXT,scale INTEGER)")
+            db.executemany("INSERT INTO topic_plain VALUES(?,?,?)", described)
     return topic, held
