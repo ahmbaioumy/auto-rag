@@ -262,6 +262,12 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
         return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
 
 
+def _ui_enabled(config: Any, section: str, key: str) -> bool:
+    found = _ui_setting(config, section, key)
+    value = found.get("default", False) if isinstance(found, dict) else found
+    return value is True
+
+
 def _session_binding(sessions: Any, token: str) -> str:
     claims = sessions.peek(token)
     return "{}|{}|{}|{}".format(claims.principal_id, claims.session_generation, claims.issued_at, getattr(claims, "token_id", ""))
@@ -417,7 +423,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
                publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
-               build_review: Any = None) -> FastAPI:
+               build_review: Any = None, rule_pages: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -452,6 +458,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
             running=lambda: sources.state().get("state") == "running")
     app.state.build_review = build_review
+    app.state.rule_pages = rule_pages
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -1343,6 +1350,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     understood_pages.register(app, admin_context)
     from autorag.ui import build_review_pages
     build_review_pages.register(app, admin_context)
+    if _ui_enabled(config_service, "rule_pages", "enabled") and rule_pages is not None: from autorag.ui import rule_pages_pages; rule_pages_pages.register(app, admin_context)
     return app
 
 
