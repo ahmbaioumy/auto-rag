@@ -219,7 +219,7 @@ def every_question(args: argparse.Namespace) -> list[str]:
     """Every question of every set this run knows: none of them may be an example."""
     from scripts.coredata import expected
 
-    found = [r["question"] for r in expected.build_expected(calls_per_month=10)]
+    found = [r["question"] for r in expected.build_expected(calls_per_month=20)]
     for path in (args.sentences, Path(__file__).parent / "sentences.json", Path(__file__).parent / "third_questions.json"):
         if path.is_file():
             found += [r["sentence"] for r in json.loads(path.read_text(encoding="utf-8"))]
