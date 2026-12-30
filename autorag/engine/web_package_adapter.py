@@ -17,7 +17,9 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, Sequence
 
+from autorag.engine.config import ConfigService
 from autorag.engine.file_package_adapter import _examples, _personal
+from autorag.engine.file_private import ColumnRule
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     ArtifactRef, Column, Coverage, CoverageUnit, DataTime, Decision, Envelope, Grain, Locator, Part, Profile, Resource,
@@ -48,6 +50,7 @@ class WebPackageContext:
     policy: SensitivePolicy
     row_sink: object | None = None
     preview_rows: int = 0  # values of each column shown to the AI, masked, as for a file
+    svc: Any = None  # the settings; None: the app's own
 
 
 @dataclass(frozen=True)
@@ -257,9 +260,12 @@ def _table(page: WebPage, table: Any, written: Sequence[Sequence[Any]], name: st
     columns: list[Column] = []
     counted: list[int] = []
     shown: list[tuple[int, str]] = []  # (position in the table, column id) of the columns that may be shown
+    rule = ColumnRule(context.svc or ConfigService(), policy)
+    closed, _heading = rule.columns([[item.name for item in table.columns]]
+                                    + [["" if isinstance(cell, Broken) else str(cell) for cell in row] for row in written], name)
     for index, item in enumerate(table.columns):
         sensitive = bool(policy.name_match(item.name)) or policy.mask_text(item.name) != item.name
-        if sensitive or _personal(table, index, item.kind, item.scale, policy):
+        if sensitive or index in closed or _personal(table, index, item.kind, item.scale, policy):
             notes.append((f"column {index + 1}" if sensitive else item.name, "personal_column_not_taken"))
             continue
         column_path = (*path, str(item.position))
@@ -332,8 +338,10 @@ def _page_state(page: WebPage, address: str, url: str, old: PageState | None, re
     title = policy.mask_text(page.title)
     notes: list[tuple[str, str]] = []
     passages, masked = [], False
+    rule = ColumnRule(context.svc or ConfigService(), policy)
     for index, block in enumerate(page.texts):
-        safe = policy.mask_text(block.text)
+        # a page of plain text may hold a table; its private cells go first, then the masks
+        safe = policy.mask_text(rule.close_text(block.text, title))
         masked = masked or safe != block.text
         if safe.strip():
             heading = page.heading_paths[index] if index < len(page.heading_paths) else ()

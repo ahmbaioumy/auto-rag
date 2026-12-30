@@ -102,7 +102,7 @@ def gather(context: FilePackageContext, registry: SourceRegistry, store: str | P
         try:
             result = ingest_web(web, (url,), registry=ids,
                                 context=WebPackageContext(context.rights, row_sink=facts.keep, policy=context.policy,
-                                                          preview_rows=context.preview_rows))
+                                                          preview_rows=context.preview_rows, svc=context.svc))
         except ReadError as exc:
             problems.append((url, exc.reason))
             continue

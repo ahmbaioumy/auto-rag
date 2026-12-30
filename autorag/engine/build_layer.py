@@ -237,7 +237,7 @@ def web_pages(reader: Any, addresses: Sequence[str], *, svc: Any, config: Any, d
     """The approved addresses read now; what can not be read keeps its last state, which is kept on this PC."""
     kept = Path(data_root) / str(svc.engine_setting("web_read", "state_file"))
     context = web_package_adapter.WebPackageContext(_rights("web"), build_policy(config, svc),
-                                                    preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")))
+                                                    preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")), svc=svc)
     read = web_package_adapter.ingest_web(reader, addresses, registry=Ids(registry), context=context,
                                           previous=web_package_adapter.load_state(kept))
     web_package_adapter.save_state(kept, read)

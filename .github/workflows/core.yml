@@ -73,6 +73,7 @@ env:
     autorag/tests/test_app3_source_lines.py
     autorag/tests/test_app4_web.py
     autorag/tests/test_pdf_private.py
+    autorag/tests/test_doc_tables_private.py
     autorag/tests/test_w2chat3.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-

@@ -1,13 +1,16 @@
-"""Which column of a table read out of a file is about a person, and the page words of a document without such cells.
+"""Which column of a table read out of a file is about a person, and the text of a document without such cells.
 
-A PDF page gives every table cell a second time as plain page words, where no column is known: a long cell broken over lines
-matches no mask, a person's name never does. A page whose table has such a column is therefore read without its table.
+One rule (`ColumnRule.columns`) for every kind of document that holds tables: Word, spreadsheets read as text, text and
+CSV inside documents, web pages, PDF pages and scanned pages. A long cell broken over lines matches no mask and a person's
+name never does, so the cells are closed by their column before any text is cut, indexed or shown.
 """
 
 from __future__ import annotations
 
+import csv
 import io
 import re
+from dataclasses import replace
 from typing import Any, Iterable, Mapping, Sequence
 
 from autorag.engine.config import ConfigService
@@ -23,6 +26,11 @@ class ColumnRule:
         self._gm, self._evidence, self.policy = gm, person_evidence, policy
         self._settings = gm.Settings.read(svc)
         self._rules = person_evidence._Rules(svc)  # noqa: SLF001
+        self._address = re.compile(str(svc.engine_setting("generated_measures", "address_value_pattern")), re.IGNORECASE)
+        ingest = lambda key: str(svc.engine_setting("doc_ingest", key))
+        self._empty = ingest("table_empty_cell_token")
+        self._nested_cell, self._nested_row = ingest("nested_table_cell_separator"), ingest("nested_table_row_separator")
+        self._field_words = int(svc.engine_setting("doc_ingest", "table_field_max_words"))
 
     def private(self, name: str, values: Iterable[Any], table: str = "") -> bool:
         """By its name, by a value that is contact data (also one broken over lines), or a column of who did something."""
@@ -33,6 +41,128 @@ class ColumnRule:
             return True
         return (self._evidence._says_who(name, self._rules, self._settings)  # noqa: SLF001
                 and self._evidence._read_like_names(texts, self._rules))  # noqa: SLF001
+
+
+    def columns(self, matrix: Sequence[Sequence[Any]], table: str = "") -> tuple[set[int], bool]:
+        """(the private columns, is the first line a heading) of a table given as its lines of cells."""
+        rows = [["" if cell is None or str(cell).strip() == self._empty else " ".join(str(cell).split()) for cell in row]
+                for row in matrix]
+        width = max((len(row) for row in rows), default=0)
+        rows = [row + [""] * (width - len(row)) for row in rows]
+        if not rows or width == 0:
+            return set(), True
+        heading = not _holds_data(rows[0])
+        # a heading over two or three lines (or a title line above it): every early line without figures may name
+        heads = [rows[0]] + [row for row in rows[1:3] if not _holds_data(row)]
+        private = set()
+        for index in range(width):
+            values = [row[index] for row in (rows[1:] if heading else rows)]
+            names = [row[index] for row in heads if row[index]]
+            names += [" ".join(names)] if len(names) > 1 else []
+            if any(self.private(name, values, table) for name in names or [""]):
+                private.add(index)
+            elif not heading and self._by_content([value for value in values if value]):
+                private.add(index)
+        return private, heading
+
+    def _by_content(self, values: Sequence[str]) -> bool:
+        """No heading: a column of names (two or three words with capitals) or of street addresses."""
+        if not values:
+            return False
+        names = [value for value in values if len(value.split()) > 1]
+        streets = [value for value in values if self._address.search(value)]
+        return (len(streets) >= self._evidence_share * len(values)
+                or (len(names) >= self._evidence_share * len(values)
+                    and self._evidence._read_like_names(names, self._rules)))  # noqa: SLF001
+
+    @property
+    def _evidence_share(self) -> float:
+        return self._rules.share
+
+    def closed(self, matrix: Sequence[Sequence[str]], table: str = "") -> list[list[str]]:
+        """The same lines with every cell of a private column replaced by the empty-cell mark. Heading words stay."""
+        private, heading = self.columns(matrix, table)
+        out = []
+        for number, row in enumerate(matrix):
+            made = []
+            for index, cell in enumerate(row):
+                said = cell.strip()
+                if index in private and said and not (heading and number == 0) and not (
+                        number < 3 and self._is_heading_word(said, table)):
+                    made.append(self._empty)
+                else:
+                    made.append(self._nested(cell, table))
+            out.append(made)
+        return out
+
+    def _is_heading_word(self, text: str, table: str) -> bool:
+        return not _holds_data([text]) and bool(self.policy.name_match(text)
+                                                or self._gm.is_personal(text, self._settings, table))
+
+    def _nested(self, cell: str, table: str) -> str:
+        """A table inside a table cell stands on one line in its cell."""
+        if self._nested_cell not in cell or self._nested_row not in cell:
+            return cell
+        rows = [row.split(self._nested_cell) for row in cell.split(self._nested_row)]
+        return self._nested_row.join(self._nested_cell.join(row) for row in self.closed(rows, table))
+
+    def close_text(self, text: str, table: str = "") -> str:
+        """Running text stays as it is; the tables written in it (tabs, pipes, commas, semicolons) lose private cells."""
+        lines = text.split("\n")
+        start = 0
+        while start < len(lines):
+            found = self._block(lines, start)
+            if found is None:
+                start += 1
+                continue
+            delimiter, records = found
+            rows = [cells for _first, _last, cells in records]
+            made = self.closed(rows, table)
+            for (first, last, cells), new in zip(records, made):
+                if new != cells:
+                    end = "\r" if lines[last - 1].endswith("\r") else ""
+                    written = io.StringIO()
+                    if delimiter in ",;":
+                        csv.writer(written, delimiter=delimiter, lineterminator="").writerow(new)
+                    else:
+                        written.write(delimiter.join(new))
+                    # a record of several lines keeps its number of lines
+                    lines[first:last] = [written.getvalue() + end] + [end] * (last - first - 1)
+            start = records[-1][1]
+        return "\n".join(lines)
+
+    def _block(self, lines: Sequence[str], start: int) -> tuple[str, list[tuple[int, int, list[str]]]] | None:
+        """(delimiter, [(first line, line after, cells)]) of the table that starts at this line, two lines or more."""
+        head = lines[start].rstrip("\r")
+        for delimiter in ("\t", "|", ";", ","):
+            if delimiter not in head:
+                continue
+            records: list[tuple[int, int, list[str]]] = []
+            if delimiter in "\t|":
+                end = start
+                while end < len(lines) and delimiter in lines[end]:
+                    records.append((end, end + 1, lines[end].rstrip("\r").split(delimiter)))
+                    end += 1
+            else:
+                reader = csv.reader((line.rstrip("\r") + "\n" for line in lines[start:]), delimiter=delimiter,
+                                    skipinitialspace=True)
+                at = start
+                try:
+                    for cells in reader:
+                        if (len(cells) < 2 or (records and len(cells) != len(records[0][2]))
+                                or any(len(cell.split()) > self._field_words for cell in cells)):
+                            break
+                        records.append((at, start + reader.line_num, cells))
+                        at = start + reader.line_num
+                except csv.Error:
+                    pass
+            if len(records) > 1:
+                return delimiter, records
+        return None
+
+
+def _holds_data(row: Sequence[str]) -> bool:
+    return any("@" in cell or any(char.isdigit() for char in cell) for cell in row)
 
 
 def _overlaps(word: Mapping[str, Any], low: float, high: float) -> bool:
@@ -73,9 +203,7 @@ def pdf_private_pages(raw: bytes, *, svc: ConfigService, policy: Any, name: str 
                     continue
                 width = max(len(row) for row in matrix)
                 padded = [list(row) + [None] * (width - len(row)) for row in matrix]
-                columns = [index for index in range(width)
-                           if rule.private(" ".join(str(padded[0][index] or "").split()),
-                                           (row[index] for row in padded[1:]), name)]
+                columns = sorted(rule.columns(padded, name)[0])
                 spans = []
                 for index in columns:
                     cells = [row.cells[index] for row in item.rows if index < len(row.cells) and row.cells[index]]
@@ -90,19 +218,45 @@ def pdf_private_pages(raw: bytes, *, svc: ConfigService, policy: Any, name: str 
     return out
 
 
-def scan_text_without_private(text: str, words: Sequence[Any], *, svc: ConfigService, policy: Any, name: str = "") -> str:
-    """A scanned page: its lines that hold a word of a private cell are left out."""
+def scan_private(words: Sequence[Any], *, svc: ConfigService, policy: Any, name: str = "") -> tuple[list, tuple]:
+    """A scanned page: (the words outside its tables with a private column, the words of the private cells)."""
     from autorag.engine import scan_table
+    from autorag.engine.ocr_reader import group_lines
 
-    section = type("Scanned", (), {"method": "ocr", "ocr_words": tuple(words)})()
+    setting = lambda key: svc.engine_setting("sources_admin", key)
     rule = ColumnRule(svc, policy)
-    hidden: set[str] = set()
-    for table in scan_table.file_tables([section], svc):
-        for index, header in enumerate(table.header):
-            values = [row.cells[index].text for row in table.rows if index < len(row.cells)]
-            if rule.private(header, values, name):
-                hidden.update(token.casefold() for value in values for token in re.findall(r"\w{2,}", value))
-    if not hidden:
-        return text
-    return "\n".join(line for line in text.split("\n")
-                     if not hidden.intersection(token.casefold() for token in re.findall(r"\w{2,}", line)))
+    lines = group_lines(words, line_tolerance=int(setting("ocr_line_tolerance_px")))
+    cells = [scan_table._cells(line, float(setting("ocr_cell_gap_ratio"))) for line in lines]  # noqa: SLF001
+    tables: list[list[int]] = []  # the line numbers of each run of lines with two cells or more, and its next lines
+    for number, line in enumerate(lines):
+        previous = tables[-1] if tables and tables[-1][-1] == number - 1 else None
+        height = max(word.height for word in line)
+        near = previous and min(w.top for w in line) - max(w.top + w.height for w in lines[number - 1]) <= height
+        if len(cells[number]) > 1:
+            previous.append(number) if previous else tables.append([number])
+        elif near:
+            previous.append(number)
+    dropped, secret = set(), []
+    for run in (run for run in tables if len(run) > 1):
+        widest = max((cells[n] for n in run[:3]), key=len)
+        spans = [(cell[0].left, cell[-1].left + cell[-1].width) for cell in widest]
+        matrix, placed = [], []
+        for number in run:
+            found: list[list] = [[] for _ in spans]
+            for cell in cells[number]:
+                found[scan_table._column(cell, spans)] += cell  # noqa: SLF001
+            placed.append(found)
+            matrix.append([" ".join(word.text for word in cell) for cell in found])
+        private, heading = rule.columns(matrix, name)
+        if not private:
+            continue
+        secret += [word for found in placed[1 if heading else 0:] for index in private for word in found[index]]
+        dropped.update(id(word) for number in run for word in lines[number])
+    return [word for word in words if id(word) not in dropped], tuple(secret)
+
+
+def close_sections(sections: Sequence[Any], *, svc: ConfigService, policy: Any, name: str = "") -> tuple:
+    """The one place every document passes: the tables in the text of its sections lose their private cells."""
+    rule = ColumnRule(svc, policy)
+    return tuple(section if section.unreadable or section.method == "ocr"
+                 else replace(section, text=rule.close_text(section.text, name)) for section in sections)

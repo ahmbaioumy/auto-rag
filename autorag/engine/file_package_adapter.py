@@ -325,7 +325,7 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
 
     ocr_reviews = tuple(review for section in extracted.sections if section.method == "ocr"
                         if (review := page_review(
-                            section.ocr_words,
+                            [word for word in section.ocr_words if word not in section.ocr_private_words],
                             minimum_confidence=float(context.svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
                             page=section.label,
                             maximum_numbers=int(context.svc.engine_setting("sources_admin", "ocr_review_max_numbers")))))

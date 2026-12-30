@@ -80,6 +80,7 @@ class ExtractedSection:
     numeric_proposals: tuple[Any, ...] = ()
     ocr_words: tuple[Any, ...] = ()
     ocr_table_proposals: tuple[Any, ...] = ()
+    ocr_private_words: tuple[Any, ...] = ()  # words of private table cells: never shown in a page question
     unreadable_reason: str | None = None
 
 
@@ -1023,18 +1024,19 @@ def _ocr_section(words: tuple[Any, ...], label: str, svc: ConfigService, *, poli
     """One page read from a scan. That it was read from a scan is carried beside the text, never inside it."""
     from autorag.engine.ocr_reader import table_proposals, text_from_words
 
+    # a table with a private column gives no page words (file_private); its typed table is made from all words
+    shown, secret = (file_private.scan_private(words, svc=svc, policy=policy, name=name)
+                     if policy is not None else (words, ()))
     text, proposals = text_from_words(
-        words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
+        shown, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
         minimum_confidence=float(svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
         unverified_number=svc.get_message("UI-SOURCE-OCR-UNVERIFIED-NUMBER"))
-    if policy is not None:
-        text = file_private.scan_text_without_private(text, words, svc=svc, policy=policy, name=name)
     tables = table_proposals(
         words, line_tolerance=int(svc.engine_setting("sources_admin", "ocr_line_tolerance_px")),
         column_tolerance=int(svc.engine_setting("sources_admin", "ocr_table_column_tolerance_px")),
         minimum_rows=int(svc.engine_setting("sources_admin", "ocr_table_minimum_rows")))
     return ExtractedSection(label=label, text=text, method="ocr", numeric_proposals=proposals,
-                            ocr_words=tuple(words), ocr_table_proposals=tables)
+                            ocr_words=tuple(words), ocr_table_proposals=tables, ocr_private_words=secret)
 
 
 def _extract_picture(path: Path, svc: ConfigService, *, policy: SensitivePolicy | None = None, stop: Callable[[], bool] | None = None
@@ -1294,7 +1296,8 @@ def extract_document(
         if path.stat().st_size > limit_mb * int(_setting(svc, "bytes_per_mb")):
             refuse(svc, "MSG-DOC-04", name=path.name, limit_mb=limit_mb)
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        secs, unread_pages = _extract_picture(path, svc, policy=build_policy(config, svc), stop=stop)
+        policy = build_policy(config, svc)
+        secs, unread_pages = _extract_picture(path, svc, policy=policy, stop=stop)
         return ExtractedDocument(source_path=path, format_name="image", sections=secs,
                                  text="\n\n".join(sec.text for sec in secs if not sec.unreadable),
                                  raw_sha256=digest, unread_pages=unread_pages)
@@ -1319,6 +1322,9 @@ def extract_document(
             )
         else:
             secs = (ExtractedSection(label=path.stem, text=txt),)
+        policy = build_policy(config, svc)
+        secs = file_private.close_sections(secs, svc=svc, policy=policy, name=path.stem)
+        txt = file_private.ColumnRule(svc, policy).close_text(txt, path.stem)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),
@@ -1332,7 +1338,9 @@ def extract_document(
     elif suffix == ".xlsx":
         secs = _extract_xlsx(path, raw, svc, limit=int(config.get("retrieval.parent_max_words")))
     else:
-        secs, unread_pages = _extract_pdf(path, raw, svc, policy=build_policy(config, svc), stop=stop)
+        policy = build_policy(config, svc)
+        secs, unread_pages = _extract_pdf(path, raw, svc, policy=policy, stop=stop)
+        secs = file_private.close_sections(secs, svc=svc, policy=policy, name=path.stem)
         return ExtractedDocument(
             source_path=path,
             format_name=suffix.lstrip("."),
@@ -1341,6 +1349,7 @@ def extract_document(
             raw_sha256=digest,
             unread_pages=unread_pages,
         )
+    secs = file_private.close_sections(secs, svc=svc, policy=build_policy(config, svc), name=path.stem)
     joined = "\n\n".join(s.text for s in secs if s.text)
     return ExtractedDocument(
         source_path=path,

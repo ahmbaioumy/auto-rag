@@ -195,6 +195,7 @@ class SourcePreviewTests(unittest.TestCase):
         page = render_catalog(say, "", 16, tables=tables, chosen=set(), connection="db", search="order",
                               folder_files=("notes.pdf",), chosen_files=("notes.pdf",))
         self.assertIn("&lt;orders&gt;", page)
+        self.assertIn("UI-SOURCE-PREVIEW-NOT-OPENED", page)  # a chosen PDF nobody opened is not said to be used
         for part in ("UI-SOURCE-PREVIEW-USE", "UI-SOURCE-PREVIEW-LEAVE", "notes.pdf", "page=2", "page=0"):
             self.assertIn(part, page)
 
