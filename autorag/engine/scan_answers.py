@@ -98,8 +98,8 @@ def block(ready: Path, approved: ApprovedMap, unread: Sequence[tuple[str, str]],
             rows.append(Block(ALL if everything else canonical.id, start, after, "scan_number_not_read", reason))
     readiness.blocks += rows
     with closing(sqlite3.connect(ready)) as db:
-        db.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?)",
-                       [(b.column_id, b.start.isoformat(), b.end.isoformat(), b.code, b.reason) for b in rows])
+        db.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?,?)",
+                       [(b.column_id, b.start.isoformat(), b.end.isoformat(), b.code, b.reason, group.id) for b in rows])
         db.commit()
 
 
