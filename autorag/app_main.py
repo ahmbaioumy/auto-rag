@@ -38,6 +38,8 @@ from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
+from autorag.engine import layer_publish
+from autorag.engine import refresh_wire
 from autorag.engine import catalogue as cg
 from autorag.engine import wording
 from autorag.engine import knowledge_model as km
@@ -45,6 +47,8 @@ from autorag.engine import knowledge_refresh as kref
 from autorag.engine import metric_guards as mg
 from autorag.engine import pack_validator
 from autorag.engine import plan_way
+from autorag.engine import policy_gate as pg
+from autorag.engine import refresh_contract as rc
 from autorag.engine import source_review as src_review
 from autorag.engine.audit import AuditStore
 from autorag.engine.auth_session import SessionTokenCodec, generate_signing_key
@@ -113,9 +117,15 @@ class _Release:
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
-    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    access: Any = None  # the user's roles and rights version before the answer: moved = `reach` is compared
     kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
     quoted: tuple[tuple[str, tuple[Any, ...]], ...] = ()  # the PDF files quoted, with the reading they were quoted from
+    rows: Any = ()  # (table or column used, this person's row rule for it) as the answer was made
+    reach: Any = None  # (paths allowed, paths denied) to this person before the answer was made
+
+
+def _fingerprint(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 class _Unknown:
@@ -246,6 +256,7 @@ class Answers:
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
         self._ai: Any = None  # ai-wire: the app's AiRunner (None = the calculated path only, as before)
+        self.report_rule: Any = None  # (question, principal, engine) -> answer by an approved report rule, else None
 
     def attach_ai(self, runner: Any) -> None:
         """ai-wire W1: the AI loop leads on whichever engine answers (a swapped engine included: the loop is built per question
@@ -406,7 +417,7 @@ class Answers:
                             self._active_answer_uses.pop(key, None)
                             connector = self._retired_connectors.pop(key, None)
                     self._close_connector(connector)
-        return ae.Answer(ae.REFUSAL, message_id=ae.pg.MSG_CHANGED)
+        return ae.Answer(ar.REFUSAL, message_id=ae.pg.MSG_CHANGED)
 
     def _store_generation(self) -> int | None:
         return self._store.active_generation() if self._store is not None else None
@@ -417,6 +428,7 @@ class Answers:
                     generation: int | None = None, pair_version: int = 0, check_generation: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        reach = self._reach(principal_id)
         try:
             kept = self._kept(entrypoint)
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
@@ -432,6 +444,8 @@ class Answers:
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
+        elif self.report_rule is not None and (ruled := self.report_rule(question, principal_id, engine)) is not None:
+            out = ruled  # an approved calculation of a report, named in the question
         else:
             # OWN-28: an engine that takes `conversation_id` remembers its questions back per conversation
             takes = inspect.signature(engine.answer).parameters
@@ -448,9 +462,13 @@ class Answers:
             if pair_changed or (check_generation and generation is not None and self._store_generation() != generation):
                 raise _AnswerPairChanged()
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
-            # "nothing in the data is called that" is the reply a question about the documents gets
-            if (out.kind == ar.TEXT or out.message_id == plan_way.NOTHING_CALLED) and out.handoff is None and not out.choices and self._pdf_index_ready():
-                out = self._pdf_answer(principal_id, question, fallback=True) or out
+            # "nothing in the data is called that" and the model's "the tables do not hold this" are the replies a question
+            # about the documents gets; with nothing found there, they stay
+            if (out.kind == ar.TEXT or out.message_id in (plan_way.NOTHING_CALLED, "CONFIRM-MISSING")) and out.handoff is None and not out.choices:
+                quoted = self._web_answer(principal_id, question)
+                if quoted is None and self._pdf_index_ready():
+                    quoted = self._pdf_answer(principal_id, question, fallback=True)
+                out = quoted or out
         if from_closed and out.message_id in ("FOLLOW-SAY-NOTHING-BEFORE", "FOLLOW-SAY-NOT-THOSE"):
             out = ae.Answer(ar.REFUSAL, message_id="FOLLOW-SAY-CLOSED", message=get_message("FOLLOW-SAY-CLOSED"))
         handoff = getattr(out, "handoff", None)
@@ -472,10 +490,12 @@ class Answers:
         needed = tuple(out.resources) if handoff is not None or notes or named else ()
         release_id = secrets.token_urlsafe(18)
         dropped: list[tuple[str, str]] = []
+        rows = self._row_rules_now(principal_id, out.resources)
         with self._lock:
             record = self._released[(principal_id, release_id)] = _Release(
                 _shown_texts(out), needed, handoff, state, columns, once, notes,
-                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()))
+                tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()),
+                rows if needed else (), reach)
             # a turn that read nothing is kept too: its question may hold a value of a column closed later
             self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
                 record, resources=tuple(out.resources)))
@@ -540,6 +560,36 @@ class Answers:
     def _pdf_index_ready(self) -> bool:
         return (self._documents_index_path is not None and self._documents_index_path.is_file()
                 and self._pdf_selection is not None and self._pdf_selection() is not None)
+
+    def _web_answer(self, principal_id: str, question: str) -> ae.Answer | None:
+        """Sentences of the web pages of the published layer, quoted with address and read time; never calculated, never
+        given to a model, and nothing is fetched here. None: no page, no passage, or no right (the right of the layer)."""
+        from autorag.engine import doc_index, layer_publish, pdf_library
+
+        service, store = self._config_service, self._store
+        if service is None or store is None or self._gate is None or not hasattr(store, "gen_dir"):
+            return None
+        try:
+            record = layer_publish.served_record(store)
+            if record is None:
+                return None
+            index_path = store.gen_dir(store.active_generation()) / layer_publish.WEB_PASSAGES
+            resources = (str(record["source_id"]),)
+            if not index_path.is_file() or not self._gate.check(principal_id, resources).allowed:
+                return None
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service,
+                                                   principal=doc_index.Principal(principal_id, frozenset(), True))
+            if not hits:
+                return None
+            lines = [service.get_message("UI-WEB-FOUND")]
+            for hit in hits:
+                read_at, _, address = str(hit.source_path).partition(" ")
+                lines.append(service.get_message("UI-WEB-PASSAGE", address=address, passage=hit.text,
+                                                 read=pdf_library.date_time_text(read_at, service.get_message)))
+            return _PdfAnswer(ar.TEXT, text="\n\n".join(lines), resources=resources)
+        except Exception as exc:  # noqa: BLE001 - the engine's own answer stays
+            _LOG.warning("web_search_failed error_type=%s", type(exc).__name__)
+            return None
 
     def _pdf_answer(self, principal_id: str, question: str, *, fallback: bool = False) -> ae.Answer | None:
         """Quoted passages with file and page; never calculated, never given to a model. The right is the same kind of grant as
@@ -618,9 +668,107 @@ class Answers:
         if not values <= set(record.choices):
             return False
         try:
-            return self._still_valid(principal_id, record)
+            return not self._why_not_valid(principal_id, record)
         except Exception:  # anything that can not be read now: not shown
             return False
+
+    def release_reason(self, principal_id: str, answer: Any) -> str:
+        """Why `can_release` refuses this answer: "rights", "closed", "changed", "record" (the text is not the released one) or
+        "gone" (no release record); "" when it does not refuse for one of these. Said to the person, never used to decide."""
+        def value(name: str) -> str:
+            return str((answer.get(name, "") if isinstance(answer, Mapping) else getattr(answer, name, "")) or "")
+
+        with self._lock:
+            record = self._released.get((principal_id, value("release_id")))
+        if record is None:
+            return "gone"
+        if value("text") not in record.texts:
+            return "record"
+        try:
+            return self._why_not_valid(principal_id, record)
+        except Exception:
+            return "changed"
+
+    def _row_rules_now(self, principal_id: str, resources: Sequence[str]) -> Any:
+        """This person's row rule for each table or column used; `_Unknown` when it can not be read."""
+        read = getattr(self._gate, "row_filter", None)
+        if not callable(read):
+            return ()
+        try:
+            return tuple((str(r), "" if (rule := read(principal_id, str(r))) is None else rule.sql()) for r in resources)
+        except Exception:
+            return _Unknown()
+
+    def export_release(self, principal_id: str, release_id: str) -> dict[str, Any] | None:
+        """The release record of one shown answer as the chat store keeps it: what `_why_not_valid` compares with, and a
+        fingerprint of each shown text. None when something could not be read: that answer is not shown after a restart."""
+        with self._lock:
+            key = (principal_id, release_id)
+            record, talk, fixed = self._released.get(key), self._talk.get(key), self._fixed.get(key, "")
+        if record is None:
+            return None
+        if any(isinstance(item, _Unknown) for item in (record.access, record.reach, record.rows, *record.state)):
+            return None
+        handoff, held = record.handoff, None
+        if handoff is not None:
+            held = {"question": handoff.question, "generation": handoff.pin.generation,
+                    "sources": [source for source, _ in handoff.freshness], "resource_ids": list(handoff.resource_ids),
+                    "identity": dataclasses.asdict(handoff.cache_identity)}
+        data = {"person": principal_id, "layer": handoff.pin.generation if handoff is not None else self._store_generation(),
+                "tables_columns": list(record.resources), "rows": record.rows,
+                "fingerprint": [_fingerprint(text) for text in record.texts], "state": record.state, "columns": record.columns,
+                "once": record.once, "notes": record.notes, "choices": record.choices, "access": record.access, "reach": record.reach,
+                "kept": sorted(record.kept), "quoted": record.quoted, "fixed": fixed, "handoff": held,
+                "read": list(talk[1].resources if talk is not None else record.resources)}
+        return json.loads(json.dumps(data))
+
+    @staticmethod
+    def _from_stored(data: Mapping[str, Any], texts: tuple[str, ...]) -> _Release:
+        def tup(value: Any) -> Any:
+            return tuple(tup(item) for item in value) if isinstance(value, (list, tuple)) else value
+
+        handoff, held = None, data["handoff"]
+        if held is not None:
+            identity = rc.CacheIdentity(**{name: tup(value) for name, value in held["identity"].items()})
+            handoff = rc.AnswerHandoff(
+                question=held["question"], principal_id=identity.principal_id,
+                authorization=rc.AuthorizationSnapshot(identity.principal_id, identity.effective_role_scope, identity.acl_version,
+                                                       True),
+                pin=rc.GenerationPin(held["generation"], ""), source_watermarks=identity.source_watermarks,
+                cache_identity=identity, freshness=tuple((source, None) for source in held["sources"]),
+                resource_ids=tuple(held["resource_ids"]))
+        return _Release(texts, tup(data["tables_columns"]), handoff, tup(data["state"]), data["columns"], bool(data["once"]),
+                        tup(data["notes"]), tup(data["choices"]), tup(data["access"]), frozenset(tup(data["kept"])),
+                        tup(data["quoted"]), tup(data["rows"]), tup(data.get("reach")))
+
+    def restore_release(self, principal_id: str, conversation_id: str, answer: Any, data: Mapping[str, Any]) -> None:
+        """A stored record, its keyed hash already checked by the store, back into the registry `can_release` reads. A record in
+        memory stands; a "shown once" reply is never shown again; only a text with the stored fingerprint counts as released."""
+        if data.get("person") != principal_id:
+            return
+        release_id = str(answer.get("release_id", "") or "")
+        texts = tuple(t for t in (str(answer.get("text", "") or ""), str(answer.get("worded_text", "") or ""))
+                      if t and _fingerprint(t) in data["fingerprint"])
+        record = self._from_stored(data, texts)
+        key = (principal_id, release_id)
+        with self._lock:
+            if key in self._released:
+                return
+            self._talk.setdefault(key, (conversation_id, dataclasses.replace(record, resources=tuple(data["read"]))))
+            if data["fixed"]:
+                self._fixed[key] = data["fixed"]
+            if not record.once:
+                self._released[key] = record
+            for held in (self._released, self._talk, self._fixed):
+                while len(held) > self.max_records:
+                    held.popitem(last=False)
+
+    def private_text(self, text: str) -> str:
+        """A text a person typed, as another person may read it: the privacy filter and the names hidden now."""
+        hidden = tuple(self._entry.current_hidden_names()) if self._entry is not None else ()
+        if self._gate is not None:
+            return str(self._gate.mask_output(text, hidden_names=hidden))
+        return pg.PolicyGate.redact_names(text, hidden)
 
     def since_notes(self, principal_id: str, answer: Any) -> list[str]:
         """What has happened to the quoted files since this answer (changed, moved, gone): the passage stays as a record and
@@ -643,16 +791,26 @@ class Answers:
         with self._lock:
             return self._fixed.get((principal_id, release_id), "")
 
-    def closed_conversations(self, principal_id: str) -> frozenset[str]:
+    def closed_conversations(self, principal_id: str, stored: Callable[[], Sequence[tuple[str, Any]]] | None = None
+                             ) -> frozenset[str]:
         """The conversations with a turn that used a column closed since: their questions (typed, or a button's text) may
-        hold what was closed. Unreadable = every one of them."""
+        hold what was closed. Unreadable = every one of them. `stored`: (conversation, release record or None) of the chats
+        kept over a restart; read only while a column is closed, and a turn without a record counts as one that read nothing."""
         with self._lock:
             turns = [talk for (who, _), talk in self._talk.items() if who == principal_id]
             entrypoint = self._entry
         try:
             now = self._kept(entrypoint)
         except Exception:
+            if stored is not None:
+                raise  # the caller then hides every question
             return frozenset(ident for ident, _ in turns)
+        if stored is not None and now:
+            for ident, data in stored():
+                if data is None:
+                    turns.append((ident, _Release((), (), None, (None, None), None)))
+                else:
+                    turns.append((ident, dataclasses.replace(self._from_stored(data, ()), resources=tuple(data["read"]))))
         return frozenset(ident for ident, record in turns if self._read_closed(record, now))
 
     def _last_read_closed(self, principal_id: str, conversation_id: str, entrypoint: Any) -> bool:
@@ -730,6 +888,28 @@ class Answers:
         except Exception:
             return _Unknown()
 
+    def _reach(self, principal_id: str) -> Any:
+        """`PolicyGate.reach` for this person; None without it, `_Unknown` when it can not be read."""
+        read = getattr(self._gate, "reach", None)
+        if not callable(read):
+            return None
+        try:
+            return read(principal_id)
+        except Exception:
+            return _Unknown()
+
+    def _no_narrower(self, principal_id: str, record: _Release) -> bool:
+        """The rights version or the roles moved: True only when nothing this reply used was taken from the person. What can
+        not be compared counts as taken."""
+        then, now = record.reach, self._reach(principal_id)
+        if any(value is None or isinstance(value, _Unknown) for value in (then, now)):
+            return False
+        denied = set(now[1]) - set(then[1])
+        if record.choices:  # what its buttons name is not recorded one by one: nothing anywhere may have been taken
+            return bool(record.resources) and not denied and set(then[0]) <= set(now[0])
+        used = [str(r) for r in record.resources]
+        return not any(path == r or path.startswith(r + "/") for path in denied for r in used)
+
     @staticmethod
     def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
         """The columns the admin keeps hidden now, or opened and took back, as (table parts..., column)."""
@@ -772,31 +952,36 @@ class Answers:
     def coordination_lock(self) -> Any:
         return SETTINGS_LOCK
 
-    def _still_valid(self, principal_id: str, record: _Release) -> bool:
+    def _why_not_valid(self, principal_id: str, record: _Release) -> str:
+        """The one release check: "" = may be shown now, else why not."""
         with self._lock:
             entrypoint = self._entry
         if record.state != self._state(entrypoint):
-            return False
-        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
-            return False
+            return "changed"
+        if (record.resources or record.choices) and record.access != self._access(principal_id) \
+                and not self._no_narrower(principal_id, record):
+            return "rights"
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
-            return False
+            return "rights"
+        if record.resources and record.rows != self._row_rules_now(principal_id, record.resources):
+            return "rights"  # a row rule changed since
         if record.resources and entrypoint is not None and self._uses_hidden(record, entrypoint):
-            return False
+            return "closed"
         if record.handoff is None:
-            return True
+            return ""
         if entrypoint is None or record.columns is None:
-            return False
+            return "changed"
         fresh = entrypoint.release_identity(record.handoff)
         if isinstance(fresh, str):  # prepare would refuse now
-            return False
+            return "rights" if fresh.startswith("MSG-AC") else "changed"
         before = record.handoff.cache_identity
-        fixed = ("principal_id", "effective_role_scope", "acl_version", "mask_enabled", "hidden_names_key", "approved_sources", "mode")
+        fixed = ("principal_id", "mask_enabled", "hidden_names_key", "approved_sources", "mode")  # roles, version: see above
         if any(getattr(fresh, name) != getattr(before, name) for name in fixed):
-            return False
+            return "changed"
         if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):
-            return True
-        return self._columns(fresh.knowledge_generation, record.resources, entrypoint) == record.columns  # a refresh: same tags = shown
+            return ""
+        same = self._columns(fresh.knowledge_generation, record.resources, entrypoint) == record.columns  # a refresh
+        return "" if same else "changed"
 
 
 def _names_something(out: ae.Answer) -> bool:
@@ -1233,6 +1418,32 @@ class AdminKnowledge:
         return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
+def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
+                  publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
+    """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
+    def sources() -> list[Any]:
+        config, found = parts.config_service.load(), []
+        for entry in config.get("sources.sql_connections") or ():
+            try:
+                found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
+                                                  entry=entry, data_root=data_root, protected_roots=protected_roots))
+            except src.SourceRefused:  # a file that is gone: the update names it as not read
+                pass
+        return found
+
+    def files() -> list[Path]:
+        state = controller.state()
+        folder = str(state.get("pdf_folder") or "")
+        return [Path(folder) / str(name) for name in state.get("pdf_files", [])] if folder else []
+
+    def adapter() -> Any:
+        reader = getattr(parts.model_service, "answering_adapter", None)
+        return reader() if callable(reader) else None
+
+    return refresh_wire.LayerUpdates(data_root, svc=parts.config_service, store=parts.store, sources=sources,
+                                     adapter=adapter, publish=publish, files=files, audit=parts.audit)
+
+
 def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
                             config_service: ConfigService, pack: Mapping[str, Any], egress: EgressGuard,
                             audit: AuditStore, gate: Any, auth: AuthStore) -> tuple[ae.AnswerEngine, Any, AdminKnowledge]:
@@ -1303,9 +1514,10 @@ class WebServer:
                            parts.answers.model_state)
         from autorag.ui.sources_pages import SourcesController
 
-        def source_ready(source: kb.KnowledgeSource, generation: int | None = None) -> None:
+        def source_ready(source: kb.KnowledgeSource, generation: int | None = None, settings: Any = None) -> None:
+            settings = settings or parts.config_service  # a published layer is read with its own view of the settings
             engine, entrypoint, admin = build_source_components(
-                source, store=parts.store, config=parts.config_service.load(), config_service=parts.config_service,
+                source, store=parts.store, config=settings.load(), config_service=settings,
                 pack=parts.pack or {}, egress=parts.egress, audit=parts.audit, gate=parts.gate, auth=parts.auth)
             parts.answers.replace_engine(engine, entrypoint, source, generation)
             parts.entrypoint, parts.source = entrypoint, source
@@ -1315,8 +1527,9 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = parts.admin
                 self.app.state.status_provider.set_source(source)
-            if parts.update_service is not None:
-                parts.update_service.set_source(source)
+            if parts.update_service is not None:  # a layer changes by a new Build and Publish, not by the daily reading
+                parts.update_service.built_layer = settings is not parts.config_service
+                parts.update_service.set_source(source if settings is parts.config_service else None)
 
         def source_unavailable() -> None:
             parts.answers.disconnect("UI-SOURCE-NOT-CONNECTED")
@@ -1327,6 +1540,7 @@ class WebServer:
             if hasattr(self, "app"):
                 self.app.state.admin_context.knowledge = None
             if parts.update_service is not None:
+                parts.update_service.built_layer = False
                 parts.update_service.set_source(None)
 
         data_root = parts.data_root or parts.store.root.parent
@@ -1358,6 +1572,8 @@ class WebServer:
             update = parts.update_service.snapshot() if parts.update_service is not None else {}
             successful_update = any(getattr(run, "source_id", "") == source_id and getattr(run, "result", "") == "ok"
                                     for run in update.get("runs", ())) if source_id else False
+            # figures of a published Build are read by that Build: there is no daily reading to wait for
+            successful_update = successful_update or bool(getattr(parts.update_service, "built_layer", False))
             users = parts.auth.policy_snapshot()[1]
             resources = parts.admin.resources() if parts.admin is not None else []
             paths = [path for path, _label in resources]
@@ -1372,6 +1588,32 @@ class WebServer:
                                    sources=source_controller, update_service=parts.update_service,
                                   model_service=parts.model_service, publish_state=publish_state,
                                   publish_readiness=publish_readiness)
+        review = getattr(self.app.state, "build_review", None)
+        from autorag.engine import report_rules
+        from autorag.ui.rule_pages_pages import Words
+
+        words = Words(parts.config_service)
+        rules = report_rules.ReportRules(parts.config_service, data_root, engine=lambda: parts.answers._engine,  # noqa: SLF001
+                                         say=words, private=review,
+                                         knowledge=lambda: self.app.state.admin_context.knowledge)
+        rules.store = parts.store
+        self.app.state.rule_pages = rules
+        parts.answers.report_rule = lambda question, principal, engine: report_rules.answer(
+            question, principal, engine, parts.store, words) if parts.config_service.engine_setting(
+            "report_rules", "enabled") is True else None
+        if review is not None:
+            def publish(principal: str) -> None:
+                source, settings = layer_publish.publish_run(
+                    data_root, svc=parts.config_service, store=parts.store,
+                    egress=parts.egress, actor=principal, audit=parts.audit,
+                    extra={report_rules.FILE: rules.payload(principal)})
+                source_ready(source, settings=settings)
+
+            review.publisher = rules.publisher = publish
+            if parts.update_service is not None:
+                parts.update_service.layer = layer_updates(parts, source_controller, data_root, protected_roots,
+                                                           publish)
+            review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 
@@ -1658,10 +1900,16 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             engine = None
             entrypoint = None
             admin = None
+            # what the admin published from the new Build is what the chat reads, from the start on
+            layer = layer_publish.published(store, svc, audit, egress) if source_recovery_ready else None
+            settings = svc
+            if layer is not None:
+                source, settings = layer
+                refusal = None
             if source is not None:
                 engine, entrypoint, admin = build_source_components(
-                    source, store=store, config=cfg, config_service=svc, pack=pack, egress=egress, audit=audit,
-                    gate=gate, auth=auth)
+                    source, store=store, config=settings.load(), config_service=settings, pack=pack, egress=egress,
+                    audit=audit, gate=gate, auth=auth)
             step_done(step)
             step = STEPS[7]
             bootstrap = BootstrapManager(auth, root / str(svc.engine_setting(_APP, "first_admin_token_file")), cfg, config_service=svc)
@@ -1676,8 +1924,9 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
                               config_service=svc, documents_index_path=pdf_library.pdf_index_path(root, svc),
                               pdf_selection=lambda: pdf_library.pdf_selection(Path(store.root), svc),
                               pdf_changed=lambda: pdf_updater.request(), store=store, source=source)
-            update_service = create_update_service(store=store, source=source, pack=pack or None,
-                                                   config_service=svc, audit=audit)
+            update_service = create_update_service(store=store, source=None if layer is not None else source,
+                                                   pack=pack or None, config_service=svc, audit=audit)
+            update_service.built_layer = layer is not None
             model_service = AppModelService(config_service=svc, egress_guard=egress, audit_store=audit,
                                             vault=keys, data_dir=root)
             answers.attach_ai(AiRunner(model_service, svc))  # ai-wire: never waits for the model; no model = calculated path

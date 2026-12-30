@@ -17,9 +17,22 @@ THE STATEMENT
 - GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too.
 - "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N
   (LIMIT 1 when no number is asked). Use ORDER BY and LIMIT for nothing else.
-- Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column = '2019-01-15'.
-- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING, UNION, a second SELECT, CASE, CAST,
-  ROUND or a calculation other than the ones above.
+- Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column >= '2019-01-15' AND date_column < '2019-01-16'.
+- Comparing two periods or two values: the same SELECT twice, once for each, joined by UNION ALL.
+- A share or percentage of rows: SELECT COUNT(CASE WHEN column = value THEN 1 END) * 100.0 / COUNT(*); the WHERE holds
+  only the conditions of both the part and the whole.
+- A figure for each thing first, then over the things (the average order total, the largest number of visits of one
+  member): SELECT AVG(t) FROM (SELECT key, SUM(column) AS t FROM ... GROUP BY key) q. Also MIN, MAX; the inner figure is
+  SUM(column), SUM(column * column) or COUNT(*). The key is the column that tells the things apart.
+- How many different things have rows, or have more than n of them: SELECT COUNT(*) FROM (SELECT key FROM ...
+  GROUP BY key HAVING COUNT(*) > 3) q; without the HAVING when no number is said. HAVING compares COUNT(*),
+  COUNT(DISTINCT column) or SUM(column) with one number. Use this to count things that are reached over two LINKS.
+- Things that have none, or at least one, of another table: SELECT COUNT(*) FROM things t WHERE NOT EXISTS (SELECT 1
+  FROM rows r WHERE r.key = t.key) (at least one: EXISTS). Further conditions join with AND, inside for the rows,
+  outside for the things.
+- One stored number of one named thing (not a total): SELECT column FROM ... WHERE name_column = 'value'.
+- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING anywhere else (but the forms above), a UNION for anything else, CASE anywhere else, CAST,
+  ROUND or a calculation other than the ones above. Nothing after the statement; end it with ;
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 
 INSTEAD OF A STATEMENT
@@ -34,5 +47,15 @@ QUESTION: How many visits were made in 2019 at clubs in Northside?
 SELECT COUNT(*) FROM visits v JOIN members m ON m.member_id = v.member_id JOIN clubs c ON c.club_id = m.club_id WHERE c.district = 'Northside' AND YEAR(v.visit_date) = 2019
 QUESTION: How many different members visited, per tier?
 SELECT m.tier, COUNT(DISTINCT v.member_id) FROM visits v JOIN members m ON m.member_id = v.member_id GROUP BY m.tier
+QUESTION: What is the average number of minutes a member spent in visits in 2019?
+SELECT AVG(t) FROM (SELECT member_id, SUM(minutes) AS t FROM visits WHERE YEAR(visit_date) = 2019 GROUP BY member_id) q
+QUESTION: How many members visited more than 10 times?
+SELECT COUNT(*) FROM (SELECT member_id FROM visits GROUP BY member_id HAVING COUNT(*) > 10) q
+QUESTION: How many members never visited in 2019?
+SELECT COUNT(*) FROM members m WHERE NOT EXISTS (SELECT 1 FROM visits v WHERE v.member_id = m.member_id AND YEAR(v.visit_date) = 2019)
+QUESTION: What percentage of the visits in 2018 were short, under 30 minutes?
+SELECT COUNT(CASE WHEN minutes < 30 THEN 1 END) * 100.0 / COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018;
+QUESTION: Were there more visits in May 2019 than in May 2018?
+SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2019 AND MONTH(visit_date) = 5 UNION ALL SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018 AND MONTH(visit_date) = 5;
 QUESTION: How warm is the sauna?
 MISSING: temperature of the sauna

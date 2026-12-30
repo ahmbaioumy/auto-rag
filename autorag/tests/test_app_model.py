@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 from autorag.engine.app_model import AppModelService
@@ -255,6 +256,18 @@ class AppModelTests(unittest.TestCase):
             self.assertTrue(service._not_answered(running))  # silent check after check: seen on the status page
             self.assertEqual(service._state, "failed")
             self.assertTrue(service._not_answered(mock.Mock(proc=mock.Mock(poll=lambda: 1))))
+
+    def test_the_connection_test_does_not_fail_a_model_that_is_busy_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None, vault=_Vault(),
+                                      data_dir=Path(folder))
+            service._active_adapter = mock.Mock(busy=True)  # noqa: SLF001
+            service._active_process = mock.Mock(proc=mock.Mock(poll=lambda: None))  # noqa: SLF001
+            with mock.patch.object(service, "_test_adapter", side_effect=TimeoutError) as test:
+                self.assertTrue(service.test_running())
+                test.assert_not_called()
+                service._active_process.proc.poll = lambda: 1  # noqa: SLF001 - a process that has ended is tested
+                self.assertRaises(TimeoutError, service.test_running)
 
     def test_local_model_start_refuses_when_file_differs_from_saved_test_fingerprint(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -516,3 +529,20 @@ class BoundedModelLogTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StoppedModel(unittest.TestCase):
+    def test_a_stopped_model_is_not_called_and_its_port_ends_after_its_process(self):
+        """core2-join3: ending the permission first halted the app, and an advance reading then called the closed port."""
+        from autorag.engine import model_adapter as ma
+
+        order: list[str] = []
+        guard = SimpleNamespace(allowlisted_ports={5}, unregister_managed_process=lambda _p: None,
+                                revoke_loopback_port=lambda _port: order.append("revoke"))
+        server = SimpleNamespace(egress_guard=guard, port=5, _end_process=lambda: order.append("end") or True)
+        assert ma.LlamaServerProcess.stop(server) is True and order == ["end", "revoke"]
+        adapter = SimpleNamespace(egress_guard=guard)
+        slot = SimpleNamespace(company_endpoint=False, endpoint_url="http://127.0.0.1:5/v1")
+        assert not ma.LocalModelAdapter._server_stopped(adapter, slot)
+        guard.allowlisted_ports.clear()
+        assert ma.LocalModelAdapter._server_stopped(adapter, slot)

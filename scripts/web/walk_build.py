@@ -1,5 +1,5 @@
 """Walk the new Build in the real app with a scripted model: one database with 24 month tables, Build, every question page
-by clicking, the map, "ready to publish". Pictures at 1100 and 1400 px; what a person must not see is checked on every page.
+by clicking, the map, "ready to publish", Publish. Pictures at 1100 and 1400 px; what a person must not see is checked on every page.
 
     python scripts/web/walk_build.py OUTPUT-FOLDER        the walk (starts the app itself)
     python scripts/web/walk_build.py serve                the app with the scripted model and the new Build switched on
@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web")]
 
 import real_start as rs  # noqa: E402
+from walk_watch import Watched, print_slow, timed_sources  # noqa: E402
 
 PATH = "/admin/build-review"
 PRIVATE = "invented-line-"  # how every value of the personal column of the invented data begins
@@ -75,6 +76,7 @@ def serve() -> int:
     def scripted_server(parts):
         server = factory(parts)
         server._source_controller.model_service = Scripted()  # noqa: SLF001 - only the Build asks it
+        server.app = Watched(server.app)
         return server
 
     ConfigService.engine_setting = engine_setting
@@ -236,8 +238,76 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
     pages.look("ready")
     if rs.text("BUILD-REVIEW-READY") not in page.locator("main").inner_text():
         pages.finding("ready", "the page does not say ready to publish")
+    pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-PUBLISH"), exact=True))
+    clicks += 1
+    pages.look("published")
+    if rs.text("BUILD-REVIEW-PUBLISHED") not in page.locator("main").inner_text():
+        pages.finding("published", "the page does not say published")
     print(f"QUESTIONS {len(seen)}, private column shown as hidden: {private_shown}", flush=True)
     return clicks
+
+
+def ask_chat(pages: Pages, url: str, model_name: str) -> None:
+    """Right numbers in the chat: the admin confirms the figures and the rights, then asks in plain words. The expected
+    figures are the generator's own, never read back from the app."""
+    from scripts.coredata.expected import build_expected
+
+    page = pages.page
+    for _ in range(3):
+        page.goto(url + "/admin/data")
+        proposal = page.get_by_role("button", name="Confirm this proposal", exact=True)
+        if not proposal.count():
+            break
+        pages.press(proposal.first)
+    page.goto(url + "/admin/users")
+    for number in range(page.locator("form[action='/admin/rights']").count()):
+        page.goto(url + "/admin/users")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+        page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")  # roles are folded
+        rights = page.locator("form[action='/admin/rights']").nth(number)
+        boxes = rights.locator("input[type=checkbox][name^='r:calls']")
+        for place in range(boxes.count()):
+            boxes.nth(place).check()
+        print(f"RIGHTS form {number}: {boxes.count()} boxes", flush=True)
+        if boxes.count():
+            pages.press(rights.locator("button[type=submit]"))
+    page.goto(url + "/admin/model")  # the real small model answers the chat; the Build above was scripted
+    page.select_option("select[name=model_file]", model_name)
+    with page.expect_navigation(timeout=600000):
+        page.click("form[action='/admin/model/test'] button", timeout=600000)
+    print("MODEL " + " ".join(" ".join(page.get_by_role("status").all_text_contents()).split())[:300], flush=True)
+    wanted = {record["id"]: record for record in build_expected(calls_per_month=200)}
+    def send(button) -> str:
+        with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=600000):
+            button.click()
+        page.wait_for_timeout(1000)
+        article = page.locator("#answer article")
+        return article.last.inner_text() if article.count() else page.locator("body").inner_text()
+
+    def ask(question: str) -> str:
+        page.goto(url + "/chat")
+        page.fill("#question", question)
+        return send(page.locator("form[action='/ask'] button[type=submit]").first)
+
+    began = time.monotonic()
+    for name in ("calls_2024", "calls_complete", "day_a"):
+        record = wanted[name]
+        said = ask(record["question"])
+        # until the model has read the list, the app answers without it and says so: a user would ask again later
+        while rs.text("MSG-AI-09") in said and time.monotonic() - began < 900:
+            page.wait_for_timeout(20000)
+            said = ask(record["question"])
+        print(f"CHAT {name} after {time.monotonic() - began:.0f} s", flush=True)
+        offered = page.locator("#answer article").last.locator(".choices button")
+        if not rs.shows(said, record["answer"]) and offered.count():
+            # the app says how it read the question and waits for one click
+            print(f"CHAT {name} offered: " + " | ".join(offered.all_inner_texts())[:400], flush=True)
+            said = send(offered.first)
+        right = rs.shows(said, record["answer"])
+        print(f"CHAT {name} wanted {record['answer']} {'RIGHT' if right else 'NOT'}: " + " ".join(said.split())[:600], flush=True)
+        pages.look(f"chat-{name}", own=False)
+        if not right:
+            pages.finding(f"chat-{name}", f"the chat does not show {record['answer']}: " + " ".join(said.split())[:300])
 
 
 def main(out_arg: str) -> int:
@@ -260,6 +330,9 @@ def main(out_arg: str) -> int:
         root = app_main.app_root(svc)
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
+        from walk2 import stage_walk_model
+
+        model_name = stage_walk_model(work, root / str(svc.engine_setting("app_model", "model_folder")))
         app = rs.App(work / "server.log", url, command=(str(Path(__file__).resolve()), "serve"))
         app.start()
         with sync_playwright() as pw:
@@ -296,6 +369,7 @@ def main(out_arg: str) -> int:
                         raise RuntimeError("the build ended without questions: " + page.locator("main").inner_text()[:800])
                     break
                 time.sleep(2)
+                timed_sources(pages, url)
                 page.goto(url + "/admin/data")
             print(f"BUILD SECONDS {time.monotonic() - began:.0f}", flush=True)
             pages.look("build-done", own=False)
@@ -309,6 +383,9 @@ def main(out_arg: str) -> int:
             pages.look("private-columns")
             if rs.text("BUILD-REVIEW-PRIVATE-COUNTED") not in page.locator("main").inner_text():
                 pages.finding("private-columns", "no column is listed as used only for counting")
+            page.goto(url + "/admin/data")
+            pages.look("figures-after-publish", own=False)
+            ask_chat(pages, url, model_name)
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join([f"clicks {clicks}", *pages.findings]) + "\n", encoding="utf-8")
@@ -328,6 +405,7 @@ def main(out_arg: str) -> int:
                 for line in [ln for ln in log if re.search(r"Traceback|Error|failed|refused|reason=", ln)][-40:]:
                     print("APP LOG " + rs.redact(line)[:600], flush=True)
                 shutil.copyfile(work / "server.log", out / "server.log")
+                print_slow(work / "server.log")
 
 
 if __name__ == "__main__":

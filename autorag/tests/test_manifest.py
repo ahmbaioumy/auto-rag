@@ -199,6 +199,7 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
     LICENCES_DIR = REPO_ROOT / "autorag" / "manifests" / "LICENCES"
     REQUIREMENTS_CI_PATH = REPO_ROOT / "autorag" / "requirements-ci.txt"
     REQUIREMENTS_NODEPS_PATH = REPO_ROOT / "autorag" / "requirements-nodeps.txt"
+    REQUIREMENTS_RULES_PATH = REPO_ROOT / "autorag" / "requirements-rules.txt"  # the macro readers, --no-deps
 
     REQUIRED_EXACT_G1 = {
         "sqlalchemy": "2.1.10",
@@ -289,6 +290,13 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
             self.assertIn(norm_pkg, ci_entries, f"Missing G1 package {pkg} in requirements-ci.txt")
 
         for norm_pkg, asset in wheel_assets.items():
+            rules_entries = self._parse_requirements(self.REQUIREMENTS_RULES_PATH)
+            if norm_pkg in rules_entries:  # the third file: in no other one
+                self.assertFalse(norm_pkg in ci_entries or norm_pkg in nodeps_entries, asset["asset_id"])
+                ver, hashes = rules_entries[norm_pkg]
+                self.assertEqual(ver, asset["version"], f"Version mismatch for {asset['asset_id']}")
+                self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {asset['asset_id']}")
+                continue
             in_ci = norm_pkg in ci_entries
             in_nodeps = norm_pkg in nodeps_entries
             self.assertTrue(
@@ -298,6 +306,14 @@ class TestG1OfflineManifestAndRequirements(unittest.TestCase):
             ver, hashes = ci_entries[norm_pkg] if in_ci else nodeps_entries[norm_pkg]
             self.assertEqual(ver, asset["version"], f"Version mismatch for {asset['asset_id']}")
             self.assertIn(asset["sha256"].upper(), hashes, f"SHA-256 mismatch for {asset['asset_id']}")
+
+
+class TestShippedAnchor(unittest.TestCase):
+    def test_the_anchor_is_the_hash_of_the_shipped_manifest(self):
+        """A manifest changed without its anchor stops the AI model at the first start."""
+        folder = Path(__file__).resolve().parents[1] / "manifests"
+        self.assertEqual((folder / "manifest_anchor.sha256").read_text(encoding="utf-8").strip().upper(),
+                         _sha256_bytes((folder / "offline_manifest.json").read_bytes()).upper())
 
 
 if __name__ == "__main__":

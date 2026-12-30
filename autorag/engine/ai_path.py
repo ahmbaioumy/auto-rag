@@ -196,7 +196,9 @@ class AiRunner:
         self._pending_lock = threading.Lock()
         self._places: collections.OrderedDict[str, int] = collections.OrderedDict()  # beginning read ahead -> server slot
         self._closing = False  # the app is closing: nothing more is read in advance
-        self._warm: CancelToken | None = None  # the advance reading of a list, stopped by the first real question
+        # the advance reading of a list: a question that starts with the same text waits for it, any other stops it
+        self._warm: CancelToken | None = None
+        self._warm_text = ""
         self._warm_ticket: object | None = None
         self._learning: CancelToken | None = None  # the background learning's running call, stopped by a question too
         self.gave_way = 0  # how often a question stopped it: the learning asks that table again later
@@ -448,7 +450,7 @@ class AiRunner:
     def plan_form(self, question: str, principal_id: str, *, system_prompt: str, schema: Mapping[str, Any], think: bool,
                   seconds: float, max_tokens: int, schema_name: str = "query_form",
                   answering: bool = True, deadline: float | None = None, free_text: str = "",
-                  prompt_tokens_before: int | None = None) -> dict[str, Any] | None:
+                  prompt_tokens_before: int | None = None, grammar: str = "") -> dict[str, Any] | None:
         """run-ask-plan: ONE call of the ready model for the plan form of a question, in the same line as the other AI
         questions and stopped by the same buttons. None: no usable form in time (the plans written by code stand in)."""
         adapter = self.ready_adapter() if not answering or self.enabled() else None
@@ -462,7 +464,12 @@ class AiRunner:
             if not answering and self.learn_wait():  # somebody came between the learner's look and this call
                 self.gave_way += 1
                 return None
-            self._stop_warm()
+            # its own beginning is being read: stopping it would leave the server busy and the question short of time
+            waits_for_reading = answering and self._warm is not None and self._warm_text == system_prompt
+            if waits_for_reading:
+                self._stop_learning()
+            else:
+                self._stop_warm()
             if not answering:
                 self._learning = token
             self._line.append(ticket)
@@ -479,6 +486,8 @@ class AiRunner:
         began = time.monotonic()
         try:
             self._wait_turn(ticket, token)
+            if deadline is not None and waits_for_reading:  # the question keeps its full time
+                deadline += time.monotonic() - began
             if deadline is not None:  # dialog31: the wait in the line counts against the question's own deadline
                 seconds = min(seconds, deadline - time.monotonic())
                 if seconds <= 0:
@@ -489,8 +498,15 @@ class AiRunner:
                                          **(self._place(system_prompt) if answering else self._spare_place()),
                                          retry_limit=int(self._service.engine_setting("answer", "question_plan_retries")),
                                          template_args={"enable_thinking": think},
-                                         **({"free_text": free_text} if free_text else {}))
-            return None if token.is_cancelled() else reply["parsed"]
+                                         **({"free_text": free_text} if free_text else {}),
+                                         **({"grammar": grammar} if grammar else {}))
+            if token.is_cancelled():
+                return None
+            if answering:  # the server holds this text now, so a later question has nothing to read again
+                mark = hashlib.sha256(system_prompt.encode("utf-8")).hexdigest()
+                with self._turn:
+                    self._read.add(mark)
+            return reply["parsed"]
         except EgressBlockedError:
             raise
         except Exception:  # late, busy, a broken form, a model that died: no model reading
@@ -593,7 +609,7 @@ class AiRunner:
             if self._line or self._closing:
                 return False
             self._line.append(ticket)
-            self._warm, self._warm_ticket = token, ticket
+            self._warm, self._warm_ticket, self._warm_text = token, ticket, system_prompt
         began, trace = time.monotonic(), []
         try:
             adapter.complete_json(".", set(), system_prompt=system_prompt, schema_name="warm",

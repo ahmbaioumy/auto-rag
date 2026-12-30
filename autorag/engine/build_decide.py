@@ -12,10 +12,11 @@ from typing import Any, Mapping, Sequence
 from autorag.engine.build_contract import (
     Answer, CoverageRule, DeliveryPolicy, ExecutionMap, NumericEncoding, PeriodBinding, Question,
 )
-from autorag.engine.build_findings import month_span
+from autorag.engine.build_findings import padded_codes
+from autorag.engine.build_periods import name_period, span as month_span
 from autorag.engine.build_questions import question_states
-from autorag.engine.execution_map import ApprovedMap, LookupColumn, LookupRule, LookupTarget
-from autorag.engine.group_candidates import parse_period
+from autorag.engine.build_prompts import texts
+from autorag.engine.execution_map import AmountRule, ApprovedMap, LookupColumn, LookupRule, LookupTarget
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     Decision, Dependency, Envelope, Evidence, Grain, Presence, Rights, Scalar, TypeSpec, Version,
@@ -112,6 +113,12 @@ class _Decisions:
                         evidence=self.evidence(question),
                         dependencies=(Dependency(kind="decision", id=question.id, revision=question.proposal_hash),))
 
+    def alone(self, column_id: str, package: Envelope) -> Decision:
+        """A field of a list that stands alone: nothing it could differ from, so nothing was asked."""
+        return Decision(id=f"alone:{column_id}", state="approved", actor_id=self.actor, decided_at=self.at,
+                        answer_verbatim=None, proposal_hash=sha256_hex(column_id), evidence=(),
+                        dependencies=(Dependency(kind="content", id=package.package_id, revision=package.package_hash),))
+
     def open(self, name: str) -> Decision:
         return Decision(id=f"open:{name}", state="proposed", actor_id=None, decided_at=None, answer_verbatim=None,
                         proposal_hash=sha256_hex(name), evidence=(), dependencies=())
@@ -178,8 +185,28 @@ def _columns(topic, given: _Answers) -> list[_Column]:
     return found
 
 
+def _alone(topic, given: _Answers, findings, columns, held: frozenset[str] = frozenset()) -> set[str]:
+    """The fields of a single list that no question is about: they need no answer to be used."""
+    if len(topic.members) != 1:
+        return set()
+    asked: set[str] = set()
+    markers: dict[str, set[str]] = {}
+    for question in given.questions:
+        if any(c.id == "without" for c in question.choices):  # about the wording of a reading, not about using the field
+            continue
+        for choice in question.choices:
+            if choice.effect.kind == "set_codes" or (question.kind in ("mapping", "conflict", "codes")):
+                asked.update(choice.effect.target_ids)
+            if choice.effect.kind == "set_correction_rule":
+                markers.setdefault(choice.id, set()).update(choice.effect.target_ids)
+    asked |= markers.get("replace", set()) - markers.get("both", set())  # the field that marks a later line
+    changed = {c.id for c in topic.canonicals if c.changes or len(c.names) != 1}
+    return {c.id for c in columns if not c.refused and not c.yes and c.id not in findings.code_pages
+            and c.id not in changed and not c.ids() & (asked | held)}
+
+
 def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope], facts: Any, *, actor: str,
-           at: dt.datetime) -> ApprovedMap:
+           at: dt.datetime, held: frozenset[str] = frozenset()) -> ApprovedMap:
     """`outcome`: what the Build found and asked; `answers`: question id -> the admin's answer."""
     findings = outcome.findings
     if findings is None or findings.topic is None:
@@ -212,14 +239,18 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_open: list[Question] = []
     correction_yes: list[Question] = []
     for question in asked("set_duplicate_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
-        if chosen is None or chosen.id == "other":
+        if chosen is None or chosen.id in ("other", "copies"):  # double lines in the source: no figure until removed
             correction_open.append(question)
         else:
             correction_yes.append(question)
             if chosen.id == "one":
                 repeat = "collapse_equal_same_identity"
     for question in asked("set_correction_rule"):
+        if given.states[question.id] == "not_needed":  # about a record number the admin refused
+            continue
         chosen = given.chosen(question)
         if chosen is None or chosen.id == "other":
             correction_open.append(question)
@@ -300,7 +331,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             listed = set(no.effect.target_ids)
             for column in columns:
                 if column.ids() & listed:
-                    if state == "answered" and chosen.id == "yes" and (kept is None or column.ids() & listed <= set(kept)):
+                    if state == "answered" and chosen.id in ("yes", "without") and (kept is None or column.ids() & listed <= set(kept)):
                         column.yes.append(question)
                     else:
                         column.refused = True
@@ -321,15 +352,45 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         date_column.yes.append(grain_question)  # the question named it
 
     # ---- which tables
+    sure = set(member_ids) - set(topic.doubtful)
     members_question = next((q for q in asked("select_members", "yes")
-                             if set(member_ids) <= set(q.choices[0].effect.target_ids)), None)
+                             if sure <= set(q.choices[0].effect.target_ids)), None)
     members_yes = members_question is not None and given.choice(members_question) == "yes"
+    if members_question is None and len(member_ids) == 1 and grain_chosen is not None and grain_chosen.id != "other":
+        members_question, members_yes = grain_question, True  # one list on its own: saying what a line is takes it in
     group_blocked, excluded = False, {}
+    belongs: dict[str, Question] = {}
+    for question in asked("select_members", "belongs"):  # a list that only resembles the others counts after its own yes
+        ids = question.choices[0].effect.target_ids
+        if given.choice(question) == "belongs":
+            belongs.update({t: question for t in ids})
+        elif given.choice(question) == "out":
+            excluded.update({t: question for t in ids})
     for question in asked("select_members", "out"):
+        if any(c.id == "belongs" for c in question.choices):
+            continue
         if given.choice(question) == "out":
             excluded.update({t: question for t in question.choices[0].effect.target_ids})
         else:
             group_blocked = True
+
+    twice: set[str] = set()  # a list that may be the same data again stays out of every total until decided
+    for question in asked("select_members", "copy"):
+        ids = question.choices[0].effect.target_ids
+        if given.choice(question) == "copy":
+            excluded.update({t: question for t in ids})
+        elif given.choice(question) != "both":
+            twice.update(ids)
+
+    period_of = {m.id: m.period for m in topic.members}
+    for question in asked("set_coverage"):  # the periods the admin decided
+        chosen = given.chosen(question)
+        if chosen is not None and (chosen.id in ("rows", "names") or chosen.id.startswith("start-")):
+            period_of.update(dict(v.value for v in chosen.effect.values))
+    for question in asked("select_members"):  # days that overlap are counted once
+        chosen = given.chosen(question)
+        if chosen is not None and chosen.id in ("shorter", "longer"):
+            excluded.update({t: question for t in chosen.effect.target_ids})
 
     partial: dict[str, dt.date | None | bool] = {}  # table id -> last day; None = complete; False = open
     for question in asked("set_coverage", "through"):
@@ -347,12 +408,40 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the columns of the one table
     canonical_columns, encodings, types = [], [], {}
+    typed_meanings: dict[str, str] = {}
+    for question in given.questions:
+        found = given.own(question).get("meanings") if question.kind == "mapping" else None
+        if isinstance(found, dict):
+            typed_meanings.update({str(k): str(v).strip() for k, v in found.items() if str(v).strip()})
     countable = getattr(facts, "countable", None)  # a private column is kept when the copy holds it as one-way codes
-    columns = [c for c in columns if not (c.ids() <= keys and c is not identity)
+    # no record number to ask about, because the database itself declares one for every list: a line that is one event
+    # (the admin's yes) is told apart by it inside its own list, never across lists
+    record = []
+    refused = identity_question is not None and given.choice(identity_question) == "no"  # not that field: the database's own
+    daily = row_kind in ("snapshot", "cumulative")  # a state per day: never added over days, newest = its last date
+    if daily or (identity_question is None or refused) and row_kind == "event":
+        primaries = [next((k for k in by_table[m].payload.keys if k.kind == "primary"), None) for m in member_ids]
+        wanted = {i for k in primaries if k is not None for i in k.columns}
+        found = [c for c in columns if c.ids() <= wanted and (not c.private or countable is not None
+                                                               and all(countable(i) for i in c.ids()))]
+        if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
+            record = found
+    columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record
+                                          and not (daily and c is date_column))
                and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
+    # a field that only lists hold which the admin said are something else is no field of the one table
+    out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
+               for q_table in q.choices[0].effect.target_ids}
+    columns = [c for c in columns if set(c.members) - out_ids]
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
+    confirmed = any(any(c.id == "without" for c in q.choices) and given.choice(q) == "yes" for q in given.questions)
+    if not confirmed:  # a reading without evidence goes in only after a yes
+        for column_id, (_name, meaning, unit) in findings.unproven.items():
+            meanings.update({column_id: None} if meaning else {})
+            units.update({column_id: None} if unit else {})
+    alone = _alone(topic, given, findings, columns, held)
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())
@@ -360,27 +449,30 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         types[column.id] = kind
         unit = next((units.get(c.resource.id) for c in sources if units.get(c.resource.id)), None)
         meaning = next((meanings.get(c.resource.id) for c in sources if meanings.get(c.resource.id)), None)
+        meaning = typed_meanings.get(column.name) or meaning
         canonical_columns.append(CanonicalColumn(
             id=column.id, name=column.name, type=_type(kind, places), meaning=meaning or column.name,
             unit=None if unit == "none" else unit, aliases=tuple(dict.fromkeys(c.resource.name for c in sources[1:]
                                                                                if c.resource.name != column.name)),
-            decision=decisions.yes(column.yes[0]) if approved else decisions.open(column.id)))
+            decision=decisions.yes(column.yes[0]) if approved else
+            decisions.alone(column.id, first_package) if column.id in alone else decisions.open(column.id)))
         if kind == "decimal":
             encodings.append(NumericEncoding(canonical_column_id=column.id, encoding="int64_scaled", decimal_scale=places,
                                              exact_cast_policy="exact_only", aggregate_implementation="exact"))
 
     members, mappings, presence, coverage = [], [], [], []
-    for table_id in [*member_ids, *excluded]:
+    for table_id in dict.fromkeys([*member_ids, *excluded]):
         package = by_table[table_id]
         inside = table_id not in excluded
-        period = next((m.period for m in topic.members if m.id == table_id), None)
+        period = period_of.get(table_id)
         span = month_span(period) if period and inside else (None, None)
-        state = "excluded" if not inside else ("approved" if members_yes else "proposed")
+        said = belongs.get(table_id) if table_id in topic.doubtful else members_question if members_yes else None
+        state = "excluded" if not inside else ("approved" if said and period and table_id not in twice else "proposed")  # no days: not counted, named
         decision = (decisions.yes(excluded[table_id]) if not inside else
-                    decisions.yes(members_question) if members_yes else decisions.open(table_id))
+                    decisions.yes(said) if state == "approved" else decisions.open(table_id))
         members.append(Member(table_id=table_id, source_id=package.source_id, schema_hash=package.payload.schema_hash,
                               content_hash=package.content_fingerprint, period_start=_utc(span[0]),
-                              period_end=_utc(span[1]), period_meaning="data of the month" if span[0] else None,
+                              period_end=_utc(span[1]), period_meaning="data of the period" if span[0] else None,
                               state=state, decision=decision))
         for column in columns:
             source = column.members.get(table_id) if inside else None
@@ -414,14 +506,20 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
 
     # ---- the group
     identity_yes = identity_question is not None and given.choice(identity_question) == "yes"
-    key_ids = (identity.id,) if identity_yes else ()
-    identity_decision = decisions.yes(identity_question) if identity_yes else decisions.open("identity")
+    declared = bool(record) and grain_question is not None
+    thing = (identity.id,) if identity_yes else ()
+    if daily:  # the thing repeats from day to day: no line replaces or collapses another one
+        identity_yes, declared, repeat, correction, correction_open = False, False, "keep_all", "none", []
+    key_ids = (identity.id,) if identity_yes else tuple(c.id for c in record) if declared else ()
+    identity_decision = (decisions.yes(identity_question) if identity_yes else
+                         decisions.yes(grain_question) if declared else decisions.open("identity"))
     date_id = date_column.id if date_column is not None else None
     grain_ok = row_kind != "unknown"
     grain_decision = decisions.yes(grain_question) if grain_ok else decisions.open("grain")
     correction_decision = (decisions.open("correction") if correction_open else
                            decisions.yes(correction_yes[-1]) if correction_yes else
-                           decisions.yes(identity_question) if identity_yes else decisions.open("correction"))
+                           decisions.yes(identity_question) if identity_yes else
+                           decisions.yes(grain_question) if declared or daily else decisions.open("correction"))
     order = tuple(c.id for c in markers) if correction == "latest" and not correction_open else ()
     if not order:
         correction = "none"
@@ -462,8 +560,17 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         numeric_encodings=tuple(encodings), coverage_rules=tuple(coverage), relationship_rules=())
     execution = ExecutionMap(**parts, hash=sha256_hex(b""))
     execution = execution.model_copy(update={"hash": map_hash(execution)})
-    lookups = _lookups(findings, given, decisions, columns, topic, by_table, {c.name.casefold() for c in columns})
-    made = ApprovedMap(map=execution, lookups=lookups, table_name=name,
+    taken = {c.name.casefold() for c in columns}
+    lookups = _lookups(findings, given, decisions, columns, topic, by_table, taken)
+    taken |= {c.name.casefold() for rule in lookups for c in rule.columns}
+    things: list[tuple[str, ...]] = []
+    if daily:  # confirmed record number, approved links, the key the database declares; then all of them together
+        linked = tuple(dict.fromkeys(v for rule in lookups if rule.decision.state == "approved" for v in rule.vias))
+        declared_key = tuple(c.id for c in record if c is not date_column)
+        union = tuple(dict.fromkeys((*thing, *linked, *declared_key)))
+        things = list(dict.fromkeys(found for found in (thing, linked, declared_key, union) if found))
+    made = ApprovedMap(map=execution, lookups=lookups, table_name=name, things=tuple(things),
+                       amounts=_amounts(given, decisions, columns, taken),
                        private=frozenset(c.id for c in columns if c.private))
     verify(made, packages)
     return made
@@ -496,6 +603,8 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
         return "date", 0
     if not kinds & set(_NUMBERS):
         return "text", 0
+    if padded_codes(column.members, facts):
+        return "text", 0  # leading zeros are never lost
     if "float64" in kinds:
         return "float64", 0
     places = 0
@@ -513,8 +622,14 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
 
 def _topic_name(topic) -> str:
     member = topic.members[0]
-    token = parse_period(member.name).token
-    name = member.name.replace(token, "").strip("_- ") if token else member.name
+    named = name_period(member.name)
+    token = named.matched if named else ""
+    name = member.name.casefold().replace(token, "").strip("_-. ") if token else member.name
+    if name == member.name.casefold().strip("_-. "):
+        name = member.name
+    else:  # as it is written, without the period
+        place = member.name.casefold().find(name)
+        name = member.name[place:place + len(name)] if name and place >= 0 else name
     return name or member.name
 
 
@@ -522,13 +637,15 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
     rules = []
     by_canonical = {c.id: c for c in topic.canonicals}
     sources = sorted({by_table[m.id].source_id for m in topic.members})
+    taken = set(taken)
     for brought in findings.brought:
-        source_ids = {c.resource.id for c in by_canonical[brought.via].members.values()}
-        via = next((c for c in columns if c.ids() & source_ids), None)
+        ids = [{c.resource.id for c in by_canonical[v].members.values()} for v in brought.vias]
+        vias = [next((c for c in columns if c.ids() & found), None) for found in ids]
+        source_ids = set().union(*ids)
         question = next((q for q in given.questions if q.kind == "relationship" and any(
-            c.effect.kind == "set_relationship" and set(c.effect.target_ids) & source_ids
+            c.effect.kind == "set_relationship" and set(c.effect.target_ids) == source_ids
             and c.effect.values[0].value == brought.target for c in q.choices)), None)
-        if via is None or question is None or given.choice(question) not in ("yes", "other"):
+        if None in vias or question is None or given.choice(question) not in ("yes", "apart", "other"):
             continue
         names = list(brought.names)
         if given.choice(question) == "other":
@@ -543,16 +660,44 @@ def _lookups(findings, given: _Answers, decisions: _Decisions, columns, topic, b
             if table is None:
                 continue  # the map check says which months have no list
             found = {c.resource.name: c for c in table.payload.columns}
-            key = next((right for m in topic.members if by_table[m.id].source_id == source_id
-                        for link in m.package.payload.links for left, right in zip(link.left_columns, link.right_columns)
-                        if left in source_ids and right in {c.resource.id for c in table.payload.columns}), None)
-            if key is None or any(c not in found for c in brought.columns):
+            if any(c not in found for c in (*brought.columns, *brought.keys)):
                 continue
             kinds.update({c: found[c].type.kind for c in brought.columns})
-            targets.append(LookupTarget(source_id, table.resource_id, key,
-                                        tuple(found[c].resource.id for c in brought.columns)))
+            keys = [found[k].resource.id for k in brought.keys]
+            targets.append(LookupTarget(source_id, table.resource_id, keys[0],
+                                        tuple(found[c].resource.id for c in brought.columns), tuple(keys[1:])))
         if targets:
-            rules.append(LookupRule(via.id, tuple(LookupColumn(n, n, kinds[c], n)
-                                                  for n, c in zip(names, brought.columns)), tuple(targets),
-                                    decisions.yes(question)))
+            if len(sources) < 2:
+                shared = "yes"
+            else:  # own words say nothing about it: never counted across the databases
+                shared = {"yes": "yes", "apart": "no"}.get(given.choice(question), "open")
+            taken |= {n.casefold() for n in names}
+            rules.append(LookupRule(vias[0].id, tuple(LookupColumn(n, n, kinds[c], n)
+                                                      for n, c in zip(names, brought.columns)), tuple(targets),
+                                    decisions.yes(question), more_via=tuple(v.id for v in vias[1:]), target=brought.target,
+                                    shared=shared))
+    return tuple(rules)
+
+
+def _amounts(given: _Answers, decisions: _Decisions, columns, taken) -> tuple[AmountRule, ...]:
+    """Only an answered question makes a column; an open or "I don't know" one leaves the price closed."""
+    rules = []
+    taken = set(taken)
+    for question in given.questions:
+        chosen = given.chosen(question) if question.kind == "amount" else None
+        if chosen is None or chosen.effect.kind != "set_amount":
+            continue
+        mode, parts = chosen.effect.values[0].value, chosen.effect.values[1].value
+        found = [next((c for c in columns if i in c.ids()), None) if i else None for i in parts]
+        price, quantity, discount = found
+        if price is None or (mode == "product" and (quantity is None or bool(parts[2]) != (discount is not None))):
+            continue
+        name = base = texts()["BUILD-M-AMOUNT-NAME"]
+        number = 1
+        while name.casefold() in taken:
+            number += 1
+            name = f"{base} {number}"
+        taken.add(name.casefold())
+        rules.append(AmountRule(f"amount:{price.id}", name, price.id, quantity.id if quantity and mode == "product" else None,
+                                discount.id if discount and mode == "product" else None, mode, decisions.yes(question)))
     return tuple(rules)

@@ -15,8 +15,10 @@ import logging
 import tempfile
 import threading
 from datetime import datetime, timezone
+import html as html_text
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import quote_plus
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response
@@ -113,6 +115,7 @@ class SourcesController:
         self._stop = threading.Event()
         self._tables: list[dict[str, Any]] = []
         self._excel_pending: dict[str, dict[str, Any]] = {}
+        self._listed: dict[str, list[dict[str, Any]]] = {}  # last table list per connection, for use during a Build
         self._picker_lock = threading.Lock()
         self.open_file_dialog = open_file_dialog
         saved_state = self._read_state()
@@ -702,6 +705,15 @@ class SourcesController:
         entry = next((item for item in self._connections() if str(item.get("id") or "") == ident), None)
         if entry is None:
             raise ValueError("connection_not_found")
+        # Every read of the list is one audited query per table and waits for the audit log while a Build writes
+        # it: the page then took seconds. A running Build does not change the list, so the last one is shown.
+        key = json.dumps(entry, sort_keys=True, default=str)
+        if self._state.get("state") == "running" and key in self._listed:
+            return self._listed[key]
+        self._listed[key] = self._read_tables(entry)
+        return self._listed[key]
+
+    def _read_tables(self, entry: Mapping[str, Any]) -> list[dict[str, Any]]:
         connector = self._connector(entry)
         try:
             status = connector.test_connection()
@@ -871,6 +883,72 @@ class SourcesController:
                 self._write_state()
             self._publish_documents(preview["folder"], chosen)
 
+    # ---- web pages: the admin's addresses; reading happens at Test and at Build only
+    def web_addresses(self) -> list[str]:
+        with self._lock:
+            return [str(a) for a in self._state.get("web_addresses") or ()]
+
+    def web_enabled(self) -> bool:
+        return bool(self.svc.engine_setting("web_read", "enabled"))
+
+    def add_web_address(self, address: str) -> str:
+        """"" or why it was refused."""
+        from autorag.engine import web_package_adapter as web
+        from autorag.engine.sensitive import build_floor_policy
+
+        refused = web.address_refusal(address, build_floor_policy(self.svc))
+        if refused:
+            return refused
+        plain = address.strip()
+        with self._lock:
+            if plain not in self.web_addresses():
+                self._state["web_addresses"] = [*self.web_addresses(), plain]
+                self._write_state()
+        return ""
+
+    def remove_web_address(self, key: str) -> None:
+        from autorag.engine.web_package_adapter import address_key
+
+        with self._lock:
+            self._state["web_addresses"] = [a for a in self.web_addresses() if address_key(a) != key]
+            self._state["web_tests"] = {k: v for k, v in (self._state.get("web_tests") or {}).items() if k != key}
+            self._write_state()
+
+    def test_web_address(self, key: str) -> None:
+        from autorag.engine import web_package_adapter as web
+
+        address = next((a for a in self.web_addresses() if web.address_key(a) == key), "")
+        if not address:
+            return
+        if not self.web_enabled():
+            reason, tables, pieces = "web_reading_is_off", 0, 0
+        else:
+            reader = web.reader_for(self.svc, self.web_addresses(), self.egress)
+            reason, tables, pieces = web.check_address(reader, address)
+        with self._lock:
+            self._state["web_tests"] = {**(self._state.get("web_tests") or {}),
+                                        key: {"reason": reason, "tables": tables, "pieces": pieces}}
+            self._write_state()
+
+    def web_view(self, local_time: Any) -> dict[str, Any]:
+        from autorag.engine import web_package_adapter as web
+
+        kept = web.load_state(Path(self.data_root) / str(self.svc.engine_setting("web_read", "state_file")))
+        with self._lock:
+            tests = dict(self._state.get("web_tests") or {})
+        rows = []
+        for address in self.web_addresses():
+            key = web.address_key(address)
+            pages = [p for p in (kept.pages if kept else ()) if p.address == key]
+            bad = next((p for p in pages if p.state != "read"), None)
+            read = min((p.read_at for p in pages if p.read_at), default="")
+            rows.append({"key": key, "address": address, "test": tests.get(key),
+                         "state": bad.state if bad else "read" if pages else "", "reason": bad.reason if bad else "",
+                         "read": local_time(read) if read else "",
+                         "tables": sum(len(p.tables) for p in pages), "pieces": sum(len(p.passages) for p in pages),
+                         "notes": [note for p in pages for note in p.notes]})
+        return {"enabled": self.web_enabled(), "rows": rows}
+
     def _publish_documents(self, folder: str, names: Sequence[str], read: Sequence[Any] = ()) -> None:
         """The PDF files into the knowledge layer. The caller holds the store's coordination lock."""
         from autorag.engine.pdf_library import publish_documents
@@ -1012,6 +1090,7 @@ class SourcesController:
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
                                                           "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed",
                                                           "pending_source", "source_change_pending",
+                                                          "web_addresses", "web_tests",
                                                           "local_storage_consent", "local_storage_consent_at", "local_storage_consent_by")
                         if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
@@ -1064,7 +1143,7 @@ class SourcesController:
         """The new Build: it only reads and asks. The layer in use and a pending source change stay as they are."""
         from autorag.engine import build_layer as layer
         from autorag.engine.build_model_lease import LEASE
-        from autorag.engine.build_runner import ModelFailure
+        from autorag.engine.build_runner import ModelFailure, StepTooSlow
         from autorag.engine.copy_writer import CopyWriteError
         from autorag.engine.model_adapter import CancelToken
 
@@ -1073,9 +1152,9 @@ class SourcesController:
                 self._state.update(values)
                 self._write_state()
 
-        def failed(reason: str) -> None:
+        def failed(reason: str, **details: Any) -> None:
             tell(state="failed", step="failed", step_text="UI-SOURCE-BUILD-FAILED", reason=reason,
-                 elapsed_seconds=self._elapsed(self._state))
+                 elapsed_seconds=self._elapsed(self._state), **details)
             self._record_build_failure(SourceOperationError(reason), reason=reason)
 
         reader = getattr(self.model_service, "answering_adapter", None)
@@ -1092,9 +1171,10 @@ class SourcesController:
             cfg = self.svc._validate_and_build(merged)
         folder = str(self._state.get("pdf_folder") or "")
         files = [Path(folder) / str(name) for name in self._state.get("pdf_files", [])] if folder else []
-        if not entries and not files:
+        addresses = self.web_addresses() if self.web_enabled() else []
+        if not entries and not files and not addresses:
             return failed("UI-SOURCE-BUILD-NO-CONNECTIONS")
-        tell(step="layer", step_text="UI-SOURCE-BUILD-LAYER", done=0, total=0, calls=0)
+        tell(step="layer", step_text="UI-SOURCE-BUILD-LAYER", done=0, total=0, calls=0, ocr_reviews=[])
         self._build_token = CancelToken()
         if self._stop.is_set():
             self._build_token.cancel()
@@ -1103,7 +1183,13 @@ class SourcesController:
                 sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                         data_root=self.data_root, protected_roots=self.protected_roots)
                            for entry in entries]
+                web = None
+                if addresses:
+                    from autorag.engine.web_package_adapter import reader_for
+
+                    web = reader_for(self.svc, addresses, self.egress)
                 built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
+                                          web=web, addresses=addresses,
                                           token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
                                           files=files, on_call=lambda calls: tell(calls=calls),
                                           accept_unaligned=self._accept_unaligned)
@@ -1111,6 +1197,9 @@ class SourcesController:
             return failed("UI-SOURCE-BUILD-CHANGED" if failure.reason == "source_changed_during_copy"
                           else "UI-SOURCE-BUILD-COPY-FAILED")
         except (ModelFailure, ReadStopped) as failure:
+            if isinstance(failure, StepTooSlow):
+                tell(reason_values={"step": failure.step})
+                return failed("UI-SOURCE-BUILD-SLOW")
             if isinstance(failure, ModelFailure) and failure.reason != "cancelled":
                 return failed("UI-SOURCE-BUILD-FAILED")
             return tell(state="stopped", step="stopped", step_text="UI-SOURCE-BUILD-STOPPED", resumable=True,
@@ -1118,10 +1207,18 @@ class SourcesController:
         finally:
             self._build_token = None
         if built.failed_units and not built.calls:
-            return failed("UI-SOURCE-BUILD-FAILED")
+            return failed("UI-SOURCE-BUILD-FAILED", pdf_warnings=list(built.unread_files),
+                          ocr_reviews=list(getattr(built, "ocr_reviews", ())), failed_units=built.failed_units)
+        read_at = datetime.now(timezone.utc).isoformat()  # the sources were read just now
+        checks = dict(self._state.get("connection_checks") or {})
+        for entry in entries:
+            ident = str(entry.get("id") or "")
+            checks[ident] = {**checks.get(ident, {}), "last_reading_at": read_at}
         tell(state="ready", step="ready", step_text="UI-SOURCE-BUILD-QUESTIONS", reason="",
+             last_reading_at=read_at, connection_checks=checks,
              questions=len(built.outcome.questions), failed_units=built.failed_units,
-             pdf_warnings=list(built.unread_files), elapsed_seconds=self._elapsed(self._state))
+             pdf_warnings=list(built.unread_files), ocr_reviews=list(getattr(built, "ocr_reviews", ())),
+             elapsed_seconds=self._elapsed(self._state))
 
     def _run_build_locked(self) -> None:
         previous_generation = None
@@ -1398,7 +1495,13 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             add=bool(query.get("add")),
             edit_tables=bool(query.get("edit_tables") or query.get("select") or search),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
-            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
+            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error,
+            web={**controller.web_view(lambda value: _local_time(ctx.config, value)),
+                 "refused": str(query.get("web_refused") or "")})
+        if ctx.config.engine_setting("report_rules", "enabled") is True and state["has_source"]:
+            html += '<section class="card"><h2>{}</h2><p>{}</p><a class="button-link secondary" href="{}">{}</a></section>'.format(
+                *(html_text.escape(_text(ctx.config, key)) for key in ("RULE-PAGES-TITLE", "RULE-PAGES-READ-DETAIL")),
+                "/admin/report-rules", html_text.escape(_text(ctx.config, "RULE-PAGES-ADD")))
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result
@@ -1563,6 +1666,23 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return failure(request, token, admin, "source_pdf_selection_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_pdfs", str(len(selected)))
         return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/web/{action}")
+    async def sources_web(request: Request, action: str) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        refused = ""
+        if action == "add":
+            refused = await run_in_threadpool(controller.add_web_address, str(data.get("address") or ""))
+        elif action == "test":
+            await run_in_threadpool(controller.test_web_address, str(data.get("key") or ""))
+        elif action == "remove":
+            await run_in_threadpool(controller.remove_web_address, str(data.get("key") or ""))
+        ctx.auth.audit_admin_action(admin, "source_web_" + action if action in ("add", "test", "remove") else "source_web",
+                                    refused or "done")  # never the address
+        return done(ctx, token, "/admin/sources" + ("?web_refused=" + quote_plus(refused) if refused else "") + "#web")
 
     @app.post("/admin/sources/pack")
     async def sources_pack(request: Request) -> Response:

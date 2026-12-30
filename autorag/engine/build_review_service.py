@@ -5,20 +5,20 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import re
 import struct
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import build_run
+from autorag.engine import build_run, scan_answers
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
-from autorag.engine.build_findings import month_span
+from autorag.engine.build_periods import label, name_token
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
-from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.plausibility import NEAR
 from autorag.engine.sensitive import build_policy, column_key
@@ -31,7 +31,7 @@ _NO_FIGURES = {"period": "", "before": None}
 
 
 def month_name(period: str) -> str:
-    return "{} {}".format(_MONTHS[int(period[5:7]) - 1], period[:4])
+    return label(period, _MONTHS)
 
 
 def _written(value: Any) -> str:
@@ -73,11 +73,17 @@ class BuildReviewService:
                  running: Callable[[], bool] = lambda: False):
         self.root, self.svc, self.example_count = Path(root), svc, example_count
         self.knowledge, self.copy_again, self.running = knowledge, copy_again, running
+        self.publisher: Callable[[str], None] | None = None  # the app sets these two: Publish, and the map now served
+        self.served: Callable[[], str] = lambda: ""
 
     # ---- reading
     def journal(self, create: bool = False) -> BuildJournal | None:
         path = build_run.file_of(self.root, self.svc, "journal_file")
         return BuildJournal(path) if create or path.is_file() else None
+
+    def _read_without_questions(self, journal: BuildJournal | None) -> bool:
+        """A Build that ran to its end and had nothing to ask: its figures can be prepared and published like any other."""
+        return journal is not None and build_run.file_of(self.root, self.svc, "run_file").is_file()
 
     def _load(self) -> tuple[BuildJournal | None, list[Question], dict[str, str], dict[str, str]]:
         """journal, the questions (what a question depends on comes before it), their states, the answers that hold."""
@@ -125,7 +131,7 @@ class BuildReviewService:
         events = journal.copy_events() if journal is not None else ()
         if events and events[-1][0] == "changed":
             return {"screen": "copy"}
-        if not questions:
+        if not questions and not self._read_without_questions(journal):
             return {"screen": "none"}
         left = sum(1 for state in states.values() if state in ("open", "waiting"))
         common = {"left": left, "total": len(questions), "clicks": journal.clicks(),
@@ -136,11 +142,28 @@ class BuildReviewService:
                                for n, q in enumerate(questions) if states[q.id] in ("answered", "deferred")]}
         ready = journal.ready()
         if ready is not None:
-            return {"screen": "ready", "blocked": _together(ready[1]), **common}
+            return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
+                    "nothing": ready[0].startswith(build_run.NOTHING),
+                    "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
+                    "tables": self._tables(questions, states), **common}
         first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)
         if first is None:
             return {"screen": "finish", **common}
         return {"screen": "question", "at": first, **common}
+
+    def _tables(self, questions: list[Question], states: Mapping[str, str]) -> dict[str, Any] | None:
+        """"n of m tables used": each one left out with its reason and, where an answer left it out, the way back."""
+        rows = build_run.used_tables(self.root, self.svc)
+        if not rows:
+            return None
+        def asked(table: str) -> int | None:
+            return next((n for n, q in enumerate(questions) if states[q.id] == "answered" and q.kind == "membership"
+                         and any(table in c.effect.target_ids for c in q.choices if c.effect.kind == "select_members")),
+                        None)
+        return {"used": sum(role != "left" for _t, _n, role, _w in rows), "of": len(rows),
+                "explains": [name for _t, name, role, _w in rows if role == "explains"],
+                "left": [{"name": name, "reason": why, "at": asked(table)}
+                         for table, name, role, why in rows if role == "left"]}
 
     def page(self, at: int | None = None) -> dict[str, Any]:
         data = self.overview()
@@ -173,7 +196,13 @@ class BuildReviewService:
             "unknown_consequence": next((c.consequence for c in question.choices if c.id == "dont_know"), ""),
             "previous": earlier[-1] if earlier else None}
         entries = self._entries(question)
-        if entries:
+        if question.kind == "scan":
+            item["other"] = self._own_fields(question)
+            held = {(c["column_id"], str(c["row"])): c["crops"] for c in build_run.load_scans(self.root, self.svc)}
+            values = next(c for c in question.choices if c.id == "other").effect.values
+            for cell, v in zip(item["other"]["cells"], values):
+                cell["crops"] = held.get((v.value[1], v.value[2]), [])
+        elif entries:
             for entry in entries:
                 entry["private"] = all(i in columns and columns[i][1].privacy != "public" for i in entry["ids"])
             item["entries"] = entries
@@ -210,7 +239,7 @@ class BuildReviewService:
         shown = []
         for column_id in wanted:
             table, column, profile = columns[column_id]
-            period = parse_period(table).value
+            period = name_token(table)
             private = column.privacy != "public"
             values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
             item = {"month": month_name(period) if period else table, "name": column.resource.name,
@@ -236,6 +265,9 @@ class BuildReviewService:
         other = next((c for c in question.choices if c.id == "other"), None)
         if other is None:
             return {}
+        if question.kind == "scan":
+            return {"type": "scan", "cells": [{"key": scan_answers.cell_key(n), "row": v.value[2], "read": v.value[3],
+                                               "column": v.value[4]} for n, v in enumerate(other.effect.values)]}
         if any(c.effect.kind == "set_unit" for c in question.choices):
             return {"type": "factor"}
         if question.kind == "codes":
@@ -254,7 +286,7 @@ class BuildReviewService:
     def _conversion(self, found: Mapping[str, Any], factor: str, figures: Mapping[str, Any] | None) -> dict[str, Any]:
         before = found.get("before")
         month = found["period"]
-        shown = {"factor": factor, "period": month_name(month) if parse_period(month).value == month and month else month,
+        shown = {"factor": factor, "period": month_name(month) if re.fullmatch(r"\d{4}-\d{2}(-\d{2}/\d{4}-\d{2}-\d{2})?", month or "") else month,
                  "before": _number(before), "after": _number(None if before is None else before * float(factor)),
                  "typical": None, "typical_others": None, "result": "missing"}
         if figures and figures.get("typical") is not None and figures.get("typical_others") is not None:
@@ -341,11 +373,17 @@ class BuildReviewService:
                 day = dt.date.fromisoformat(values.get("day", ""))
             except ValueError:
                 return None
-            span = next((c for c in question.choices if c.id == "through"), None)
-            first, after = month_span(span.effect.values[0].value[:7])
+            first, after = question.scope.period_start.date(), question.scope.period_end.date()
             if set(values) != {"day"} or not first <= day < after:
                 return None
             return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]
+        if kind == "scan":
+            cells = {cell["key"]: cell for cell in wanted["cells"]}
+            if set(values) - set(cells):
+                return None
+            own = {key: value for key, value in values.items() if value}
+            shown = [("{} {}".format(cells[key]["column"], cells[key]["row"]), value) for key, value in own.items()]
+            return json.dumps({"scan": own}, ensure_ascii=False, sort_keys=True), shown
         if kind == "names":
             names = [values.get("name:{}".format(n), "") for n in range(len(wanted["names"]))]
             if len(values) != len(names) or not all(names) or len({n.casefold() for n in names}) != len(names):
@@ -377,12 +415,27 @@ class BuildReviewService:
 
     def finish(self, principal: str) -> str:
         journal, questions, states, _answers = self._load()
-        if journal is None or not questions or any(s in ("open", "waiting") for s in states.values()) or self.running():
+        if journal is None or (not questions and not self._read_without_questions(journal)) or any(s in ("open", "waiting") for s in states.values()) or self.running():
             return "stale"
         try:
             build_run.finish(self.root, self.svc, principal)
         except build_run.RunError as exc:
+            logging.getLogger(__name__).error("figures_failed reason=%s", exc)  # a reason code, no data
             return "stale" if str(exc) == "build_changed" else "failed"
+        return "saved"
+
+    def publish(self, principal: str) -> str:
+        """The admin's Publish button: from now on the chat answers from what was prepared."""
+        journal = self.journal()
+        if journal is None or journal.ready() is None or self.publisher is None or self.running():
+            return "stale"
+        try:
+            self.publisher(principal)
+        except build_run.RunError as exc:
+            return "stale" if str(exc) == "build_changed" else "failed"
+        except Exception as exc:  # the layer in use stays; only the kind of the failure is logged
+            logging.getLogger(__name__).error("publish_failed err=%s", type(exc).__name__)
+            return "failed"
         return "saved"
 
     # ---- the copy

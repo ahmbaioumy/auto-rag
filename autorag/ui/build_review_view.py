@@ -87,13 +87,34 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
         body += _answered(data, t)
     else:
         blocked = "".join("<li>{}</li>".format(_e(reason)) for reason in data.get("blocked", ()))
-        body += '<p class="works">{}</p>'.format(_say(t, "BUILD-REVIEW-READY"))
+        if not data.get("published"):
+            body += '<p class="{}">{}</p>'.format(*(("notice", _say(t, "BUILD-REVIEW-NOTHING")) if data.get("nothing")
+                                                     else ("works", _say(t, "BUILD-REVIEW-READY"))))
         if blocked:
             body += '<section class="notice"><h2>{}</h2><ul>{}</ul></section>'.format(
                 _say(t, "BUILD-REVIEW-BLOCKED"), blocked)
-        body += '<p>{}</p>'.format(_link("/admin", _say(t, "BUILD-REVIEW-HOME"), True))
+        body += _tables(data.get("tables"), t)
+        if data.get("published"):
+            body += '<p class="works">{}</p>{}'.format(_say(t, "BUILD-REVIEW-PUBLISHED"),
+                                                      _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
+        elif data.get("can_publish"):
+            body += _form("publish", guard, _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
+        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
+
+
+def _tables(found: Mapping[str, Any] | None, t: Callable[..., str]) -> str:
+    """Every chosen table is used or named here with its reason: none disappears silently."""
+    if not found:
+        return ""
+    body = '<p><strong>{}</strong></p>'.format(_say(t, "BUILD-REVIEW-TABLES", used=found["used"], of=found["of"]))
+    if found["explains"]:
+        body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-TABLES-EXPLAIN", names=", ".join(found["explains"])))
+    rows = "".join('<li><strong>{}</strong>: {}{}</li>'.format(
+        _e(row["name"]), _e(row["reason"]), "" if row["at"] is None else
+        " " + _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-TAKE-IN"))) for row in found["left"])
+    return body + ('<ul>{}</ul>'.format(rows) if rows else "")
 
 
 def _answered(data: Mapping[str, Any], t: Callable[..., str]) -> str:
@@ -175,6 +196,32 @@ def _own_words(item: Mapping[str, Any], t: Callable[..., str], guard: str, ident
     return '<details><summary>{}</summary>{}</details>'.format(_say(t, "BUILD-REVIEW-OTHER-LABEL"), form)
 
 
+_PICTURE = "data:image/png;base64,"
+
+
+def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: str) -> str:
+    """The cut-out pictures of one scanned page, each with the value as read in a field."""
+    rows = []
+    for cell in item["other"]["cells"]:
+        pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
+                           for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
+        label = _say(t, "BUILD-REVIEW-SCAN-PLACE", column=cell["column"], row=cell["row"])
+        rows.append('<li><figure>{0}</figure><label for="f-{1}">{2}</label><input id="f-{1}" name="{1}" type="text" '
+                    'value="{3}" dir="auto"></li>'.format(pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
+                                                          _e(cell["key"]), label, _e(cell["read"])))
+    fix = identity + '<ul class="scan-cells">{}</ul>'.format("".join(rows)) + _button(
+        _say(t, "BUILD-REVIEW-SCAN-SAVE"), False, "choice", "other")
+    right = identity + _button(_say(t, "BUILD-REVIEW-SCAN-RIGHT"), True, "choice", "right")
+    unknown = identity + _button(_say(t, "BUILD-REVIEW-SCAN-CANNOT"), False, "choice", "dont_know")
+    body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-HOW"))
+    body += _form("answer", guard, fix) + _form("answer", guard, right) + _form("answer", guard, unknown)
+    if item["answer"]:
+        label = t({"right": "BUILD-REVIEW-SCAN-RIGHT", "other": "BUILD-REVIEW-SCAN-SAVE"}.get(
+            item["answer"], "BUILD-REVIEW-SCAN-CANNOT"))
+        body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-CURRENT", label=label))
+    return body
+
+
 def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
     item = data["question"]
     body = '<p>{}<br><strong>{}</strong></p>'.format(
@@ -201,6 +248,8 @@ def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str
             for e in item["entries"])
         inner = identity + '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-BATCH"), rows)
         return body + _form("batch", guard, inner + _button(_say(t, "BUILD-REVIEW-BATCH-CONFIRM"), True)) + "</article>" + back
+    if item["kind"] == "scan":
+        return body + _scan(item, t, guard, identity) + "</article>" + back
     body += _examples(item.get("columns") or [], t)
     if item.get("conversion"):
         body += _conversion(item["conversion"], t)

@@ -8,14 +8,16 @@ import contextlib
 import hmac
 import hashlib
 import inspect
+import json
 import logging
 import re
 import secrets
+import sqlite3
 import threading
 import time
 import traceback
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any, Callable, Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -29,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from autorag.engine import app_sources, app_update
+from autorag.engine import app_sources, app_update, finished_layer
 from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped, admin_choice
 from autorag.engine.ai_path import setting as ai_setting
@@ -43,7 +45,7 @@ from autorag.engine.periods import included_days
 from autorag.ui.pages import render_first_admin, render_login, render_password_change, render_status
 from autorag.ui.manual_page import help_section, render_manual
 from autorag.ui.render import render_app_shell
-from autorag.tools.config_loader import own_copy, shared_yaml
+from autorag.tools.config_loader import own_copy, shared_proof_config, shared_yaml
 
 
 # Not "no-referrer": with it Chromium sends "Origin: null" on form posts, which _post_is_same_origin refuses.
@@ -62,12 +64,21 @@ class StatusProvider(Protocol):
 class Turn:
     question: str
     answer: Any
+    created_at: str = ""
+    feedback: str = ""
+    feedback_note: str = ""
+    retry_question: str = ""
+    ordinal: int = 0
+    release: dict[str, Any] | None = None  # the stored release record of this answer (chats that stay after a restart)
+    genuine: bool = True  # False: the stored row does not match its keyed hash
 
 
 @dataclass
 class Conversation:
     owner: str
     turns: list[Turn] = field(default_factory=list)
+    title: str = ""
+    created_at: str = ""
 
 
 class HistoryStore(Protocol):
@@ -155,6 +166,193 @@ class MemoryHistory:
         return True
 
 
+class HistoryError(Exception):
+    """The chat store could not be read or written: said to the person, never swallowed."""
+
+
+class PersistentHistory:
+    """One row per turn in the existing authentication database. Each row is protected by a keyed hash with the installation's
+    key over the person, the question, the stored answer, its time and its release record. A person who is deleted loses the
+    chats (database trigger)."""
+
+    _ADDED = (("retry_question", "TEXT NOT NULL DEFAULT ''"), ("conversation_created_at", "TEXT NOT NULL DEFAULT ''"),
+              ("release", "TEXT NOT NULL DEFAULT 'null'"), ("mac", "TEXT NOT NULL DEFAULT ''"),
+              ("feedback_shared", "INTEGER NOT NULL DEFAULT 0"))
+    _COLUMNS = ("conversation_id, owner, ordinal, question, retry_question, answer, created_at, conversation_created_at, title, "
+                "feedback, feedback_note, release, mac")
+
+    def __init__(self, db_path: Path, max_turns: int | Callable[[], int], retention_days: int | Callable[[], int],
+                 busy_timeout: float, key: bytes, on_drop: Callable[[str, str], None] | None = None) -> None:
+        """The two limits may be functions: a value the admin saves applies to the next request."""
+        self.path = Path(db_path)
+        self._max, self._retention = max_turns, retention_days
+        self._busy_timeout = float(busy_timeout)
+        self._key = key
+        self._on_drop = on_drop
+        self._lock = threading.RLock()
+        self._removed: dict[str, int] = {}
+        with self._connect() as connection:
+            connection.execute("CREATE TABLE IF NOT EXISTS chat_turns (conversation_id TEXT NOT NULL, owner TEXT NOT NULL, "
+                               "ordinal INTEGER NOT NULL, question TEXT NOT NULL, answer TEXT NOT NULL, created_at TEXT NOT NULL, "
+                               "title TEXT NOT NULL DEFAULT '', feedback TEXT NOT NULL DEFAULT '', "
+                               "feedback_note TEXT NOT NULL DEFAULT '', PRIMARY KEY (conversation_id, ordinal))")
+            columns = {str(row["name"]) for row in connection.execute("PRAGMA table_info(chat_turns)")}
+            for name, kind in self._ADDED:
+                if name not in columns:
+                    connection.execute(f"ALTER TABLE chat_turns ADD COLUMN {name} {kind}")
+            connection.execute("CREATE INDEX IF NOT EXISTS chat_turns_owner ON chat_turns (owner, conversation_id, ordinal)")
+            if connection.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").fetchone():
+                connection.execute("CREATE TRIGGER IF NOT EXISTS chat_turns_user_gone AFTER DELETE ON users BEGIN "
+                                   "DELETE FROM chat_turns WHERE owner = OLD.principal_id; END")
+
+    @contextlib.contextmanager
+    def _connect(self) -> Any:
+        """One transaction, and the file is closed afterwards ("with connection" alone closes nothing)."""
+        try:
+            with contextlib.closing(sqlite3.connect(self.path, timeout=self._busy_timeout)) as connection:
+                connection.row_factory = sqlite3.Row
+                with connection:
+                    yield connection
+        except sqlite3.Error as error:
+            _log_fault(error)
+            raise HistoryError from error
+
+    def _mac(self, owner: str, ident: str, ordinal: int, question: str, retry: str, answer: str, created: str, release: str) -> str:
+        payload = json.dumps([owner, ident, ordinal, question, retry, answer, created, release])
+        return hmac.new(self._key, payload.encode("ascii"), hashlib.sha256).hexdigest()
+
+    def _turn(self, row: sqlite3.Row) -> Turn | None:
+        """None for a damaged row: it breaks neither the page nor the others."""
+        try:
+            answer, release = json.loads(row["answer"]), json.loads(row["release"])
+            expected = self._mac(row["owner"], row["conversation_id"], row["ordinal"], row["question"], row["retry_question"],
+                                 row["answer"], row["created_at"], row["release"])
+            genuine = hmac.compare_digest(expected, str(row["mac"]))
+            return Turn(str(row["question"]), answer, str(row["created_at"]), str(row["feedback"]), str(row["feedback_note"]),
+                        str(row["retry_question"]), int(row["ordinal"]), release if genuine else None, genuine)
+        except (ValueError, TypeError) as error:
+            _log_fault(error)
+            return None
+
+    def _prune(self, connection: sqlite3.Connection, principal_id: str) -> None:
+        days = self._retention() if callable(self._retention) else self._retention
+        most = self._max() if callable(self._max) else self._max
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=int(days))).isoformat()
+        # everything older than the retention time, and everything past the newest `most`
+        old = connection.execute(
+            "SELECT conversation_id, ordinal, answer FROM chat_turns WHERE owner = ? AND created_at < ? UNION "
+            "SELECT conversation_id, ordinal, answer FROM (SELECT conversation_id, ordinal, answer FROM chat_turns "
+            "WHERE owner = ? ORDER BY created_at DESC, conversation_id DESC, ordinal DESC LIMIT -1 OFFSET ?)",
+            (principal_id, cutoff, principal_id, int(most))).fetchall()
+        if not old:
+            return
+        connection.executemany("DELETE FROM chat_turns WHERE conversation_id = ? AND ordinal = ?",
+                               [(r["conversation_id"], r["ordinal"]) for r in old])
+        self._removed[principal_id] = self._removed.get(principal_id, 0) + len(old)
+        for row in old:
+            with contextlib.suppress(Exception):
+                release_id = str(json.loads(row["answer"]).get("release_id", ""))
+                if release_id and self._on_drop:
+                    self._on_drop(principal_id, release_id)
+
+    def take_removed(self, principal_id: str) -> int:
+        with self._lock:
+            return self._removed.pop(principal_id, 0)
+
+    def create(self, principal_id: str) -> str:
+        return secrets.token_urlsafe(24)
+
+    def owned(self, principal_id: str, ident: str) -> Conversation | None:
+        with self._lock, self._connect() as connection:
+            self._prune(connection, principal_id)
+            rows = connection.execute(f"SELECT {self._COLUMNS} FROM chat_turns WHERE owner = ? AND conversation_id = ? "
+                                      "ORDER BY ordinal", (principal_id, ident)).fetchall()
+        turns = [turn for turn in map(self._turn, rows) if turn is not None]
+        if not turns:
+            return None
+        return Conversation(principal_id, turns, str(rows[-1]["title"]),
+                            str(rows[0]["conversation_created_at"] or rows[0]["created_at"]))
+
+    def listing(self, principal_id: str) -> list[tuple[str, str, str]]:
+        """(conversation, title, time it began), newest first: one query, no answer is read."""
+        with self._lock, self._connect() as connection:
+            self._prune(connection, principal_id)
+            rows = connection.execute(
+                "SELECT conversation_id, title, CASE WHEN conversation_created_at <> '' THEN conversation_created_at "
+                "ELSE created_at END AS began, MAX(created_at) AS latest FROM chat_turns WHERE owner = ? "
+                "GROUP BY conversation_id ORDER BY latest DESC", (principal_id,)).fetchall()
+        return [(str(r["conversation_id"]), str(r["title"]), str(r["began"])) for r in rows]
+
+    def releases(self, principal_id: str) -> list[tuple[str, dict[str, Any] | None]]:
+        """The release record of every stored turn (None: not genuine or not recorded); read only while a column is closed."""
+        with self._lock, self._connect() as connection:
+            rows = connection.execute(f"SELECT {self._COLUMNS} FROM chat_turns WHERE owner = ?", (principal_id,)).fetchall()
+        return [(str(row["conversation_id"]), getattr(self._turn(row), "release", None)) for row in rows]
+
+    def append(self, principal_id: str, ident: str, turn: Turn) -> bool:
+        stamp = turn.created_at or datetime.now(timezone.utc).isoformat()
+        try:
+            answer = json.dumps(turn.answer, separators=(",", ":"))
+            release = json.dumps(turn.release, separators=(",", ":"))
+        except (TypeError, ValueError) as error:
+            _log_fault(error)
+            raise HistoryError from error
+        retry = turn.retry_question or turn.question
+        with self._lock, self._connect() as connection:
+            found = connection.execute("SELECT owner, conversation_created_at, created_at, title FROM chat_turns "
+                                       "WHERE conversation_id = ? ORDER BY ordinal LIMIT 1", (ident,)).fetchone()
+            if found is not None and not hmac.compare_digest(str(found["owner"]).encode(), principal_id.encode()):
+                return False
+            last = connection.execute("SELECT MAX(ordinal) FROM chat_turns WHERE conversation_id = ?", (ident,)).fetchone()
+            ordinal = (last[0] or 0) + 1
+            began = str((found["conversation_created_at"] or found["created_at"]) if found else stamp)
+            connection.execute(
+                "INSERT INTO chat_turns (conversation_id, owner, ordinal, question, retry_question, answer, created_at, "
+                "conversation_created_at, title, release, mac) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (ident, principal_id, ordinal, turn.question, retry, answer, stamp, began,
+                 str(found["title"]) if found else turn.question, release,
+                 self._mac(principal_id, ident, ordinal, turn.question, retry, answer, stamp, release)))
+            self._prune(connection, principal_id)
+            turn.ordinal = ordinal
+        return True
+
+    def update(self, principal_id: str, ident: str, turn: Turn) -> None:
+        """The answer of a genuine turn gained a text (written afterwards): stored again under a new hash."""
+        if not turn.genuine:
+            return
+        answer = json.dumps(turn.answer, separators=(",", ":"))
+        release = json.dumps(turn.release, separators=(",", ":"))
+        mac = self._mac(principal_id, ident, turn.ordinal, turn.question, turn.retry_question, answer, turn.created_at, release)
+        with self._lock, self._connect() as connection:
+            connection.execute("UPDATE chat_turns SET answer = ?, release = ?, mac = ? WHERE owner = ? AND conversation_id = ? "
+                               "AND ordinal = ?", (answer, release, mac, principal_id, ident, turn.ordinal))
+
+    def rename(self, principal_id: str, ident: str, title: str) -> bool:
+        if not title.strip():
+            return False
+        with self._lock, self._connect() as connection:
+            return connection.execute("UPDATE chat_turns SET title = ? WHERE owner = ? AND conversation_id = ?",
+                                      (title.strip(), principal_id, ident)).rowcount > 0
+
+    def delete(self, principal_id: str, ident: str) -> bool:
+        with self._lock, self._connect() as connection:
+            return connection.execute("DELETE FROM chat_turns WHERE owner = ? AND conversation_id = ?",
+                                      (principal_id, ident)).rowcount > 0
+
+    def rate(self, principal_id: str, ident: str, ordinal: int, vote: str, note: str, shared: bool = False) -> bool:
+        """`shared`: the administrator could see feedback when this was sent. A vote sent while not is never shown later."""
+        with self._lock, self._connect() as connection:
+            return connection.execute("UPDATE chat_turns SET feedback = ?, feedback_note = ?, feedback_shared = ? WHERE owner = ? "
+                                      "AND conversation_id = ? AND ordinal = ?",
+                                      (vote, note, int(shared), principal_id, ident, ordinal)).rowcount > 0
+
+    def feedback_rows(self) -> list[tuple[str, str, str, str]]:
+        with self._lock, self._connect() as connection:
+            rows = connection.execute("SELECT question, feedback, feedback_note, created_at FROM chat_turns "
+                                      "WHERE feedback <> '' AND feedback_shared = 1 ORDER BY created_at DESC").fetchall()
+        return [(str(row["question"]), str(row["feedback"]), str(row["feedback_note"]), str(row["created_at"])) for row in rows]
+
+
 def _text(config: Any, key: str, **values: Any) -> str:
     """The catalogue text of `key` (settings catalogue first, then the proposal file). A missing or broken text never breaks a
     page: the id itself is shown and the missing id is logged (ids only, no values)."""
@@ -184,8 +382,12 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     if not isinstance(build_record, dict):
         build_record = {}
     build_succeeded = build_record.get("state") == "ready"
-    build_ok = built and build_succeeded and not bool(getattr(sources, "pending_source_change", False)) \
-        and not bool(knowledge.review(principal).get("open"))
+    # the new way: once its layer is published the Build step is done; the old source review has no page there
+    settings = getattr(config, "settings_file", lambda: None)()
+    layer = bool(settings is not None and config.engine_setting("build_route", "new_build")
+                 and finished_layer.load(settings) is not None)
+    build_ok = built and not bool(getattr(sources, "pending_source_change", False)) \
+        and (layer or build_succeeded and not bool(knowledge.review(principal).get("open")))
     model_info = model.snapshot() if model is not None else {}
     model_state, ai_on = str(model_info.get("state", "")), bool(admin_choice(config, "answers_questions"))
     model_ready = model_state == "ready"
@@ -260,6 +462,19 @@ def _ui_setting(config: Any, section: str, key: str) -> Any:
         return config.engine_setting(section, key)
     except (KeyError, ConfigError):
         return own_copy(shared_yaml(Path(__file__).with_name("settings.proposal.yaml"))[section][key])
+
+
+def _setting_default(config: Any, section: str, key: str) -> Any:
+    value = _ui_setting(config, section, key)
+    return value.get("default") if isinstance(value, dict) else value
+
+
+def _chat_setting(config: Any, key: str) -> Any:
+    """`chat_history.<key>`: what the admin saved on the settings pages, else the value of the engine settings file."""
+    try:
+        return config.engine_setting("chat_history", key)
+    except (KeyError, ConfigError):
+        return shared_proof_config(Path(__file__).resolve().parents[1] / "config" / "g1_config.yaml")["chat_history"][key]
 
 
 def _session_binding(sessions: Any, token: str) -> str:
@@ -417,7 +632,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                status_provider: StatusProvider | None = None, not_before: int | None = None, bootstrap: Any = None,
                admin: Any = None, sources: Any = None, update_service: Any = None, model_service: Any = None,
                publish_state: Any = None, publish_readiness: Callable[[], dict[str, bool]] | None = None,
-               build_review: Any = None) -> FastAPI:
+               build_review: Any = None, rule_pages: Any = None) -> FastAPI:
     """`not_before`: tokens issued earlier are refused (default: this process's start). Logout is remembered in memory only, so a
     restart must not let a logged-out token work again: everyone signs in again after a restart.
     `bootstrap` (auth_store.BootstrapManager): while no user exists, /first-run creates the first administrator with the one-time
@@ -452,10 +667,30 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             copy_again=lambda accept: sources.start_build(accept_unaligned=accept),
             running=lambda: sources.state().get("state") == "running")
     app.state.build_review = build_review
+    app.state.rule_pages = rule_pages
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
-    history: HistoryStore = MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+
+    def memory_history() -> MemoryHistory:
+        return MemoryHistory(int(limit) if isinstance(limit, int) else None, on_drop=getattr(answers, "forget", None))
+
+    auth_db = getattr(auth_store, "db_path", None)
+    store_lost = False  # the chat store could not be opened: said on the chat page
+    history: HistoryStore
+    if auth_db is None:
+        history = memory_history()
+    else:
+        try:
+            busy_timeout = getattr(auth_store, "_busy_sec", None)
+            if busy_timeout is None:
+                busy_timeout = _setting_default(config_service, "g9_security", "db_busy_timeout_sec")
+            history = PersistentHistory(Path(auth_db), lambda: int(_chat_setting(config_service, "max_turns")),
+                                        lambda: int(_chat_setting(config_service, "retention_days")),
+                                        float(busy_timeout), sessions.derive("chat-release"),
+                                        on_drop=getattr(answers, "forget", None))
+        except HistoryError:
+            history, store_lost = memory_history(), True
     listen = getattr(answers, "on_drop", None)
     if callable(listen) and isinstance(history, MemoryHistory):
         listen(history.drop_release)
@@ -855,18 +1090,70 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except Exception:
             return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
 
+    def kept_chats() -> bool:
+        return isinstance(history, PersistentHistory)
+
+    def released_now(principal_id: str, ident: str, turn: Turn) -> bool:
+        """The one door for a stored answer. A stored release record only gives the check what it compares with."""
+        check = getattr(answers, "can_release", None)
+        restore = getattr(answers, "restore_release", None)
+        try:
+            if not turn.genuine or not callable(check):
+                return False
+            if turn.release and callable(restore):
+                restore(principal_id, ident, turn.answer, turn.release)
+            return bool(check(principal_id, turn.answer))
+        except Exception as error:
+            _log_fault(error)
+            return False
+
+    def why_hidden(principal_id: str, turn: Turn) -> str:
+        """The sentence under a hidden stored answer."""
+        reason = getattr(answers, "release_reason", None)
+        if not kept_chats() or not callable(reason):
+            return ""
+        if not turn.genuine:
+            return _text(config_service, "UI-CHAT-HIDDEN-RECORD")
+        try:
+            found = str(reason(principal_id, turn.answer))
+        except Exception as error:
+            _log_fault(error)
+            return ""
+        keys = {"rights": "UI-CHAT-HIDDEN-RIGHTS", "closed": "UI-CHAT-HIDDEN-CLOSED", "changed": "UI-CHAT-HIDDEN-CHANGED",
+                "record": "UI-CHAT-HIDDEN-RECORD", "gone": "UI-CHAT-HIDDEN-GONE"}
+        return _text(config_service, keys[found]) if found in keys else ""
+
     def closed_conversations(principal_id: str) -> frozenset[str] | None:
         """Conversations that used a column closed since (their questions are not shown); None: not known, so all."""
         check = getattr(answers, "closed_conversations", None)
         if not callable(check):
             return frozenset()
         try:
+            if kept_chats() and callable(getattr(answers, "restore_release", None)):
+                return frozenset(check(principal_id, lambda: history.releases(principal_id)))
             return frozenset(check(principal_id))
         except Exception:
             return None
 
-    def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False) -> str:
-        """Every turn is checked again on every display (`can_release`), the turn just answered included."""
+    def chat_menu(request: Request, ident: str, title: str) -> str:
+        """Rename and delete of one chat; no script needed, delete asks once."""
+        hidden = '{}<input type="hidden" name="conversation_id" value="{}">'.format(csrf_field(request), _escape(ident))
+
+        def t(key: str) -> str:
+            return _escape(_text(config_service, key))
+
+        return ('<details class="chat-menu"><summary title="{0}" aria-label="{0}">\u22ef</summary><div>'
+                '<form method="post" action="/chat/rename">{1}<input name="title" value="{2}" aria-label="{3}" required>'
+                '<button type="submit" class="secondary">{3}</button></form>'
+                '<details><summary>{4}</summary><form method="post" action="/chat/delete">{1}<p>{5}</p>'
+                '<button type="submit" class="secondary">{4}</button></form></details></div></details>').format(
+                    t("UI-CHAT-OPTIONS"), hidden, _escape(title), t("UI-CHAT-RENAME"), t("UI-CHAT-DELETE"),
+                    t("UI-CHAT-DELETE-CONFIRM"))
+
+    def chat_body(request: Request, principal_id: str, current: str = "", oob: bool = False,
+                  unsaved: Turn | None = None) -> str:
+        """Every turn is checked again on every display (`can_release`), the turn just answered included. `unsaved`: the answer
+        just given that the store did not take."""
         closed = closed_conversations(principal_id)
 
         def asked_in(ident: str, question: str) -> str:
@@ -874,15 +1161,35 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 return _text(config_service, "UI-CLOSED-QUESTION")
             return shown_question(principal_id, question)
 
-        chats = []
-        for ident, conv in history.for_principal(principal_id):
-            if not conv.turns:  # a question that failed leaves no empty entry in the list
-                continue
-            label = asked_in(ident, conv.turns[-1].question)
+        notices = [_text(config_service, "UI-CHAT-NOT-SAVED")] if store_lost or unsaved is not None else []
+        chats: list[str] = []
+        listed: list[tuple[str, str, str]] = []
+        conv = None
+        try:
+            if isinstance(history, PersistentHistory):
+                listed = history.listing(principal_id)
+                removed = history.take_removed(principal_id)
+                if removed:
+                    notices.append(_text(config_service, "UI-CHAT-REMOVED", count=removed))
+            else:  # a question that failed leaves no empty entry in the list
+                listed = [(ident, c.title or c.turns[0].question, c.created_at or c.turns[0].created_at)
+                          for ident, c in history.for_principal(principal_id) if c.turns]
+            conv = history.owned(principal_id, current) if current else None
+        except HistoryError:
+            notices.append(_text(config_service, "UI-CHAT-NOT-READ"))
+        # the newest ones stand in the left bar; "Your chats" shows all (the open one always stays in sight)
+        most = int(_ui_setting(config_service, "web", "history_list_shown"))
+        kept = listed if request.query_params.get("chats") == "all" else [
+            entry for at, entry in enumerate(listed) if at < most or entry[0] == current]
+        for ident, title, began in kept:
+            label = asked_in(ident, title)
             marked = ' aria-current="page"' if ident == current else ""
-            chats.append('<li><a href="/chat?conversation_id={}"{}>{}</a></li>'.format(ident, marked, _escape(label)))
+            chats.append('<li><a href="/chat?conversation_id={}"{}>{} <time>{}</time></a>{}</li>'.format(
+                _escape(ident), marked, _escape(label), _escape(_local_time(config_service, began) if began else ""),
+                chat_menu(request, ident, label) if kept_chats() else ""))
+        if unsaved is not None:
+            conv = Conversation(principal_id, [*(conv.turns if conv else ()), unsaved])
         transcript = []
-        conv = history.owned(principal_id, current) if current else None
         is_admin = callable(getattr(auth_store, "is_admin", None)) and bool(auth_store.is_admin(principal_id))
         if conv:
             epoch = getattr(answers, "rights_epoch", None)
@@ -891,28 +1198,34 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             def render_turns() -> str:
                 rendered = []
                 said: set[str] = set()
-                for turn in conv.turns:
-                    release_check = getattr(answers, "can_release", None)
-                    try:
-                        released = callable(release_check) and bool(release_check(principal_id, turn.answer))
-                    except Exception:
-                        released = False
+                for turn_index, turn in enumerate(conv.turns, start=1):
+                    released = released_now(principal_id, current, turn)
                     question = asked_in(current, turn.question)
                     if released:
                         shown = turn.answer
+                        if kept_chats() and turn_index < len(conv.turns):
+                            shown = {**shown, "wording_pending": False}  # only the newest answer may still be written
                         since_getter = getattr(answers, "since_notes", None)
                         since = since_getter(principal_id, shown) if callable(since_getter) else []
                         if since:  # a quoted file changed since: said under the record, after the release check
                             shown = {**shown, "note_texts": [*shown.get("note_texts", []), *since]}
+                        retry: str | None = turn.retry_question
+                        if question == _text(config_service, "UI-CLOSED-QUESTION") or shown_question(
+                                principal_id, turn.question) != turn.question:
+                            retry = None  # a hidden question is not put into the page again
                         rendered.append(_answer_html(question, shown, config_service, current,
-                                                      request.cookies.get("csrf", ""), is_admin, said))
+                                                      request.cookies.get("csrf", ""), is_admin, said, turn.ordinal or turn_index,
+                                                      turn.created_at, turn.feedback, retry,
+                                                      kept_chats() and turn is not unsaved, turn.feedback_note))
                     else:  # n12 F6: a "shown once" refusal shows its fixed catalogue text, never "no longer available"
                         fixed_getter = getattr(answers, "fixed_text", None)
                         try:
                             fixed = str(fixed_getter(principal_id, turn.answer) or "") if callable(fixed_getter) else ""
                         except Exception:
                             fixed = ""
-                        rendered.append(_refused_turn(question, config_service, fixed))
+                        rendered.append(_refused_turn(question, config_service, fixed,
+                                                      "" if fixed else why_hidden(principal_id, turn),
+                                                      turn.created_at if kept_chats() else ""))
                 return "".join(rendered)
 
             # one rights state for the whole page; without the two means to prove that, no stored answer is shown
@@ -937,8 +1250,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if oob:
             oob_id = '<input id="conversation-id" type="hidden" name="conversation_id" value="{}" hx-swap-oob="outerHTML">'.format(
                 _escape(current))
+            said_now = "".join('<p class="notice" role="status">{}</p>'.format(_escape(item)) for item in notices)
             oob_history = '<ul id="history-list" hx-swap-oob="innerHTML">{}</ul>'.format("".join(chats))
-            return "".join(transcript) + oob_id + oob_history
+            return said_now + "".join(transcript) + oob_id + oob_history
         def t(key: str) -> str:
             return _escape(_text(config_service, key))
 
@@ -960,8 +1274,9 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                         t("UI-QUESTION"), t("UI-ASK"), document_choice, t("UI-QUESTION-HINT")))
         script = ('<script src="/static/htmx.min.js" defer></script><script src="/static/htmx-errors.js" defer></script>'
                   '<script src="/static/chat.js" defer></script>' + _COPY_SCRIPT)
-        words_link = ('<p><a href="/words">{}</a></p>'.format(t("UI-MEAN-TITLE"))
-                      if callable(getattr(answers, "meanings_call", None)) else "")
+        more = ('<p class="all-chats"><a href="/chat?chats=all{}">{}</a></p>'.format(
+            "&amp;conversation_id=" + _escape(current) if current else "", t("w2.screen.my_chats"))
+                if len(kept) < len(listed) else "")
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
@@ -975,10 +1290,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         # no database yet: said before any question, with the way to fix it
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
-        history_list = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
-            t("UI-HISTORY"), "".join(chats), words_link) if chats or words_link else "")
-        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' + history_list +
-                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + notice + '<div id="answer">' + "".join(transcript) +
+        request.state.side = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
+            t("UI-HISTORY"), "".join(chats), more)
+            if chats or callable(getattr(answers, "meanings_call", None)) else "")  # there also when empty: filled in place
+        said_now = "".join('<p class="notice" role="status">{}</p>'.format(_escape(item)) for item in notices)
+        return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' +
+                '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + said_now + notice + '<div id="answer">' + "".join(transcript) +
                 '</div>' + ('' if notice else '<p class="empty-hint">' + t("UI-CHAT-EMPTY") + '</p>') + composer + '</section></div>' + script)
 
     def thinking_select() -> str:
@@ -1024,10 +1341,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         except AuthError:
             return RedirectResponse("/login", status_code=303)
         requested = request.query_params.get("conversation_id", "")
-        current = requested if history.owned(principal, requested) else ""
+        try:
+            current = requested if history.owned(principal, requested) else ""
+        except HistoryError:
+            current = ""  # the page itself says that the chats could not be read
         body = await run_in_threadpool(chat_body, request, principal, current)  # may wait for the settings lock
         role = "admin" if callable(getattr(auth_store, "is_admin", None)) and auth_store.is_admin(principal) else "user"
         navigation = shell(current="/chat", role=role)
+        navigation["side"] = getattr(request.state, "side", "")
         result = response_html(render_app_shell(navigation, body))
         set_session(result, token)
         return result
@@ -1035,7 +1356,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     @app.post("/ask")
     @user_access
     async def ask(request: Request) -> Response:
-        data = await _request_form(request, config_service)
+        data = await _request_form(request, config_service, "max_ask_body_bytes")
         if data is None:
             return _error_response(config_service, request, "UI-REQUEST-TOO-LARGE", 413)
         try:
@@ -1047,18 +1368,23 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         if not _post_is_same_origin(request, data, sessions):
             return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
         ident = data.get("conversation_id", "")
-        conv = history.owned(principal, ident) if ident else None
+        try:
+            conv = history.owned(principal, ident) if ident else None
+        except HistoryError:
+            return _error_response(config_service, request, "UI-CHAT-NOT-READ", 503)
         if ident and conv is None:
             return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
         question = data.get("question", "").strip()
         question_limit = int(_ui_setting(config_service, "web", "max_question_chars"))
         if not question:
             return _error_response(config_service, request, "UI-QUESTION-EMPTY", 422)
-        if len(question) > question_limit:
+        # the limit is for what a person writes: a pressed button sends the reading the app itself offered, however long
+        offered = [c for t in (conv.turns if conv else []) if isinstance(t.answer, dict) for c in t.answer.get("choices", [])]
+        if len(question) > question_limit and all(c["value"] != question for c in offered):
             return _error_response(config_service, request, "UI-QUESTION-TOO-LONG", 413, limit=question_limit)
         if conv is None:
             ident = history.create(principal)
-            conv = history.owned(principal, ident)
+            conv = Conversation(principal)
         options: dict[str, Any] = {}
         if data.get("thinking"):  # W3: counted only when the admin allows it (checked again in the engine's policy)
             options["thinking"] = data["thinking"]
@@ -1091,11 +1417,94 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         last = conv.turns[-1].answer if conv.turns else None  # a pressed button is shown as it read, not as it sends
         offered = last.get("choices", []) if isinstance(last, dict) else []
         question = next((c["label"] for c in offered if c["value"] == question), question)
-        if not history.append(principal, ident, Turn(question, answer)):
-            return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
+        turn = Turn(question, answer, datetime.now(timezone.utc).isoformat(), retry_question=data.get("question", "").strip())
+        export = getattr(answers, "export_release", None)
+        if kept_chats() and callable(export):
+            turn.release = export(principal, str(answer.get("release_id", "")))  # before the first display
+        unsaved = None
+        try:
+            if not history.append(principal, ident, turn):
+                return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
+        except HistoryError:
+            unsaved = turn
         is_htmx = _is_htmx(request)
-        body = await run_in_threadpool(chat_body, request, principal, ident, is_htmx)  # may wait for the settings lock
-        result = response_html(body if is_htmx else render_app_shell(shell(current="/chat", role=request.state.role), body))
+        current = ident if unsaved is None or conv.turns else ""
+        body = await run_in_threadpool(chat_body, request, principal, current, is_htmx, unsaved)  # may wait for the settings lock
+        page = dict(shell(current="/chat", role=request.state.role), side=getattr(request.state, "side", ""))
+        result = response_html(body if is_htmx else render_app_shell(page, body))
+        set_session_response(result, token)
+        return result
+
+    @app.post("/chat/rename")
+    @user_access
+    async def rename_chat(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        rename = getattr(history, "rename", None)
+        if callable(rename):
+            try:
+                rename(principal, data.get("conversation_id", ""), data.get("title", ""))
+            except HistoryError:
+                return _error_response(config_service, request, "UI-CHAT-CHANGE-FAILED", 503)
+        result = RedirectResponse("/chat", status_code=303)
+        set_session_response(result, token)
+        return result
+
+    @app.post("/chat/delete")
+    @user_access
+    async def delete_chat(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        delete = getattr(history, "delete", None)
+        if callable(delete):
+            try:
+                delete(principal, data.get("conversation_id", ""))
+            except HistoryError:
+                return _error_response(config_service, request, "UI-CHAT-CHANGE-FAILED", 503)
+        result = RedirectResponse("/chat", status_code=303)
+        set_session_response(result, token)
+        return result
+
+    @app.post("/feedback")
+    @user_access
+    async def feedback(request: Request) -> Response:
+        data = await _request_form(request, config_service)
+        try:
+            principal, token = identity(request)
+        except AuthError:
+            return RedirectResponse("/login", status_code=303)
+        if not data or not _post_is_same_origin(request, data, sessions):
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        vote = data.get("vote", "")
+        try:
+            ordinal = int(data.get("ordinal", ""))
+        except ValueError:
+            return _error_response(config_service, request, "UI-REQUEST-REFUSED", 403)
+        conv_id = data.get("conversation_id", "")
+        try:
+            conv = history.owned(principal, conv_id)
+            turn = next((item for item in conv.turns if item.ordinal == ordinal), None) if conv else None
+            if vote not in {"up", "down"} or turn is None:
+                return _error_response(config_service, request, "UI-CONVERSATION-NOT-FOUND", 404)
+            if not released_now(principal, conv_id, turn):
+                return _error_response(config_service, request, "UI-ANSWER-NO-LONGER-AVAILABLE", 403)
+            rate = getattr(history, "rate", None)
+            if callable(rate):
+                rate(principal, conv_id, ordinal, vote, data.get("note", ""),
+                     bool(_chat_setting(config_service, "feedback_admin_visible")))
+        except HistoryError:
+            return _error_response(config_service, request, "UI-CHAT-CHANGE-FAILED", 503)
+        result = RedirectResponse("/chat?conversation_id=" + conv_id, status_code=303)
         set_session_response(result, token)
         return result
 
@@ -1107,7 +1516,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             principal, token = identity(request)
         except AuthError:
             return Response(status_code=204, headers={"HX-Redirect": "/login"})
-        conv = history.owned(principal, request.query_params.get("conversation_id", ""))
+        try:
+            conv = history.owned(principal, request.query_params.get("conversation_id", ""))
+        except HistoryError:
+            conv = None
         release_id = request.query_params.get("release_id", "")
         turn = next((t for t in (conv.turns if conv else ()) if isinstance(t.answer, dict)
                      and t.answer.get("release_id") == release_id and t.answer.get("wording_pending")), None)
@@ -1134,6 +1546,14 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 text = ""
             turn.answer["wording_pending"] = False
             turn.answer["worded_text"] = text
+            if isinstance(history, PersistentHistory):
+                export = getattr(answers, "export_release", None)
+                if text and callable(export):
+                    turn.release = export(principal, release_id) or turn.release
+                try:
+                    history.update(principal, request.query_params.get("conversation_id", ""), turn)
+                except HistoryError:
+                    pass  # logged; the answer itself is stored, only the sentence written after it is not
         result = response_html(_wording_html(config_service, text) if text else "<div></div>")
         set_session_response(result, token)
         return result
@@ -1248,6 +1668,45 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     app.state.admin_context = admin_context
     app.state.meanings_call = getattr(answers, "meanings_call", None)  # the Confirm page: suggested questions
     admin_pages.register(app, admin_context)
+
+    @app.get("/admin/chat-feedback")
+    async def chat_feedback_page(request: Request) -> Response:
+        checked = await admin_pages.guard(admin_context, request, post=False)
+        if isinstance(checked, Response):
+            return checked
+        _principal, token, _form = checked
+        def plain(value: str) -> str:
+            """The app's own privacy filter; when it can not be applied the text is not shown."""
+            clean = getattr(answers, "private_text", None)
+            try:
+                return str(clean(value)) if callable(clean) else _text(config_service, "MSG-KRP-HIDDEN-FIELD")
+            except Exception as error:
+                _log_fault(error)
+                return _text(config_service, "MSG-KRP-HIDDEN-FIELD")
+
+        def card(message_key: str) -> str:
+            return '<h1>{}</h1><p>{}</p>'.format(_escape(_text(config_service, "UI-FEEDBACK-TITLE")),
+                                                 _escape(_text(config_service, message_key)))
+
+        if not bool(_chat_setting(config_service, "feedback_admin_visible")):
+            body = card("UI-FEEDBACK-ADMIN-OFF")
+        else:
+            try:
+                rows = history.feedback_rows() if isinstance(history, PersistentHistory) else []
+                body = card("UI-FEEDBACK-EMPTY") if not rows else (
+                    '<h1>{}</h1><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>{}</tbody></table>'.format(
+                        _escape(_text(config_service, "UI-FEEDBACK-TITLE")), _escape(_text(config_service, "UI-QUESTION")),
+                        _escape(_text(config_service, "UI-FEEDBACK-VOTE")), _escape(_text(config_service, "UI-FEEDBACK-NOTE")),
+                        "".join('<tr><td>{}</td><td>{}</td><td>{}</td></tr>'.format(
+                            _escape(plain(question)),
+                            _escape(_text(config_service, "UI-FEEDBACK-UP" if vote == "up" else "UI-FEEDBACK-DOWN")),
+                            _escape(plain(note) if note else "")) for question, vote, note, _stamp in rows)))
+            except HistoryError:
+                body = card("UI-CHAT-NOT-READ")
+        response = admin_page(body, 200)
+        admin_context.keep_session(response, token)
+        return response
+
     if publish_state is not None:
         from autorag.engine.flow_checks import FlowChecks
 
@@ -1343,9 +1802,15 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     understood_pages.register(app, admin_context)
     from autorag.ui import build_review_pages
     build_review_pages.register(app, admin_context)
+    from autorag.ui import rule_pages_pages
+    rule_pages_pages.register(app, admin_context)  # off (404) until the setting is on
     return app
 
 
+# drawn in the line style, beside the copy sign
+_ICON_RETRY = "M20 11a8 8 0 1 0-2.3 5.7M20 4v7h-7"
+_ICON_UP = "M4 11h3v9H4zM7 11l4-7c1.5 0 2.5 1 2.5 2.5L13 10h5.5a1.8 1.8 0 0 1 1.8 2.2l-1.4 6.2a2 2 0 0 1-2 1.6H7"
+_ICON_DOWN = "M17 4h3v9h-3zM17 13l-4 7c-1.5 0-2.5-1-2.5-2.5L11 14H5.5a1.8 1.8 0 0 1-1.8-2.2l1.4-6.2a2 2 0 0 1 2-1.6H17"
 _COPY_SCRIPT = '<script src="/static/copy-details.js" defer></script>'
 
 
@@ -1382,9 +1847,11 @@ def _error_card(config: Any, message_key: str, *, script: bool = True, server_fa
                 _escape(message), _escape(_text(config, "UI-COPIED")), _escape(_text(config, "UI-COPY-DETAILS")))
 
 
-def _refused_turn(question: str, config: Any, fixed: str = "") -> str:
-    return '<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card"><p>{}</p></div></article>'.format(
-        _escape(question), _escape(fixed or _text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")))
+def _refused_turn(question: str, config: Any, fixed: str = "", reason: str = "", created_at: str = "") -> str:
+    why = '<p>{}</p>'.format(_escape(reason)) if reason else ""
+    date = '<time class="answer-date">{}</time>'.format(_escape(_local_time(config, created_at))) if created_at else ""
+    return '<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card"><p>{}</p>{}{}</div></article>'.format(
+        _escape(question), _escape(fixed or _text(config, "UI-ANSWER-NO-LONGER-AVAILABLE")), why, date)
 
 
 def _safety_stop_response(config: Any, request: Request) -> HTMLResponse:
@@ -1457,6 +1924,8 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
                  for (key, href), s in zip(step_links, states or step_states({}))]
         links.append({"href": "/admin/users", "label": _text(config, "UI-ADMIN-USERS"),
                       "title": _text(config, "UI-ADMIN-USERS"), "current": current == "/admin/users"})
+        links.append({"href": "/admin/chat-feedback", "label": _text(config, "w2.screen.chat_feedback"),
+                      "title": _text(config, "w2.screen.chat_feedback"), "current": current == "/admin/chat-feedback"})
         links.insert(0, {"href": "/admin", "label": _text(config, "w2.screen.home"),
                          "title": _text(config, "w2.screen.home"), "icon": "home", "current": current == "/admin"})
         links.extend(({"href": "/chat", "label": _text(config, "w2.screen.new_chat"), "title": _text(config, "w2.screen.new_chat"), "icon": "new-chat", "current": current == "/chat"},
@@ -1538,7 +2007,9 @@ def _wording_waiting_html(answer: Any, conversation_id: str) -> str:
 
 
 def _answer_html(question: str, answer: Any, config: Any, conversation_id: str = "", csrf: str = "",
-                 is_admin: bool = False, said: set[str] | None = None) -> str:
+                 is_admin: bool = False, said: set[str] | None = None, ordinal: int = 0,
+                 created_at: str = "", feedback: str = "", retry_question: str | None = "",
+                 feedback_enabled: bool = False, feedback_note: str = "") -> str:
     """One turn: the question, then exactly one of: a question back (choices), "not answered" (refusal), or an answer.
     Empty fields are left out."""
     def t(key: str) -> str:
@@ -1595,10 +2066,39 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
         kind = "result"
-    actions = ('<div class="answer-actions"><button type="button" class="answer-icon" data-copy-answer="{}" '
+    hidden = '<input type="hidden" name="csrf_token" value="{}"><input type="hidden" name="conversation_id" value="{}">'.format(
+        _escape(csrf), _escape(conversation_id))
+
+    def icon_button(label: str, drawing: str, extra: str = "") -> str:
+        return ('<button type="submit" class="answer-icon" title="{0}" aria-label="{0}"{2}><svg viewBox="0 0 24 24" '
+                'aria-hidden="true"><path d="{1}"/></svg></button>').format(t(label), drawing, extra)
+
+    retry = ('<form method="post" action="/ask">{}<input type="hidden" name="question" value="{}">{}</form>'.format(
+        hidden, _escape(retry_question or question), icon_button("UI-TRY-AGAIN", _ICON_RETRY))
+        if conversation_id and retry_question is not None else "")
+    thumbs = note_form = ""
+    if conversation_id and feedback_enabled:
+        of_turn = hidden + '<input type="hidden" name="ordinal" value="{}">'.format(ordinal)
+        thumbs = '<form method="post" action="/feedback">{}{}{}<input type="hidden" name="note" value="{}"></form>'.format(
+            of_turn,
+            icon_button("UI-FEEDBACK-UP", _ICON_UP, ' name="vote" value="up" aria-pressed="{}"'.format(str(feedback == "up").lower())),
+            icon_button("UI-FEEDBACK-DOWN", _ICON_DOWN,
+                        ' name="vote" value="down" aria-pressed="{}"'.format(str(feedback == "down").lower())),
+            _escape(feedback_note))
+        if feedback:  # the note only after a thumb
+            note_form = ('<form class="answer-feedback" method="post" action="/feedback">{}<input type="hidden" name="vote" '
+                         'value="{}"><label>{}<input name="note" value="{}"></label><button type="submit" class="secondary">{}'
+                         '</button></form>').format(of_turn, _escape(feedback), t("UI-FEEDBACK-NOTE"), _escape(feedback_note),
+                                                    t("UI-FEEDBACK-SAVE"))
+        note_form += '<p class="feedback-told">{}</p>'.format(
+            t("UI-FEEDBACK-ADMIN-ON" if _chat_setting(config, "feedback_admin_visible") else "UI-FEEDBACK-ADMIN-OFF"))
+    shown_date = '<time class="answer-date">{}</time>'.format(_escape(_local_time(config, created_at))) if created_at else ""
+    actions = ('<div class="answer-actions">{}<button type="button" class="answer-icon" data-copy-answer="{}" '
                'data-copied="{}" data-copy-failed="{}" title="{}" aria-label="{}">'
-               '<span aria-hidden="true">⧉</span></button><span class="answer-action-status" role="status"></span></div>').format(
-                   _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"))
+               '<span aria-hidden="true">\u29c9</span></button><span class="answer-action-status" role="status"></span>'
+               '{}{}</div>{}').format(
+                   shown_date, _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"),
+                   retry, thumbs, note_form)
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}{}</div></article>'.format(
         _escape(question), kind, body, actions))
 

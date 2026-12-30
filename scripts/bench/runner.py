@@ -703,6 +703,9 @@ def _serve(bench: Bench, model: str, cache: Path) -> tuple[Any, Any, Any]:
     work.mkdir()
     service = AppModelService(config_service=bench.w.svc, egress_guard=bench.egress, audit_store=bench.w.audit,
                               vault=None, data_dir=work)
+    own = service._setting  # noqa: SLF001 - a model of 9 GB loads slower than the app's usual wait
+    service._setting = lambda key: 600 if key == "health_timeout_sec" else own(key)  # noqa: SLF001
+    service.memory_probe = lambda: 10**12  # measured here is what the server really takes, not the app's estimate
     server, adapter, _ = service._local_candidate(model_file)  # noqa: SLF001
     runner = AiRunner(types.SimpleNamespace(get_adapter=lambda: adapter, snapshot=lambda: {"state": "ready"}),
                       bench.w.svc)

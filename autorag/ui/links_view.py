@@ -138,3 +138,110 @@ def links_section(data: Mapping[str, Any], t: Callable[..., str], form_guard: st
     out.append(_fold(say("UI-LINKS-IN-USE", count=len(in_use)), _by_table(in_use, item, say)))
     out.append(_fold(say("UI-LINKS-UNLIKELY", count=len(unlikely)), _by_table(unlikely, item, say)))
     return "".join(out)
+
+
+def _spans(spans: Any, t: Callable[..., str]) -> str:
+    return ", ".join("{} – {}".format(first, last) for first, last in spans) if spans else ""
+
+
+def _months(months: Any) -> list[dict[str, Any]]:
+    """Months in a row that hold the same are one line."""
+    lines: list[dict[str, Any]] = []
+    for month in months:
+        same = {key: month.get(key) for key in ("there", "source", "factor", "codes", "by", "at")}
+        span = month.get("span") or []
+        label = span[0][:7] if span else ""
+        if lines and lines[-1]["same"] == same:
+            lines[-1]["last"] = label
+        else:
+            lines.append({"same": same, "first": label, "last": label})
+    return lines
+
+
+def finished_layer_section(data: Mapping[str, Any], t: Callable[..., str]) -> str:
+    """The published joined table as engine/finished_layer.py describes it: every column with its months, names in the
+    sources, unit, conversion, codes and who confirmed; what is open and blocks; private columns by name only."""
+    def safe(value: Any) -> str:
+        return escape(str(value), quote=True)
+
+    def say(key: str, **values: Any) -> str:
+        return safe(t(key, **values))
+
+    def blocked(items: Any) -> str:
+        return "".join("<li>{}{}</li>".format(safe(item["reason"]),
+                                              " <span class=\"muted\">({})</span>".format(safe(_spans([item["span"]], t)))
+                                              if item.get("span") else "") for item in items)
+
+    def column(entry: Mapping[str, Any], opened: bool = False) -> str:
+        rows = []
+        for line in _months(entry.get("months", ())):
+            same = line["same"]
+            when = line["first"] if line["first"] == line["last"] else "{} – {}".format(line["first"], line["last"])
+            if not same["there"]:
+                rows.append("<tr><td>{}</td><td colspan=\"4\" class=\"muted\">{}</td></tr>".format(
+                    safe(when), say("BUILD-M-NOT-THERE")))
+                continue
+            conversion = (say("BUILD-M-AS-IS") if str(same["factor"]) == "1"
+                          else say("BUILD-M-TIMES", factor=same["factor"]))
+            codes = "".join("<div>{} = {}</div>".format(safe(written), safe(meant)) for written, meant in same["codes"] or ())
+            who = (say("BUILD-M-CONFIRMED", by=same["by"], at=same["at"]) if same["by"]
+                   else say("BUILD-M-NOT-CONFIRMED"))
+            rows.append("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>".format(
+                safe(when), safe(same["source"]), conversion, codes or "–", who))
+        head = "".join("<th>{}</th>".format(say(key)) for key in (
+            "BUILD-M-COL-MONTHS", "BUILD-M-COL-NAME", "BUILD-M-COL-CONVERSION", "BUILD-M-COL-CODES",
+            "BUILD-M-COL-CONFIRMED"))
+        about = [safe(entry.get("meaning") or "")]
+        if entry.get("unit"):
+            about.append(say("BUILD-M-UNIT", unit=entry["unit"]))
+        about.append(say("BUILD-M-PERIOD", period=_spans(entry["usable"], t)) if entry.get("usable")
+                     else say("BUILD-M-NO-PERIOD"))
+        open_items = entry.get("open") or ()
+        search_text = " ".join([str(entry.get("name", "")), *(str(month.get("source", ""))
+                                                                  for month in entry.get("months", ()))])
+        return ("<details class=\"layer-column\" data-column=\"{name}\" data-search=\"{search}\"{opened}><summary><strong>{name}</strong>{count}</summary>"
+                "<p>{about}</p>{blocked}<div class=\"table-scroll\"><table><thead><tr>{head}</tr></thead>"
+                "<tbody>{rows}</tbody></table></div></details>").format(
+                    name=safe(entry.get("name", "")), search=safe(search_text), opened=" open" if opened else "",
+                    count=" <span class=\"mark problem\">{}</span>".format(len(open_items)) if open_items else "",
+                    about=" · ".join(part for part in about if part), head=head, rows="".join(rows),
+                    blocked="<ul class=\"warn\">{}</ul>".format(blocked(open_items)) if open_items else "")
+
+    columns = list(data.get("columns", ()))
+    waiting = [entry for entry in columns if entry.get("open")]
+    ready = [entry for entry in columns if not entry.get("open")]
+    private = list(data.get("private", ()))
+    out = ["<section class=\"finished-layer\" data-column-count=\"{}\">".format(len(columns)),
+           "<h1>{}</h1><h2>{}</h2>".format(say("BUILD-M-TITLE"), safe(data.get("title", ""))),
+           "<p>{}</p>".format(say("BUILD-M-PERIOD", period=_spans(data["period"], t)) if data.get("period")
+                              else say("BUILD-M-NO-PERIOD")),
+           "<p>{}</p>".format(say("BUILD-M-SUMMARY", ready=len(ready), open=len(waiting), private=len(private)))]
+    if data.get("blocks"):
+        out.append("<div class=\"notice\"><strong>{}</strong><ul>{}</ul></div>".format(
+            say("BUILD-M-BLOCKS"), blocked(data["blocks"])))
+    if not columns:
+        out.append("<p>{}</p>".format(say("BUILD-M-NO-COLUMNS")))
+    if columns:  # the search box appears only with the script that answers it
+        out.append('<div class="layer-search-box" hidden><label class="layer-search-label" for="finished-layer-search">'
+                   '{}</label><input id="finished-layer-search" class="layer-search" type="search" autocomplete="off">'
+                   '</div>'.format(say("BUILD-M-SEARCH")))
+    if data.get("state_cases"):  # a list of states that is not proven: the question to the administrator
+        out.append("<p class=\"notice\">{}</p>".format(
+            say("BUILD-M-STATE-TWICE", table=data.get("title", ""), count=data["state_cases"]) if data["state_cases"] > 0
+            else say("BUILD-M-STATE-NO-THING", table=data.get("title", ""))))
+    if waiting:  # never inside a closed list; the first one shows at once what is to do
+        out.append('<h2 class="layer-attention">{} ({})</h2>'.format(say("BUILD-M-ATTENTION"), len(waiting)))
+        out.extend(column(entry, place == 0) for place, entry in enumerate(waiting))
+    if ready:
+        out.append('<details class="layer-table" data-table="{}" open data-close><summary>{}</summary>'.format(
+            safe(data.get("title", "")), say("BUILD-M-TABLE-COLUMNS", name=data.get("title", ""), count=len(ready))))
+        out.extend(column(entry) for entry in ready)
+        out.append("</details>")
+    for table, lists in data.get("many_to_many", ()):
+        out.append("<p class=\"notice\">{}</p>".format(say("BUILD-M-MANY", table=table, lists=", ".join(lists))))
+    if private:
+        out.append("<h2>{}</h2><p>{}</p><ul>{}</ul>".format(say("BUILD-M-PRIVATE-TITLE"), say("BUILD-M-PRIVATE"),
+                                                           "".join("<li>{}</li>".format(safe(name)) for name in private)))
+    out.append("<p><a class=\"button-link\" href=\"/admin/sources\">{}</a></p>"
+               "<script src=\"/static/lists.js\" defer></script></section>".format(say("BUILD-M-AGAIN")))
+    return "".join(out)

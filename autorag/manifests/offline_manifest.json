@@ -555,6 +555,54 @@
       "source_origin": "https://pypi.org/simple"
     },
     {
+      "asset_id": "colorclass==2.2.2",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "2.2.2",
+      "local_path": "wheelhouse/colorclass-2.2.2-py2.py3-none-any.whl",
+      "sha256": "6F10C273A0EF7A1150B1120B6095CBDD68E5CF36DFD5D0FC957A2500BBF99A55",
+      "size_bytes": 18995,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "olefile==0.47",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.47",
+      "local_path": "wheelhouse/olefile-0.47-py2.py3-none-any.whl",
+      "sha256": "543C7DA2A7ADADF21214938BB79C83EA12B473A4B6EE4AD4BF854E7715E13D1F",
+      "size_bytes": 114565,
+      "code_licence": "BSD-2-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "oletools==0.60.2",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "0.60.2",
+      "local_path": "wheelhouse/oletools-0.60.2-py2.py3-none-any.whl",
+      "sha256": "72AD8BD748FD0C4E7B5B4733AF770D11543EBB2BF2697455F99F975FCD50CC96",
+      "size_bytes": 989449,
+      "code_licence": "BSD-2-Clause",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
+      "asset_id": "pyparsing==3.3.4",
+      "category": "wheel",
+      "entry_type": "file",
+      "version": "3.3.4",
+      "local_path": "wheelhouse/pyparsing-3.3.4-py3-none-any.whl",
+      "sha256": "908D480B884E4C8418067F47ABF4C4A90AC920B2B4E9436D6CA18080337B2DAC",
+      "size_bytes": 124815,
+      "code_licence": "MIT",
+      "weight_licence": null,
+      "source_origin": "https://pypi.org/simple"
+    },
+    {
       "asset_id": "openpyxl==3.1.5",
       "category": "wheel",
       "entry_type": "file",

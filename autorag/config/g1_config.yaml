@@ -21,6 +21,55 @@ paths:
     description: "Git-ignored folder containing staged offline Python runtime, wheels, llama-server, and GGUF weights."
   default_json_system_prompt:
     default: "autorag/config/prompts/g1_default_json_system.md"
+  core_options_suffix:
+    default: ".core-options.yaml"
+    name: "Core settings file ending"
+    recommended: ".core-options.yaml"
+    range: "a file ending"
+    topic: "build"
+    help: "The app stores core settings in a separate file beside your settings file."
+  finished_layer_suffix:
+    default: ".finished-layer.json"
+    name: "Joined table description file ending"
+    recommended: ".finished-layer.json"
+    range: "a file ending"
+    topic: "build"
+    help: "The data page reads what was published from a file beside your settings file."
+  build_read_table_prompt:
+    default: "autorag/config/prompts/build_read_table.md"
+    name: "Read tables and columns"
+    recommended: "autorag/config/prompts/build_read_table.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read a table and its columns."
+  build_read_text_prompt:
+    default: "autorag/config/prompts/build_read_text.md"
+    name: "Read scanned pages"
+    recommended: "autorag/config/prompts/build_read_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to read scanned page text."
+  build_connect_columns_prompt:
+    default: "autorag/config/prompts/build_connect_columns.md"
+    name: "Join columns across months"
+    recommended: "autorag/config/prompts/build_connect_columns.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to compare columns across months."
+  build_connect_text_prompt:
+    default: "autorag/config/prompts/build_connect_text.md"
+    name: "Match statements to columns"
+    recommended: "autorag/config/prompts/build_connect_text.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to match written statements to columns."
+  build_question_wording_prompt:
+    default: "autorag/config/prompts/build_question_wording.md"
+    name: "Write questions for review"
+    recommended: "autorag/config/prompts/build_question_wording.md"
+    range: "one instruction text file"
+    topic: "build"
+    help: "This tells the assistant how to word questions for your review."
   # Topic: answers. Plain name: "Instruction for the model that reads a question into a calculation plan". Range: a text file.
   layer_words_prompt:
     name: "Instructions for learning meanings and everyday names"
@@ -122,6 +171,7 @@ topic_table:
     column_open: "The meaning of {column} is not approved yet."
     encoding_open: "It is not decided how the decimal places of {column} are kept."
     member_period_open: "The period of the table {table} is not decided."
+    periods_overlap: "Two lists hold the same days for different periods ({table} and {other}); these days are not added up."
     member_open: "The table {table} ({start}) is not approved yet."
     table_missing: "The table {table} ({start}) is not in the copy."
     column_absent: "{column} is not recorded in the table from {start}."
@@ -132,8 +182,16 @@ topic_table:
     link_open: "The link that brings in {column} is not approved."
     link_list_missing: "The list that names {column} is missing for the data from {start}."
     link_not_one: "The list that names {column} has one key twice; it is not used."
+    amount_incomplete: "{count} rows from {start} have no price or quantity, so {column} is not complete."
+    amount_too_large: "The numbers for {column} are too large to be worked out exactly."
+    thing_name: "{list} key"
+    identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
+    state_twice: "{table} holds one line per thing and day, but {count} times the same thing stands twice on a day. Until the administrator has this solved, no figure of it is given."
+    state_every_group: "Each line would have its own highest or lowest day. Ask for one item at a time, or ask which item is highest."
+    state_no_thing: "{table} holds one line per thing and day, but it is not confirmed which column names the thing, so no figure of it is given."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
+    scan_number_not_read: "{count} values of {column} from {start} were read from a scan and nobody has confirmed them."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
     conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
     marker_missing: "{count} events from {start} have a delivery without the correction mark."
@@ -151,6 +209,11 @@ topic_table:
     marker_unreadable: "{count} rows from {start} have a correction mark that cannot be put in order."
     marker_missing_column: "A column that says which row is the later one is not in the copy."
     other_map: "The table was built with an older approval."
+    list_left_out: "{name} is not used: {reason}"
+    no_days: "No period of it is complete enough for a figure."
+    not_taken_in: "It has no date of its own and no used table points to it, or an answer leaves it out."
+    readings_do_not_fit: "What was read about its columns does not fit together; start the build again or choose another model."
+    counts_do_not_match: "Its rows do not add up after preparing."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
     sum_differs: "The sum of {column} differs for {table}."
@@ -396,6 +459,41 @@ connection_errors:
 
 # Topic: Daily update. Names and ranges: autorag/ui/settings.proposal.yaml
 update:
+  publish_by_itself:          # a daily update without open questions publishes; off = the admin presses Publish
+    default: "on"
+    recommended: "on"
+    range: ["on", "off"]
+    topic: daily_update
+  missing_rows:               # rows that are gone at the source: mirror_source removes them, retain_history keeps them
+    default: mirror_source
+    recommended: mirror_source
+    range: [mirror_source, retain_history]
+    topic: daily_update
+  missing_rows_keeps_days:    # with retain_history: how many days the source keeps; 0 = not stated
+    default: 0
+    recommended: 0
+    range: [0, 36500]
+    topic: daily_update
+  missing_rows_by_table:      # per table: {mode, keeps_days, identity: [column names]}
+    default: {}
+    recommended: {}
+    range: "table name to choice"
+    topic: daily_update
+  removed_percent_once:       # more than this share of a table gone in one update: ask first
+    default: 5
+    recommended: 5
+    range: [0, 100]
+    topic: daily_update
+  removed_percent_total:      # and this much gone since the last approved state
+    default: 5
+    recommended: 5
+    range: [0, 100]
+    topic: daily_update
+  rolling_window_days:        # first update: everything inside this many days up to today looks like a short window
+    default: 100
+    recommended: 100
+    range: [14, 3660]
+    topic: daily_update
   history_limit:
     default: 50
     recommended: 50
@@ -592,6 +690,229 @@ sources_admin:
     range: [260, 32768]
     topic: source_admin
 
+  ocr_folder_name:
+    name: "OCR program folder"
+    default: "tesseract"
+    recommended: "tesseract"
+    range: "one folder beside the app"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-FOLDER
+  ocr_manifest_name:
+    name: "OCR checksum manifest file name"
+    default: "manifest.sha256.json"
+    recommended: "manifest.sha256.json"
+    range: "one file name"
+    topic: source_admin
+  ocr_executable_name:
+    name: "OCR program file name"
+    default: "tesseract.exe"
+    recommended: "tesseract.exe"
+    range: "one file name"
+    topic: source_admin
+  ocr_data_folder_name:
+    name: "OCR language files folder name"
+    default: "tessdata"
+    recommended: "tessdata"
+    range: "one folder name"
+    topic: source_admin
+  ocr_english_data_name:
+    name: "English OCR language file name"
+    default: "eng.traineddata"
+    recommended: "eng.traineddata"
+    range: "one file name"
+    topic: source_admin
+  ocr_arabic_data_name:
+    name: "Arabic OCR language file name"
+    default: "ara.traineddata"
+    recommended: "ara.traineddata"
+    range: "one file name"
+    topic: source_admin
+  ocr_languages:
+    name: "OCR languages"
+    default: "eng+ara"
+    recommended: "eng+ara"
+    range: "Tesseract language codes installed in the program folder"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-LANGUAGES
+  ocr_page_segmentation:
+    name: "Tesseract page layout mode"
+    type: int
+    default: 4
+    recommended: 4
+    range: [0, 13]
+    topic: source_admin
+  ocr_first_reading_percent:
+    name: "Picture size of the first reading (percent)"
+    type: int
+    default: 75
+    recommended: 75
+    range: [25, 400]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-FIRST-SIZE
+  ocr_engine_mode:
+    name: "Tesseract OCR engine mode"
+    default: 1
+    recommended: 1
+    range: [1, 1]
+    topic: source_admin
+  ocr_page_timeout_sec:
+    name: "OCR time limit per page (seconds)"
+    type: int
+    default: 60
+    recommended: 60
+    range: [5, 600]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TIMEOUT
+  ocr_resolution_dpi:
+    name: "Scanned page resolution (DPI)"
+    type: int
+    default: 300
+    recommended: 300
+    range: [72, 600]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-RESOLUTION
+  ocr_numeric_confidence:
+    name: "Minimum confidence for numbers read from scans"
+    type: int
+    default: 90
+    recommended: 90
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CONFIDENCE
+  ocr_review_crop_max_pixels:
+    name: "Largest OCR review crop area (pixels)"
+    type: int
+    default: 1000000
+    recommended: 1000000
+    range: [10000, 4000000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-CROP
+  ocr_poll_interval_sec:
+    name: "OCR stop and timeout check interval (seconds)"
+    default: 0.25
+    recommended: 0.25
+    range: [0.05, 2]
+    topic: source_admin
+  ocr_line_tolerance_px:
+    name: "OCR line grouping tolerance (pixels)"
+    default: 3
+    recommended: 3
+    range: [0, 20]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-LINE-TOLERANCE
+  ocr_max_image_pixels:
+    name: "Largest picture area for OCR (pixels)"
+    default: 100000000
+    recommended: 100000000
+    range: [1000000, 500000000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-PIXELS
+  ocr_table_minimum_rows:
+    name: "Minimum aligned rows to suggest an OCR table"
+    default: 3
+    recommended: 3
+    range: [2, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TABLE-ROWS
+  ocr_table_column_tolerance_px:
+    name: "OCR table column alignment tolerance (pixels)"
+    default: 12
+    recommended: 12
+    range: [1, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_extra_readings:
+    name: "Further readings of each scanned page"
+    default: "60:3,50:6"
+    recommended: "60:3,50:6"
+    range: "size in percent:page layout mode, separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-READINGS
+  ocr_split_gap_ratio:
+    name: "Largest gap between two parts of one number (times the letter height)"
+    default: 2.0
+    recommended: 2.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SPLIT-GAP
+  ocr_cell_gap_ratio:
+    name: "Largest gap between two words of one table cell (times the letter height)"
+    default: 1.0
+    recommended: 1.0
+    range: [0, 5]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CELL-GAP
+  ocr_text_confidence:
+    name: "Minimum confidence for names read from a scanned table"
+    default: 60
+    recommended: 60
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TEXT-CONFIDENCE
+  ocr_sum_confirms:
+    name: "A column total that fits confirms its numbers"
+    default: true
+    recommended: true
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-SUM-CONFIRMS
+  ocr_straighten_degrees:
+    name: "Largest slant of a scanned page that is straightened (degrees)"
+    default: 3
+    recommended: 3
+    range: [0, 10]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-STRAIGHTEN
+  ocr_ink_reach_ratio:
+    name: "How far beside a number unread marks are looked for (times the letter height)"
+    default: 0.7
+    recommended: 0.7
+    range: [0, 3]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-INK-BESIDE
+  ocr_total_words:
+    name: "Words that name a total line in a scanned table"
+    default: "total,sum,المجموع,الإجمالي,إجمالي"
+    recommended: "total,sum,المجموع,الإجمالي,إجمالي"
+    range: "words separated by commas"
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-TOTAL-WORDS
+  ocr_max_picture_pages:
+    name: "Largest number of pages read from one picture file"
+    type: int
+    default: 200
+    recommended: 200
+    range: [1, 5000]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-PICTURE-PAGES
+  ocr_review_max_numbers:
+    name: "Largest number of cut-out pictures shown for one page"
+    type: int
+    default: 24
+    recommended: 24
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-MAX
 # ---- G9 security (WO-G9-SEC S-A): one contiguous block; merge as a unit. Engine-internal sizes, not admin settings
 # (admin-facing auth/session/lockout limits already live in config.schema.yaml auth.* and conversation.max_answer_sec).
 g9_security:
@@ -672,7 +993,7 @@ g9_security:
   recovery_backoff_max_sec: 300.0
   recovery_lock_timeout_sec: 10.0
   recovery_lock_poll_sec: 0.05
-  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
+  start_again_loss_statement: "Starting again permanently deletes all existing local accounts, roles, active sessions, all stored chats, revocation ledger history, and makes all previously protected data rows permanently unreadable under the new admin identity."
 
 pack_validator:
   formula_error_snippet_len: 25
@@ -1186,20 +1507,40 @@ answer:
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
   # Topic: answers. Plain name: "Ask me to confirm what is calculated". The model reads the question with the cards of the
-  # layer, the app says its reading; what the question does not carry waits for a click. Default off, recommended off (until
-  # the measured numbers are better than without it), range on | off.
-  confirm_way: "off"
+  # layer, the app says its reading; what the question does not carry waits for a click. Default on, recommended on (owner:
+  # unsure = "Do you mean X?"), range on | off.
+  confirm_way: "on"
+  # Topic: answers. Plain name: "Show a number at once from the AI's reading". Default off: the AI's reading is always a
+  # button first; only what the app reads by itself is answered at once. Range on | off.
+  confirm_at_once: "off"
   # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
   # the model). Larger reads more tables and takes longer.
   confirm_card_tokens: 2500
-  # Topic: answers. Plain name: "Seconds for one reading". Default 90, recommended 90, range 10-300.
+  # Topic: answers. Plain name: "Seconds for one question (the AI's reading and its new tries together)". Default 90, recommended 90, range 10-300.
   confirm_model_seconds: 90
+  # Topic: answers. Plain name: "Seconds for the first question while the model still reads the data description". Default 240, recommended 240, range 10-600.
+  confirm_first_read_seconds: 240
   # Topic: answers. Plain name: "Longest reply of the model for one reading". Default 400, recommended 400, range 100-2000.
   confirm_out_tokens: 400
   # Topic: answers. Plain name: "New tries after a statement that cannot be calculated". Default 1, recommended 1, range 0-2.
   confirm_repairs: 1
   # Topic: answers. Plain name: "Most readings offered as buttons". Default 3, recommended 3, range 1-5.
   confirm_choices: 3
+  # Topic: answers. Plain name: "Read the question a second time when a click would be needed". Default off, recommended off,
+  # range on | off. The same reading twice stands first; two different ones are both asked about.
+  confirm_two_readings: "off"
+  # Topic: answers. Plain name: "Show the AI examples made from your data". The app makes example questions with their
+  # calculation from the confirmed layer and gives the nearest ones with each question. Default off, range on | off.
+  confirm_examples: "off"
+  # Topic: answers. Plain name: "Examples given with one question". Default 4, recommended 4, range 3-5.
+  confirm_examples_count: 4
+  # Topic: answers. Plain name: "Most examples made for one layer". Default 600, recommended 600, range 50-5000.
+  confirm_examples_max: 600
+  # Topic: answers. Plain name: "Longest time for making the examples". Default 20, recommended 20, range 1-120 seconds.
+  confirm_examples_seconds: 20
+  # Topic: answers. Plain name: "Hold the AI to the calculations the app can do". The reply can only be written in the forms
+  # the app reads, with the names open to the person. Default off, range on | off.
+  confirm_grammar: "off"
   # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
   dialog_friendly_replies: "on"
   # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the
@@ -2518,6 +2859,11 @@ numbers:
     range: [1024, 1048576]
     topic: "model"
 
+# Rules from the administrator's reports (macros, saved SQL, formulas). The files are read, never run.
+report_rules:
+  enabled: true
+  page_size: 25
+
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
   new_build: false
@@ -2526,6 +2872,7 @@ build_route:
   copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns
   packages_file: build_packages.jsonl   # what the Build read about the tables
   run_file: build_run.json
+  scan_file: build_scans.json    # cells of scanned tables not read for certain, with their pictures
   ready_file: build_ready.sqlite        # the copy with the one table of the approved answers
   file_max_rows: 200000       # limits for one document read by the new Build
   file_max_columns: 500
@@ -2533,7 +2880,78 @@ build_route:
   file_preview_rows: 20
 
 # The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
+web_read:
+  respect_robots:
+    name: "Follow website robots rules"
+    default: true
+    recommended: true
+    range: "on or off"
+    help: "Follow robots.txt rules when the Build reads an approved page."
+    topic: "web sources"
+  host_pause_seconds:
+    name: "Pause between calls to one website"
+    default: 1
+    recommended: 1
+    range: "0..30 seconds"
+    help: "Minimum pause between network calls to the same host."
+    topic: "web sources"
+  enabled:
+    name: "Read web pages"
+    default: false
+    recommended: false
+    range: "on or off"
+    help: "On: a Build reads the web addresses added on the Sources page. Off: no connection is tried."
+    topic: "web sources"
+  allow_internet:
+    name: "Allow addresses on the internet"
+    default: false
+    recommended: false
+    range: "on or off"
+    help: "Off: only addresses inside the company network or on this PC are read."
+    topic: "web sources"
+  max_page_bytes:
+    name: "Largest web page that is read"
+    default: 5000000
+    recommended: 5000000
+    range: "100000..50000000 bytes"
+    help: "A larger page is named and not read."
+    topic: "web sources"
+  timeout_seconds:
+    name: "Time limit for one web page"
+    default: 30
+    recommended: 30
+    range: "5..300 seconds"
+    help: "A page that takes longer is named and keeps its last state."
+    topic: "web sources"
+  max_pages:
+    name: "Following pages of one address"
+    default: 20
+    recommended: 20
+    range: "1..200 pages"
+    help: "The most pages read by following the next link of one address."
+    topic: "web sources"
+  state_file:
+    name: "File that keeps the last read web pages"
+    default: "web_pages.json"
+    recommended: "web_pages.json"
+    range: "a file name"
+    help: "Holds what was taken from each page, so that a page that can not be read keeps its last state."
+    topic: "web sources"
+  passages_file:
+    name: "File with the quotable text of web pages"
+    default: "web_passages.sqlite"
+    recommended: "web_passages.sqlite"
+    range: "a file name"
+    help: "Made by the Build, taken over at Publish."
+    topic: "web sources"
 build:
+  sql_dialect:
+    name: "SQL dialect of the report queries"
+    default: "tsql"
+    recommended: "tsql"
+    range: "tsql"
+    help: "Report queries are read as Microsoft SQL Server writes them: the live source and the stored procedures of the first companies are SQL Server, and the calculation form is written in its notation. Another dialect is read for the inventory only and gets no calculation form."
+    topic: "build"
   read_columns:
     name: "Columns of one table in one call to the AI"
     default: 4
@@ -2681,6 +3099,41 @@ build:
     range: "1..10"
     help: "A column whose values are all at most this long is asked for their meaning."
     topic: "build"
+  link_min_share:
+    name: "Share of lines that must find their entry before the app proposes a link it found itself"
+    default: 0.9
+    recommended: 0.9
+    range: "0.5..1"
+    help: "Share of lines that must find their entry before the app proposes a link it found itself."
+    topic: "build"
+  step_seconds:
+    name: "Longest time one step of the Build may take, in seconds"
+    default: 1800
+    recommended: 1800
+    range: "60..86400"
+    help: "Longest time one step of the Build may take, in seconds."
+    topic: "build"
+  link_rows:
+    name: "Largest table read to check a link or an amount"
+    default: 200000
+    recommended: 200000
+    range: "100..5000000"
+    help: "Largest table read to check a link or an amount."
+    topic: "build"
+  link_candidates:
+    name: "Most possible links over several columns that are checked"
+    default: 40
+    recommended: 40
+    range: "0..1000"
+    help: "Most possible links over several columns that are checked."
+    topic: "build"
+  amount_questions:
+    name: "Most price columns the app asks about the worth of a line"
+    default: 2
+    recommended: 2
+    range: "0..10"
+    help: "Most price columns the app asks about the worth of a line."
+    topic: "build"
   list_rows:
     name: "Largest list the app reads to find what a value stands for"
     default: 5000
@@ -2701,6 +3154,27 @@ build:
     recommended: 3
     range: "0..15"
     help: "Days missing at the end of a month before the app asks whether it is recorded in full."
+    topic: "build"
+  same_data_share:
+    name: "Share of equal lines from which two lists are asked about as the same data"
+    default: 0.5
+    recommended: 0.5
+    range: "0.2..1"
+    help: "When this share of the lines of one list stands in another, the app asks whether it is the same data twice."
+    topic: "build"
+  period_share:
+    name: "Share of rows that fixes the period of a list"
+    default: 0.8
+    recommended: 0.8
+    range: "0.5..1"
+    help: "A list holds the day, week, month, quarter, half or year in which at least this share of its rows is dated; the admin confirms it."
+    topic: "build"
+  period_words:
+    name: "Words in table names that say a period"
+    default: {"months": [["january", "jan", "januar", "janvier", "يناير", "كانون الثاني"], ["february", "feb", "februar", "février", "فبراير", "شباط"], ["march", "mar", "märz", "mars", "مارس", "آذار", "اذار"], ["april", "apr", "avril", "أبريل", "ابريل", "إبريل", "نيسان"], ["may", "mai", "مايو", "أيار", "ايار"], ["june", "jun", "juni", "juin", "يونيو", "يونية", "حزيران"], ["july", "jul", "juli", "juillet", "يوليو", "يولية", "تموز"], ["august", "aug", "août", "أغسطس", "اغسطس", "آب"], ["september", "sep", "sept", "septembre", "سبتمبر", "أيلول", "ايلول"], ["october", "oct", "oktober", "octobre", "أكتوبر", "اكتوبر", "تشرين الأول"], ["november", "nov", "novembre", "نوفمبر", "تشرين الثاني"], ["december", "dec", "dezember", "décembre", "ديسمبر", "كانون الأول"]], "week": ["week", "wk", "kw", "w", "أسبوع", "الأسبوع", "اسبوع"], "quarter": ["quarter", "qtr", "q", "الربع", "ربع"], "half": ["half", "h", "النصف"], "fiscal": ["fy", "fiscal", "gj"], "to_date": ["ytd", "year to date"]}
+    recommended: {"months": [["january", "jan", "januar", "janvier", "يناير", "كانون الثاني"], ["february", "feb", "februar", "février", "فبراير", "شباط"], ["march", "mar", "märz", "mars", "مارس", "آذار", "اذار"], ["april", "apr", "avril", "أبريل", "ابريل", "إبريل", "نيسان"], ["may", "mai", "مايو", "أيار", "ايار"], ["june", "jun", "juni", "juin", "يونيو", "يونية", "حزيران"], ["july", "jul", "juli", "juillet", "يوليو", "يولية", "تموز"], ["august", "aug", "août", "أغسطس", "اغسطس", "آب"], ["september", "sep", "sept", "septembre", "سبتمبر", "أيلول", "ايلول"], ["october", "oct", "oktober", "octobre", "أكتوبر", "اكتوبر", "تشرين الأول"], ["november", "nov", "novembre", "نوفمبر", "تشرين الثاني"], ["december", "dec", "dezember", "décembre", "ديسمبر", "كانون الأول"]], "week": ["week", "wk", "kw", "w", "أسبوع", "الأسبوع", "اسبوع"], "quarter": ["quarter", "qtr", "q", "الربع", "ربع"], "half": ["half", "h", "النصف"], "fiscal": ["fy", "fiscal", "gj"], "to_date": ["ytd", "year to date"]}
+    range: "list of words"
+    help: "Words in table names that say a month, week, quarter, half year, business year or year to date."
     topic: "build"
   not_units:
     name: "Words the AI may give as a unit that are none"
@@ -2793,3 +3267,9 @@ build:
     range: "1..100"
     help: "Members from which a group is a series over time."
     topic: "build"
+
+# Chats that stay after a restart. Changeable on the settings pages (config/core_settings.yaml).
+chat_history:
+  max_turns: 500
+  retention_days: 365
+  feedback_admin_visible: false

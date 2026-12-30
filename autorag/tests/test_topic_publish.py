@@ -9,9 +9,11 @@ import sqlite3
 from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from autorag.engine import answer_engine as ae
 from autorag.engine import generated_measures as gm
 from autorag.engine import package_publish, topic_answers
 from autorag.engine.mapped_relation import materialize
@@ -207,3 +209,16 @@ def test_decimals_keep_their_scale(tmp_path_factory):
             assert abs(Decimal(str(said)) - wanted) < Decimal("0.0001"), (operation, said, wanted)
     finally:
         case.doCleanups()
+
+
+def test_the_reading_time_of_a_published_answer_is_that_of_its_copy(monkeypatch):
+    monkeypatch.setattr(ae, "_excel_source_details", lambda *_: None)
+    built_one = SimpleNamespace(decision=SimpleNamespace(plan=None))
+    spec = SimpleNamespace(name="calls", metric_id="calls")
+    now = dt.datetime(2026, 5, 2, 9, 0, tzinfo=dt.timezone.utc)
+    for topic, expected_time in ((object(), "2026-05-01T06:00:00+00:00"), (None, now.isoformat())):
+        engine = SimpleNamespace(_wall=lambda: now, _clean=str, _service=None, _catalogue=SimpleNamespace(
+            topic=topic, read_at="2026-05-01T06:00:00+00:00", source_id="s"))
+        lines = ae.AnswerEngine._source_lines(engine, ((spec, built_one),))
+        assert [line.read_at for line in lines] == [expected_time]
+

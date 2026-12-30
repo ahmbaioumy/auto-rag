@@ -6,8 +6,9 @@ import datetime as dt
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal, Mapping, Protocol, Sequence
+from typing import Any, Callable, Literal, Mapping, Protocol, Sequence
 
+from autorag.engine import scan_table
 from autorag.engine.config import ConfigService, EngineConfig
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
@@ -57,6 +58,9 @@ class FilePackageContext:
     all_tables: bool = False  # the admin chose the whole file: every table the reader finds
     # where the rows of a chosen table are kept: (table id, [(column id, type kind)], rows of text); private columns never
     row_sink: Any | None = None
+    stop_requested: Callable[[], bool] | None = None
+    select_all: bool = False  # the admin chose the files: every table without an open question is used
+    judge_values: bool = False  # judge each column's values as for a database, instead of leaving it unjudged
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,25 @@ class FilePackageResult:
     coverage: Coverage
     artifacts: tuple[RetainedText, ...]
     limitations: tuple[str, ...]
+    ocr_warnings: tuple[str, ...] = ()
+    ocr_reviews: tuple[Mapping[str, Any], ...] = ()
+    rows: tuple[tuple[str, Table], ...] = ()  # (resource id of a table package, its typed rows)
+    scan_tables: tuple[Any, ...] = ()  # tables found on scanned pages, before they become packages
+    scan_cells: tuple[Mapping[str, Any], ...] = ()  # cells of a scan nobody has confirmed
+
+
+_OCR_REFUSALS = ("UI-SOURCE-OCR-PAGE-MISSING", "UI-SOURCE-OCR-PAGE-UNREADABLE", "UI-SOURCE-OCR-TOO-MANY-PAGES")
+
+
+def _scan_limits(sections: Sequence[Any]) -> tuple[str, ...]:
+    """What is said beside a passage that was read from a scan. No word or figure of the page is repeated here:
+    a withheld number must not come back through this list."""
+    scanned = [section for section in sections if section.method == "ocr"]
+    if not scanned:
+        return ()
+    unsure = sum(not item.usable for section in scanned for item in section.numeric_proposals)
+    lowest = min((word.confidence for section in scanned for word in section.ocr_words), default=0)
+    return ("read_from_scan", f"scan_unsure_numbers:{unsure}", f"scan_lowest_confidence:{lowest:.0f}")
 
 
 def _path_key(path: Path) -> tuple[str, ...]:
@@ -141,7 +164,8 @@ def _loc(path: Path, context: FilePackageContext, *, sheet: str | None = None, p
 
 def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackageContext, source_id: str,
                   text: str, text_parts: tuple[str, ...], title: str, locators: tuple[Locator, ...], headings: tuple[tuple[str, ...], ...],
-                  coverage: Coverage, package_suffix: tuple[str, ...], linked_tables: tuple[str, ...] = ()) -> tuple[Envelope, RetainedText]:
+                  coverage: Coverage, package_suffix: tuple[str, ...], linked_tables: tuple[str, ...] = (),
+                  methods: tuple[str, ...] = (), limitations: tuple[tuple[str, ...], ...] = ()) -> tuple[Envelope, RetainedText]:
     if len(text_parts) != len(locators) or len(text_parts) != len(headings) or "\n\n".join(text_parts) != text:
         raise AdapterError("text_span_inventory_mismatch")
     document_path = (*_path_key(path), "document")
@@ -155,9 +179,11 @@ def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackag
     for index, (piece, locator, heading) in enumerate(zip(text_parts, locators, headings)):
         start = cursor
         end = start + len(piece)
+        method = methods[index] if methods else "native"
+        span_limits = limitations[index] if limitations else ()
         spans.append(Span(id=_id(registry, "span", *document_path, *package_suffix, str(index)), locator=locator,
                           heading_path=heading, order=index, artifact_content_id=artifact_id, start=start, end=end,
-                          text=piece, method="native", limitations=(), rights=_rights(context.rights, source_id, document.id)))
+                          text=piece, method=method, limitations=span_limits, rights=_rights(context.rights, source_id, document.id)))
         cursor = end + len("\n\n")
     payload = TextPayload(document=document, title=title, spans=tuple(spans), linked_table_ids=linked_tables,
                           extraction_limitations=coverage.reasons)
@@ -169,13 +195,14 @@ def _text_package(*, path: Path, registry: IdentityRegistry, context: FilePackag
     return envelope, RetainedText(content_id=artifact_id, text=text)
 
 
-def _failure(path: Path, registry: IdentityRegistry, context: FilePackageContext, reason: str) -> FilePackageResult:
+def _failure(path: Path, registry: IdentityRegistry, context: FilePackageContext, reason: str, *, ocr_warning: bool = False) -> FilePackageResult:
     source_id = _id(registry, "source", *_path_key(path))
     source_resource = _resource(registry, (*_path_key(path), "source"), "document", _safe_text(context, path.name), source_id, _loc(path, context))
     unit = CoverageUnit(resource_id=source_resource.id, locator=_loc(path, context), selected=True, state="unreadable", reason=reason,
                         exclusion_decision_id=None)
     coverage = _coverage((unit,), inventory_complete=False, schema_complete=False, reasons=(reason,))
-    return FilePackageResult(packages=(), coverage=coverage, artifacts=(), limitations=(reason,))
+    ocr_warnings = (reason,) if ocr_warning else ()
+    return FilePackageResult(packages=(), coverage=coverage, artifacts=(), limitations=(reason,), ocr_warnings=ocr_warnings)
 
 
 def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePackageContext,
@@ -190,6 +217,9 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
     if suffix in (".txt", ".md", ".markdown"):
         return _encoded_text_file(source_path, registry=registry, context=context)
     result = _text_file(source_path, registry=registry, context=context)
+    if result.scan_tables:
+        return _with_scan_tables(result, source_path, registry=registry, context=context,
+                                 confirmed_tables=tuple(confirmed_tables))
     if suffix == ".pdf" and result.packages:
         return _with_pdf_tables(result, source_path, registry=registry, context=context,
                                 confirmed_tables=tuple(confirmed_tables))
@@ -220,8 +250,8 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     policy = context.policy
     read_from, path = path, origin or path  # identity and locators are those of the admin's file
     try:
-        extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc)
-        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else 0
+        extracted = doc_ingest.extract_document(read_from, config=context.config, svc=context.svc, stop=context.stop_requested)
+        page_count = _pdf_page_count(path) if extracted.format_name == "pdf" else len(extracted.sections) if extracted.format_name == "image" else 0
         gated = doc_ingest.gate_extracted_document(extracted, gate=policy.mask_text, policy=policy, svc=context.svc)
         source_id = _id(registry, "source", *_path_key(path))
         document_id = _id(registry, "document", *_path_key(path))
@@ -232,11 +262,14 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
             admin_only=context.rights.admin_only, authoritative=False,
         )
     except doc_ingest.DocRefusal as exc:
-        return _failure(path, registry, context, f"reader_refusal:{exc.message_id}")
+        reason = exc.message if exc.message_id in _OCR_REFUSALS else f"reader_refusal:{exc.message_id}"
+        return _failure(path, registry, context, reason,
+                        ocr_warning=exc.message_id in _OCR_REFUSALS)
     except OSError:
         return _failure(path, registry, context, "source_unreadable")
 
     limitations = []
+    limitations.extend(section.unreadable_reason for section in extracted.sections if section.unreadable_reason)
     if extracted.format_name in ("md", "markdown"):
         limitations.append("markdown_full_heading_path_not_returned_by_reader")
     if any(section.table_regions_lines or section.table_head_lines
@@ -252,12 +285,12 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
                                   reason="typed_table_adapter_not_available_for_document_region", exclusion_decision_id=None))
     groups: dict[str, list[Any]] = {}
     for parent in cut.parents:
-        page_number = _page_number(parent.section_label, context.svc) if extracted.format_name == "pdf" else None
+        page_number = _page_number(parent.section_label, context.svc) if extracted.format_name in ("pdf", "image") else None
         if page_number in extracted.unread_pages:
             continue  # the reader's "not read" marker is not source content
-        groups.setdefault(parent.section_label if extracted.format_name == "pdf" else "document", []).append(parent)
-    read_pages = {_page_number(group, context.svc) for group in groups} if extracted.format_name == "pdf" else {None}
-    for page_number in (range(1, page_count + 1) if extracted.format_name == "pdf" else (None,)):
+        groups.setdefault(parent.section_label if extracted.format_name in ("pdf", "image") else "document", []).append(parent)
+    read_pages = {_page_number(group, context.svc) for group in groups} if extracted.format_name in ("pdf", "image") else {None}
+    for page_number in (range(1, page_count + 1) if extracted.format_name in ("pdf", "image") else (None,)):
         unread = page_number in extracted.unread_pages
         blank = not unread and page_number not in read_pages
         units.append(CoverageUnit(resource_id=document_id, locator=_loc(path, context, page=page_number), selected=True,
@@ -274,14 +307,74 @@ def _text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageCo
     for group_name, parents in groups.items():
         pieces = tuple(parent.text for parent in parents)
         artifact_text = "\n\n".join(pieces)
-        locators = tuple(_loc(path, context, page=_page_number(group_name, context.svc) if extracted.format_name == "pdf" else None) for _parent in parents)
+        locators = tuple(_loc(path, context, page=_page_number(group_name, context.svc) if extracted.format_name in ("pdf", "image") else None) for _parent in parents)
         headings = tuple((parent.section_label,) for parent in parents)
         package, artifact = _text_package(path=path, registry=registry, context=context, source_id=source_id,
                                           text=artifact_text, text_parts=pieces, title=_safe_text(context, path.stem), locators=locators, headings=headings,
-                                          coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables)
+                                          coverage=coverage, package_suffix=(group_name,), linked_tables=linked_tables,
+                                          methods=tuple(next((section.method for section in extracted.sections if section.label == parent.section_label), "native") for parent in parents),
+                                          limitations=tuple(_scan_limits([section for section in extracted.sections
+                                                                          if section.label == parent.section_label])
+                                                            for parent in parents))
         packages.append(package)
         artifacts.append(artifact)
-    return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts), limitations=tuple(limitations))
+    ocr_warnings = tuple(section.unreadable_reason for section in extracted.sections if section.unreadable_reason)
+    from autorag.engine.ocr_reader import page_review
+
+    ocr_reviews = tuple(review for section in extracted.sections if section.method == "ocr"
+                        if (review := page_review(
+                            section.ocr_words,
+                            minimum_confidence=float(context.svc.engine_setting("sources_admin", "ocr_numeric_confidence")),
+                            page=section.label,
+                            maximum_numbers=int(context.svc.engine_setting("sources_admin", "ocr_review_max_numbers")))))
+    return FilePackageResult(packages=tuple(packages), coverage=coverage, artifacts=tuple(artifacts),
+                             limitations=tuple(limitations), ocr_warnings=ocr_warnings, ocr_reviews=ocr_reviews,
+                             scan_tables=tuple(scan_table.file_tables(extracted.sections, context.svc)))
+
+
+def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
+                      confirmed_tables: tuple[str, ...]) -> FilePackageResult:
+    """Add the typed tables of the scanned pages to their text packages, and list the cells nobody has confirmed."""
+    source_path = _path_key(path)
+    source_id = _id(registry, "source", *source_path)
+    units = [unit for unit in result.coverage.units if unit.reason != "typed_table_adapter_not_available_for_document_region"]
+    limitations = [item for item in result.coverage.reasons
+                   if item != "structured_table_cells_not_returned_as_typed_table_by_document_reader"]
+    tables: list[Envelope] = []
+    typed_rows: list[tuple[str, Table]] = []
+    cells: list[Mapping[str, Any]] = []
+    ids: list[str] = []
+    schema_complete = True
+    for number, scanned in enumerate(result.scan_tables):
+        table = scan_table.typed_table(scanned, scan_table.table_name(path, number))
+        selected = (context.select_all or table.name in confirmed_tables) and not table.questions
+        package, table_id, complete = _table_package(
+            table=table, path=path, registry=registry, context=context, source_id=source_id,
+            table_path=(*source_path, table.name), selected=selected, units=units, limitations=limitations)
+        schema_complete = schema_complete and complete
+        if not selected:
+            continue
+        ids.append(table_id)
+        tables.append(package)
+        typed_rows.append((package.resource_id, table))
+        columns = {column.resource.native_key: column for column in package.payload.columns}
+        for ordinal, row in enumerate(scanned.rows, start=1):
+            for position, cell in enumerate(row.cells, start=1):
+                column = columns.get(str(position))
+                if cell.unsure and column is not None and column.privacy == "public":
+                    cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
+                                  "page": row.page, "file": path.name, "column": column.resource.name,
+                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak, "why": cell.why})
+    coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
+                         reasons=tuple(dict.fromkeys(limitations)))
+    texts = []
+    for package in result.packages:
+        payload = package.payload.model_copy(update={"linked_table_ids": tuple(ids)})
+        rights = _rights(context.rights, source_id, package.resource_id, tuple(ids))
+        texts.append(package.model_copy(update={"payload": payload, "rights": rights, "related_resource_ids": tuple(ids)}))
+    return replace(result, packages=_finalize((*texts, *tables), coverage), coverage=coverage,
+                   limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows), scan_cells=tuple(cells),
+                   scan_tables=())
 
 
 def _pdf_page_count(path: Path) -> int:
@@ -305,6 +398,7 @@ _ERROR_REASONS = {
     "formula_no_stored_value": "uncached_formula_has_no_value",
     "field_missing_in_a_short_record": "short_csv_record_error",
     "record_longer_than_header": "csv_record_longer_than_header",
+    scan_table.NOT_READ: scan_table.NOT_READ,
 }
 _ROW_UNITS = 100  # places named one by one; the reason stands for the rest
 
@@ -349,7 +443,9 @@ def _table_package(*, table: Table, path: Path, registry: IdentityRegistry, cont
         decision = context.privacy_decisions.get(("column", *identity_path))
         sensitive_name = bool(policy.name_match(column.name))
         privacy = "private" if sensitive_name or decision == "private" else (decision or "unclassified")
-        if privacy == "unclassified" and decision is None and context.row_sink is not None:
+        if privacy == "unclassified" and context.judge_values:
+            privacy = _judged(context, table, index, column.name)
+        elif privacy == "unclassified" and decision is None and context.row_sink is not None:
             # the Build reads every row: a column whose name and values show nothing personal is open, as a database
             # column that was checked is
             privacy = "private" if _personal(table, index, column.kind, column.scale, policy) else "public"
@@ -423,6 +519,18 @@ def _examples(rows: Sequence[Sequence[str | None]], place: int, most: int) -> li
     return list(found)
 
 
+def _judged(context: FilePackageContext, table: Table, index: int, name: str) -> str:
+    """The same checks a database column gets: too few values stay unjudged, personal values and record numbers close."""
+    values = [row.cells[index].value for row in table._typed() if row.cells[index].state == "value"]
+    if len(values) < int(context.config.get("auto_build.min_value_check_rows")):
+        return "unclassified"
+    written = [lexical(value) for value in values]
+    if context.policy.classify_column(name, written).sensitive or context.policy.is_opaque_id_column(
+            written, float(context.config.get("auto_build.inclusion_min_share"))):
+        return "private"
+    return "public"
+
+
 def _finalize(packages: Sequence[Envelope], coverage: Coverage) -> tuple[Envelope, ...]:
     out = []
     for package in packages:
@@ -478,9 +586,11 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     artifacts: list[RetainedText] = []
     schema_complete = True
     table_ids: dict[str | None, list[str]] = {}
+    typed_rows: list[tuple[str, Table]] = []
     for table in tables:
         sheet_name = table.place.sheet or path.stem
-        selected = context.all_tables or table.name in confirmed_tables or sheet_name in confirmed_tables
+        selected = context.all_tables or table.name in confirmed_tables or sheet_name in confirmed_tables or (
+            context.select_all and not table.questions)
         package, table_id, complete = _table_package(
             table=table, path=path, registry=registry, context=context, source_id=source_id,
             table_path=(*source_path, sheet_name, table.name), selected=selected, units=units, limitations=limitations)
@@ -488,6 +598,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
         if selected:
             table_ids.setdefault(table.place.sheet, []).append(table_id)
             packages.append(package)
+            typed_rows.append((package.resource_id, table))
     by_sheet: dict[str | None, list[TextBlock]] = {}
     for block in texts:
         by_sheet.setdefault(block.place.sheet, []).append(block)
@@ -514,7 +625,7 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys((*limitations, "retained_row_copy_not_produced_in_adapter_step"))))
     return FilePackageResult(packages=_finalize(packages, coverage), coverage=coverage, artifacts=tuple(artifacts),
-                             limitations=tuple(dict.fromkeys(limitations)))
+                             limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows))
 
 
 def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: IdentityRegistry, context: FilePackageContext,
@@ -538,9 +649,10 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
     limitations.extend(read.notes)
     tables: list[Envelope] = []
     ids: list[str] = []
+    typed_rows: list[tuple[str, Table]] = []
     schema_complete = True
     for table in read.tables:
-        selected = context.all_tables or table.name in confirmed_tables
+        selected = context.all_tables or table.name in confirmed_tables or (context.select_all and not table.questions)
         if len(read.tables) == 1:  # the only table of a file is named like the file, as a sheet or a list would be
             table = replace(table, name=path.stem)
         package, table_id, complete = _table_package(
@@ -550,6 +662,7 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
         if selected:
             ids.append(table_id)
             tables.append(package)
+            typed_rows.append((package.resource_id, table))
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))
     texts = []
@@ -558,4 +671,4 @@ def _with_pdf_tables(result: FilePackageResult, path: Path, *, registry: Identit
         rights = _rights(context.rights, source_id, package.resource_id, tuple(ids))
         texts.append(package.model_copy(update={"payload": payload, "rights": rights, "related_resource_ids": tuple(ids)}))
     return FilePackageResult(_finalize((*texts, *tables), coverage), coverage, result.artifacts,
-                             tuple(dict.fromkeys(limitations)))
+                             tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows))

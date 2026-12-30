@@ -26,6 +26,8 @@ class CandidateSettings:
     unit_min_values: int = 30
     unit_factors: tuple[float, ...] = (60.0, 100.0, 1000.0, 3600.0)
     unit_log_tolerance: float = 0.22314355131420976
+    resemble_share: float = 0.75
+    same_days_share: float = 0.5
     def __post_init__(self):
         if any(not math.isfinite(value) or value < 0 or value > 1 for value in (self.name_weight, self.schema_weight, self.period_weight, self.threshold)):
             raise ValueError("candidate_weights_and_threshold_must_be_unit_interval")
@@ -35,12 +37,14 @@ class CandidateSettings:
             raise ValueError("invalid_unit_factors")
 
 CANDIDATE_SETTINGS = (
+    SettingSpec("same_days_share", 0.5, 0.5, "0..1", "build_candidates", "Share of the shorter list's days that another list must hold too for the two to be different lists, not one series."),
     SettingSpec("name_weight", 0.45, 0.45, "0..1", "build_candidates", "Weight for normalized table-name similarity."),
     SettingSpec("schema_weight", 0.45, 0.45, "0..1", "build_candidates", "Weight for normalized schema similarity."),
     SettingSpec("period_weight", 0.10, 0.10, "0..1", "build_candidates", "Weight for compatible parsed periods."),
     SettingSpec("threshold", 0.55, 0.55, "0..1", "build_candidates", "Minimum score for a ranked candidate."),
     SettingSpec("unit_min_values", 30, 30, "positive integer", "build_candidates", "Minimum positive finite observations per member for unit-jump assessment."),
     SettingSpec("unit_factors", (60.0,100.0,1000.0,3600.0), (60.0,100.0,1000.0,3600.0), "positive finite factors", "build_candidates", "Possible unit factors used only to flag review candidates."),
+    SettingSpec("resemble_share", 0.75, 0.75, "0..1", "build_candidates", "Share of columns holding the same kind of values from which a list that was not joined is asked about."),
     SettingSpec("unit_log_tolerance", 0.22314355131420976, 0.22314355131420976, "nonnegative", "build_candidates", "Log ratio tolerance for a possible factor jump."),
 )
 
@@ -164,17 +168,110 @@ def parse_period(name: str) -> ParsedPeriod:
     if not 1 <= int(month) <= 12: return ParsedPeriod(None, token, "invalid_month")
     return ParsedPeriod(f"{year}-{month}", token, None)
 
+_SEQUENCE = re.compile(r"\d+|[^\W\d_]{1,2}\d+|\d+[^\W\d_]{1,2}")  # 2024, 01, q1, w07, 2nd: a place in a series
+
 def _name_tokens(name: str) -> frozenset[str]:
     parsed = parse_period(name)
     source = name.casefold()
     if parsed.token: source = source.replace(parsed.token.casefold(), " ")
-    return frozenset(token for token in re.findall(r"[^\W_]+", source, flags=re.UNICODE) if token)
+    return frozenset(token for token in re.findall(r"[^\W_]+", source, flags=re.UNICODE) if not _SEQUENCE.fullmatch(token))
+
+def stem(name: str) -> str:
+    """The name of a list without the part that says which month, week or number it is."""
+    return " ".join(sorted(_name_tokens(name))) or name.casefold()
 def _jaccard(left: Iterable[str], right: Iterable[str]) -> float:
     a, b = set(left), set(right)
     return len(a & b) / len(a | b) if a or b else 1.0
-def _schema(table: CandidateTable) -> frozenset[str]:
-    return frozenset(f"{name.casefold()}::{family.casefold()}" for name, family in zip(table.columns, table.type_families))
-def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSettings = CandidateSettings(), declared_pairs: tuple[tuple[str,str], ...] = ()) -> ScoreResult:
+_NUMBERS = frozenset({"int", "decimal", "float64", "bool"})
+
+def _family(kind: str) -> str:
+    return "number" if kind in _NUMBERS else "date" if kind in ("date", "datetime", "time") else kind
+
+def _schema_similarity(left: CandidateTable, right: CandidateTable) -> float:
+    """Shared column names; one source may write numbers or days as text, which is the same column."""
+    a = {name.casefold(): _family(kind) for name, kind in zip(left.columns, left.type_families)}
+    b = {name.casefold(): _family(kind) for name, kind in zip(right.columns, right.type_families)}
+    same = sum(a[n] == b[n] or "text" in (a[n], b[n]) for n in a.keys() & b.keys())
+    return same / len(a.keys() | b.keys()) if a or b else 1.0
+
+def _shape(value: str) -> str:
+    return re.sub(r"[^\W\d_]+", "a", re.sub(r"\d+", "9", value.strip()))
+
+def _signatures(table: CandidateTable) -> list[tuple[str, frozenset[str]]]:
+    """Per column: what kind of values it holds, whatever it is called."""
+    texts = dict(table.code_sets)
+    found = []
+    for name, kind in zip(table.columns, table.type_families):
+        family, shapes = _family(kind), frozenset()
+        if family == "text":
+            shapes = frozenset(_shape(v) for v in texts.get(name, ()))
+            if shapes and shapes <= {"9", "9.9", "9,9", "-9", "-9.9"}: family, shapes = "number", frozenset()
+        found.append((family, shapes))
+    return found
+
+def content_share(left: CandidateTable, right: CandidateTable) -> float:
+    """Share of the columns that find a partner with the same kind of values, in any order and under any name."""
+    a, b = _signatures(left), _signatures(right)
+    if min(len(a), len(b)) < 3 or abs(len(a) - len(b)) > 1: return 0.0
+    if not any(f == "date" for f, _ in a) or not any(f == "date" for f, _ in b): return 0.0
+    free, matched = list(b), 0
+    for family, shapes in a:
+        hit = next((i for i, (other, theirs) in enumerate(free) if other == family and (family != "text" or shapes & theirs)), None)
+        if hit is not None:
+            free.pop(hit); matched += 1
+    return matched / max(len(a), len(b))
+
+def same_days(tables: tuple[CandidateTable, ...], days: dict, settings: CandidateSettings = CandidateSettings()) -> set:
+    """Pairs of lists that are no series: their names say no period and both record the same days, so each one holds
+    something else. `days`: table id -> {date column name: (first day, last day)}. The same name (the same list of
+    several databases) is left as it is."""
+    from autorag.engine.build_periods import name_period
+
+    found = set()
+    for index, left in enumerate(tables):
+        for right in tables[index + 1:]:
+            if left.name.casefold() == right.name.casefold() or any(
+                    name_period(t.name) or parse_period(t.name).token for t in (left, right)):
+                continue
+            mine, theirs = days.get(left.id, {}), days.get(right.id, {})
+            for column in mine.keys() & theirs.keys():
+                (a, b), (c, d) = mine[column], theirs[column]
+                shared = (min(b, d) - max(a, c)).days + 1
+                if shared > settings.same_days_share * (min((b - a).days, (d - c).days) + 1):
+                    found.add(frozenset((left.id, right.id)))
+    return found
+
+
+def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup", ...],
+             settings: CandidateSettings = CandidateSettings(), apart: set = frozenset()) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(the main lists, the ids that resemble them but were not joined). Nothing here joins: each one is asked."""
+    by_id = {t.id: t for t in tables}
+    size = lambda ids: (len(ids), sum(len(by_id[i].columns) for i in ids))
+    if groups:
+        main = max(groups, key=lambda g: size(g.member_ids)).member_ids
+    else:
+        ranked = sorted((t for t in tables if any(content_share(t, o) >= settings.resemble_share for o in tables if o.id != t.id)),
+                        key=lambda t: (-len(t.columns), t.name, t.id))
+        if not ranked: return (), ()
+        main = (ranked[0].id,)
+    inside = set(main)
+    found = [t.id for t in tables if t.id not in inside
+             and not any(frozenset((t.id, i)) in apart for i in main)
+             and max(content_share(t, by_id[i]) for i in main) >= settings.resemble_share]
+    return tuple(main), tuple(found)
+
+def dated(table: CandidateTable) -> bool:
+    """A list with a date column records something over time; one without explains others (master data, codes)."""
+    return any(family == "date" for family, _shapes in _signatures(table))
+
+
+def cryptic(name: str) -> bool:
+    """A column name that says nothing by itself (f1, d, hrs): its reading is a guess."""
+    return any(c.isdigit() for c in name) or len(name) <= 2 or name.isascii() and not set("aeiouyAEIOUY") & set(name)
+
+def not_english(name: str) -> bool:
+    return any(c.isalpha() and not c.isascii() for c in name)
+def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSettings = CandidateSettings(), declared_pairs: tuple[tuple[str,str], ...] = (), apart: set = frozenset()) -> ScoreResult:
     if not math.isclose(settings.name_weight + settings.schema_weight + settings.period_weight, 1.0): raise ValueError("candidate_weights_must_sum_to_one")
     ordered = tuple(sorted(tables, key=lambda item: item.id))
     pairs = {}
@@ -184,13 +281,15 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
     for index, left in enumerate(ordered):
         for right in ordered[index + 1:]:
             name_score = _jaccard(_name_tokens(left.name), _name_tokens(right.name))
-            schema_score = _jaccard(_schema(left), _schema(right))
+            schema_score = _schema_similarity(left, right)
             lp, rp = parse_period(left.name).value, parse_period(right.name).value
             period_score = 1.0 if lp and rp else 0.0
             score = settings.name_weight * name_score + settings.schema_weight * schema_score + settings.period_weight * period_score
             key = (left.id, right.id)
             forced = key in forced_pairs or (left.explicit_candidate and right.explicit_candidate)
-            pairs[key] = PairScore(*key, name_score, schema_score, period_score, score, score >= settings.threshold, forced)
+            joined = frozenset(key) not in apart
+            pairs[key] = PairScore(*key, name_score, schema_score, period_score, score, joined and score >= settings.threshold,
+                                   joined and forced)
     groups, assigned = [], set()
     for seed in ordered:
         if seed.id in assigned: continue
@@ -198,7 +297,8 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
         for candidate in ordered:
             if candidate.id == seed.id or candidate.id in assigned: continue
             pair = pairs.get(tuple(sorted((seed.id, candidate.id))))
-            if pair and (pair.qualifying or pair.forced): members.append(candidate.id)
+            if pair and (pair.qualifying or pair.forced) and not any(frozenset((m, candidate.id)) in apart for m in members):
+                members.append(candidate.id)
         if len(members) > 1:
             weak = tuple((a,b) for i,a in enumerate(members) for b in members[i+1:] if (p:=pairs.get(tuple(sorted((a,b))))) and not (p.qualifying or p.forced))
             groups.append(CandidateGroup(seed.id, tuple(members), weak)); assigned.update(members)

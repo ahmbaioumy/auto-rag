@@ -16,7 +16,7 @@ from autorag.ui.server import _text
 
 PATH = build_review_view.PATH
 _FIELDS = ("factor", "day", "words")
-_NUMBERED = ("code:", "name:")
+_NUMBERED = ("code:", "name:", "cell:")
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -118,6 +118,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             ("answer", "build_review_answer", answer), ("batch", "build_review_batch", batch),
             ("private", "build_review_private", private),
             ("finish", "build_review_finish", plain(lambda service, admin: service.finish(admin))),
+            ("publish", "build_review_publish", plain(lambda service, admin: service.publish(admin))),
             ("retry", "build_review_retry", plain(lambda service, admin: service.build_again(admin, False))),
             ("use-anyway", "build_review_inconsistent", plain(lambda service, admin: service.build_again(admin, True)))):
         def endpoint_for(name: str, run: Any):
