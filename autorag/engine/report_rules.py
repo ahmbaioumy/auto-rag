@@ -285,9 +285,8 @@ class ReportRules:
         def one(part: Any) -> str:
             columns = " × ".join(words_of(getattr(ref, "column", ref)) for ref in part.columns)
             text = self.say("op_" + part.operation, column=columns)
-            conditions = [self.say("cond", column=words_of(f["column"].split(".")[-1].strip("[]")),
-                                   op=self.say("cmp_" + _CMP.get(str(f.get("op", "=")), "eq")), value=f.get("value", ""))
-                          for f in part.filters]
+            conditions = [self.say("cond", column=words_of(f["ref"].column), op=self.say("cmp_" + _CMP.get(f["op"], "eq")),
+                                   value=self.say("or").join(str(v) for v in f.get("values", ()))) for f in part.filters]
             return text + (" " + self.say("where") + " " + self.say("and").join(conditions) if conditions else "")
 
         said = one(form.parts[0])
