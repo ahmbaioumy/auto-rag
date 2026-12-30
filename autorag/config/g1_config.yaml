@@ -1502,6 +1502,9 @@ answer:
   # layer, the app says its reading; what the question does not carry waits for a click. Default on, recommended on (owner:
   # unsure = "Do you mean X?"), range on | off.
   confirm_way: "on"
+  # Topic: answers. Plain name: "Show a number at once from the AI's reading". Default off: the AI's reading is always a
+  # button first; only what the app reads by itself is answered at once. Range on | off.
+  confirm_at_once: "off"
   # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
   # the model). Larger reads more tables and takes longer.
   confirm_card_tokens: 2500

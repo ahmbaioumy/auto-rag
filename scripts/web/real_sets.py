@@ -192,6 +192,12 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
           f"{statistics.median(seconds)} slowest {max(seconds)}", flush=True)
 
 
+def _keep_log(out: Path) -> None:
+    log = rf.DATA / "app.log"
+    if log.exists():
+        (out / "server.log").write_text(rs.redact(log.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+
+
 def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -209,6 +215,7 @@ def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
     finally:
         flow.stop()
         flow.run.write()
+        _keep_log(out)  # also when the layer could not be made: the reason is in it
     red = [s["step"] for s in flow.run.steps if not s["works"]]
     print("SETUP RED " + json.dumps(red), flush=True)
     if not flow.published:
@@ -233,9 +240,7 @@ def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
             return
 
     code = app_main.run(Ask)
-    log = rf.DATA / "app.log"
-    if log.exists():
-        (out / "server.log").write_text(rs.redact(log.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    _keep_log(out)
     return code or int(bool(failed))
 
 

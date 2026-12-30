@@ -58,8 +58,26 @@ def shop(tmp_path_factory):
     world, auth = cat_world.start(path)
     cat_world.confirm(world, everything=True)
     engine = world.engine(auth)
+    _at_once(engine)
     yield path, engine, cat_world.USER
     world.close()
+
+
+def _at_once(engine) -> None:
+    """The readings below are judged as they are made: the switch for showing them without a button is on."""
+    chosen = engine._confirm_way._on  # noqa: SLF001
+    engine._confirm_way._on = lambda choice: True if choice == "confirm_at_once" else chosen(choice)  # noqa: SLF001
+
+
+def test_the_ai_reading_is_a_button_unless_the_admin_allows_it_at_once(shop):
+    on = shop[1]._confirm_way._on  # noqa: SLF001
+    del shop[1]._confirm_way._on  # noqa: SLF001 - the engine's own setting
+    try:
+        out, _last, _model = _ask(shop, "How many jobs were there in 2019?",
+                                  "SELECT COUNT(*) FROM jobs WHERE YEAR(opened) = 2019", "asked")
+        assert out.choices, out.message
+    finally:
+        shop[1]._confirm_way._on = on  # noqa: SLF001
 
 
 def _plain(path: Path, query: str) -> int:
@@ -149,7 +167,7 @@ def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_o
     lines = next(e.table for e in full.entries if e.table.endswith("fittings"))
     without = dataclasses.replace(full, entries=tuple(e for e in full.entries if e.table != lines), absent_tables=(lines,))
     monkeypatch.setattr(engine, "catalogue_now", lambda: without)
-    out, _last, _model = _ask(shop, "How many fitting lines are on waiting jobs?",
+    out, _last, _model = _ask(shop, "How many fittings are on waiting jobs?",
                               "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'", "left-out")
     assert out.choices and get_message("CONFIRM-ASSUMED", what="") in out.choices[0].label, (out.message, out.choices)
 

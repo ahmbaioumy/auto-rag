@@ -1074,6 +1074,11 @@ class AnswerEngine:
         self._tls.planner = planner
         self._tls.thinking = thinking
         if self._confirm_way.on():
+            if reader is not None:  # what the app's own reading proves stands at once; the AI's reading is a button
+                proven = self._code_proven(question, principal_id, conversation_id, reader, period, filters, draft,
+                                           default_period)
+                if proven is not None:
+                    return proven
             shown = self._confirm_answer(question, principal_id, conversation_id, reader)
             if shown is not None:
                 return shown
@@ -1145,6 +1150,44 @@ class AnswerEngine:
             self._tls.planner = None
             self._tls.thinking = None
             self._tls.generation = None
+
+    def _code_proven(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                     period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...], draft: Draft | None,
+                     default_period: bool) -> Answer | None:
+        """A number without a click only where the app's own reading of the words, without the AI, gives it exactly. None:
+        anything else (no number, a question back, a name not used, a follow-up of an AI reading) goes the way with
+        confirmation."""
+        key = (principal_id, conversation_id)
+        if self._confirm_way.follows(key):
+            return None
+        vs.QUESTION.set(question)
+        vs.GROUPED.set(())
+        self._tls.typed = question
+        try:
+            with fa.one_context():
+                out, call, extra = self._ask_back.respond(
+                    question, principal_id, conversation_id,
+                    lambda asked: self._once(asked, principal_id, period, filters, draft, default_period))
+            if out.message_id or out.choices or call is None or not call.claims \
+                    or self._plan_way.applies(out, question, principal_id) \
+                    or self._plan_way.applies_by_column(out, question, principal_id):
+                self._ask_back.forget(key)  # the question it may have asked back was never shown
+                return None
+            out = self._word_result(out, call, ai, question)
+        except EgressBlockedError:
+            raise
+        except Exception as error:  # the way with confirmation still answers; the fault is written down
+            self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
+            self._ask_back.forget(key)
+            return None
+        finally:
+            self._tls.catalogue = None
+            self._tls.typed = ""
+        self._record(principal_id, out, call, extra)
+        if conversation_id:
+            self._plan_way.answered(question, principal_id, conversation_id, [c.raw_value for c in call.claims])
+            self._confirm_way.answered_without(key, question)
+        return out
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None, learn: bool = True) -> Answer:

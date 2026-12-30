@@ -920,6 +920,7 @@ class ConfirmWay:
         self._pending: collections.OrderedDict[tuple[str, str], _Pending] = collections.OrderedDict()
         self._confirmed: collections.OrderedDict[tuple[str, str], tuple[str, str, dict[str, Any]]] = collections.OrderedDict()
         self._periods: dict[tuple[str, str], dict[str, str]] = {}
+        self._proven_before: collections.OrderedDict[tuple[str, str], str] = collections.OrderedDict()
         self._examples: collections.OrderedDict[tuple, tuple] = collections.OrderedDict()
         self.last: dict[tuple[str, str], dict[str, Any]] = {}  # what the last turn read (tests and measurement)
 
@@ -929,6 +930,14 @@ class ConfirmWay:
     def forget(self, principal_id: str, conversation_id: str) -> None:
         self._pending.pop((principal_id, conversation_id), None)
         self._confirmed.pop((principal_id, conversation_id), None)
+        self._proven_before.pop((principal_id, conversation_id), None)
+
+    def follows(self, key: tuple[str, str]) -> bool:
+        """This conversation stands on a reading of this way: the next words may continue it."""
+        return key in self._confirmed or key in self._pending
+
+    def answered_without(self, key: tuple[str, str], question: str) -> None:
+        self._keep(self._proven_before, key, question)
 
     def _keep(self, store: "collections.OrderedDict[Any, Any]", key: Any, value: Any) -> None:
         store[key] = value
@@ -1012,6 +1021,7 @@ class ConfirmWay:
         self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
+            self._proven_before.pop(key, None)
             return replace(out, read_note=reading.sentence)
         return out
 
@@ -1238,6 +1248,8 @@ class ConfirmWay:
         system = prompt + "\n\nSCHEMA\n" + cards
         earlier = self._confirmed.get(key)
         lines = [f"EARLIER QUESTION: {earlier[0]}", f"EARLIER STATEMENT: {earlier[1]}"] if earlier else []
+        if not earlier and key in self._proven_before:  # the app's own reading answered the turn before
+            lines = [f"EARLIER QUESTION: {self._proven_before[key]}"]
         lines = [*shown, *lines, f"QUESTION: {dated}"]
         if said:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
@@ -1402,7 +1414,7 @@ class ConfirmWay:
         # statement itself, or that plan with the day the question says
         whole = not found[0].marks and all(r.marks for r in found[1:]) \
             and (found[0].form == form or found[0].form in day_readings(layer, form))
-        if whole or (len(found) == 1 and not found[0].marks):
+        if self._on("confirm_at_once") and (whole or (len(found) == 1 and not found[0].marks)):
             return self._figure(principal_id, key, question, found[0], reply)
         choices = self._set("confirm_choices")
         both, read = list(found), []
@@ -1467,7 +1479,7 @@ class ConfirmWay:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
         reading = Reading(forms[0], tuple(statements[0][1]), sentence, marks, kind,
                           tuple((form, tuple(joins)) for form, (_, joins) in zip(forms, statements)), top, low)
-        if not marks:
+        if not marks and self._on("confirm_at_once"):
             return self._figure(principal_id, key, question, reading, reply)
         return self._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),
                              not other_date(layer, reading.form))

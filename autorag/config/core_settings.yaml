@@ -141,6 +141,7 @@ shown:
   answer.dialog_rounds: {min: 1, max: 5, rare: true, unit: questions}
   answer.dialog_list_tokens: {min: 600, max: 20000, rare: true, unit: pieces}
   answer.confirm_way: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_at_once: {choices: ['on', 'off'], protects: numbers, rare: true}
   answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
   answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}

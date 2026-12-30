@@ -142,6 +142,7 @@ settings:
   answer.dialog_friendly_replies: ["Friendly replies in chat", "Greetings and small talk get a short friendly reply.", "Greetings are answered.", "Only data questions are answered."]
   answer.dialog_rounds: ["Questions back before giving up", "In a leading chat, how often the app asks before it stops.", "More patience.", "Stops sooner."]
   answer.dialog_list_tokens: ["Size of the list the leading AI reads", "Longest list given to the AI that leads the chat, counted in word pieces.", "More is visible, slower.", "Only entries named by the question."]
+  answer.confirm_at_once: ["Show a number at once from the AI's reading", "When the AI's reading carries every word of the question, its number is shown without a button.", "Fewer clicks, a wrong reading can show a wrong number.", "Every AI reading is confirmed with a button first."]
   answer.confirm_two_readings: ["Read the question a second time before asking you", "When a click would be needed, the AI reads the question once more in another order.", "Better order of the buttons, more waiting.", "Faster, one reading only."]
   answer.confirm_examples: ["Show the AI examples made from your data", "The app makes example questions with their calculation from what you confirmed, and gives the AI the nearest ones with each question.", "The AI sees how your data is asked.", "The AI sees general examples only."]
   answer.confirm_examples_count: ["Examples given with one question", "How many nearby examples the AI sees.", "More help, a longer reading.", "Less help, a shorter reading."]
