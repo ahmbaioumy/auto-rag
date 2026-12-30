@@ -236,7 +236,12 @@ jobs:
   unit:
     if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && (!startsWith(github.ref_name, 'ci/core-chat-') || contains(github.event.head_commit.message, '[unit]')) }}
     runs-on: windows-latest
-    timeout-minutes: 75
+    timeout-minutes: 90
+    # the test files in three places side by side: in one place they no longer end in time
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -254,7 +259,9 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider -o faulthandler_timeout=420 @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
+          $all = @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
+          $mine = @(0..($all.Count - 1) | Where-Object { $_ % 3 -eq ${{ matrix.part }} } | ForEach-Object { $all[$_] })
+          python -m pytest -q -rs -p no:cacheprovider --durations=15 -o faulthandler_timeout=420 $mine
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
     if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && !startsWith(github.ref_name, 'ci/core-chat-') }}
