@@ -116,10 +116,11 @@ class _Release:
     once: bool = False  # B1: a reply that names something but carries no dependencies: shown once, then no longer available
     notes: tuple[str, ...] = ()  # the finished note sentences of this answer; no other note is shown under it
     choices: tuple[str, ...] = ()  # OWN-28: the questions of its buttons; no other button is shown under it
-    access: Any = None  # the user's roles and rights version before the answer: a list of buttons is shown under these only
+    access: Any = None  # the user's roles and rights version before the answer: moved = `reach` is compared
     kept: Any = frozenset()  # the columns kept hidden before the answer was made: it can not have read or named those
     quoted: tuple[tuple[str, tuple[Any, ...]], ...] = ()  # the PDF files quoted, with the reading they were quoted from
     rows: Any = ()  # (table or column used, this person's row rule for it) as the answer was made
+    reach: Any = None  # (paths allowed, paths denied) to this person before the answer was made
 
 
 def _fingerprint(text: str) -> str:
@@ -425,6 +426,7 @@ class Answers:
                     generation: int | None = None, pair_version: int = 0, check_generation: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
         access = self._access(principal_id)
+        reach = self._reach(principal_id)
         try:
             kept = self._kept(entrypoint)
         except Exception:  # not readable: every column hidden at display time counts as new (fail closed)
@@ -485,7 +487,7 @@ class Answers:
             record = self._released[(principal_id, release_id)] = _Release(
                 _shown_texts(out), needed, handoff, state, columns, once, notes,
                 tuple(c.value for c in getattr(out, "choices", ())), access, kept, getattr(out, "quoted", ()),
-                rows if needed else ())
+                rows if needed else (), reach)
             # a turn that read nothing is kept too: its question may hold a value of a column closed later
             self._talk[(principal_id, release_id)] = (conversation_id, dataclasses.replace(
                 record, resources=tuple(out.resources)))
@@ -667,7 +669,7 @@ class Answers:
             record, talk, fixed = self._released.get(key), self._talk.get(key), self._fixed.get(key, "")
         if record is None:
             return None
-        if any(isinstance(item, _Unknown) for item in (record.access, record.rows, *record.state)):
+        if any(isinstance(item, _Unknown) for item in (record.access, record.reach, record.rows, *record.state)):
             return None
         handoff, held = record.handoff, None
         if handoff is not None:
@@ -677,7 +679,7 @@ class Answers:
         data = {"person": principal_id, "layer": handoff.pin.generation if handoff is not None else self._store_generation(),
                 "tables_columns": list(record.resources), "rows": record.rows,
                 "fingerprint": [_fingerprint(text) for text in record.texts], "state": record.state, "columns": record.columns,
-                "once": record.once, "notes": record.notes, "choices": record.choices, "access": record.access,
+                "once": record.once, "notes": record.notes, "choices": record.choices, "access": record.access, "reach": record.reach,
                 "kept": sorted(record.kept), "quoted": record.quoted, "fixed": fixed, "handoff": held,
                 "read": list(talk[1].resources if talk is not None else record.resources)}
         return json.loads(json.dumps(data))
@@ -699,7 +701,7 @@ class Answers:
                 resource_ids=tuple(held["resource_ids"]))
         return _Release(texts, tup(data["tables_columns"]), handoff, tup(data["state"]), data["columns"], bool(data["once"]),
                         tup(data["notes"]), tup(data["choices"]), tup(data["access"]), frozenset(tup(data["kept"])),
-                        tup(data["quoted"]), tup(data["rows"]))
+                        tup(data["quoted"]), tup(data["rows"]), tup(data.get("reach")))
 
     def restore_release(self, principal_id: str, conversation_id: str, answer: Any, data: Mapping[str, Any]) -> None:
         """A stored record, its keyed hash already checked by the store, back into the registry `can_release` reads. A record in
@@ -848,6 +850,28 @@ class Answers:
         except Exception:
             return _Unknown()
 
+    def _reach(self, principal_id: str) -> Any:
+        """`PolicyGate.reach` for this person; None without it, `_Unknown` when it can not be read."""
+        read = getattr(self._gate, "reach", None)
+        if not callable(read):
+            return None
+        try:
+            return read(principal_id)
+        except Exception:
+            return _Unknown()
+
+    def _no_narrower(self, principal_id: str, record: _Release) -> bool:
+        """The rights version or the roles moved: True only when nothing this reply used was taken from the person. What can
+        not be compared counts as taken."""
+        then, now = record.reach, self._reach(principal_id)
+        if any(value is None or isinstance(value, _Unknown) for value in (then, now)):
+            return False
+        denied = set(now[1]) - set(then[1])
+        if record.choices:  # what its buttons name is not recorded one by one: nothing anywhere may have been taken
+            return bool(record.resources) and not denied and set(then[0]) <= set(now[0])
+        used = [str(r) for r in record.resources]
+        return not any(path == r or path.startswith(r + "/") for path in denied for r in used)
+
     @staticmethod
     def _kept(entrypoint: Any) -> frozenset[tuple[str, ...]]:
         """The columns the admin keeps hidden now, or opened and took back, as (table parts..., column)."""
@@ -896,7 +920,8 @@ class Answers:
             entrypoint = self._entry
         if record.state != self._state(entrypoint):
             return "changed"
-        if record.choices and record.access != self._access(principal_id):  # rows too: a reply with buttons has no handoff
+        if (record.resources or record.choices) and record.access != self._access(principal_id) \
+                and not self._no_narrower(principal_id, record):
             return "rights"
         if record.resources and (self._gate is None or not self._gate.check(principal_id, record.resources).allowed):
             return "rights"
@@ -912,7 +937,7 @@ class Answers:
         if isinstance(fresh, str):  # prepare would refuse now
             return "rights" if fresh.startswith("MSG-AC") else "changed"
         before = record.handoff.cache_identity
-        fixed = ("principal_id", "effective_role_scope", "acl_version", "mask_enabled", "hidden_names_key", "approved_sources", "mode")
+        fixed = ("principal_id", "mask_enabled", "hidden_names_key", "approved_sources", "mode")  # roles, version: see above
         if any(getattr(fresh, name) != getattr(before, name) for name in fixed):
             return "changed"
         if (fresh.knowledge_generation, fresh.source_watermarks) == (before.knowledge_generation, before.source_watermarks):

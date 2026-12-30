@@ -20,7 +20,7 @@ jobs:
       matrix:
         part:
           - name: named
-            files: autorag/tests/test_w2chat3.py autorag/tests/test_web_ui.py autorag/tests/test_core_settings_pages.py autorag/tests/test_app8_admin_data.py
+            files: autorag/tests/test_w2chat3.py autorag/tests/test_web_ui.py autorag/tests/test_core_settings_pages.py autorag/tests/test_app8_admin_data.py autorag/tests/test_g9_recovery.py
           - name: protection
             files: autorag/tests/test_app6_integrated.py autorag/tests/test_app8b_repairs.py autorag/tests/test_app8_hidden_live.py autorag/tests/test_app8_admin_users.py autorag/tests/test_app4_web.py autorag/tests/test_egress_and_audit.py
     env:
