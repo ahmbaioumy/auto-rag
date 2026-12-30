@@ -444,6 +444,13 @@ def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
     return used
 
 
+def _is_yes_no(layer: Layer, column: str) -> bool:
+    """A flag, whose "1" is said by naming the column. In any other column 0 or 1 is a number the question must hold."""
+    entry = layer.raw.get(column)
+    stored = layer.stored(column)
+    return (entry is not None and entry.role == gm.R_YESNO) or bool(stored) and {v.casefold() for v in stored} <= _YES_NO
+
+
 def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] | None = None,
             left_out: bool = True) -> list[str]:
     """Every part of the plan the question does not carry, and every name or value of the question the plan does not use."""
@@ -493,7 +500,7 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         column, value = item["column"], item["value"]
         if (column, value, item.get("op", "=")) in earlier:
             continue
-        if value.casefold() in _YES_NO:
+        if value.casefold() in _YES_NO and _is_yes_no(layer, column):
             said = layer.names_column(column)
         elif _month_word(layer, value, form):
             said = False

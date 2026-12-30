@@ -138,6 +138,12 @@ def test_the_group_with_the_most_is_ranked_with_ties(shop):
                                        "GROUP BY town ORDER BY c DESC LIMIT 1")]
 
 
+def test_a_one_nobody_said_is_not_carried_by_naming_its_column(shop):
+    out, _last, _model = _ask(shop, "How many pieces were fitted?", "SELECT COUNT(*) FROM fittings WHERE piece_no = 1",
+                              "one")
+    assert out.choices, out.message  # never at once: the condition on the first piece alone was not asked for
+
+
 def test_the_setting_is_off_until_the_admin_turns_it_on(shop):
     assert shop[1]._confirm_way.on() is False  # noqa: SLF001
 
