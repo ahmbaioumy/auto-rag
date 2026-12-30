@@ -448,3 +448,58 @@ def test_a_linked_number_stands_for_the_linked_thing(tmp_path_factory):
                 assert got is None, statement
     finally:
         world.close()
+
+
+# ---- shape 5: a link over two columns together ---------------------------------------------------------------------------------
+
+def _prices(db) -> None:
+    rng = random.Random(51)
+    db.execute("CREATE TABLE price_list (product_no INTEGER NOT NULL, region TEXT NOT NULL, price_band TEXT NOT NULL, "
+               "PRIMARY KEY (product_no, region))")
+    db.execute("CREATE TABLE sales (sale_id INTEGER PRIMARY KEY, product_no INTEGER NOT NULL, region TEXT NOT NULL, "
+               "pieces INTEGER NOT NULL, FOREIGN KEY (product_no, region) REFERENCES price_list)")
+    listed = [(p, r) for p in range(1, 9) for r in ("north", "south", "east")]  # each part repeats, the pair never
+    db.executemany("INSERT INTO price_list VALUES (?,?,?)", [(p, r, ("low", "mid", "high")[rng.randrange(3)])
+                                                             for p, r in listed])
+    db.executemany("INSERT INTO sales VALUES (?,?,?,?)",
+                   [(i, *rng.choice(listed), rng.randrange(1, 9)) for i in range(1, 301)])
+
+
+def _rooms(db) -> None:
+    rng = random.Random(52)
+    db.execute("CREATE TABLE rooms (building TEXT NOT NULL, room_no INTEGER NOT NULL, floor_name TEXT NOT NULL, "
+               "seats INTEGER NOT NULL, PRIMARY KEY (building, room_no))")
+    db.execute("CREATE TABLE bookings (booking_id INTEGER PRIMARY KEY, building TEXT NOT NULL, room_no INTEGER NOT NULL, "
+               "booked_at DATETIME NOT NULL, hours INTEGER NOT NULL, "
+               "FOREIGN KEY (building, room_no) REFERENCES rooms (building, room_no))")
+    listed = [(b, n) for b in ("Ash", "Birch", "Cedar") for n in range(1, 7)]
+    db.executemany("INSERT INTO rooms VALUES (?,?,?,?)", [(b, n, ("ground", "upper")[n % 2], 4 + n) for b, n in listed])
+    db.executemany("INSERT INTO bookings VALUES (?,?,?,?,?)",
+                   [(i, *rng.choice(listed), f"2024-{i % 12 + 1:02d}-{i % 27 + 1:02d} 00:00:00", rng.randrange(1, 5))
+                    for i in range(1, 251)])
+
+
+def test_a_link_over_two_columns(tmp_path_factory):
+    for name, make, child, column, parent, keys, attribute in (
+            ("prices", _prices, "sales", "pieces", "price_list", ("product_no", "region"), "price_band"),
+            ("rooms", _rooms, "bookings", "hours", "rooms", ("building", "room_no"), "floor_name")):
+        world, app = _database(tmp_path_factory, name, make)
+        try:
+            on = " AND ".join(f"c.{k} = p.{k}" for k in keys)
+            join = f"{child} c JOIN {parent} p ON {on}"
+            statement = f"SELECT p.{attribute}, SUM(c.{column}) FROM {join} GROUP BY p.{attribute}"
+            _check(app, statement, statement)
+            value = _hand(app, f"SELECT {attribute}, COUNT(*) FROM {parent} GROUP BY {attribute}")[0][0][0]
+            statement = f"SELECT SUM(c.{column}) FROM {join} WHERE p.{attribute} = '{value}'"
+            _check(app, statement, statement)
+            assert _ran(app, f"SELECT SUM(c.{column}) FROM {child} c JOIN {parent} p ON c.{keys[0]} = p.{keys[0]}")[0] is None
+            with closing(sqlite3.connect(app[0])) as db:  # a row without its parent arrives after the Build
+                db.execute("PRAGMA foreign_keys = OFF")
+                names = [r[1] for r in db.execute(f"PRAGMA table_info({child})")]
+                row = list(db.execute(f"SELECT * FROM {child} LIMIT 1").fetchone())
+                row[0], row[names.index(keys[1])] = 9999, "nowhere" if keys[1] == "region" else 99
+                db.execute(f"INSERT INTO {child} VALUES ({','.join('?' * len(row))})", row)
+                db.commit()
+            assert _ran(app, statement)[0] is None, "a figure over a link with a row without parent"
+        finally:
+            world.close()

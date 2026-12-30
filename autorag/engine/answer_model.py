@@ -360,6 +360,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
                            wait=found_needs_confirmation(config_service), service=config_service, states=link_states,
                            join_only=_join_only(names, classes, hidden_names, kept))
     links = [*links, *_through_link_tables(links, names, settings)]
+    composites = _composite_links(items, names, usable, keys, chosen, evidence)
     current = proof_current_tables(proof, snapshot, pack) if proof is not None else frozenset()
     entries = proof.bound if proof is not None else ()
     proven = {p.subject: (dict(p.evidence)["table"], dict(p.evidence)["column"]) for p in entries if dict(p.evidence).get("table") in current}
@@ -404,7 +405,7 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
                                        tuple(("table", table) for table in unknown_tables),
                                        ("complete_all", *unknown_tables)))
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units,
-                     usual_ways=tuple(sorted((*c.subject.split(">", 1), c.choice) for c in confirmations
+                     composites=composites, usual_ways=tuple(sorted((*c.subject.split(">", 1), c.choice) for c in confirmations
                                              if c.kind == Q_WAY and c.choice and ">" in c.subject)))
     fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
     bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
@@ -454,6 +455,36 @@ def _only_values_point_there(edge: JoinEdge | None) -> bool:
         and edge.cardinality != "one_to_one" and edge.unique_parent_key and edge.parent_key_origin in {"declared", "measured"}
         and not any(found.kind == "type_match" and not found.ok for found in edge.evidence)
     )
+
+
+def _composite_links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],
+                     usable: Mapping[tuple[str, str], discovery.ColumnInfo], keys: Mapping[str, list[tuple[str, ...]]],
+                     chosen: Mapping[tuple[str, str], Confirmation], evidence: JoinEvidence | None) -> tuple[mg.Link, ...]:
+    """Links over two or more columns that the DATABASE declares onto a declared key, all columns open to use. That no row is
+    left without its parent and the key still does not repeat is checked with every figure that follows them."""
+    edges = {e.rel_id: e for e in (evidence.edges if evidence is not None else ())}
+    out: list[mg.Link] = []
+    for item in items:
+        content = item.content
+        if item.kind != _RELATION or content.get("from") not in names or content.get("to") not in names \
+                or content.get("hidden_refs"):
+            continue
+        decision = chosen.get((Q_LINK, item.item_id))
+        if decision is not None and decision.choice == REJECT:
+            continue
+        child, parent = names[content["from"]][0], names[content["to"]][0]
+        edge = edges.get(str(content.get("rel_id"))) or _published_edge(content)
+        child_cols = tuple(content.get("from_cols") or (edge.from_cols if edge is not None else ()))
+        parent_cols = tuple(content.get("to_cols") or (edge.to_cols if edge is not None else ()))
+        declared = "declared_fk" in (content.get("sources") or (edge.sources if edge is not None else ()))
+        if len(child_cols) < 2 or len(child_cols) != len(parent_cols) or not declared or child == parent \
+                or not any(set(parent_cols) == set(key) for key in keys.get(parent, ())) \
+                or any((child, c) not in usable or "," in c for c in child_cols) \
+                or any((parent, c) not in usable or "," in c for c in parent_cols):
+            continue
+        out.append(mg.Link(child, child_cols[0], parent, parent_cols[0], accepted=True, coverage=True, evidenced=True,
+                           parent_key_origin="measured", more=tuple(zip(child_cols[1:], parent_cols[1:]))))
+    return tuple(dict.fromkeys(out))
 
 
 def _links(items: Sequence[km.KnowledgeItem], names: Mapping[str, tuple[str, discovery.TableInfo]],

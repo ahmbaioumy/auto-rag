@@ -228,6 +228,10 @@ class Link:
     # count31: found AND proven by the data (no row without its partner, a key that never repeats, the names say the same,
     # one target only): no Yes is needed
     proven: bool = field(default=False, compare=False)
+    more: tuple[tuple[str, str], ...] = ()  # a link over several columns together: the further (child, parent) pairs
+
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        return ((self.child_column, self.parent_column), *self.more)
 
 
 @dataclass(frozen=True)
@@ -238,6 +242,8 @@ class Model:
     links: tuple[Link, ...]
     time_units: tuple[str, ...] = ()  # finest first
     usual_ways: tuple[tuple[str, str, str], ...] = ()  # (from table, to table, way_key) the admin chose
+    # declared links over several columns. Kept apart: only the planner follows them; whatever reads `links` never sees half
+    composites: tuple[Link, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -636,7 +642,7 @@ class _World:
         # the admin's usual way where two certain ways exist: (from table, to table, key of that stretch); unknown keys count for nothing
         self.usual = tuple(model.usual_ways)
         self.usual_taken: list[tuple[str, str, list[Link]]] = []
-        for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
+        for link in dict.fromkeys((*model.links, *model.composites)):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
@@ -954,6 +960,9 @@ class _Scope:
                 this=exp.column(link.parent_column, table=world.alias_of(parent)),
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
+            for child_column, parent_column in link.more:
+                on = exp.and_(on, exp.EQ(this=exp.column(parent_column, table=world.alias_of(parent)),
+                                         expression=exp.column(child_column, table=world.alias_of(link.child_table))))
             select = select.join(world.source(parent), on=on, join_type="left")
         world.joined.update(dict.fromkeys(self.joins.values()))
         return select
@@ -1264,7 +1273,7 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
         if link.parent_key_origin == "measured":
             twice = (
                 exp.select(exp.Literal.number(1)).from_(world.source(link.parent_table))
-                .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+                .group_by(*(exp.column(p, table=world.alias_of(link.parent_table)) for _, p in link.pairs()))
                 .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
             )
             guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
@@ -1289,8 +1298,18 @@ def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = Fal
         .from_(world.source(link.parent_table))
         .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
     )
-    conditions = [exp.Is(this=value.copy(), expression=exp.Null()) if empty
-                  else exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    values = [exp.column(c, table=child) for c, _ in link.pairs()]
+    if empty:  # one empty part and the row names no parent
+        conditions = [exp.or_(*(exp.Is(this=v.copy(), expression=exp.Null()) for v in values))]
+        if link.more:
+            conditions = [exp.Paren(this=conditions[0])]
+    elif link.more:
+        named = parents.copy().where(*(exp.EQ(this=exp.column(p, table=world.alias_of(link.parent_table)),
+                                              expression=exp.column(c, table=child)) for c, p in link.pairs()))
+        conditions = [exp.Not(this=exp.Exists(this=named))]
+        conditions += [exp.Not(this=exp.Is(this=v.copy(), expression=exp.Null())) for v in values[1:]]
+    else:
+        conditions = [exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
     table = world.tables[link.child_table]
     if request.period is not None and table.time_column is not None:
         column = exp.column(table.time_column, table=child)

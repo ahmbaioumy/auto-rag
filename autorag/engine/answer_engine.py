@@ -1411,11 +1411,12 @@ class AnswerEngine:
     def _whole_links(self, catalogue: Catalogue, whole: Sequence[tuple[str, str, str, str]], principal_id: str) -> None:
         for child, child_column, parent, parent_column in whole:
             link = (child, child_column, parent, parent_column)
-            paths = [f"{path}/{column}" for table, column in ((child, child_column), (parent, parent_column))
-                     for path in mb.table_paths((table,), catalogue.source_id)]
+            paths = [f"{path}/{column}" for table, columns in ((child, child_column), (parent, parent_column))
+                     for column in columns.split(",") for path in mb.table_paths((table,), catalogue.source_id)]
             accepted = any(k.accepted and not k.private
-                           and (k.child_table, k.child_column, k.parent_table, k.parent_column) == link
-                           for k in catalogue.model.links)
+                           and (k.child_table, ",".join(c for c, _ in k.pairs()), k.parent_table,
+                                ",".join(p for _, p in k.pairs())) == link
+                           for k in (*catalogue.model.links, *catalogue.model.composites))
             if not accepted or not self._gate.check(principal_id, tuple(paths)).allowed:
                 raise cg.Refused(cg.UNKNOWN, name=child_column)
             decision = mb.rows_without_parent(*link)

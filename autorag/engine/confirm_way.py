@@ -80,6 +80,8 @@ class Layer:
                            not k.orphans and not k.noted)
                       for k in catalogue.model.links
                       if k.accepted and not k.private and k.child_table in self.tables and k.parent_table in self.tables]
+        self.composites = [k for k in catalogue.model.composites
+                           if k.child_table in self.tables and k.parent_table in self.tables]
         words = [stem(w) for w in _TOKEN.findall(question)]
         self.said = set(words) | {a + b for a, b in zip(words, words[1:])}
         self.numbers = set(re.findall(r"\d+(?:\.\d+)?", question))
@@ -197,11 +199,14 @@ class Layer:
 
     def columns(self, table: str) -> list[str]:
         found = [e["id"] for e in self.entries if e["kind"] == gm.COLUMN and e["table"] == table]
+        ends = [(end, column) for k in self.composites for c, p in k.pairs()
+                for end, column in ((k.child_table, c), (k.parent_table, p))]
         for link in self.links:  # also a key the layer hides (few values): joined over, never shown, grouped or counted
-            for end, column in ((link.child, link.column), (link.parent, link.parent_column)):
-                identifier = f"{end}.{column}"
-                if end == table and identifier not in found:
-                    found.append(identifier)
+            ends += [(link.child, link.column), (link.parent, link.parent_column)]
+        for end, column in ends:
+            identifier = f"{end}.{column}"
+            if end == table and identifier not in found:
+                found.append(identifier)
         return found
 
     def relation(self, name: str) -> sql_notation.Relation:
@@ -226,7 +231,8 @@ class Layer:
                     id=identifier, name=entry.column, type=entry.column_type, nullable=entry.nullable,
                     operations=operations, group=bool(shown["group"]), date=entry.role == gm.R_DATE,
                     identity=entry.role == gm.R_ID and not entry.nullable,
-                    entity_key=key.id if key is not None and key.id != identifier else ""))
+                    entity_key=key.id if key is not None and key.id != identifier
+                    and not any(k.parent_table == table for k in self.composites) else ""))
         for entry in self.catalogue.entries:
             if entry.kind == gm.PRODUCT and entry.id in self.shown and len(entry.parts) == 2:
                 columns.append(sql_notation.Column(
@@ -242,7 +248,9 @@ class Layer:
             return self.one(table) if "rows" in shown["operations"] else ""
 
         others = tuple((t, t, grain(t)) for t in self.tables if t != found[0])
-        return sql_notation.Relation(found[0], tuple(columns), grain(found[0]), links, found[0], others)
+        several = tuple((k.child_table, tuple(c for c, _ in k.pairs()), k.parent_table, tuple(p for _, p in k.pairs()))
+                        for k in self.composites)
+        return sql_notation.Relation(found[0], tuple(columns), grain(found[0]), links, found[0], others, several)
 
     def _named(self, columns: list[sql_notation.Column]) -> list[sql_notation.Column]:
         """A key, or a column that points at one, is grouped by the NAME of its thing (the engine keeps equal names
@@ -343,6 +351,8 @@ class Layer:
         links = [f'"{called[k.child]}"."{k.column}" = "{called[k.parent]}"."{k.parent_column}"'
                  for k in self.links if k.child in blocks and k.parent in blocks and k.child not in later
                  and k.parent not in later]
+        links += [" AND ".join(f'"{called[k.child_table]}"."{c}" = "{called[k.parent_table]}"."{p}"' for c, p in k.pairs())
+                  for k in self.composites if k.child_table in blocks and k.parent_table in blocks]
         if turned:  # the second reading: the same tables and links in another order
             chosen.reverse()
             links.reverse()

@@ -43,6 +43,8 @@ class Relation:
     links: tuple["ApprovedLink", ...] = ()
     table_id: str = ""  # the catalogue's id of the table itself (what a row count names)
     tables: tuple[tuple[str, str, str], ...] = ()  # (relation, table id, row grain) of the other tables the card shows
+    # links over several columns together: (child relation, child columns, parent relation, parent columns)
+    composites: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -267,6 +269,38 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     qualifiers = {qualifier.casefold(): first_table}
     present = [first_table.casefold()]
     edges: list[tuple[Column, Column, ApprovedLink]] = []  # (child column, parent column, link)
+    together: list[tuple[Column, Column, tuple]] = []  # joins over several columns: (child, parent, the link)
+
+    def over_several(node: Any, new_table: str) -> None:
+        """a.x = b.x AND a.y = b.y: exactly the columns of one link over several columns."""
+        found: list[tuple[Column, Column]] = []
+
+        def walk(part: Any) -> None:
+            part = plain(part)
+            if isinstance(part, exp.And):
+                used(part)
+                walk(part.this)
+                walk(part.expression)
+                return
+            if not isinstance(part, exp.EQ):
+                raise _Reject("unsupported_node")
+            used(part)
+            one, two = bind(part.this), bind(part.expression)
+            found.append((one, two))
+
+        walk(node)
+        for link in card.composites:
+            child, columns, parent, keys = link
+            wanted = {(relation_of(child), c.casefold(), relation_of(parent), k.casefold()) for c, k in zip(columns, keys)}
+            for turned in (False, True):
+                pairs = [(b, a) if turned else (a, b) for a, b in found]
+                said = {(_table_of(a), _last(a.id).casefold(), _table_of(b), _last(b.id).casefold()) for a, b in pairs}
+                if said == wanted and new_table.casefold() in (relation_of(child), relation_of(parent)):
+                    ordered = sorted(pairs, key=lambda p: [c.casefold() for c in columns].index(_last(p[0].id).casefold()))
+                    together.append((ordered[0][0], ordered[0][1], (link, ordered)))
+                    return
+        raise _Reject("unsupported_node")
+
     for join in tree.args.get("joins") or ():
         used(join)
         other = join.this
@@ -280,6 +314,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         qualifiers[new_qualifier.casefold()] = new_table
         present.append(new_table.casefold())
         on = join.args.get("on")
+        while isinstance(on, exp.Paren):
+            on = used(on).this
+        if isinstance(on, exp.And):
+            over_several(on, new_table)
+            continue
         if not isinstance(on, exp.EQ) or not isinstance(on.this, exp.Column) or not isinstance(on.expression, exp.Column):
             raise _Reject("unsupported_node")
         used(on)
@@ -297,6 +336,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             raise _Reject("several_links" if found else "unsupported_node")
         edges.append(found[0])
     # every joined row is one row of ONE table (the root): the others hang above it, each reached one way
+    edges += [(child, parent, None) for child, parent, _ in together]
     parents = [_table_of(parent) for _, parent, _ in edges]
     roots = [name for name in present if name not in parents]
     if len(parents) != len(set(parents)) or len(roots) != 1:
@@ -306,10 +346,10 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     def ways(start: str, goal: str, seen: frozenset[str]) -> int:
         """Upward ways over ALL links of the card: the calculation must have no second one to take."""
         total = 0
-        for link in card.links:
-            if relation_of(link.child_relation) != start:
+        over = [(relation_of(c), relation_of(p)) for c, _, p, _ in card.composites]
+        for below, above in [*((relation_of(k.child_relation), relation_of(k.parent_relation)) for k in card.links), *over]:
+            if below != start:
                 continue
-            above = relation_of(link.parent_relation)
             if above == goal:
                 total += 1
             elif above not in seen:
@@ -318,13 +358,15 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
 
     if any(ways(table, name, frozenset({table})) != 1 for name in parents):
         raise _Reject("several_links")
-    if not all(link.complete for _, _, link in edges):
+    if not all(link.complete for _, _, link in edges if link is not None):
         raise _Reject("empty_link")
 
     def place(column: Column) -> tuple[str, str]:
         return column.id.rsplit(".", 1)[0], column.id.rsplit(".", 1)[-1]
 
-    whole = tuple((*place(child), *place(parent)) for child, parent, _ in edges)
+    whole = tuple((*place(child), *place(parent)) for child, parent, link in edges if link is not None)
+    whole += tuple((place(child)[0], ",".join(place(a)[1] for a, _ in pairs), place(parent)[0],
+                    ",".join(place(b)[1] for _, b in pairs)) for child, parent, (_, pairs) in together)
 
     def base_column(column: Column) -> bool:
         return _table_of(column) == table

@@ -603,14 +603,19 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             needed.append((own.table, own.column))
     for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
         key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
-        if key is None or key.column in mine:
-            continue
-        keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
-        keyed.append(len(groups))
-        if key.role != gm.R_PERSONAL:
-            open_keys.append(len(groups))
-        groups = (*groups, keys[-1].id)
-        needed.append((table, key.column))
+        whole = next((k for k in catalogue.model.composites if k.parent_table == table), None)
+        several = [known.get(f"{table}.{p}") for _, p in whole.pairs()] if whole and _names_a_row(table, mine) else []
+        if several and any(e is None for e in several):
+            raise Refused(GROUP, name=known[plan.groups[0]].name)  # equal names could not be told apart
+        for key in several or [key]:  # a key of several columns tells rows apart only as a whole
+            if key is None or key.column in mine:
+                continue
+            keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
+            keyed.append(len(groups))
+            if key.role != gm.R_PERSONAL:
+                open_keys.append(len(groups))
+            groups = (*groups, keys[-1].id)
+            needed.append((table, key.column))
     typed = {name: (raw, kind) for name, raw, kind in plan.typed}
     compare = dict(plan.compare)
     asked = dict(plan.filters)
