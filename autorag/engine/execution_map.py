@@ -94,6 +94,8 @@ class ApprovedMap:
     confirmed_far: frozenset[str] = frozenset()  # columns whose far-looking conversion the admin confirmed a second time
     private: frozenset[str] = frozenset()  # columns held as one-way codes: only counted, never a card
     amounts: tuple[AmountRule, ...] = ()
+    # a list of states (one row per thing and date): the column id sets that may name the thing, the most surely confirmed first
+    things: tuple[tuple[str, ...], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -188,9 +190,10 @@ def check_map(approved: ApprovedMap, layout: Mapping[str, set[str]], service: Co
 
     if not _approved(group.decision):
         block(ALL, None, "group_open", group=str(group.name))
-    if group.grain.state != "approved" or group.grain.row_kind != "event":
+    state = group.grain.row_kind in ("snapshot", "cumulative")  # read on one date only; thing and date are proven on the rows
+    if group.grain.state != "approved" or not (state or group.grain.row_kind == "event"):
         block(ALL, None, "grain_open", group=str(group.name))
-    if not _approved(group.identity.decision) or not group.identity.canonical_key_ids:
+    if not state and (not _approved(group.identity.decision) or not group.identity.canonical_key_ids):
         block(ALL, None, "identity_open", group=str(group.name))
     if not _approved(group.correction.decision):
         block(ALL, None, "correction_open", group=str(group.name))

@@ -447,6 +447,8 @@ class Flow:
                 if page.locator("button[name=choice][value=out]").count() and page.locator("button[name=choice][value=belongs]").count():
                     pick = "button[name=choice][value=out]"
                     self.wrong_suggestions.append(title[:80])
+                elif title.startswith(rs.text("BUILD-Q-GRAIN").split("\n")[0]) and "stock_level" in page.locator("main article").first.inner_text():
+                    pick = "button[name=choice][value=snapshot]"  # one line per item and day: a state, never added over days
                 elif title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in page.locator("main article").first.inner_text():
                     pick = "button[name=choice][value=no]"
                 elif title.startswith(rs.text("BUILD-Q-IDENTITY").split("{")[0]) and re.match(r'Can "[a-z_]*(amount|units)"', title):
