@@ -40,10 +40,15 @@ jobs:
           path: books/*
           retention-days: 7
 
+  # one place for each list
   check:
     needs: judge
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        list: [Shipments, Readings, Loans, Orders]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -70,6 +75,7 @@ jobs:
         shell: pwsh
         run: ./scripts/web/fetch_htmx.ps1
       - name: The named tests of the formulas
+        if: matrix.list == 'Shipments'
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -82,10 +88,11 @@ jobs:
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
+          FORMULA_CHECK_LIST: ${{ matrix.list }}
         run: python -u scripts/coredata/formula_check.py check books formula-report
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: formula-report
+          name: formula-report-${{ matrix.list }}
           path: formula-report/*
           retention-days: 7

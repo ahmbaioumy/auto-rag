@@ -154,7 +154,7 @@ def _person_like(text: str) -> bool:
     return False
 
 
-def _lines(evidence: str, closed: Any, kind: str = "procedure", clean: Callable[[str], str] = str,
+def _lines(evidence: str, closed: Any, kind: str = "query", clean: Callable[[str], str] = str,
            hide: bool = False) -> str:
     """The lines of a calculation as a person may see them: no comments, secrets and private addresses removed, no written
     text that the app's check for private values changes or that reads like a person's name, and no written value on a
@@ -176,13 +176,12 @@ def _lines(evidence: str, closed: Any, kind: str = "procedure", clean: Callable[
 
 
 def _formula_units(bundle: Any, files: Mapping[str, bytes]) -> tuple[dict[str, list], Any]:
-    """(the formula rules of each formula unit, the bundle the binder reads: one unit for each rule, holding the columns
-    that rule really uses)."""
+    """(the formula rules of each formula unit, the bundle the binder reads: the units as they are plus one for each
+    formula rule, holding the columns that rule really uses)."""
     formulas: dict[str, list] = {}
-    units = []
+    units = list(bundle.units)  # kept: the links between calculations name them
     for unit in bundle.units:
         if unit.kind != "formula" or unit.module not in files:
-            units.append(unit)
             continue
         formulas[unit.id] = formula_rules(files[unit.module], unit)
         for number, rule in enumerate(formulas[unit.id]):
@@ -346,8 +345,10 @@ class ReportRules:
             binding = bind_rule(to_bind, one.map.group, packages)
             questions = chain.hole_questions(binding)
             cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
-            measures, others = chain.measures(bundle, binding, cells, catalog)
-            measures = [m for m in measures if m.unit_id not in formulas]  # a formula is read by its own reader
+            measures, others = chain.measures(to_bind, binding, cells, catalog)
+            plain = {unit.id for unit in bundle.units} - set(formulas)  # a formula is read by its own reader
+            measures = [m for m in measures if m.unit_id in plain]
+            others = [p for p in others if p.unit_id in plain]
             bound_by_id = {item.unit_id: item for item in binding.units}
             for unit_id, rules_here in formulas.items():
                 for number, rule in enumerate(rules_here):
@@ -391,7 +392,7 @@ class ReportRules:
                     rule["saved"] = None if isinstance(places[number], str) else (content, places[number])
         read = {"rules": rules, "others": [(p.locator, _lines(units[p.unit_id].evidence, shut, units[p.unit_id].kind,
                                                               self._clean)) for p in others
-                                           if p.reason == "part_of_the_report_unreadable" and p.unit_id not in formulas],
+                                           if p.reason == "part_of_the_report_unreadable"],
                 "files": tuple(files)}
         self._seen = (mark, read)
         return read

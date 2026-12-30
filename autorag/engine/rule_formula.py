@@ -277,7 +277,9 @@ class _Reader:
         heading = data.columns[number]
         for row in data.rows:
             cell = data.sheet.cell(row, number)
-            if cell.data_type == "f":
+            if cell.data_type == "f" and str(cell.value).upper() in ("=TRUE()", "=FALSE()"):
+                found.append(str(cell.value).upper() == "=TRUE()")  # how LibreOffice saves TRUE and FALSE
+            elif cell.data_type == "f":
                 if cell.value != '=""':
                     raise _no("RULE-FORMULA-COMPUTED-COLUMN", column=heading)
                 found.append("")

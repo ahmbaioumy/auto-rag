@@ -167,7 +167,7 @@ def test_the_shown_lines_hold_no_comment_and_no_written_name_of_a_person():
                 '    sql = "SELECT Region FROM Sales WHERE Owner=\'Petra Lindqvist\' -- Petra Lindqvist"\n'
                 '    sql = "SELECT COUNT(*) FROM Sales GROUP BY Region"\n'
                 "End Sub")
-    shown = report_rules._lines(evidence, [])
+    shown = report_rules._lines(evidence, [], "procedure")
     assert "Petra" not in shown and "Lindqvist" not in shown
     assert "SELECT COUNT(*) FROM Sales GROUP BY Region" in shown
     assert "Petra" not in report_rules._lines("SELECT 1 /* Petra Lindqvist */ -- Petra Lindqvist", [], "query")

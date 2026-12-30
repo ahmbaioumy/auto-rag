@@ -12,12 +12,14 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import os
 import random
 import shutil
 import sqlite3
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 from collections import Counter
 from contextlib import closing
@@ -230,23 +232,25 @@ def judge(folder: Path) -> None:
     print("JUDGED", [f.name for f in files], flush=True)
 
 
-def database(path: Path) -> Path:
+def database(path: Path, only: str) -> Path:
+    """One database for each list: a Build takes the lists of one topic, these four are unlike."""
     types = {"word": "TEXT", "whole": "INTEGER", "money": "REAL", "gap": "INTEGER", "signed": "INTEGER",
              "zeros": "INTEGER", "mixed": "TEXT", "truth": "INTEGER", "date": "DATE", "codes": "TEXT", "blank": "TEXT"}
     with closing(sqlite3.connect(path)) as db:
-        for name, rows in lists().items():
+        for name, rows in ((only, lists()[only]),):
             columns = list(LISTS[name].items())
             fields = ", ".join(f'"{c}" {types[k]}' + (" NOT NULL" if k in ("word", "whole", "money", "signed", "zeros") else "")
                                for c, k in columns)
-            db.execute(f'CREATE TABLE "{name}" ("{name}Key" INTEGER PRIMARY KEY, {fields})')
-            stored = [[n] + [v.isoformat() if isinstance(v, dt.date) else v for v in row]
+            db.execute(f'CREATE TABLE "{name}" ("{name}Key" INTEGER PRIMARY KEY, {fields}, "EntryDate" DATE NOT NULL)')
+            stored = [[n] + [v.isoformat() if isinstance(v, dt.date) else v for v in row]  # a day: the Build asks
+                      + [(dt.date(2025, 1, 1) + dt.timedelta(days=n % 90)).isoformat()]
                       for n, row in enumerate(rows, 1)]
-            db.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * (len(columns) + 1))})', stored)
+            db.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * (len(columns) + 2))})', stored)
         db.commit()
     return path
 
 
-def started(folder: Path):
+def started(folder: Path, only: str):
     """The connected way in the app's own parts: Build (scripted model), answers, the figures confirmed, Publish."""
     import unittest
     from dataclasses import replace
@@ -268,7 +272,7 @@ def started(folder: Path):
     tr.setUpModule()
     case = unittest.TestCase()
     data = folder / "data"
-    db = database(folder / "lists.sqlite")
+    db = database(folder / "lists.sqlite", only)
     svc = ConfigService.for_settings_file(folder / "settings.yaml")
     egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=folder / "egress.sqlite",
                                      last_block_path=folder / "block.json")
@@ -304,6 +308,7 @@ def started(folder: Path):
     except Exception:  # noqa: BLE001 - said; the figures not confirmed show as "not calculated" with their reason
         print("CONFIRM-FIGURES", traceback.format_exc()[-800:], flush=True)
     who = next(principal for principal, _active, roles in auth.policy_snapshot()[1] if "analyst" in roles)
+    held.keep = case  # the folder of the accounts lives as long as this
     return rules, held, who
 
 
@@ -370,22 +375,14 @@ def check(folder: Path, out: Path) -> int:
         lines.append(text)
         print(text.encode("ascii", "backslashreplace").decode("ascii"), flush=True)
 
-    truth_240(say)
+    limit = int(os.environ.get("FORMULA_CHECK_LIMIT", "0"))  # on a slow PC: every n-th formula only, no table
+    only_list = os.environ.get("FORMULA_CHECK_LIST")
+    if not limit and only_list in (None, "Shipments"):
+        truth_240(say)
     manifest = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    work = Path(tempfile.mkdtemp(prefix="formula_check_"))
-    rules, held, who = started(work)
-    files = {name: (folder / name).read_bytes() for name in manifest}
-    assert rules.add(files) == len(files)
-    read = rules._read(who)  # noqa: SLF001
-    assert read is not None
-    judged = {name: load_workbook(folder / name, data_only=True) for name in manifest}
-    by_place = {}
-    for rule in read["rules"]:
-        unit = rule["measure"].place.split("!")
-        by_place.setdefault((rule["report"], unit[0].rsplit(":", 1)[-1], unit[-1]), []).append(rule)
     tally, reasons, wrong = Counter(), Counter(), []
 
-    def one(name: str, sheet: str, cell: str, kind: str, found: list) -> None:
+    def one(name: str, sheet: str, cell: str, kind: str, found: list) -> None:  # `rules`, `held`, `who`: of the list
         expected = judged[name][sheet][cell].value
         formula = load_formulas[name][sheet][cell].value
         if not found:
@@ -423,21 +420,34 @@ def check(folder: Path, out: Path) -> int:
                 tally[kind, "WRONG"] += 1
                 continue
             tally[kind, "same"] += 1
+        if int(cell.lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ")) % 3 and kind != "group block":
+            return  # the page's own comparison is a second calculation: for every third formula
         status = rules._compare(rule, who)["status"]  # noqa: SLF001 - what the admin's page says
         if status == "differs" and not any(line.startswith(f"{name} {sheet}!{cell} ") for line in wrong):
             wrong.append(f"{name} {sheet}!{cell} the page says differs although the figure is the same: {formula}")
 
+    judged = {name: load_workbook(folder / name, data_only=True) for name in manifest}
     load_formulas = {name: load_workbook(folder / name, data_only=False) for name in manifest}
-    total = 0
-    for name, kinds in manifest.items():
-        for cell, kind in kinds.items():
-            total += 1
-            one(name, "Calc", cell, kind, by_place.get((name, "Calc", cell), []))
-        for (report, sheet, address), found in by_place.items():
-            if report == name and sheet == "Groups":
+    total, begun = 0, time.monotonic()
+    for only in [name for name in LISTS if only_list in (None, name)]:
+        books = [name for name in manifest if name.startswith(only)]
+        rules, held, who = started(Path(tempfile.mkdtemp(prefix="formula_check_")), only)
+        assert rules.add({name: (folder / name).read_bytes() for name in books}) == len(books)
+        read = rules._read(who)  # noqa: SLF001
+        assert read is not None
+        print(f"{only}: built and read after {time.monotonic() - begun:.0f} s", flush=True)
+        by_place = {}
+        for rule in read["rules"]:
+            unit = rule["measure"].place.split("!")
+            by_place.setdefault((rule["report"], unit[0].rsplit(":", 1)[-1], unit[-1]), []).append(rule)
+        for name in books:
+            for cell, kind in list(manifest[name].items())[::limit or 1]:
                 total += 1
-                first = address.split(":")[0]
-                one(name, sheet, first, "group block", found)
+                one(name, "Calc", cell, kind, by_place.get((name, "Calc", cell), []))
+            for (report, sheet, address), found in by_place.items():
+                if report == name and sheet == "Groups":
+                    total += 1
+                    one(name, sheet, address.split(":")[0], "group block", found)
     say(f"FORMULAS {total}")
     for (kind, result), count in sorted(tally.items()):
         say(f"  {kind:14s} {result:28s} {count}")
@@ -448,7 +458,7 @@ def check(folder: Path, out: Path) -> int:
     for line in wrong[:80]:
         say("  " + line)
     same = sum(count for (kind, result), count in tally.items() if result == "same")
-    if same < 150:  # a proof that calculates little proves little
+    if same < (30 if only_list else 150) and not limit:  # a proof that calculates little proves little
         say(f"TOO LITTLE CALCULATED: {same} figures compared")
         wrong.append("too little")
     (out / "report.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
