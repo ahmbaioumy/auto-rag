@@ -202,7 +202,10 @@ def read_sql_table(controller: Any, connection_id: str, table_name: str, row_lim
             picked = ", ".join(quote(name) for name in open_names)
             sql = ("SELECT TOP {0} {1} FROM {2}" if catalog.dialect == "tsql" else "SELECT {1} FROM {2} LIMIT {0}").format(
                 int(row_limit), picked, ref)
-            samples = [dict(row) for row in data_factory((table_name,)).execute_query(sql)]
+            reader = data_factory((table_name,))
+            if not reader.test_connection().ok:  # the same read-only proof discovery asks before it reads values
+                return {"name": table_name, "columns": [], "rows": [], "unreadable": True, "reason": ["table_not_read"]}
+            samples = [dict(row) for row in reader.execute_query(sql)]
         policy = configured_privacy_policy(controller.svc)
         for column in columns:
             if not column["covered"] and any(policy.value_class(sample.get(column["name"])) for sample in samples):

@@ -35,7 +35,7 @@ def main() -> int:
             "WITH n AS (SELECT TOP 40 ROW_NUMBER() OVER (ORDER BY (SELECT 1)) AS i FROM sys.all_objects) "
             "INSERT INTO dbo.visit SELECT i, CONCAT('place ', i % 7), CONCAT('p', i, '@example.invalid'), i * 1.5 FROM n",
             "INSERT INTO dbo.note SELECT place, email FROM dbo.visit"):
-        sqlsrv.execute(DATABASE, statement)
+        sqlsrv._admin(statement + ";", DATABASE)
     check.give_read(DATABASE)
     guard = EgressGuard.from_config(svc.load(), config_service=svc)
 

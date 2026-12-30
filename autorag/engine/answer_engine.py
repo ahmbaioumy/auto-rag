@@ -1834,8 +1834,7 @@ class AnswerEngine:
             visible.append((spec.rank, -overlap, -similarity, position, spec))
         return tuple(item[4] for item in sorted(visible, key=lambda item: item[:4]))
 
-    @staticmethod
-    def _worded(out: Answer) -> Answer:
+    def _worded(self, out: Answer) -> Answer:
         if out.message_id == MSG_NO_DATA and any(note.kind == "latest_available_day" for note in out.answer_notes):
             out = replace(out, message=get_message(MSG_TODAY_EMPTY))
         if not out.message and out.message_id in _PLAIN:

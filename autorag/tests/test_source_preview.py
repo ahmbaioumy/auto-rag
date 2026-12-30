@@ -4,6 +4,7 @@ import sqlite3
 import io
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -76,7 +77,8 @@ class SourcePreviewTests(unittest.TestCase):
             source = Path(folder) / "people.csv"
             source.write_text("name,email,amount\nAda,ada@example.invalid,12\n", encoding="utf-8")
             result = preview_file(source, kind="csv", privacy_policy=TestPrivacyPolicy(), limits=PREVIEW_LIMITS)
-            self.assertEqual(result["tables"][0]["rows"][0][1], "covered")
+            self.assertIsNone(result["tables"][0]["rows"][0][1])
+            self.assertTrue(result["tables"][0]["columns"][1]["covered"])
             self.assertNotIn("ada@example.invalid", str(result))
             from autorag.ui.preview_pages import render_file
             html = render_file(result, say, 16)
@@ -134,9 +136,10 @@ class SourcePreviewTests(unittest.TestCase):
     def test_sql_preview_uses_real_read_only_discovery_and_masks_private_column(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "invented.sqlite"
-            with sqlite3.connect(source) as writable:
+            with closing(sqlite3.connect(source)) as writable, writable:
                 writable.execute("CREATE TABLE orders (order_id INTEGER PRIMARY KEY, email TEXT, amount INTEGER)")
-                writable.execute("INSERT INTO orders VALUES (?, ?, ?)", (1, "private@example.invalid", 42))
+                writable.executemany("INSERT INTO orders VALUES (?, ?, ?)",
+                                     [(i, "private{}@example.invalid".format(i), 41 + i) for i in range(1, 41)])
                 writable.execute("CREATE TABLE empty_orders (order_id INTEGER PRIMARY KEY, amount INTEGER)")
             controller = controller_for(source)
 
@@ -147,11 +150,11 @@ class SourcePreviewTests(unittest.TestCase):
             self.assertEqual(result["columns"][1]["name"], "email")
             self.assertEqual(result["columns"][0]["type"].casefold(), "integer")
             self.assertTrue(result["columns"][1]["covered"])
-            self.assertEqual(result["row_count"], {"value": 1})
-            self.assertEqual(result["rows"][0], [1, "covered", 42])
-            self.assertNotIn("private@example.invalid", str(result))
+            self.assertEqual(result["row_count"], {"value": 40})
+            self.assertEqual(result["rows"][0], [1, None, 42])
+            self.assertNotIn("@example.invalid", str(result))
             from autorag.ui.preview_pages import render_table
-            self.assertNotIn("private@example.invalid", render_table(result, say, 16))
+            self.assertNotIn("@example.invalid", render_table(result, say, 16))
             empty = read_sql_table(controller, "invented", "main.empty_orders", 10)
             self.assertEqual(empty["row_count"], {"value": 0})
             self.assertEqual(empty["rows"], [])
@@ -202,7 +205,7 @@ class SourcePreviewTests(unittest.TestCase):
     def test_table_without_a_key_still_shows_rows_and_covers_the_private_column(self):
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder) / "nokey.sqlite"
-            with sqlite3.connect(source) as writable:
+            with closing(sqlite3.connect(source)) as writable, writable:
                 writable.execute("CREATE TABLE visits (place TEXT, email TEXT)")
                 writable.executemany("INSERT INTO visits VALUES (?, ?)",
                                      [("north", "a{}@example.invalid".format(i)) for i in range(30)])

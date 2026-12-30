@@ -210,7 +210,10 @@ def main(out_arg: str) -> int:
             look("after-leave-out", ("Left out",))
             pages.press(page.locator("li", has_text="returns_log").locator("button"))
 
-            rs.fill_connection(page, url, "many", large)
+            page.goto(url + "/admin/sources?add=1&kind=sqlite")  # the "Add" link sits in a closed fold
+            page.fill("#sqlite-name", "many")
+            page.fill("#sqlite-database", str(large))
+            pages.press(page.locator("#sqlite-source-form button[type=submit]"))
             page.goto(preview)
             look("two-connections", ("many",))
             link = page.get_by_role("link", name="many", exact=True)
@@ -226,11 +229,6 @@ def main(out_arg: str) -> int:
             def upload(path: Path) -> None:
                 page.goto(url + "/admin/sources?add=1&kind=excel")
                 fold = page.locator("details:has(#excel-upload-form) > summary")
-                if not fold.count():
-                    page.goto(url + "/admin/sources")
-                    pages.press(page.locator("a[href*='add=1']").first)
-                    pages.press(page.locator("a[href*='kind=excel']").first)
-                    fold = page.locator("details:has(#excel-upload-form) > summary")
                 fold.click()
                 page.set_input_files("#excel-workbook", str(path))
                 pages.press(page.locator("#excel-upload-form button"))
