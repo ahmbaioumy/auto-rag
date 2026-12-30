@@ -217,8 +217,9 @@ def name_column(catalogue: Any, known: Mapping[str, Any], entry: Any) -> Any:
     if entry.kind != gm.COLUMN:
         return None
     topic = getattr(catalogue, "topic", None)
-    pairs = getattr(topic, "named", None) or {}
-    if entry.table == getattr(topic, "table", None) and entry.column in pairs:
+    one = topic.of(entry.table) if topic is not None else None
+    pairs = getattr(one, "named", None) or {}
+    if entry.table == getattr(one, "table", None) and entry.column in pairs:
         found = known.get(f"{entry.table}.{pairs[entry.column]}")
         return found if found is not None and found.role != gm.R_PERSONAL else None
     for link in catalogue.model.links:

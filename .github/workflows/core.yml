@@ -45,6 +45,10 @@ env:
     autorag/tests/test_build_decide.py
     autorag/tests/test_build_publish.py
     autorag/tests/test_build_general.py
+    autorag/tests/test_build_periods.py
+    autorag/tests/test_build_codes.py
+    autorag/tests/test_build_links.py
+    autorag/tests/test_build_copies.py
     autorag/tests/test_build_takeover.py
     autorag/tests/test_engine_static_names.py
     autorag/tests/test_build_review_service.py
@@ -55,6 +59,7 @@ env:
     autorag/tests/test_finished_layer_map.py
     autorag/tests/test_app8_admin_users.py
     autorag/tests/test_build_private.py
+    autorag/tests/test_build_several.py
     autorag/tests/test_build_texts.py
     autorag/tests/test_pdf_source.py
     autorag/tests/test_sheet_source.py

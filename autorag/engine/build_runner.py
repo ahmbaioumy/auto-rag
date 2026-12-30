@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol, Sequence
@@ -145,6 +146,75 @@ class BuildRunner:
             plan = make_slice(remaining)
 
 
+class StepTooSlow(ModelFailure):
+    """One named step of the Build ran longer than the admin allows: the Build stops and names it."""
+
+    def __init__(self, step: str):
+        super().__init__("step_too_slow")
+        self.step = step
+
+
+class StepClock:
+    """The upper time of one step. Looked at before every call to the AI and every read of the data, so no step goes on
+    without end; `taken` keeps what each step needed."""
+
+    def __init__(self, limit: float, taken: list[tuple[str, float]]):
+        self.limit, self.taken = float(limit), taken
+        self.step, self.began = "", time.monotonic()
+
+    def begin(self, step: str) -> None:
+        self.end()
+        self.step, self.began = step, time.monotonic()
+
+    def end(self) -> None:
+        if self.step:
+            self.check()
+            self.taken.append((self.step, round(time.monotonic() - self.began, 1)))
+            self.step = ""
+
+    def left(self) -> float:
+        return self.limit - (time.monotonic() - self.began)
+
+    def check(self) -> None:
+        if self.step and self.left() < 0:
+            raise StepTooSlow(self.step)
+
+
+class _ClockedModel:
+    def __init__(self, model: Model, clock: StepClock):
+        self.model, self.clock = model, clock
+
+    def complete(self, instruction, evidence, schema, limits):
+        self.clock.check()
+        if isinstance(limits, dict) and "timeout" in limits:  # no single call waits longer than the step may still take
+            limits = {**limits, "timeout": min(limits["timeout"], max(1, int(self.clock.left()) + 1))}
+        try:
+            return self.model.complete(instruction, evidence, schema, limits)
+        finally:
+            self.clock.check()
+
+    def __getattr__(self, name):
+        return getattr(self.model, name)
+
+
+class _ClockedFacts:
+    """The same facts; every question to the data first looks at the clock."""
+
+    def __init__(self, facts: Any, clock: StepClock):
+        self._facts, self._clock = facts, clock
+
+    def __getattr__(self, name):
+        value = getattr(self._facts, name)
+        if not callable(value):
+            return value
+
+        def asked(*args, **kwargs):
+            self._clock.check()
+            return value(*args, **kwargs)
+
+        return asked
+
+
 @dataclass
 class Stats:
     calls: int = 0
@@ -153,6 +223,7 @@ class Stats:
     reused_units: int = 0
     seconds: list[float] = field(default_factory=list)  # one entry per call
     usage: list[object] = field(default_factory=list)
+    steps: list[tuple[str, float]] = field(default_factory=list)  # (step, seconds)
 
 
 class _Timed:
@@ -206,7 +277,7 @@ def run_unit(journal: Any, run_id: str, unit_id: str, kind: str, model: Model, i
             if not remaining: break
             call = make(remaining)
     except ModelFailure as failure:
-        if failure.reason == "cancelled":
+        if failure.reason in ("cancelled", "step_too_slow"):
             journal.transition_unit(unit_id, "pending", "stopped")
             raise
         stats.failed_units.append((unit_id, failure.reason))
@@ -230,6 +301,7 @@ class BuildOutcome:
     statements: list
     unassigned: tuple
     findings: Any = None
+    units: tuple = ()  # several unlike tables: (findings, question ids) of each; empty = the one of `findings`
 
 
 def supported_claims(claims: Sequence[Any]) -> tuple[dict[str, dict[str, str]], dict[str, tuple[str, ...]]]:
@@ -281,6 +353,36 @@ def checked_units(claims: list[Any], groups: Sequence[Any], facts: Any, settings
             if c.field == "unit" and c.subject_ids[0] in doubted else c for c in claims]
 
 
+_SAYS_NOTHING = re.compile(r"[^\W\d_]{0,3}[\W_]?\d+|[^\W\d_]")  # f1, col_3, x: a place, not a word
+
+
+def no_guessed_names(claims: list[Any], groups: Sequence[Any], facts: Any, said: Sequence[Any], limit: int) -> list[Any]:
+    """A field whose names say nothing (f1) and for which there is no other evidence gets no meaning from the AI: no
+    comment, no document that names it, no key or link, no value a person can read. It is shown as not understood."""
+    from autorag.engine.build_findings import readable
+    from autorag.engine.build_texts import mention
+
+    silent: set[str] = set()
+    for group in groups:
+        payloads = [m.package.payload for m in group.members]
+        linked = {c for p in payloads for key in p.keys for c in key.columns}
+        linked |= {c for p in payloads for link in p.links for c in link.left_columns}
+        for canonical in group.canonicals:
+            columns = canonical.members.items()
+            if not all(_SAYS_NOTHING.fullmatch(name) for name in canonical.names) or any(
+                    c.comment or c.resource.id in linked for _t, c in columns):
+                continue
+            if any(mention(name, passage.text) is not None if len(name) > 1 else re.search(rf"(?<!\w){re.escape(name)}(?!\w)",
+                   passage.text) for name in canonical.names for passage in said):
+                continue
+            if hasattr(facts, "codes") and any(readable(value) for table_id, c in columns
+                                               for value in facts.codes(table_id, c.resource.id, limit) or ()):
+                continue
+            silent.update(c.resource.id for _t, c in columns)
+    return [c.model_copy(update={"value": None, "unknown_reason": "not understood", "validation": "pending"})
+            if c.field == "meaning" and c.subject_ids[0] in silent else c for c in claims]
+
+
 TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than 200 hours
 
 
@@ -289,12 +391,20 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
-    from autorag.engine.build_findings import survey
+    from autorag.engine.build_findings import ordered, survey
+    from autorag.engine.build_periods import resolve
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
-    from autorag.engine.group_candidates import candidate_tables_from_packages, left_out, score_candidates
+    from autorag.engine.group_candidates import candidate_tables_from_packages, dated, left_out, score_candidates
     from autorag.engine.package_render import tables_of
+    from autorag.engine.build_prompts import texts as words
+
+    clock = StepClock(work.settings["step_seconds"], work.stats.steps)
+    work = replace(work, model=_ClockedModel(work.model, clock))
+
+    def step(key: str, **values: Any) -> None:
+        clock.begin(words()[key].format(**values))
 
     registry = HandlerRegistry()
     register_chain(registry)
@@ -303,7 +413,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     inventory = hashlib.sha256(json.dumps(sorted(p.package_hash for p in (*tables.values(), *texts))).encode("utf-8")).hexdigest()
     work.journal.create_run(work.run_id, inventory)
     work.journal.recover_running()
-    facts = facts or PackageFacts(tuple(tables.values()))
+    facts = _ClockedFacts(facts or PackageFacts(tuple(tables.values())), clock)
     described = candidate_tables_from_packages(tuple(tables.values()))
     candidates = score_candidates(described)
     main, doubtful = left_out(described, candidates.groups)
@@ -311,6 +421,9 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
                      and not set(c.member_ids) & set(doubtful)]
     if main and (doubtful or any(set(c.member_ids) & set(main) for c in candidates.groups)):
         wanted_groups.insert(0, ((*main, *doubtful), doubtful))
+    held = {i for member_ids, _unsure in wanted_groups for i in member_ids}
+    # every other list that records something over time is a group of its own: nothing disappears silently
+    wanted_groups += [((t.id,), ()) for t in described if t.id not in held and dated(t)]
 
     claims: list[Any] = []
     statements: list[Any] = []
@@ -319,6 +432,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     retried: dict[str, str] = {}
     for table_id in sorted(scope, key=lambda i: (tables[i].payload.table.name, i)) if not takes else takes:
         take = takes.get(table_id)
+        step("BUILD-S-READ-TABLE", name=tables[table_id].payload.table.name)
         if take is None:
             claims += registry.handler("READ_TABLE")(work, tables[table_id])
             continue
@@ -327,7 +441,8 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             claims += registry.handler("READ_TABLE")(work, tables[table_id], take.read, take.table_level)
         claims += taken_claims(work.run_id, table_id, take, claims, tables)
     differs = {column_id: why for take in takes.values() for column_id, why in take.differs.items() if why in SHOWN}
-    for package in texts:
+    for number, package in enumerate(texts, 1):
+        step("BUILD-S-READ-TEXT", number=number)
         found_claims, found = registry.handler("READ_TEXT")(work, package)
         claims += found_claims
         statements += found
@@ -335,19 +450,67 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
 
     groups = []
     for member_ids, unsure in wanted_groups:
+        step("BUILD-S-CONNECT")
         group = registry.handler("CONNECT_COLUMNS")(work, tables, member_ids, facts, meanings, identity, differs)
         group = replace(group, doubtful=unsure)
         if statements:
+            step("BUILD-S-LINK-TEXT")
             links = registry.handler("CONNECT_TEXT")(work, statements, group, meanings)
             group = replace(group, text_links=links)
         groups.append(group)
 
+    groups, unsure_periods = resolve(groups, facts, float(work.settings["period_share"]),
+                                     int(work.settings["partial_gap_days"]))
+    step("BUILD-S-CHECK")
     claims = checked_units(claims, groups, facts, work.settings)
+    claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)
-    findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
-                      passages(texts), [link for group in groups for link in group.text_links])
-    findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
-    findings.taken = sum(len(take.taken) for take in takes.values())
-    questions = registry.handler("ASK")(groups, meanings, work.settings, findings, scan_cells)
+    over_time = {t.id for t in described if dated(t)}
+    activities = [g for g in ordered(groups) if any(m.period or m.id in over_time for m in g.members)]
+    def surveyed(unit):
+        return survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
+                      passages(texts), [link for group in unit for link in group.text_links])
+
+    # a list that another one points to, or that spells out its codes, explains: it is no activity of its own
+    own: list[tuple[Any, Any]] = []
+    explaining: set[str] = set()
+    # beside a series over time, only a list held once is a topic of its own: further series and the same list of several
+    # databases stay as they were (named on the ready page when they are not used)
+    if any(g.series for g in activities):
+        activities = activities[:1] + [g for g in activities[1:] if len(g.members) == 1]
+    for group in activities if len(activities) > 1 else ():
+        if own and {m.name for m in group.members} <= explaining:
+            continue
+        found = surveyed([group])
+        own.append((group, found))
+        explaining |= set(found.link_targets) | set(found.used_lists)
+    several = len(own) > 1
+    units: list[tuple[Any, list[Any]]] = []
+    questions_by_id: dict[str, Any] = {}
+    for unit, findings in [([g], f) for g, f in own] if several else [(groups, surveyed(groups))]:
+        inside = {m.id for g in unit for m in g.members}
+        findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+        findings.periods = [u for u in unsure_periods if not several or u.table_id in inside]
+        findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
+        step("BUILD-S-ASK")
+        asked = registry.handler("ASK")(unit, meanings, work.settings, findings, scan_cells)
+        renamed: dict[str, str] = {}
+        ids = []
+        for question in asked:
+            # two groups can ask under one id about different columns (depot_id of shipments, of returns): each keeps its own
+            question = question.model_copy(update={"dependencies": tuple(
+                d.model_copy(update={"id": renamed.get(d.id, d.id)}) for d in question.dependencies)})
+            held = questions_by_id.get(question.id)
+            if held is not None and (held.proposal_hash, held.subject_ids, held.dependencies) != \
+                    (question.proposal_hash, question.subject_ids, question.dependencies):
+                renamed[question.id] = question.id + ":" + hashlib.sha256("|".join(sorted(inside)).encode("utf-8")).hexdigest()[:8]
+                question = question.model_copy(update={"id": renamed[question.id]})
+            questions_by_id.setdefault(question.id, question)
+            ids.append(question.id)
+        units.append((findings, ids))
+    questions = tuple(questions_by_id.values())
+    findings = units[0][0]
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
-    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings)
+    clock.end()
+    return BuildOutcome(claims, groups, questions, statements, candidates.unassigned_ids, findings,
+                        tuple((f, tuple(ids)) for f, ids in units) if several else ())

@@ -554,6 +554,8 @@ class AppUpdateService:
     def reset_schedule(self) -> bool:
         return self.set_schedule({key: self.config_service.setting_default("refresh." + key) for key in SCHEDULE_KEYS})
 
+    built_layer = False  # the data in use comes from a published Build: no daily reading of it
+
     def set_source(self, source: kb.KnowledgeSource | None) -> None:
         """The last call wins. Source and runner change at once, so a thread still waiting for the shared lock can only start
         the newest source, or nothing after a removal; the running update is cancelled and never waited for."""

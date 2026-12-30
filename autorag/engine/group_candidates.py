@@ -226,15 +226,17 @@ def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup",
     size = lambda ids: (len(ids), sum(len(by_id[i].columns) for i in ids))
     if groups:
         main = max(groups, key=lambda g: size(g.member_ids)).member_ids
-    else:
-        ranked = sorted((t for t in tables if any(content_share(t, o) >= settings.resemble_share for o in tables if o.id != t.id)),
-                        key=lambda t: (-len(t.columns), t.name, t.id))
-        if not ranked: return (), ()
-        main = (ranked[0].id,)
+    else:  # no series of like lists: every list stands for itself, none is pulled into another one
+        return (), ()
     inside = set(main)
     found = [t.id for t in tables if t.id not in inside
              and max(content_share(t, by_id[i]) for i in main) >= settings.resemble_share]
     return tuple(main), tuple(found)
+
+def dated(table: CandidateTable) -> bool:
+    """A list with a date column records something over time; one without explains others (master data, codes)."""
+    return any(family == "date" for family, _shapes in _signatures(table))
+
 
 def cryptic(name: str) -> bool:
     """A column name that says nothing by itself (f1, d, hrs): its reading is a guess."""

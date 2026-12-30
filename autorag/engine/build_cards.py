@@ -48,7 +48,7 @@ def make_cards(approved: ApprovedMap, ready: Readiness, statements: Sequence[Any
     for rule in approved.lookups:
         if rule.decision.state != "approved":
             continue
-        card("link", ", ".join(c.name for c in rule.columns), f"taken over the link of {rule.via_column_id}",
+        card("link", ", ".join(c.name for c in rule.columns), f"taken over the link of {', '.join(rule.vias)}",
              sorted(t.table_id for t in rule.targets))
     for statement in statements:
         if getattr(statement, "validation", "") == "supported":

@@ -959,13 +959,15 @@ class ConfirmWay:
         if found is not None:
             return found
         e, found = self.engine, {}
-        ready = getattr(catalogue.topic, "ready", None) if catalogue.topic is not None else None
+        topic = catalogue.topic
         for entry in entries:
             if entry["kind"] != gm.TABLE or not entry.get("usual_date", entry.get("date")):
                 continue
             date = str(entry.get("usual_date") or entry.get("date"))
             date = date if date.startswith(f"{entry['id']}.") else f"{entry['id']}.{date}"
             days = []
+            one = topic.of(entry["id"]) if topic is not None else None
+            ready = getattr(one, "ready", None)
             if ready is not None:
                 spans = ready.proven.get(ready.date_column_id, ())
                 days = [min(s for s, _ in spans).isoformat(), max(x for _, x in spans).isoformat()] if spans else []

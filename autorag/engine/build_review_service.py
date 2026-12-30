@@ -16,10 +16,9 @@ from autorag.engine import build_run, scan_answers
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
-from autorag.engine.build_findings import month_span
+from autorag.engine.build_periods import label, name_token
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
-from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.plausibility import NEAR
 from autorag.engine.sensitive import build_policy, column_key
@@ -32,7 +31,7 @@ _NO_FIGURES = {"period": "", "before": None}
 
 
 def month_name(period: str) -> str:
-    return "{} {}".format(_MONTHS[int(period[5:7]) - 1], period[:4])
+    return label(period, _MONTHS)
 
 
 def _written(value: Any) -> str:
@@ -144,11 +143,26 @@ class BuildReviewService:
         ready = journal.ready()
         if ready is not None:
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
-                    "can_publish": self.publisher is not None, **common}
+                    "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
+                    "tables": self._tables(questions, states), **common}
         first = next((n for n, q in enumerate(questions) if states[q.id] == "open"), None)
         if first is None:
             return {"screen": "finish", **common}
         return {"screen": "question", "at": first, **common}
+
+    def _tables(self, questions: list[Question], states: Mapping[str, str]) -> dict[str, Any] | None:
+        """"n of m tables used": each one left out with its reason and, where an answer left it out, the way back."""
+        rows = build_run.used_tables(self.root, self.svc)
+        if not rows:
+            return None
+        def asked(table: str) -> int | None:
+            return next((n for n, q in enumerate(questions) if states[q.id] == "answered" and q.kind == "membership"
+                         and any(table in c.effect.target_ids for c in q.choices if c.effect.kind == "select_members")),
+                        None)
+        return {"used": sum(role != "left" for _t, _n, role, _w in rows), "of": len(rows),
+                "explains": [name for _t, name, role, _w in rows if role == "explains"],
+                "left": [{"name": name, "reason": why, "at": asked(table)}
+                         for table, name, role, why in rows if role == "left"]}
 
     def page(self, at: int | None = None) -> dict[str, Any]:
         data = self.overview()
@@ -224,7 +238,7 @@ class BuildReviewService:
         shown = []
         for column_id in wanted:
             table, column, profile = columns[column_id]
-            period = parse_period(table).value
+            period = name_token(table)
             private = column.privacy != "public"
             values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
             item = {"month": month_name(period) if period else table, "name": column.resource.name,
@@ -271,7 +285,7 @@ class BuildReviewService:
     def _conversion(self, found: Mapping[str, Any], factor: str, figures: Mapping[str, Any] | None) -> dict[str, Any]:
         before = found.get("before")
         month = found["period"]
-        shown = {"factor": factor, "period": month_name(month) if parse_period(month).value == month and month else month,
+        shown = {"factor": factor, "period": month_name(month) if re.fullmatch(r"\d{4}-\d{2}(-\d{2}/\d{4}-\d{2}-\d{2})?", month or "") else month,
                  "before": _number(before), "after": _number(None if before is None else before * float(factor)),
                  "typical": None, "typical_others": None, "result": "missing"}
         if figures and figures.get("typical") is not None and figures.get("typical_others") is not None:
@@ -358,8 +372,7 @@ class BuildReviewService:
                 day = dt.date.fromisoformat(values.get("day", ""))
             except ValueError:
                 return None
-            span = next((c for c in question.choices if c.id == "through"), None)
-            first, after = month_span(span.effect.values[0].value[:7])
+            first, after = question.scope.period_start.date(), question.scope.period_end.date()
             if set(values) != {"day"} or not first <= day < after:
                 return None
             return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]

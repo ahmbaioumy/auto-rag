@@ -206,6 +206,8 @@ def _pdf_notice(ctx: AdminContext) -> str:
 
 
 async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
+    if ctx.update is not None and ctx.update.source is None and getattr(ctx.update, "built_layer", False):
+        return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-BY-BUILD"))
     if ctx.update is None or ctx.update.source is None:
         return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)
