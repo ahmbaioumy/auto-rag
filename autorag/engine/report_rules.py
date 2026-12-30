@@ -190,20 +190,32 @@ class ReportRules:
     def _read(self) -> dict[str, Any] | None:
         """None: there is no finished Build yet. Else every rule with its state, saved places and question id."""
         try:
-            _outcome, packages, approved = build_run.approve(self.root, self.svc)
+            if hasattr(build_run, "approve_all"):  # one map for each group of like lists
+                _outcome, packages, maps = build_run.approve_all(self.root, self.svc)
+            else:
+                _outcome, packages, approved = build_run.approve(self.root, self.svc)
+                maps = (approved,)
         except Exception as error:  # noqa: BLE001 - no Build or one that changed: said on the page
             _LOG.info("report_rules_no_build reason=%s", type(error).__name__)
             return None
         files = self.files()
-        mark = (approved.map.hash, tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()))
+        mark = (tuple(m.map.hash for m in maps), tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()))
         if self._seen[0] == mark:
             return self._seen[1]
         bundle = rules_payload(files)
-        binding = bind_rule(bundle, approved.map.group, packages)
-        questions = chain.hole_questions(binding)
-        cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
         catalog = chain.catalog_of(packages)
-        found, others = chain.measures(bundle, binding, cells, catalog)
+        best: dict[tuple[str, str], Any] = {}
+        others: list = []
+        for one in maps:  # a rule belongs to the group that holds its table
+            binding = bind_rule(bundle, one.map.group, packages)
+            questions = chain.hole_questions(binding)
+            cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
+            measures, others = chain.measures(bundle, binding, cells, catalog)
+            for measure in measures:
+                key = (measure.unit_id, measure.name)
+                if key not in best or _rank(measure) > _rank(best[key]):
+                    best[key] = measure
+        found = list(best.values())
         units = {unit.id: unit for unit in bundle.units}
         closed = {c.resource.name: p.payload.table.name for p in packages for c in p.payload.columns
                   if c.privacy != "public"}
@@ -473,6 +485,10 @@ class ReportRules:
             _LOG.error("report_rules_publish_failed err=%s", type(error).__name__)
             return "failed"
         return "saved"
+
+
+def _rank(measure: Any) -> int:
+    return {chain.UNDERSTOOD: 4, "contradiction": 4, "closed": 3, "needs_answer": 2, "not_in_your_data": 0}.get(measure.state, 1)
 
 
 _CMP = {"=": "eq", "<>": "ne", "!=": "ne", "<": "lt", "<=": "le", ">": "gt", ">=": "ge"}
