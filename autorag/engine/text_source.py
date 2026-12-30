@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import re
 from dataclasses import dataclass
@@ -40,8 +41,12 @@ _FILE_REASONS = {"MISSING": "source_missing", "LOCKED": "source_locked", "UNREAD
                  "CHANGED-DURING-READ": "source_changed_during_read"}
 
 
-def file_bytes(path: str | Path, max_bytes: int) -> tuple[bytes, str]:
-    """One read of the file: locked, missing, too large or changed while reading is named, never half read."""
+def file_bytes(path: str | Path | bytes, max_bytes: int) -> tuple[bytes, str]:
+    """Read once from a path or in-memory upload; no partial or oversized content is returned."""
+    if isinstance(path, bytes):
+        if len(path) > max_bytes:
+            raise ReadError("size_limit_exceeded")
+        return path, hashlib.sha256(path).hexdigest()
     source = Path(path)
     try:
         size = source.stat().st_size
@@ -148,7 +153,7 @@ def propose_separator(text: str) -> tuple[str, str, tuple[str, ...]]:
     return "", "more_than_one_separator_fits", tuple(item[0] for item in found)
 
 
-def read_delimited(path: str | Path, *, name: str, max_bytes: int, max_rows: int, max_columns: int, preview_rows: int,
+def read_delimited(path: str | Path | bytes, *, name: str, max_bytes: int, max_rows: int, max_columns: int, preview_rows: int,
                    total_words: Sequence[str], choices: Mapping[str, Any] | None = None) -> TextFileRead:
     """choices: encoding, separator, header_line (1-based; 0 = no names), totals, columns{position: {...}}."""
     choices = dict(choices or {})
@@ -218,7 +223,7 @@ def read_delimited(path: str | Path, *, name: str, max_bytes: int, max_rows: int
     return TextFileRead(encoding, separator, reason, table.questions, table, above, fingerprint)
 
 
-def read_text_file(path: str | Path, *, max_bytes: int, preview_lines: int,
+def read_text_file(path: str | Path | bytes, *, max_bytes: int, preview_lines: int,
                    encoding: str = "") -> tuple[EncodingProposal, str | None, str]:
     """(proposal, the text or None while the encoding is a question, fingerprint) for txt and markdown."""
     content, fingerprint = file_bytes(path, max_bytes)

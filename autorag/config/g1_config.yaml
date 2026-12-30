@@ -470,6 +470,24 @@ update:
     topic: daily_update
 
 sources_admin:
+  preview_page_size:
+    type: int
+    name: "Tables shown on a source preview page"
+    default: 25
+    recommended: 25
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-PAGE-SIZE-HELP
+  preview_min_font_px:
+    type: int
+    name: "Smallest source preview text size in pixels"
+    default: 16
+    recommended: 16
+    range: [16, 32]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-FONT-HELP
   pdf_layer_headings:
     type: int
     default: 5
@@ -579,6 +597,96 @@ sources_admin:
     topic: source_admin
     screen: Sources > Files and web pages
     help: UI-SOURCE-WEB-REDIRECTS
+  web_approved_urls:
+    type: list
+    name: "Approved web address borders for source preview"
+    default: []
+    recommended: []
+    range: "approved scheme, host, port, and path prefixes"
+    topic: source_admin
+    screen: Sources > Preview > Web pages
+    help: UI-SOURCE-PREVIEW-WEB-APPROVED-HELP
+  preview_text_files:
+    type: list
+    name: "Text files included in source preview"
+    default: []
+    recommended: []
+    range: "local text file paths under the application data root"
+    topic: source_admin
+    screen: Sources > Preview > Text files
+    help: UI-SOURCE-PREVIEW-TEXT-FILES-HELP
+  preview_rows:
+    type: int
+    name: "Rows shown for each source table"
+    default: 10
+    recommended: 10
+    range: [1, 100]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-ROWS-HELP
+  preview_text_lines:
+    type: int
+    name: "Text lines shown in a source preview"
+    default: 8
+    recommended: 8
+    range: [1, 100]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-LINES-HELP
+  preview_max_bytes:
+    type: int
+    name: "Maximum bytes read for source preview"
+    default: 25000000
+    recommended: 25000000
+    range: [1024, 1000000000]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-MAX-BYTES-HELP
+  preview_max_unpacked_bytes:
+    type: int
+    name: "Maximum expanded workbook bytes read for preview"
+    default: 100000000
+    recommended: 100000000
+    range: [1024, 2000000000]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-UNPACKED-HELP
+  preview_max_rows:
+    type: int
+    name: "Maximum workbook rows scanned for preview"
+    default: 1000000
+    recommended: 1000000
+    range: [1, 10000000]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-MAX-ROWS-HELP
+  preview_max_columns:
+    type: int
+    name: "Maximum workbook columns scanned for preview"
+    default: 2000
+    recommended: 2000
+    range: [1, 10000]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-MAX-COLUMNS-HELP
+  preview_max_pages:
+    type: int
+    name: "Maximum PDF pages read for preview"
+    default: 10000
+    recommended: 10000
+    range: [1, 100000]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-MAX-PAGES-HELP
+  preview_pdf_margin_share:
+    type: float
+    name: "PDF repeated header and footer margin share"
+    default: 0.05
+    recommended: 0.05
+    range: [0, 0.25]
+    topic: source_admin
+    screen: Sources > Preview
+    help: UI-SOURCE-PREVIEW-PDF-MARGIN-HELP
   excel_max_rows:
     default: 200000
     recommended: 200000

@@ -99,7 +99,7 @@ def _cell(value: Any) -> Any:
     return " ".join(str(value).split())
 
 
-def read_pdf(path: str | Path, *, max_bytes: int, max_pages: int, margin_share: float, total_words: Sequence[str],
+def read_pdf(path: str | Path | bytes, *, max_bytes: int, max_pages: int, margin_share: float, total_words: Sequence[str],
              choices: Mapping[str, Any] | None = None) -> PdfRead:
     """choices: tables {table name: {totals, direction "yes", columns{position: {...}}}}."""
     import pdfplumber

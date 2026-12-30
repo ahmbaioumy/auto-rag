@@ -349,7 +349,9 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     else:
         tables_step = ""
     add_link = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD")) if connections else ""
-    extras = add_link + "".join(pack_forms) + pdf_controls + removal
+    preview_link = ('<p><a class="button-link secondary" href="/admin/sources/preview">{}</a></p>'.format(
+        t("UI-SOURCE-PREVIEW-OPEN")) if connections else "")
+    extras = preview_link + add_link + "".join(pack_forms) + pdf_controls + removal
     return ('<div class="admin-forms source-workflow"><h1>{}</h1>{}'
             '<section><h2>{}</h2><p>{}</p>{}</section>{}'
             '<details class="source-options"><summary>{}</summary>{}</details></div>').format(
