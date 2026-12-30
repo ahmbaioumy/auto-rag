@@ -2223,7 +2223,9 @@ class AnswerEngine:
 
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
-        read_at = self._wall().replace(microsecond=0).isoformat()
+        # a published Build answers from its copy: the time that copy was published, never the time of asking
+        read_at = (self._catalogue.topic is not None and self._catalogue.read_at
+                   or self._wall().replace(microsecond=0).isoformat())
         lines = []
         for spec, built in builds:
             plan = built.decision.plan

@@ -849,6 +849,17 @@ class Flow:
         self.press(self.admin, "form[action='/admin/update/run'] button", 60_000)
         return before
 
+    def answer_update_questions(self) -> None:
+        page = self.admin
+        self.go(page, REVIEW)
+        for _ in range(10):
+            if not page.locator("input[name=question_id]").count():
+                break
+            print("UPDATE QUESTION " + " ".join(page.locator("main article h2").first.inner_text().split())[:200], flush=True)
+            self.press(page, "button[name=choice]:not([value=other])", 120_000)
+            if page.locator("input[name=confirmed]").count():
+                self.press(page, self.button(page, "BUILD-REVIEW-CONFIRM"), 120_000)
+
     def update_now(self, name: str, limit: float = 120.0) -> list[str]:
         row = self.wait_row(self.press_update(), name, limit)
         self.shot(self.admin, name)
@@ -911,7 +922,10 @@ class Flow:
             old = self.sql(ASKED[0][2])[0][0]
             self.change("ALTER TABLE shipment ADD COLUMN pallet_count INTEGER", "UPDATE shipment SET pallet_count = shipment_id % 5 + 1")
             self.raise_units(1000)
-            row = self.update_now("91-update-now")
+            row = self.update_now("91-update-now", 600)
+            if rs.text("UI-UPDATE-WAITING-LINK") in self.update_page():  # the new column is asked about; till then: old figures
+                self.answer_update_questions()
+                row = self.update_now("91b-update-after-answer", 600)
             self.ok("Update now ends with a successful run", self.succeeded(row), " | ".join(row))
             self.ok("the run names the changed table", len(row) > 3 and "shipment" in " ".join(row[3:]), " | ".join(row))
             self.ok("the data really changed", self.sql(ASKED[0][2])[0][0] != old)
@@ -1001,7 +1015,7 @@ class Flow:
             self.both_sign_in()
 
     def data_line(self) -> str:
-        found = re.search(r"Answers currently use the last good data[^\n]*", self.update_page())
+        found = re.search(r"Answers (?:currently use the last good data|use data read at)(?:(?!Last try)[^\n])*", self.update_page())
         return found.group(0) if found else ""
 
     def sources_open(self) -> None:
