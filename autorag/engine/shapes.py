@@ -42,13 +42,14 @@ def one_form(parts: Sequence[tuple[Mapping[str, Any], Any]], table_of: Callable[
 
 # ---- the time between two dates of one row ------------------------------------------------------------------------------------
 
-MADE = ("times", "filled")  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
-PIECES = ("dayof", "weekof", "weekday", "hourof", "halfhour", "quarter")  # one piece of one date, to group or keep by
-_PIECE_WORDS = {"DATE_OF": "dayof", "WEEK_OF": "weekof", "WEEKDAY": "weekday", "HOUR_OF": "hourof",
+PAIRS = ("absgap", "paired")  # of two numbers of one row: |a - b|; b where a is filled (the base of that difference)
+MADE = ("times", "filled", *PAIRS)  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
+PIECES = ("dayof", "weekof", "monthof", "weekday", "hourof", "halfhour", "quarter")  # one piece of one date, to group or keep by
+_PIECE_WORDS = {"DATE_OF": "dayof", "WEEK_OF": "weekof", "MONTH_OF": "monthof", "WEEKDAY": "weekday", "HOUR_OF": "hourof",
                 "HALF_HOUR_OF": "halfhour", "QUARTER_HOUR_OF": "quarter"}
 _PIECE = re.compile(r"\b(" + "|".join(_PIECE_WORDS) + r")\s*\(\s*([^()]+?)\s*\)", re.IGNORECASE)
 _AGO = re.compile(r"\b(TODAY|YESTERDAY|DAYS_AGO|WEEK_START|WEEK_END)\b(?:\s*\(\s*(\d{0,4})\s*\))?", re.IGNORECASE)
-_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|(?:dayof|weekof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
+_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|(?:dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 _DATEDIFF = re.compile(r"\bDATEDIFF\s*\(", re.IGNORECASE)
 
 
@@ -114,7 +115,8 @@ def with_gaps(catalogue: Any, plan: Any) -> Any:
         numbers, piece = found["kind"] in MADE, piece_of(name)
         if any(e is None or e.kind != gm.COLUMN or e.table != found["table"] for e in ends) \
                 or (not numbers and any(e.role != gm.R_DATE for e in ends)) \
-                or (numbers and (not ends[0].per_row or ends[0].base != ends[1].column)):  # the confirmed base only
+                or (numbers and found["kind"] not in PAIRS and (not ends[0].per_row or ends[0].base != ends[1].column)) \
+                or (found["kind"] in PAIRS and any(e.per_row or e.role == gm.R_DATE for e in ends)):  # the confirmed base only
             raise cg.Refused(cg.UNKNOWN, name=name)
         if piece:
             said = get_message(f"PIECE-{piece.upper()}", date=ends[0].name)

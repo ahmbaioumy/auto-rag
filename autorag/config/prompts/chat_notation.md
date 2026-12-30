@@ -24,7 +24,12 @@ THE STATEMENT
 - WHERE: conditions joined by AND (also OR, NOT where the line above allows); each compares one column with one value: = <> < <= > >=.
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
 - By day, week, weekday, hour or part of an hour: GROUP BY DATE_OF(c), WEEK_OF(c), WEEKDAY(c), HOUR_OF(c),
-  HALF_HOUR_OF(c) or QUARTER_HOUR_OF(c) and select it; keep one weekday with WEEKDAY(c) = 'Monday'.
+  HALF_HOUR_OF(c), QUARTER_HOUR_OF(c) or MONTH_OF(c) and select it; keep one weekday with WEEKDAY(c) = 'Monday'.
+- Plan against actual: SUM(actual) - SUM(plan); in percent (SUM(actual) - SUM(plan)) * 100.0 / SUM(plan); the weighted
+  error (WAPE) SUM(ABS(actual - plan)) * 100.0 / SUM(actual); bias SUM(plan - actual) * 100.0 / SUM(actual). Plan and
+  actual in two tables: (SELECT SUM(a) FROM t1 WHERE ...) - (SELECT SUM(p) FROM t2 WHERE ...).
+- Running total: RUNNING_TOTAL(SUM(c)); rolling average over n periods: ROLLING_AVG(SUM(c), n); both with GROUP BY
+  DATE_OF, WEEK_OF or MONTH_OF. Median and percentiles are UNSUPPORTED.
 - Days counted from today (never write a date for them): YESTERDAY, TODAY, DAYS_AGO(7) (same day last week),
   WEEK_START(1) and WEEK_END(1) (last week: c >= WEEK_START(1) AND c < WEEK_END(1); one day: c >= YESTERDAY AND c < TODAY;
   the last 4 Mondays: c >= DAYS_AGO(28) AND c < TODAY AND WEEKDAY(c) = 'Monday').

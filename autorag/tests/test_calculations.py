@@ -230,3 +230,63 @@ def test_days_without_rows_are_named(gates):
     assert out.message_id is None, out.message
     assert closed in str(out.note_texts), (out.note_texts, out.text)
     assert "gm_gap" not in str(out.read_note), out.read_note
+
+
+# ---- shape 5: plan against actual, from two columns and from two tables --------------------------------------------------------
+
+def _plans(db) -> None:
+    """A farm: planned and picked weight per field and month (some not yet picked), and two tables of money."""
+    rng = random.Random(31)
+    db.execute("CREATE TABLE picks (pick_id INTEGER PRIMARY KEY, field TEXT NOT NULL, month_date DATE NOT NULL, "
+               "planned INTEGER NOT NULL, picked INTEGER)")
+    rows = []
+    for i in range(1, 97):
+        planned = rng.randrange(50, 500)
+        rows.append((i, ("north", "south", "west")[i % 3], f"2024-{i % 12 + 1:02d}-01", planned,
+                     None if i % 13 == 0 else max(0, planned + rng.randrange(-60, 90))))
+    db.executemany("INSERT INTO picks VALUES (?,?,?,?,?)", rows)
+    for name in ("budget", "spend"):
+        db.execute(f"CREATE TABLE {name} (line_id INTEGER PRIMARY KEY, spent_on DATE NOT NULL, {name}_amount INTEGER NOT NULL)")
+        db.executemany(f"INSERT INTO {name} VALUES (?,?,?)",
+                       [(i, f"2024-{i % 12 + 1:02d}-10", rng.randrange(100, 900)) for i in range(1, 61)])
+
+
+@pytest.fixture(scope="module")
+def farm(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "farm", _plans)
+    yield app
+    world.close()
+
+
+def test_difference_percent_bias_and_weighted_error(farm):
+    both = "FROM picks WHERE picked IS NOT NULL"
+    _check(farm, "SELECT SUM(ABS(picked - planned)) * 100.0 / SUM(picked) FROM picks",
+           f"SELECT SUM(ABS(picked - planned)) * 100.0 / SUM(picked) {both}")
+    _check(farm, "SELECT field, SUM(ABS(planned - picked)) / SUM(picked) FROM picks WHERE YEAR(month_date) = 2024 GROUP BY field",
+           f"SELECT field, SUM(ABS(picked - planned)) * 1.0 / SUM(picked) {both} GROUP BY field")
+    _check(farm, "SELECT SUM(picked) - SUM(planned) FROM picks", "SELECT SUM(picked) - SUM(planned) FROM picks")
+    _check(farm, "SELECT (SUM(picked) - SUM(planned)) * 100.0 / SUM(planned) FROM picks",
+           "SELECT (SUM(picked) - SUM(planned)) * 100.0 / SUM(planned) FROM picks")
+    _refused(farm, "SELECT AVG(ABS(picked - planned) * 1.0 / picked) FROM picks",
+             _ran(farm, "SELECT AVG(ABS(picked - planned) * 1.0 / picked) FROM picks")[1])
+    _closed(farm, "SELECT SUM(ABS(picked - planned)) * 1.0 / SUM(picked) FROM picks", "picks/planned")
+
+
+def test_plan_and_actual_in_two_tables(farm):
+    _check(farm, "SELECT (SELECT SUM(spend_amount) FROM spend) - (SELECT SUM(budget_amount) FROM budget)",
+           "SELECT (SELECT SUM(spend_amount) FROM spend) - (SELECT SUM(budget_amount) FROM budget)")
+    _check(farm, "SELECT (SELECT SUM(spend_amount) FROM spend WHERE MONTH(spent_on) = 3 AND YEAR(spent_on) = 2024) * 100.0 "
+                 "/ (SELECT SUM(budget_amount) FROM budget WHERE MONTH(spent_on) = 3 AND YEAR(spent_on) = 2024)",
+           "SELECT (SELECT SUM(spend_amount) FROM spend WHERE spent_on LIKE '2024-03%') * 100.0 / "
+           "(SELECT SUM(budget_amount) FROM budget WHERE spent_on LIKE '2024-03%')")
+
+
+# ---- shape 6: running totals and rolling averages; an incomplete window has no figure ------------------------------------------
+
+def test_running_total_and_rolling_average(farm, gates):
+    _check(farm, "SELECT MONTH_OF(month_date), RUNNING_TOTAL(SUM(planned)) FROM picks GROUP BY MONTH_OF(month_date)",
+           "SELECT m, SUM(s) OVER (ORDER BY m) FROM (SELECT month_date AS m, SUM(planned) AS s FROM picks GROUP BY 1)")
+    _check(gates, "SELECT DATE_OF(entered_at), ROLLING_AVG(SUM(people), 3) FROM entries GROUP BY DATE_OF(entered_at)",
+           "WITH d AS (SELECT date(entered_at) AS day, SUM(people) AS s FROM entries GROUP BY 1) "
+           "SELECT a.day, AVG(b.s) FROM d a JOIN d b ON b.day BETWEEN date(a.day, '-2 days') AND a.day "
+           "GROUP BY a.day HAVING COUNT(*) = 3")

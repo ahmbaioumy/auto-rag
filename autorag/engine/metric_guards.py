@@ -364,7 +364,9 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
             return _piece(kind, start, tsql=tsql)
         if kind == "times":
             return exp.Paren(this=exp.Mul(this=start, expression=end))
-        if kind == "filled":
+        if kind == "absgap":
+            return exp.Abs(this=exp.Sub(this=start, expression=end))
+        if kind in ("filled", "paired"):
             return exp.Case(ifs=[exp.If(this=exp.Not(this=exp.Is(this=start, expression=exp.Null())), true=end)])
         if kind != "day":
             found = seconds(start, end)
@@ -392,7 +394,7 @@ def _piece(kind: str, value: exp.Expression, *, tsql: bool) -> exp.Expression:
         return exp.Anonymous(this=name, expressions=list(arguments))
 
     moved = value.copy()  # a night before the day begins belongs to the day before (the hour of the day stays as it is)
-    if int(day_start) and piece in ("dayof", "weekof", "weekday"):
+    if int(day_start) and piece in ("dayof", "weekof", "monthof", "weekday"):
         moved = call("DATEADD", exp.var("hour"), number(f"-{day_start}"), moved) if tsql \
             else call("datetime", moved, text(f"-{day_start} hours"))
     if tsql:
@@ -433,6 +435,10 @@ def _piece(kind: str, value: exp.Expression, *, tsql: bool) -> exp.Expression:
         return written
     if piece == "weekof":
         return week_day
+    if piece == "monthof":
+        if tsql:
+            return call("CONCAT", call("CONVERT", exp.var("varchar(7)"), day.copy(), number(23)), text("-01"))
+        return call("date", moved.copy(), text("start of month"))
     if piece == "weekday":
         names = [language.load().weekdays[(int(week_start) + at) % 7].title() for at in range(7)]
         made = pick(since, [(at + 1, f"{at + 1} {name}") for at, name in enumerate(names[:-1])], f"7 {names[-1]}")

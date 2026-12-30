@@ -412,6 +412,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         numbers = kind in shapes.MADE  # a × b and "b where a is filled": only with the confirmed base
         piece = kind.split("_")[0] in shapes.PIECES
         fits = start.per_row and start.base == end.name.casefold() if numbers else start.date and end.date
+        if kind in shapes.PAIRS:
+            fits = _numeric(start) and _numeric(end) and not (start.per_row or end.per_row)
         timed = "time" in start.type.casefold()
         if piece and not timed:
             if kind.split("_")[0] in ("hourof", "halfhour", "quarter"):

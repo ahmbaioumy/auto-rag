@@ -17,6 +17,7 @@ from sqlglot import exp
 from autorag.engine import answer_verifier as av
 from autorag.engine import compound
 from autorag.engine import generated_measures as gm
+from autorag.engine import metric_guards as mg
 from autorag.engine import shapes
 from autorag.engine.config import get_engine_setting, get_message
 
@@ -46,6 +47,7 @@ class Formula:
     top: int = 0
     low: bool = False
     empties: tuple[str, ...] = ()  # columns added up that may hold empty values
+    window: int | None = None  # over periods in order: 0 = the running total, n = the average of the last n periods
 
 
 def _unwrapped(node: exp.Expression) -> exp.Expression:
@@ -222,6 +224,8 @@ class _Reader:
 
     def read(self, node: exp.Expression) -> tuple:
         node = _unwrapped(node)
+        if isinstance(node, exp.Div) and (made := self.error_share(node)):
+            return made
         if type(node) in _ARITHMETIC:
             return (_ARITHMETIC[type(node)], self.read(node.this), self.read(node.expression))
         if isinstance(node, exp.Literal) and not node.is_string:
@@ -230,12 +234,53 @@ class _Reader:
             return ("-", ("num", Decimal(0)), self.read(node.this))
         if isinstance(node, _AGGREGATES):
             return self.aggregate(node)
+        if isinstance(node, exp.Subquery):
+            return self.other(node.this)
         raise _Not
+
+    def other(self, select: exp.Expression) -> tuple:
+        """A figure of its own table and conditions, written as (SELECT ...): plan and actual kept in two tables."""
+        if not isinstance(select, exp.Select) or select.args.get("from_") is None or len(select.expressions) != 1 \
+                or any(select.args.get(key) for key in ("group", "having", "order", "limit", "distinct")) or self.group:
+            raise _Not
+        inner = _Reader(select, self.columns)
+        inner.leaves = self.leaves
+        made = inner.read(select.expressions[0])
+        self.empties += [name for name in inner.empties if name not in self.empties]
+        return made
+
+    def error_share(self, node: exp.Div) -> tuple | None:
+        """SUM(ABS(a - b)) / SUM(a): the base is the total of the same rows that have both figures."""
+        above, below = _unwrapped(node.this), _unwrapped(node.expression)
+        times = ("num", Decimal(1))
+        if isinstance(above, exp.Mul):
+            for factor, other in ((above.this, above.expression), (above.expression, above.this)):
+                if compound._number(factor):  # noqa: SLF001
+                    times, above = ("num", Decimal(compound._number(factor))), _unwrapped(other)  # noqa: SLF001
+        if not (isinstance(above, exp.Sum) and isinstance(below, exp.Sum)):
+            return None
+        gap, base = _unwrapped(above.this), _unwrapped(below.this)
+        if not (isinstance(gap, exp.Abs) and isinstance(_unwrapped(gap.this), exp.Sub) and isinstance(base, exp.Column)):
+            return None
+        ends = [_unwrapped(gap.this).this, _unwrapped(gap.this).expression]
+        others = [e for e in ends if isinstance(e, exp.Column) and e.name.casefold() != base.name.casefold()]
+        if len(others) != 1 or self.column(base) is None or self.column(others[0]) is None:
+            return None
+        top = self.aggregate(above)
+        under = self.leaf(exp.Sum(this=_derived("paired", others[0], base)))
+        made = ("/", top, under)
+        return made if times[1] == 1 else ("*", times, made)
 
     def aggregate(self, node: exp.Expression) -> tuple:
         inner = _unwrapped(node.this)
         if isinstance(inner, exp.Case):
             return self.case(node, inner)
+        if isinstance(node, exp.Sum) and isinstance(inner, exp.Abs):  # the size of the difference in each row
+            pair = _unwrapped(inner.this)
+            if not (isinstance(pair, exp.Sub) and self.column(pair.this) is not None
+                    and self.column(pair.expression) is not None):
+                raise _Not
+            return self.leaf(exp.Sum(this=_derived("absgap", pair.this, pair.expression)))
         if isinstance(node, exp.Sum) and isinstance(inner, (exp.Add, exp.Sub)):  # several columns: each summed on its own
             left, right = exp.Sum(this=inner.this.copy()), exp.Sum(this=inner.expression.copy())
             return (_ARITHMETIC[type(inner)], self.aggregate(left), self.aggregate(right))
@@ -330,17 +375,21 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
     """`columns`: lower-case name -> the card's column (name, nullable, per_row, base). None: a plain statement, or a form
     this can not calculate (the plain reader then says so)."""
     tree = compound._parse(sql)  # noqa: SLF001
-    if not isinstance(tree, exp.Select) or tree.args.get("from_") is None or tree.args.get("having") is not None \
-            or tree.args.get("distinct") is not None or isinstance(tree.args["from_"].this, exp.Subquery) \
-            or len(list(tree.find_all(exp.Select))) != 1:
+    if not isinstance(tree, exp.Select) or tree.args.get("having") is not None or tree.args.get("distinct") is not None:
+        return None
+    if tree.args.get("from_") is None:  # only figures written as (SELECT ...), put together
+        if any(tree.args.get(key) for key in ("where", "group", "order", "limit", "joins")) or not tree.find(exp.Subquery):
+            return None
+    elif isinstance(tree.args["from_"].this, exp.Subquery) or len(list(tree.find_all(exp.Select))) != 1:
         return None
     figures = [f for f in tree.expressions if f.find(*_AGGREGATES) is not None]
     if len(figures) != 1:
         return None
     figure = _unwrapped(figures[0])
+    window, figure = _window(tree, figure)
     reader = _Reader(tree, columns)
     plain = isinstance(figure, _AGGREGATES)
-    if plain and not reader.special:
+    if plain and not reader.special and window is None:
         inner = _unwrapped(figure.this)
         column = reader.column(inner)
         two = isinstance(figure, exp.Sum) and isinstance(inner, (exp.Add, exp.Sub))
@@ -349,14 +398,59 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
             return None
     try:
         made = reader.read(figure)
-        if not reader.leaves:
+        if not reader.leaves or window is not None and not (
+                figure is not None and isinstance(figure, (exp.Sum, exp.Count)) and len(reader.leaves) == 1):
             return None
         top, low = _ranking(tree, figures[0])
+        if window is not None and top:
+            return None
     except _Not:
         return None
     divides = _divides(made)
     percent = divides and _hundred(made) and not _points(made, reader.leaves)
-    return Formula(made, tuple(reader.leaves), percent, top, low, tuple(reader.empties))
+    return Formula(made, tuple(reader.leaves), percent, top, low, tuple(reader.empties), window)
+
+
+def _window(select: exp.Select, figure: exp.Expression) -> tuple[int | None, exp.Expression]:
+    """RUNNING_TOTAL(figure) or ROLLING_AVG(figure, n) of figures by day, week or month."""
+    if not isinstance(figure, exp.Anonymous) or str(figure.this).upper() not in ("RUNNING_TOTAL", "ROLLING_AVG"):
+        return None, figure
+    running, said = str(figure.this).upper() == "RUNNING_TOTAL", figure.expressions
+    group = select.args.get("group")
+    pieces = [g for g in (group.expressions if group else ()) if isinstance(g, exp.Anonymous) and str(g.this) == mg.GAP
+              and g.expressions[0].name.split("_")[0] in ("dayof", "weekof", "monthof")]
+    if len(said) != (1 if running else 2) or len(pieces) != 1 or len(group.expressions) != 1:
+        return None, figure
+    size = 0 if running else compound._number(said[1])  # noqa: SLF001
+    if not running and (not size or not size.isdigit() or int(size) < 2):
+        return None, figure
+    return int(size), _unwrapped(said[0])
+
+
+def windowed(rows: list, window: int, piece: str) -> tuple[list, int]:
+    """(rows, how many periods have no figure): a rolling window that misses a period is never averaged over fewer."""
+    ordered = sorted(rows, key=lambda row: row[0])
+    if not window:
+        total, made = Decimal(0), []
+        for labels, value in ordered:
+            total += value
+            made.append((labels, total))
+        return made, 0
+    found = {_dt.date.fromisoformat(labels[0]): value for labels, value in ordered}
+
+    def back(day: _dt.date, steps: int) -> _dt.date:
+        if piece == "monthof":
+            index = day.year * 12 + day.month - 1 - steps
+            return _dt.date(index // 12, index % 12 + 1, 1)
+        return day - _dt.timedelta(days=steps * (7 if piece == "weekof" else 1))
+
+    made = []
+    for labels, _value in ordered:
+        day = _dt.date.fromisoformat(labels[0])
+        values = [found.get(back(day, n)) for n in range(window)]
+        if all(v is not None for v in values):
+            made.append((labels, sum(values, Decimal(0)) / window))
+    return made, len(ordered) - len(made)
 
 
 def _ranking(select: exp.Select, figure: exp.Expression) -> tuple[int, bool]:
@@ -436,6 +530,12 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
             without.append(", ".join(labels))
         else:
             rows.append((labels, value))
+    short = 0
+    if formula.window is not None:
+        split = list(reading.form.get("split") or ())
+        if len(split) != 1:
+            return way._refuse(principal_id, "CALC-NOT-THIS"), ()  # noqa: SLF001
+        rows, short = windowed(rows, formula.window, shapes.piece_of(split[0]))
     if not rows:
         return way._refuse(principal_id, "CALC-NO-BASE"), ()  # noqa: SLF001
     rows = ae.cg_top(rows, formula.top, lambda row: row[1], formula.low)
@@ -445,6 +545,9 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
     shown = replace_resources(shown, resources)
     if without and without != [""]:
         shown = ae._noted(shown, ae.AnswerNote("calc_no_base", (("groups", "; ".join(without)),), "CALC-NOTE-NO-BASE"))  # noqa: SLF001
+    if short:
+        note = ae.AnswerNote("calc_window", (("count", short), ("size", formula.window)), "CALC-NOTE-WINDOW")
+        shown = ae._noted(shown, note)  # noqa: SLF001
     if formula.empties:
         note = ae.AnswerNote("calc_empty", (("columns", ", ".join(formula.empties)),), "CALC-NOTE-EMPTY")
         shown = ae._noted(shown, note)  # noqa: SLF001
@@ -513,7 +616,10 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
         return way._refuse(principal_id, "CALC-NOTHING")  # noqa: SLF001
     for word, what in sorted(lost[0].intersection(*lost[1:]), key=str):
         marks.append(get_message("CONFIRM-M-UNUSED", word=word))
-    sentence = get_message("CALC-SAY", formula=words(formula.tree, said))
+    made_of = words(formula.tree, said)
+    sentence = get_message("CALC-SAY", formula=made_of) if formula.window is None else \
+        get_message("CALC-RUNNING", formula=made_of) if not formula.window else \
+        get_message("CALC-ROLLING", formula=made_of, size=formula.window)
     if formula.percent:
         sentence += " " + get_message("CALC-PERCENT")
     if formula.top:
@@ -534,7 +640,7 @@ def _without_gaps(form: Mapping[str, Any]) -> dict[str, Any]:
     found = shapes._GAP.fullmatch(str(form["column"]))  # noqa: SLF001
     if not found or found["kind"] not in shapes.MADE:
         return dict(form)
-    column = found["start" if found["kind"] == "times" else "end"]
+    column = found["start" if found["kind"] in ("times", "absgap") else "end"]
     return {**form, "column": f"{found['table']}.{column}"}
 
 
