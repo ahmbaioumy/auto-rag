@@ -390,6 +390,7 @@ class BuildReviewService:
         try:
             build_run.finish(self.root, self.svc, principal)
         except build_run.RunError as exc:
+            logging.getLogger(__name__).error("figures_failed reason=%s", exc)  # a reason code, no data
             return "stale" if str(exc) == "build_changed" else "failed"
         return "saved"
 

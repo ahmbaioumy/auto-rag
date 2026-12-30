@@ -13,6 +13,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import traceback
 import unittest
 from contextlib import closing
 from dataclasses import replace
@@ -26,6 +27,8 @@ from autorag.engine import answer_factory as af
 from autorag.engine import build_layer
 from autorag.engine import build_run
 from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.engine import knowledge_layer as kl
 from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
 from autorag.engine.audit import AuditStore
@@ -338,8 +341,12 @@ class Chain:
         bp.confirm_figures(self.store, source.source_id, shown)
 
     def publish(self, actor: str) -> None:
-        self.served = layer_publish.publish_run(self.data, svc=self.svc, store=self.store, egress=self.egress,
-                                                actor=actor, audit=self.audit)
+        try:
+            self.served = layer_publish.publish_run(self.data, svc=self.svc, store=self.store, egress=self.egress,
+                                                    actor=actor, audit=self.audit)
+        except Exception:  # the pages log the kind only; the data here is invented
+            traceback.print_exc()
+            raise
 
     def update(self, *, sources=None, cancelled=lambda: False, adapter=None) -> rw.Update:
         adapter = adapter or Scripted()
@@ -658,6 +665,14 @@ def test_ten_updates_of_a_second_topic(tmp_path):
             except LookupError:  # say what the layer of this topic lists
                 held = engine._catalogue_for(store.active_generation())  # noqa: SLF001
                 print("asked for", column, "listed:", [(e.id, e.kind, e.role) for e in held.entries], flush=True)
+                generation, hidden = store.active_generation(), kb.read_hidden_names(store, store.active_generation())
+                structure = kb.read_structure(store, generation, source.source_id)
+                print("scanned:", None if structure is None else [
+                    (t.name, [(c.name, c.sensitive, c.sensitive_reason) for c in t.columns]) for t in structure.tables])
+                made = kl.compute(store, generation, source.source_id, config_service=shown, pack={},
+                                  hidden=tuple(hidden), confirm_groups=False)
+                print("hidden:", hidden, "layer:", None if made is None else (
+                    [t.name for t in made.model.tables], [e.id for e in made.entries]), flush=True)
                 raise
             got.append(int(rows[0][1] or 0) if rows else 0)
         return got
