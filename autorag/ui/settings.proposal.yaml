@@ -977,6 +977,36 @@ generated_measures:
     recommended: [score, rating, rank, grade]
     range: words
     topic: "Measures"
+  result_words:
+    name: "Words of a share, rate or average (never added up)"
+    default: [rate, pct, percent, percentage, ratio, share, avg, average, mean, per]
+    recommended: [rate, pct, percent, percentage, ratio, share, avg, average, mean, per]
+    range: words
+    topic: "Measures"
+  result_description_words:
+    name: "Words in a column description that mean a share or average"
+    default: [percentage, percent, ratio, share, average, avg]
+    recommended: [percentage, percent, ratio, share, average, avg]
+    range: words
+    topic: "Measures"
+  quotient_rows:
+    name: "Rows read to find a column worked out from two others"
+    default: 500
+    recommended: 500
+    range: [10, 10000]
+    topic: "Measures"
+  quotient_min_rows:
+    name: "Rows that must agree before a column counts as worked out from two others"
+    default: 5
+    recommended: 5
+    range: [3, 1000]
+    topic: "Measures"
+  quotient_max_columns:
+    name: "Number columns of one table compared with each other"
+    default: 12
+    recommended: 12
+    range: [3, 40]
+    topic: "Measures"
   score_group_max_range:
     name: "Largest numeric range for a score grouping"
     default: 10

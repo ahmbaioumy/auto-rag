@@ -161,10 +161,10 @@ class _View:
         state = {kl.ADMIN: kl.CONFIRMED, kl.DATABASE: kl.SURE, kl.FROM_FILE: kl.SURE}.get(entry.meaning_from, kl.DOUBTFUL)
         return "<p>{}{}</p>".format(escape(text), self.tag(entry.meaning_from, state))
 
-    def button(self, action: str, fields: Mapping[str, str], label: str, secondary: bool = False) -> str:
+    def button(self, action: str, fields: Mapping[str, str], label: str, secondary: bool = False, **values: str) -> str:
         inputs = "".join('<input type="hidden" name="{}" value="{}">'.format(escape(k), escape(v)) for k, v in fields.items())
         return '<form method="post" action="/admin/understood/{}">{}{}<button type="submit"{}>{}</button></form>'.format(
-            action, self.hidden, inputs, ' class="secondary"' if secondary else "", self.say(label))
+            action, self.hidden, inputs, ' class="secondary"' if secondary else "", self.say(label, **values))
 
     def field(self, ident: str, name: str, label: str, value: str, placeholder: str = "") -> str:
         return ('<label for="{0}-{1}">{2}</label><input id="{0}-{1}" name="{1}" type="text" value="{3}" '
@@ -318,6 +318,10 @@ class _View:
         buttons = "".join(self.button("answer", {"key": doubt["key"], "choice": choice}, label, choice == "no")
                           for choice, label in (("yes", "UI-UNDERSTOOD-YES"), ("no", "UI-UNDERSTOOD-NO"))
                           if doubt.get(choice) is not None)
+        if cause == "share":
+            buttons = "".join(self.button("change", {"subject": entry.id, "choice": c},
+                                          "UI-COLUMNS-CHOICE-of" if c.startswith(gm.OF) else "UI-COLUMNS-CHOICE-" + c,
+                                          c == gm.HIDDEN, column=c[len(gm.OF):]) for c in doubt["choices"])
         change = self.change_link(entry)
         return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
                 '{}<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(
@@ -564,9 +568,9 @@ class _View:
         proposal = self.data["proposals"].get(entry.id)
         if proposal is not None:
             kind = "UI-COLUMNS-KIND-DECIMAL" if entry.role in _NUMBER_ROLES else "UI-COLUMNS-KIND-TEXT"
-            choices = [c for c in proposal.allowed if c != gm.HIDDEN] + [gm.HIDDEN]
             inner += self.select(ident, "choice", "UI-UNDERSTOOD-USE-FIELD",
-                                 [(c, self.say(columns_view.choice_key(c, kind, proposal.kind))) for c in choices])
+                                 [(c, columns_view.choice_text(self.say, c, kind, proposal.kind))
+                                  for c in columns_view.offered(proposal)])
         return '<details class="u-line" id="{}"{}><summary>{}{}</summary>{}<p>{}</p>{}</details>'.format(
             _anchor(entry.id), " open" if entry.id == self.open_id else "", self.name(entry),
             self.tag(entry.origin, entry.state), self.meaning(entry), self.names(entry), self.form(entry.id, inner))

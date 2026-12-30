@@ -19,6 +19,9 @@ from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
+import sqlglot
+from sqlglot import exp
+
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
 from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
@@ -900,6 +903,42 @@ def _start(form: Mapping[str, Any]) -> str:
     return str(form.get("from") or f"{form['year']:04d}-{form['month'] or 1:02d}")
 
 
+def _per_row(layer: Any, sql: str) -> str:
+    """Why the statement adds up or averages a column that is itself a result per row ("" = it does not): said as it is,
+    the reader of statements only knows "not allowed"."""
+    blocked: dict[tuple[str, str], Any] = {}
+    for table in layer.tables:
+        for identifier in layer.columns(table):
+            entry = layer.raw.get(identifier)
+            if entry is not None and entry.per_row:
+                blocked[(table.split(".")[-1].casefold(), entry.column.casefold())] = entry
+    if not blocked:
+        return ""
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return ""
+    tables = {t.name.casefold() for t in tree.find_all(exp.Table)}
+    for total in tree.find_all(exp.Sum, exp.Avg):
+        value = total.this
+        while isinstance(value, (exp.Cast, exp.Paren, exp.Distinct, exp.Case)):
+            if isinstance(value, exp.Case):
+                value = value.args["ifs"][0].args.get("true")
+            elif isinstance(value, exp.Distinct):
+                value = value.expressions[0]
+            else:
+                value = value.this
+        if not isinstance(value, exp.Column):
+            continue
+        for (table, column), entry in blocked.items():
+            if column == value.name.casefold() and table in tables:
+                operation = dict(entry.operations)
+                if isinstance(total, exp.Avg) and operation.get(gm.OP_AVG):
+                    continue
+                return cg.PER_ROW_BASE if entry.base else cg.PER_ROW
+    return ""
+
+
 def differences(one: Mapping[str, Any], two: Mapping[str, Any]) -> tuple[str, str] | None:
     """What the two plans of a comparison are called: their periods, or the one value they differ in. None: they differ in
     more, or in nothing."""
@@ -1294,8 +1333,8 @@ class ConfirmWay:
                               "second_seconds": round(time.monotonic() - began, 2)}
             return got[2][0] if got[0] == "plan" and got[1] == compound.ONE else None
         for _again in range(self._set("confirm_repairs")):
-            if made[0] != "refused":
-                break
+            if made[0] != "refused" or made[1] in (get_message(cg.PER_ROW), get_message(cg.PER_ROW_BASE)):
+                break  # no other statement makes a right figure of a result per row
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
                               principal_id, system, deadline, grammar)
@@ -1351,6 +1390,8 @@ class ConfirmWay:
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
         sql = shapes.marked(sql.strip())
+        if why := _per_row(layer, sql):
+            return "refused", get_message(why), ""
         groups = layer.kept_in_parts()
         flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
         taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)

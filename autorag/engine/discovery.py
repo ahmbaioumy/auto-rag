@@ -142,6 +142,8 @@ class ColumnInfo(_SnapModel):
     cumulative: bool = Field(default=False, exclude_if=lambda value: not value)
     first_date: bool = Field(default=False, exclude_if=lambda value: not value)
     part_of_one: bool = Field(default=False, exclude_if=lambda value: not value)  # fractions from 0 to 1, not all zero
+    # "a/b": in every row read, this number is the quotient (or per cent) of two other columns of the row
+    quotient_of: str = Field(default="", exclude_if=lambda value: not value)
 
     @property
     def about_a_person(self) -> bool:
@@ -152,6 +154,54 @@ class ColumnInfo(_SnapModel):
     @classmethod
     def _bounds_finite(cls, value: Any) -> Any:
         return _finite(value)
+
+
+def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -> dict[str, str]:
+    """{column: "a/b"} for every column that in EVERY row read equals a / b or 100 * a / b of two other columns, as far as its
+    own decimals go. A whole number counts only as a per cent of two whole numbers (a count is no quotient). Where two of the
+    found columns are each other's quotient (a = b * c) neither is named: which one is the result is not proven."""
+    values: dict[str, list[float | None]] = {}
+    for name in names:
+        column: list[float | None] = []
+        for row in rows:
+            try:
+                number = float(row[name]) if row.get(name) is not None else None
+            except (TypeError, ValueError):
+                number = None
+            column.append(number)
+        values[name] = column
+    decimals = {n: max((len(f"{v:.6f}".rstrip("0").split(".")[1]) for v in values[n] if v is not None), default=0)
+                for n in names}
+    varied = {n for n in names if len({v for v in values[n] if v is not None}) > 1}
+
+    def holds(c: str, a: str, b: str, scale: int) -> bool:
+        slack = 0.5 * 10 ** -decimals[c] * 1.0001
+        seen = 0
+        for got, top, under in zip(values[c], values[a], values[b]):
+            if got is None or top is None or not under:
+                continue
+            if abs(got - scale * top / under) > slack + 1e-9 * abs(got):
+                return False
+            seen += 1
+        return seen >= least
+
+    found: dict[str, tuple[str, str]] = {}
+    for c in names:
+        if c not in varied:
+            continue
+        for a in names:
+            for b in names:
+                if len({a, b, c}) != 3 or a not in varied or b not in varied or c in found:
+                    continue
+                for scale in (1, 100):
+                    if not decimals[c] and (scale == 1 or decimals[a] or decimals[b]
+                                            or any(v is not None and not 0 <= v <= 100 for v in values[c])):
+                        continue
+                    if holds(c, a, b, scale):
+                        found[c] = (a, b)
+                        break
+    mutual = {c for c, (a, b) in found.items() if b in found and found[b] == (a, c)}
+    return {c: f"{a}/{b}" for c, (a, b) in found.items() if c not in mutual}
 
 
 class TableInfo(_SnapModel):
@@ -1150,6 +1200,28 @@ class _Scanner:
             c.share_of_one = _between_zero_and_one(row.get(f"lo{i}"), row.get(f"hi{i}"))
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
+    def quotients(self, conn: ReadOnlySqlConnector, t: TableInfo) -> None:
+        """Which numbers of a table are worked out from two others of the same row (`quotient_columns`); names only are kept."""
+        keys = {c for k in (t.primary_key, *t.unique_keys) for c in k}
+        numbers = [c for c in t.columns if not c.sensitive and not c.coded and not c.unreadable and not c.not_comparable
+                   and c.name not in keys and self._family(c.type_name) == "number"]
+        numbers = numbers[: int(self.svc.engine_setting("generated_measures", "quotient_max_columns"))]
+        if len(numbers) < 3:
+            return
+        cols = ", ".join(self._q(c.name) for c in numbers)
+        top = int(self.svc.engine_setting("generated_measures", "quotient_rows"))
+        try:
+            rows = self._run(conn, self._top(top, f"FROM {self._ref(t.schema_name, t.name)}", cols))
+        except (_BudgetExhausted, EgressBlockedError):
+            raise
+        except Exception:
+            self.spot("profile_failed", schema=t.schema_name, table=t.name, column=numbers[0].name)
+            return
+        found = quotient_columns([c.name for c in numbers], rows,
+                                 int(self.svc.engine_setting("generated_measures", "quotient_min_rows")))
+        for c in numbers:
+            c.quotient_of = found.get(c.name, "")
+
     def _mask_sample(self, value: Any) -> Any:
         value = _finite(value)
         if not self.mask_on or value is None:
@@ -1383,6 +1455,7 @@ class _Scanner:
             self.min_max(conn, t)
         for t in live:
             self.samples(conn, t, raw, exempt)
+            self.quotients(conn, t)
         from autorag.engine import person_evidence  # late: it imports generated_measures, which imports this module
 
         person_evidence.judge(tables, values, [((fk.schema_name, fk.table, fk.columns[0]), (fk.ref_schema, fk.ref_table, fk.ref_columns[0]))

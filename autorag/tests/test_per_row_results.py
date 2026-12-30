@@ -87,7 +87,10 @@ def _message(app, statement: str) -> str:
     catalogue = engine.catalogue_now()
     engine._tls.catalogue = catalogue  # noqa: SLF001
     layer = confirm_way.Layer(catalogue, way.way._listing(catalogue, user), "")  # noqa: SLF001
-    kind, statements = way._read(layer, statement)[1:3]  # noqa: SLF001
+    made = way._read(layer, statement)  # noqa: SLF001
+    if made[0] != "plan":
+        return str(made[1])
+    kind, statements = made[1], made[2]
     form, joins = statements[0]
     out, _rows = way.figures(confirm_way.Reading(form, tuple(joins), "", (), kind,
                                                  tuple((f, tuple(j)) for f, j in statements)), user)

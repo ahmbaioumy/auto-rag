@@ -2268,6 +2268,31 @@ generated_measures:
     recommended: 10
     range: [1, 100000]
     topic: measures
+  result_words:
+    default: [rate, pct, percent, percentage, ratio, share, avg, average, mean, per]
+    recommended: [rate, pct, percent, percentage, ratio, share, avg, average, mean, per]
+    range: words
+    topic: measures
+  result_description_words:
+    default: [percentage, percent, ratio, share, average, avg]
+    recommended: [percentage, percent, ratio, share, average, avg]
+    range: words
+    topic: measures
+  quotient_rows:
+    default: 500
+    recommended: 500
+    range: [10, 10000]
+    topic: measures
+  quotient_min_rows:
+    default: 5
+    recommended: 5
+    range: [3, 1000]
+    topic: measures
+  quotient_max_columns:
+    default: 12
+    recommended: 12
+    range: [3, 40]
+    topic: measures
   count_number_words:
     default: [number, num, nbr]
     recommended: [number, num, nbr]

@@ -38,6 +38,10 @@ OPENED_CLOSED = "closed"  # an opened column (answer_model.Q_OPENED) that is clo
 WAITS = "changed"  # never stored: an update changed the column, nothing is used by itself until the admin decides
 SUM, AVG, LAST, USE, HIDDEN, WITHDRAWN = "sum", "avg", "last", "use", "hidden", "withdrawn"
 CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
+# a column that is itself a result per row (`per_row_of`): never added up; the admin says what it is a share of ("of:column")
+# or that it is one measured value per row (EACH: then, and only then, a plain average)
+EACH, OF = "each", "of:"
+P_RESULT = "per_row_result"
 CLEAR, DOUBTFUL = "clear", "doubtful"
 READY, WAITING = "ready", "waiting"
 # proposal kinds (why a column is in the admin list)
@@ -142,6 +146,8 @@ class Settings:
     group_distinct_share: float | None = None
     person_list_max_values: int | None = None
     score_group_max_range: int | None = None
+    result_words: frozenset[str] = frozenset()
+    result_description_words: frozenset[str] = frozenset()
 
     @classmethod
     def read(cls, service: ConfigService) -> "Settings":
@@ -177,7 +183,8 @@ class Settings:
                    words("person_title_words"),
                    float(service.engine_setting(_SECTION, "group_distinct_share")),
                    int(service.engine_setting(_SECTION, "person_list_max_values")),
-                   int(service.engine_setting(_SECTION, "score_group_max_range")))
+                   int(service.engine_setting(_SECTION, "score_group_max_range")),
+                   result_words=words("result_words"), result_description_words=words("result_description_words"))
 
 
 @dataclass(frozen=True)
@@ -276,6 +283,8 @@ class Entry:
         return tuple(op for op, ready in self.operations if not ready)
     holds: str = ""  # a stock: "single" or "daily" (`_state_of`)
     nullable: bool = True  # the column may be empty
+    per_row: str = ""  # the column is itself a result per row (`per_row_of`): never added up, no plain average
+    base: str = ""  # the column the admin says it is a share of
 
 
 @dataclass(frozen=True)
@@ -478,6 +487,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             specs.append(GeneratedSpec(ident, shown[0], f"COUNT(DISTINCT {ident})", shown[1:],
                                        _text(config_service, "MEA-DEF-KEYS", column=column, table=table) + date_words, READY, plan,
                                        column, RANK_COUNT))
+        bases = tuple(c.name for c in info.columns if (plan, c.name) in usable and _is_number(usable[(plan, c.name)])
+                      and (plan, c.name) not in keyed and (plan, c.name) not in linked and not is_coded(c.name, settings)
+                      and not per_row_of(c.name, usable[(plan, c.name)], settings))
         for c in info.columns:
             place = (plan, c.name)
             column_info = listable.get(place)
@@ -492,7 +504,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             decision = chosen.get(subject)
             if decision is not None and decision.choice == HIDDEN:
                 proposals.append(_proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision,
-                                           currency=currency,
+                                           currency=currency, bases=bases,
                                            role=(table_projection or {}).get(c.name, {}).get("role", "")))
                 continue
             base = _ident(plan, c.name)
@@ -504,6 +516,9 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             single = _state_of(plan, info, usable, settings) == "single"
             allowed = _allowed(c.name, settings, number, role, single, column_info.cumulative,
                                _is_rate(c.name, column_info, settings))
+            if per_row_of(c.name, column_info, settings):
+                allowed = (AVG, USE, HIDDEN) if confirmed == EACH else (USE, HIDDEN)
+                confirmed = AVG if confirmed == EACH else confirmed
             if confirmed and confirmed not in allowed:
                 confirmed = ""  # a choice the rules forbid (sum of a rate) is never used, whatever is stored
             additivity = _ADDITIVE if confirmed in (SUM, AVG) else _NON_ADDITIVE
@@ -512,7 +527,7 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             extra = status_words + (_text(config_service, "MEA-DEF-OFFSET", column=c.name) if offset else "")
             own = decision if confirmed else None
             proposal = _proposal(config_service, settings, plan, table, c.name, column_info, dated, shared, decision, kind_ok,
-                                 currency, role, single)
+                                 currency, role, single, bases)
             if ((_mixed(info, settings) or _unit_unsaid(c.name, settings, info)) and role in (R_AMOUNT, R_PRICE, R_QUANTITY)
                     and proposal.certainty != DOUBTFUL):  # a reason already given stays
                 proposal = replace(proposal, proposal="", certainty=DOUBTFUL,
@@ -728,7 +743,8 @@ def _as_number(value: Any) -> float | None:
 
 def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settings, role: str, decision: Any,
                        personal: bool, mixed: bool = False, basis: str = "both",
-                       state: str = "", unsaid: bool = False) -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
+                       state: str = "", unsaid: bool = False,
+                       result: str = "") -> tuple[tuple[tuple[str, bool], ...], tuple[str, ...]]:
     """The operations of one column, as `_allowed` and the admin's one decision say: counting different values at once (a personal
     column only after "use"), everything that shows or adds a value after the confirmation."""
     kind_ok = decision is None or not decision.column_kind or decision.column_kind == base_type(info.type_name)
@@ -743,6 +759,9 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
         return tuple(found), ()
     allowed = _allowed(column, settings, number and not date, role, state == "single", info.cumulative,
                        _is_rate(column, info, settings))
+    if result:  # never added up; a plain average only after "one measured value per row"
+        allowed = (AVG, USE, HIDDEN) if confirmed == EACH else (USE, HIDDEN)
+        confirmed = AVG if confirmed == EACH else confirmed
     confirmed = confirmed if confirmed in allowed else ""
     for choice, operation in ((SUM, OP_SUM), (AVG, OP_AVG), (LAST, OP_LAST)):
         if choice in allowed:
@@ -761,7 +780,7 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
             and not (mixed and role == R_QUANTITY) and not unsaid:
         plain.add(OP_SUM)
     # a state (stock, balance) proven by its key: added over things, in a daily table only on one day (the newest)
-    if (role == R_STOCK and state and decision is None and not info.negative and not info.cumulative
+    if (role == R_STOCK and state and decision is None and not result and not info.negative and not info.cumulative
             and not _has(column, settings.doubtful_words)):
         if state == "single":
             plain.add(OP_SUM)
@@ -876,8 +895,10 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             state = _state_of(plan, info, usable, settings) if role == R_STOCK else ""
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
+            result = per_row_of(c.name, found, settings) if role not in (R_ID, R_YESNO) else ""
             operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
-                                                       basis, state, _unit_unsaid(c.name, settings, info))
+                                                       basis, state, _unit_unsaid(c.name, settings, info), result)
+            choice = str(getattr(decision, "choice", "") or "")
             if (OP_SUM in dict(operations)) and state != "daily":
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)
@@ -887,6 +908,8 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
                                  automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state,
+                                 per_row=result if choice != EACH else "",
+                                 base=choice[len(OF):] if result and choice.startswith(OF) else "",
                                  nullable=c.nullable and c.name not in info.primary_key))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
@@ -1072,6 +1095,22 @@ def _is_rate(column: str, info: discovery.ColumnInfo, settings: Settings) -> boo
     return info.share_of_one and _has(column, settings.discount_words)
 
 
+def per_row_of(column: str, info: discovery.ColumnInfo, settings: Settings) -> str:
+    """Why a number is itself a result per row: "quotient" (proven from two other columns), "name" (its name or description
+    says share, rate, average, per, or has a % sign), "values" (parts of one and the name claims no amount: in doubt), "" no.
+    The mean of such values of unequal rows is a wrong number."""
+    if not _is_number(info) or _is_date(info, settings):
+        return ""
+    if info.quotient_of:
+        return "quotient"
+    said = (info.comment or "").casefold()
+    if (_has(column, settings.result_words) or "%" in column or "%" in said or _is_rate(column, info, settings)
+            or set(re.findall(r"[a-z]+", said)) & settings.result_description_words):
+        return "name"
+    claims = (*settings.amount_words, *settings.money_words, *settings.quantity_words, *settings.stock_words)
+    return "values" if info.part_of_one and not _has(column, claims) else ""
+
+
 def _allowed(column: str, settings: Settings, number: bool = True, role: str = "", single: bool = False,
              cumulative: bool = False, rate: bool = False) -> tuple[str, ...]:
     """Dates and stored averages: smallest / largest only. Rates, percentages, ratios, scores, prices: never a sum. Balances and
@@ -1092,7 +1131,7 @@ def _allowed(column: str, settings: Settings, number: bool = True, role: str = "
 
 def _proposal(service: ConfigService, settings: Settings, plan: str, table: str, column: str, info: discovery.ColumnInfo,
               dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True,
-              currency: str | None = None, role: str = "", single: bool = False) -> Proposal:
+              currency: str | None = None, role: str = "", single: bool = False, bases: Sequence[str] = ()) -> Proposal:
     evidence = _value_evidence(info)
     number = _is_number(info) and not _is_date(info, settings)
     money = _has(column, settings.money_words) or base_type(info.type_name) in _MONEY_TYPES
@@ -1102,6 +1141,9 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
         kind, proposal, certainty, why = P_PERSONAL, "", DOUBTFUL, "MEA-WHY-PERSON-ASK" if info.person else "MEA-WHY-PERSONAL"
     elif not number:
         kind, proposal, certainty, why = P_DATE, USE, CLEAR, "MEA-WHY-DATE"
+    elif per_row_of(column, info, settings):
+        kind, proposal, certainty = P_RESULT, "", DOUBTFUL
+        why = "MEA-WHY-PER-ROW-QUOTIENT" if info.quotient_of else "MEA-WHY-PER-ROW"
     elif _has(column, settings.average_words):
         kind, proposal, certainty, why = P_STORED_AVG, "", DOUBTFUL, "MEA-WHY-STORED-AVG"
     elif _has(column, settings.doubtful_words):
@@ -1122,9 +1164,17 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
         name = _text(service, "MEA-IN-TABLE", name=name, table=spoken(table))
     stored = decision.choice if decision is not None and decision.choice not in ("", WITHDRAWN, WAITS) and kind_ok else ""
     words = {"column": column, "currency": currency} if why == "MEA-WHY-CURRENCY" else {"column": column}
-    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, _text(service, why, **words),
-                    _allowed(column, settings, number, role, single, info.cumulative,
-                             _is_rate(column, info, settings)),
+    if why == "MEA-WHY-PER-ROW-QUOTIENT":
+        words["parts"] = info.quotient_of.replace("/", " / ")
+    reason = _text(service, why, **words)
+    allowed = _allowed(column, settings, number, role, single, info.cumulative, _is_rate(column, info, settings))
+    result = per_row_of(column, info, settings) if number else ""
+    if result:
+        each = () if result == "quotient" or _has(column, settings.average_words) else (EACH,)
+        allowed = (*(f"{OF}{b}" for b in bases), *each, USE, HIDDEN)
+        if kind == P_RESULT and stored in (SUM, AVG, LAST):  # an earlier Yes that allowed the wrong figure: asked again
+            stored, reason = "", f"{reason} {_text(service, 'MEA-WHY-PER-ROW-AGAIN')}"
+    return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, reason, allowed,
                     (decision.name if decision is not None and decision.name else name), tuple(dated) if len(dated) > 1 else (),
                     stored, getattr(decision, "by", "") if stored else "", getattr(decision, "at", "") if stored else "",
                     info.type_name or "")
@@ -1188,7 +1238,7 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
     """One admin decision as the existing store's record (`answer_model.Confirmation`, kind "measure")."""
     from autorag.engine import answer_model as am  # late: answer_model imports this module
 
-    if choice not in (*CHOICES, WITHDRAWN):
+    if choice not in (*CHOICES, EACH, WITHDRAWN) and not choice.startswith(OF):
         raise ValueError(choice)
     at = (now or _dt.datetime.now(_dt.timezone.utc)).isoformat(timespec="seconds")
     return am.Confirmation(Q_MEASURE, subject, choice, table=table, column=column, name=name.strip(),
@@ -1211,7 +1261,7 @@ def current_build(store: Any, source_id: str, *, config_service: ConfigService, 
 
 # what has no safe answer without the admin: a product to add up, the names of persons, a decision whose column changed.
 # Every other doubtful column is simply not used (never added up, never shown) until somebody opens it
-ASKED = (P_PRODUCT, P_NAMES, P_KIND_CHANGED)
+ASKED = (P_PRODUCT, P_NAMES, P_KIND_CHANGED, P_RESULT)
 
 
 def is_asked(proposal: Proposal) -> bool:

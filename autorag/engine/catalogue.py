@@ -61,6 +61,7 @@ BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REF
 PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+PER_ROW, PER_ROW_BASE = "CAT-REFUSE-PER-ROW", "CAT-REFUSE-PER-ROW-BASE"
 TOPIC = "CAT-REFUSE-TOPIC"  # {why}: the approved data does not cover what was asked
 CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
@@ -522,6 +523,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     if plan.per:
         first = plan.operation if plan.things else gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
     wanted = first or (gm.OP_SUM if plan.operation == gm.SHARE else plan.operation)
+    if entry.per_row and entry.kind == gm.COLUMN:  # a result per row: never added up, no plain average over several rows
+        asked = {plan.operation, first}
+        if asked & {gm.OP_SUM, gm.SHARE, gm.OP_LAST} or (gm.OP_AVG in asked and not ready.get(gm.OP_AVG)):
+            # NEXT (with the division of sums): with `entry.base` answer the average weighted by it, here
+            raise no(PER_ROW_BASE if entry.base else PER_ROW)
     if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
         raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
