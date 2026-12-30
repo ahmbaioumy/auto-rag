@@ -134,7 +134,8 @@ class Asked:
             record.update(outcome="refused", message_id=str(out.message_id), message=str(out.message))
         else:
             rows = last.get("rows")
-            record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12])
+            record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12],
+                          answer_text=str(out.text or "")[:1200])  # a figure of the app's own reading is read from here
             if rows is None:
                 record["outcome"] = "other_way_number"
             else:
