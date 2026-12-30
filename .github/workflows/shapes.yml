@@ -23,6 +23,7 @@ jobs:
           - autorag/tests/test_shapes.py
           - autorag/tests/test_sql_notation.py autorag/tests/test_confirm_way.py autorag/tests/test_per_thing.py autorag/tests/test_compound_proof.py
           - autorag/tests/test_run_catalog.py autorag/tests/test_groupkeys.py autorag/tests/test_notation_proof.py
+          - autorag/tests/test_sql_guard.py autorag/tests/test_g4_answer_model.py autorag/tests/test_build_examples.py
     env:
       PYTHONNOUSERSITE: "1"
       PYTHONDONTWRITEBYTECODE: "1"
