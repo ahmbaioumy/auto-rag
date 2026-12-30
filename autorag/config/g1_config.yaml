@@ -86,6 +86,14 @@ copy_writer:
   # the slot of the app's key store that holds the secret key of the one-way codes of private columns
   private_code_key_slot: private_code_key
 
+# A question answered directly from the source (the switch ON).
+live:
+  time_limit_seconds: 120       # one question, waiting included (5 to 3600)
+  parallel_statements: 2        # statements running at once on one server (1 to 16)
+  poll_seconds: 0.2             # how often Stop and the time limit are looked at (0.05 to 5)
+  result_rows: 1000             # groups one answer may hold (1 to 10000)
+  moving_data_accepted: false   # the admin accepts once that figures can move while a source without snapshots is read
+
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
   batch_size: 2000            # rows written at once (100 to 100000)

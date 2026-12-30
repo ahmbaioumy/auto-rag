@@ -422,6 +422,10 @@ class TdsReadOnlyExecutor:
         self.last_tls_version: str | None = None
         self.last_cleartext_login7_count: int = 0
         self.last_client_bytes_after_handshake: int = 0
+        # A live calculation sets these: how to end its statement, and the databases to read from one moment
+        self.on_open: Callable[[Callable[[], None]], None] | None = None
+        self.snapshot_of: tuple[str, ...] = ()
+        self.snapshot_used = False
 
     @contextmanager
     def _open_connection(self, timeout: float, login_timeout: float | None = None) -> Iterator[Any]:
@@ -522,8 +526,18 @@ class TdsReadOnlyExecutor:
         with self._open_connection(timeout) as conn:
             self._verify_connection(conn)
             self._egress_guard.ensure_healthy()
+            if self.on_open is not None:
+                self.on_open(conn.close)
             cur = conn.cursor()
             try:
+                self.snapshot_used = False
+                if self.snapshot_of:  # only where every database already allows it: the app changes no setting
+                    names = {f"d{index}": name for index, name in enumerate(self.snapshot_of)}
+                    cur.execute("SELECT COUNT(*) FROM sys.databases WHERE snapshot_isolation_state = 1 AND name IN ("
+                                + ",".join(f"%({key})s" for key in names) + ")", names)
+                    if int(cur.fetchone()[0]) == len(names):
+                        cur.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+                        self.snapshot_used = True
                 if params:
                     param_dict = dict(params)
                     bound_sql = bind_named_params(sql, param_dict)
@@ -934,6 +948,15 @@ class ReadOnlySqlConnector:
             code = _connection_error_code(exc, self._config_service)
             return _FAILURE_KINDS.get(code, "database_unreachable") == "database_unreachable"
         return False
+
+    def watch_statements(self, on_open: Callable[[Callable[[], None]], None], snapshot_of: Sequence[str]) -> None:
+        """`on_open` gets the way to end each following statement; `snapshot_of`: databases to read from one moment."""
+        if isinstance(self._executor, TdsReadOnlyExecutor):
+            self._executor.on_open, self._executor.snapshot_of = on_open, tuple(snapshot_of)
+
+    @property
+    def snapshot_used(self) -> bool:
+        return bool(getattr(self._executor, "snapshot_used", False))
 
     def execute_query(
         self,

@@ -1,115 +1,66 @@
+"""What the statement reports back blocks a number by the days and columns it concerns; averages are exact."""
 from __future__ import annotations
 
-import threading
-import unittest
+import datetime as dt
+from decimal import Decimal
 from types import SimpleNamespace
 
-from autorag.engine.live_contract import LiveRequest, LiveRefusal, RefusalCode
-from autorag.engine.live_execute import ServerStatementGate, execute_many, execute_one, merge_partial_results
+import pytest
+
+from autorag.engine import generated_measures as gm
+from autorag.engine.live_contract import LiveRefusal
+from autorag.engine.live_execute import LiveCalculator
+from autorag.engine.live_sql import Ask, Statement
 
 
-class LiveExecuteTests(unittest.TestCase):
-    def _request(self) -> LiveRequest:
-        return LiveRequest({"shape": "count"}, object(), "confirmed", "actor", "rights", ("id",), ("m",), False,
-                           2.0, 100, 10000, 10, 100, 0.1, threading.Event())
-
-    def test_one_statement_checks_before_and_before_release(self) -> None:
-        seen: list[str] = []
-
-        class Connector:
-            def execute_query(self, sql, params, *, deadline):
-                seen.append("statement")
-                return [{"_value": 1, "_result_present": 1, "_issue_marker": 0}]
-
-        rows = execute_one(self._request(), Connector(), "server", SimpleNamespace(sql="SELECT 1", parameters=()),
-                           check_before=lambda _r: seen.append("before"),
-                           check_before_release=lambda _r: seen.append("release"), cancelled=lambda: False,
-                           deadline_seconds=2.0)
-        self.assertEqual(rows, [{"_value": 1}])
-        self.assertEqual(seen, ["before", "statement", "release"])
-
-    def test_cancelled_request_releases_nothing(self) -> None:
-        class Connector:
-            def execute_query(self, sql, params, *, deadline):
-                return [{"_value": 1, "_result_present": 1, "_issue_marker": 0}]
-
-        with self.assertRaises(LiveRefusal) as caught:
-            execute_one(self._request(), Connector(), "server", SimpleNamespace(sql="SELECT 1", parameters=()),
-                        check_before=lambda _r: None, check_before_release=lambda _r: None,
-                        cancelled=lambda: True, deadline_seconds=2.0)
-        self.assertEqual(caught.exception.code, RefusalCode.CANCELLED)
-
-    def test_conversion_diagnostic_refuses_the_number(self) -> None:
-        class Connector:
-            def execute_query(self, sql, params, *, deadline):
-                return [{"_value": 7, "_bad_amount": 1, "_result_present": 1}]
-
-        with self.assertRaises(LiveRefusal) as caught:
-            execute_one(self._request(), Connector(), "server", SimpleNamespace(sql="SELECT", parameters=(), diagnostics=("_bad_amount",)),
-                        check_before=lambda _r: None, check_before_release=lambda _r: None,
-                        cancelled=lambda: False, deadline_seconds=2.0)
-        self.assertEqual(caught.exception.code, RefusalCode.CONVERSION_FAILED)
-
-    def test_gate_serializes_same_server(self) -> None:
-        gate = ServerStatementGate()
-        first = gate.acquire("server", 2.0, 0.1, lambda: False)
-        result: list[bool] = []
-        thread = threading.Thread(target=lambda: result.append(gate.acquire("server", 2.0, 0.1, lambda: False).locked()))
-        thread.start()
-        first.release()
-        thread.join()
-        self.assertEqual(result, [True])
-
-    def test_partial_grouped_sums_join_by_dimensions(self) -> None:
-        merged = merge_partial_results(
-            (({"region": "North", "_value": 4}, {"region": "South", "_value": 3}),
-             ({"region": "North", "_value": 6},)),
-            shape="sum", dimensions=("region",), result_row_limit=10,
-        )
-        self.assertEqual(merged, [{"region": "North", "_value": 10}, {"region": "South", "_value": 3}])
-
-    def test_distinct_counts_use_exchanged_keys_and_refuse_over_limit(self) -> None:
-        keys = (({"region": "North", "_key": "a"}, {"region": "North", "_key": "b"}),
-                ({"region": "North", "_key": "b"}, {"region": "South", "_key": "a"}))
-        merged = merge_partial_results(keys, shape="distinct_count", dimensions=("region",),
-                                        distinct_key_limit=4, result_row_limit=10)
-        self.assertEqual(merged, [{"region": "North", "_value": 2}, {"region": "South", "_value": 1}])
-        with self.assertRaises(LiveRefusal) as caught:
-            merge_partial_results(keys, shape="distinct_count", dimensions=("region",),
-                                   distinct_key_limit=3, result_row_limit=10)
-        self.assertEqual(caught.exception.code, RefusalCode.DISTINCT_KEYS_EXCEEDED)
-
-    def test_average_merges_sum_and_count_not_local_averages(self) -> None:
-        merged = merge_partial_results(
-            (({"_sum": "10", "_count": 2},), ({"_sum": "30", "_count": 1},)),
-            shape="average", dimensions=(), result_scale=2, result_row_limit=10,
-        )
-        self.assertEqual(merged, [{"_value": "13.33"}])
-
-    def test_execute_many_runs_sources_then_merges_their_partial_groups(self) -> None:
-        class Connector:
-            def __init__(self, amount):
-                self.amount = amount
-
-            def execute_query(self, sql, params, *, deadline):
-                return [{"region": "North", "_value": self.amount, "_result_present": 1}]
-
-        request = self._request()
-        request = LiveRequest(SimpleNamespace(shape="sum", dimensions=("region",), result_scale=None), request.execution_map,
-                              request.confirmation_id, request.actor_id, request.rights_revision,
-                              request.required_columns, request.members, request.require_common_snapshot,
-                              request.deadline_seconds, request.transferred_rows, request.received_bytes,
-                              request.result_rows, request.distinct_keys, request.cancellation_poll_seconds,
-                              request.cancellation)
-        merged = execute_many(
-            request,
-            (("server-a", Connector(4), SimpleNamespace(sql="SELECT", parameters=(), diagnostics=())),
-             ("server-b", Connector(6), SimpleNamespace(sql="SELECT", parameters=(), diagnostics=()))),
-            check_before=lambda _r: None, check_before_release=lambda _r: None,
-            cancelled=lambda: False, deadline_seconds=2.0,
-        )
-        self.assertEqual(merged, [{"region": "North", "_value": 10}])
+def calculator():
+    column = lambda i, kind: SimpleNamespace(id=i, name=i, type=SimpleNamespace(kind=kind))
+    group = SimpleNamespace(columns=[column("day", "date"), column("key", "text"), column("talk", "int")],
+                            identity=SimpleNamespace(canonical_key_ids=("key",)))
+    approved = SimpleNamespace(map=SimpleNamespace(group=group,
+                                                   period_binding=SimpleNamespace(canonical_date_column_id="day")),
+                               lookups=())
+    live = LiveCalculator(None, approved, (), {}, svc=SimpleNamespace(engine_setting=lambda s, k: 100))
+    live.tables = {"jan": SimpleNamespace(name="jan")}
+    return live
 
 
-if __name__ == "__main__":
-    unittest.main()
+def month(number):
+    return SimpleNamespace(table_id="jan", period_start=dt.datetime(2025, number, 1),
+                           period_end=dt.datetime(2025, number + 1, 1))
+
+
+STATEMENT = Statement("", ("day", "key", "talk"), 0, ())
+
+
+def values(**wrong):
+    return {"kind": "values", "t": 0, "c": 0, "e0": 0, "e1": 0, "e2": 0, **wrong}
+
+
+def test_a_value_that_can_not_be_converted_blocks_only_what_uses_it():
+    live, members = calculator(), [month(1)]
+    live._blocked([values(e2=3)], STATEMENT, members, Ask(gm.ROWS))
+    with pytest.raises(LiveRefusal) as found:
+        live._blocked([values(e2=3)], STATEMENT, members, Ask(gm.OP_SUM, "talk"))
+    assert found.value.code == "VALUES_NOT_CONVERTED"
+    live._blocked([values(e2=3)], STATEMENT, members,
+                  Ask(gm.OP_SUM, "talk", start=dt.date(2025, 3, 1), end=dt.date(2025, 4, 1)))
+
+
+def test_contradicting_rows_block_their_days():
+    live, members = calculator(), [month(1)]
+    row = [{"kind": "conflict", "t": 0, "c": 1}]
+    with pytest.raises(LiveRefusal):
+        live._blocked(row, STATEMENT, members, Ask(gm.ROWS))
+    live._blocked(row, STATEMENT, members, Ask(gm.ROWS, start=dt.date(2025, 2, 1), end=dt.date(2025, 3, 1)))
+
+
+def test_an_average_is_the_exact_sum_over_the_count():
+    live = calculator()
+    rows = live._figures([{"kind": "figure", "v": Decimal(10), "w": None, "c": 4}], STATEMENT, Ask(gm.OP_AVG, "talk"),
+                         SimpleNamespace(top=0, low=False))
+    assert rows == (((), Decimal("2.5")),)
+    with pytest.raises(LiveRefusal) as found:
+        live._figures([{"kind": "figure", "v": None, "w": None, "c": 0}], STATEMENT, Ask(gm.OP_SUM, "talk"),
+                      SimpleNamespace(top=0, low=False))
+    assert found.value.code == "NO_DATA"

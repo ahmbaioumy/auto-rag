@@ -1,29 +1,18 @@
+"""The comparison way refuses a group too large to travel, before anything is read."""
 from __future__ import annotations
 
-import sqlite3
-import unittest
+from types import SimpleNamespace
 
+import pytest
+
+from autorag.engine.live_contract import LiveRefusal
 from autorag.engine.live_scan import scan_relation
-from autorag.engine.live_sql import LivePlan, MemberProjection
-from autorag.testsupport.live_topics import generate_topic
 
 
-class LiveScanTests(unittest.TestCase):
-    def test_small_group_uses_fresh_sqlite_relation_and_filters_before_aggregate(self) -> None:
-        table, records, columns = generate_topic("warehouse_stock", 628, 100)
-        selected = [row for row in records if row[columns["dimension"]] == "'; DROP TABLE x;--"]
-        with sqlite3.connect(":memory:") as db:
-            db.execute(f'CREATE TABLE "{table}" ("{columns["identity"]}" TEXT, "{columns["amount"]}" INTEGER, "{columns["dimension"]}" TEXT, "{columns["date"]}" TEXT)')
-            db.executemany(f'INSERT INTO "{table}" VALUES (?, ?, ?, ?)',
-                           [(row[columns["identity"]], row[columns["amount"]], row[columns["dimension"]], row[columns["date"]])
-                            for row in records])
-            member = MemberProjection("events-member", table, columns["identity"], {
-                "weight": columns["amount"], "region": columns["dimension"],
-            })
-            result = scan_relation(db, LivePlan("sum", "weight", filters=(("region", "=", "'; DROP TABLE x;--"),)),
-                                   (member,), max_result_rows=10)
-        self.assertEqual(result[0][0], sum(row[columns["amount"]] for row in selected))
-
-
-if __name__ == "__main__":
-    unittest.main()
+def test_too_many_rows_are_not_read(tmp_path):
+    approved = SimpleNamespace(map=SimpleNamespace(group=SimpleNamespace(
+        members=[SimpleNamespace(table_id="a", state="approved")])), lookups=())
+    package = SimpleNamespace(payload_kind="TABLE", resource_id="a", payload=SimpleNamespace(source_rows=11))
+    with pytest.raises(LiveRefusal) as found:
+        scan_relation(tmp_path, approved, [package], {}, {}, svc=None, max_rows=10)
+    assert found.value.code == "LIMIT_EXCEEDED"

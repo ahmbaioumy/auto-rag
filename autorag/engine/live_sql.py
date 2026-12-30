@@ -1,432 +1,415 @@
-"""Compile a small approved live PLAN into one bound statement per database."""
+"""The approved map as ONE read-only statement for SQL Server: the source calculates, only results travel.
+
+It does in the source what `mapped_relation` does on the copy: converts every table of the group to the canonical columns,
+rejects what that would reject, collapses equal repeats, lets the latest correction win, joins the approved lists, and only
+then filters and adds up. Everything that would block a number there comes back as a row of its own beside the figures, so
+the caller refuses instead of showing a changed figure. What can not be written exactly is refused here with its reason.
+
+The statement has one shape of row: kind, t (member), g0.. (labels), v (exact figure), w (float figure), c (count),
+e0.. (values that could not be converted, one per column)."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, localcontext
-from typing import Any
+import datetime as dt
+from dataclasses import dataclass
+from decimal import Decimal
 
+from autorag.engine import generated_measures as gm
+from autorag.engine.build_contract import ExecutionMap
+from autorag.engine.execution_map import ApprovedMap
+from autorag.engine.live_contract import SourceColumn, SourceTable, refusal
 
-_SHAPES = frozenset({"count", "distinct_count", "sum", "average", "smallest", "largest", "date_range"})
-_COMPARISONS = frozenset({"=", "<>", "<", "<=", ">", ">="})
-
-
-def quote_identifier(name: str, dialect: str) -> str:
-    if not isinstance(name, str) or not name or "\x00" in name:
-        raise ValueError("invalid_identifier")
-    quote = "[" if dialect == "tsql" else '"'
-    if quote == "[":
-        return "[" + name.replace("]", "]]" ) + "]"
-    return '"' + name.replace('"', '""') + '"'
-
-
-def quote_qualified(parts: str | tuple[str, ...], dialect: str) -> str:
-    values = (parts,) if isinstance(parts, str) else parts
-    if not values:
-        raise ValueError("qualified_identifier_required")
-    return ".".join(quote_identifier(item, dialect) for item in values)
+BINARY = "Latin1_General_100_BIN2"  # sql_connector's one allowed collation: texts compared letter by letter
+_TEXT = ("char", "varchar", "nchar", "nvarchar")
+_INTEGER = ("tinyint", "smallint", "int", "bigint", "bit")
+_EXACT = ("decimal", "numeric", "money", "smallmoney")
+_FLOAT = ("float", "real")
+_TEXT_PLACES = 12  # decimals a number written as text may have; more is refused, never rounded
 
 
 @dataclass(frozen=True)
-class LivePlan:
-    shape: str
-    measure_id: str | None = None
-    dimensions: tuple[str, ...] = ()
-    filters: tuple[tuple[str, str, Any], ...] = ()
-    period_column_id: str | None = None
-    start: Any = None
-    end: Any = None
-    result_scale: int | None = None
+class Member:
+    table: SourceTable
+    database: str
+    schema: str
+    start: dt.date
+    end: dt.date
+    source_id: str  # as the map names it
 
 
 @dataclass(frozen=True)
-class MemberProjection:
-    member_id: str
-    table_name: str | tuple[str, ...]
-    row_id_column: str
-    columns: dict[str, str]
-    conversions: dict[str, tuple[str, ...]] = field(default_factory=dict)
-    numeric_types: dict[str, tuple[str, int | None, int | None]] = field(default_factory=dict)
-    identity_columns: tuple[str, ...] = ()
-    precedence_columns: tuple[str, ...] = ()
+class Ask:
+    """One calculation in canonical ids. `filters`: (column id, comparison, stored value); `groups`: column id | month | year."""
+
+    operation: str
+    measure: str = ""
+    filters: tuple[tuple[str, str, str], ...] = ()
+    groups: tuple[str, ...] = ()
+    start: dt.date | None = None
+    end: dt.date | None = None
 
 
 @dataclass(frozen=True)
-class LiveSourceMember:
-    table_id: str
-    database_id: str
-    schema_name: str
-    table_name: str
-    columns: dict[str, str]
-    column_types: dict[str, tuple[str, int | None, int | None]]
-    column_nullable: dict[str, bool]
-    unique_keys: tuple[tuple[str, ...], ...]
-
-    @classmethod
-    def from_package(cls, package: Any, *, database_id: str, schema_name: str) -> "LiveSourceMember":
-        if getattr(package, "payload_kind", None) != "TABLE":
-            raise ValueError("live_source_table_package_required")
-        payload = package.payload
-        names = {column.resource.id: str(column.resource.name) for column in payload.columns}
-        types = {column.resource.id: (column.type.kind, column.type.precision, column.type.scale)
-                 for column in payload.columns}
-        nullable = {column.resource.id: column.nullable for column in payload.columns}
-        keys = tuple(tuple(key.columns) for key in payload.keys
-                     if key.validated and key.kind in ("primary", "unique"))
-        return cls(str(payload.table.id), database_id, schema_name, str(payload.table.name), names, types, nullable, keys)
+class Link:
+    via: str
+    column: str
+    place: int
+    tables: tuple[tuple[str, SourceTable, str, str], ...]  # (database, table, schema, source id)
+    keys: tuple[SourceColumn, ...]
+    values: tuple[SourceColumn, ...]
+    block_unmatched: bool
 
 
 @dataclass(frozen=True)
-class CompiledQuery:
+class Statement:
     sql: str
-    parameters: dict[str, Any]
-    dependencies: tuple[str, ...]
-    diagnostics: tuple[str, ...]
+    columns: tuple[str, ...]  # canonical ids of the e0.. flags
+    places: int  # decimals of v
+    links: tuple[Link, ...]
 
 
-def register_sqlite_functions(connection: Any) -> None:
-    """Install strict exact-conversion primitives on the private comparison connection."""
-    class ExactAggregate:
-        def __init__(self) -> None:
-            self.mode = ""
-            self.values: list[Decimal] = []
+def quote(name: str) -> str:
+    if not name or "\x00" in name:
+        raise refusal("MAP_INVALID")
+    return "[" + name.replace("]", "]]") + "]"
 
-        def step(self, value: Any, mode: str, scale: int | None) -> None:
-            if value is None:
-                return
-            self.mode = mode
-            self.values.append(Decimal(str(value)))
 
-        def finalize(self) -> int | str | None:
-            if not self.values:
-                return None
-            digits = max(len(value.as_tuple().digits) - value.as_tuple().exponent for value in self.values)
-            with localcontext() as context:
-                context.prec = digits + len(str(len(self.values))) + 1
-                if self.mode == "sum":
-                    result = sum(self.values, Decimal(0))
-                elif self.mode == "smallest":
-                    result = min(self.values)
-                else:
-                    result = max(self.values)
-            if result == result.to_integral_value():
-                return int(result)
-            return format(result, "f")
+def literal(value: str) -> str:
+    return "N'" + value.replace("'", "''") + "'"
 
-    def affine_decimal(value: Any, factor: str, offset: str) -> Decimal:
-        number, multiplier, base = Decimal(str(value)), Decimal(factor), Decimal(offset)
-        fractional = max(0, -number.as_tuple().exponent - multiplier.as_tuple().exponent,
-                         -base.as_tuple().exponent)
-        whole = max(1, number.adjusted() + multiplier.adjusted() + 2, base.adjusted() + 1)
-        with localcontext() as context:
-            context.prec = whole + fractional
-            return number * multiplier + base
 
-    def affine(value: Any, factor: str, offset: str, kind: str, precision: int | None, scale: int | None) -> str | None:
-        if value is None:
-            return None
-        try:
-            result = affine_decimal(value, factor, offset)
-            if kind == "int":
-                if result != result.to_integral_value():
-                    return None
-            elif kind == "decimal" and scale is not None:
-                quantized = result.quantize(Decimal(1).scaleb(-scale))
-                if quantized != result:
-                    return None
-                result = quantized
+def _day(value: dt.date) -> str:
+    return f"CONVERT(date, '{value.isoformat()}', 23)"
+
+
+def _same_text(expression: str, value: str) -> str:
+    """Equal letter by letter; the server alone would ignore blanks at the end."""
+    return (f"{expression} = {literal(value)} AND DATALENGTH(CAST({expression} AS NVARCHAR(4000))) = "
+            f"{len(value.encode('utf-16-le'))}")
+
+
+def _raw(column: SourceColumn, alias: str) -> str:
+    collate = f" COLLATE {BINARY}" if column.native in _TEXT else ""
+    return f"{quote(column.name)}{collate} AS {alias}"
+
+
+def _number_of_text(r: str) -> str:
+    """A text as `mapped_relation` reads a number: digits, one optional point, one optional minus. Else NULL."""
+    t = f"LTRIM(RTRIM({r}))"
+    u = f"CASE WHEN {t} LIKE '-%' THEN SUBSTRING({t}, 2, 4000) ELSE {t} END"
+    fine = "[0-9]" * (_TEXT_PLACES + 1)
+    return (f"CASE WHEN {u} <> '' AND NOT ({u}) LIKE '%[^0-9.]%' AND NOT ({u}) LIKE '.%' AND NOT ({u}) LIKE '%.' "
+            f"AND NOT ({u}) LIKE '%.%.%' AND NOT ({u}) LIKE '%.{fine}%' "
+            f"THEN TRY_CONVERT(DECIMAL(25, {_TEXT_PLACES}), {t}) END")
+
+
+def _value(column_kind: str, places: int, mapping, source: SourceColumn, r: str) -> str:
+    """The canonical value of one raw column, NULL where it can not be had exactly (the caller flags that)."""
+    native = source.native
+    factor, offset = Decimal(mapping.scale), Decimal(mapping.offset)
+    plain = r if native in _TEXT else f"CONVERT(NVARCHAR(50), {r})" if native in _INTEGER else None
+    if mapping.codes:
+        if plain is None or native == "bit":
+            raise refusal("CONVERSION_UNPROVEN", column=source.name)
+        cases = " ".join(f"WHEN {_same_text(plain, p.source.lexical)} THEN {literal(p.target.lexical)}" for p in mapping.codes)
+        found = f"CASE {cases} END"
+        if column_kind == "text":
+            return found
+        if column_kind in ("int", "bool"):
+            return f"TRY_CONVERT(BIGINT, {found})"
+        raise refusal("CONVERSION_UNPROVEN", column=source.name)
+    if column_kind == "text":
+        if factor != 1 or offset != 0 or plain is None or native == "bit":
+            raise refusal("CONVERSION_UNPROVEN", column=source.name)
+        return plain
+    if column_kind == "date":
+        if native == "date":
+            return r
+        if native in _TEXT:
+            shape = "[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]"
+            return f"CASE WHEN {r} LIKE '{shape}' AND DATALENGTH(CAST({r} AS NVARCHAR(40))) = 20 THEN TRY_CONVERT(date, {r}, 23) END"
+        raise refusal("CONVERSION_UNPROVEN", column=source.name)
+    if column_kind == "float64":
+        if native not in _FLOAT + _INTEGER + _EXACT:
+            raise refusal("CONVERSION_UNPROVEN", column=source.name)
+        x = f"CONVERT(FLOAT, {r})"
+        if factor != 1 or offset != 0:
+            x = f"({x} * CONVERT(FLOAT, '{factor}') + CONVERT(FLOAT, '{offset}'))"
+        return x
+    if column_kind not in ("int", "bool", "decimal"):
+        raise refusal("CONVERSION_UNPROVEN", column=source.name)
+    if native in _INTEGER:
+        x, scale = f"CONVERT(DECIMAL(19, 0), {r})", 0
+    elif native in _EXACT:
+        scale = source.scale or 0
+        x = f"TRY_CONVERT(DECIMAL(19, {scale}), {r})" if (source.precision or 38) > 19 else r
+    elif native in _TEXT:
+        x, scale = _number_of_text(r), _TEXT_PLACES
+    else:  # a float written into an exact column has no one exact value
+        raise refusal("CONVERSION_UNPROVEN", column=source.name)
+    if factor != 1 or offset != 0:
+        f_places = max(0, -factor.as_tuple().exponent)
+        o_places = max(0, -offset.as_tuple().exponent)
+        if scale + f_places > 18 or len(factor.as_tuple().digits) > 12:
+            raise refusal("CONVERSION_UNPROVEN", column=source.name)
+        x = f"({x} * CONVERT(DECIMAL(12, {f_places}), '{factor:f}') + CONVERT(DECIMAL(18, {o_places}), '{offset:f}'))"
+    target = "BIGINT" if column_kind in ("int", "bool") else f"DECIMAL(38, {places})"
+    return f"CASE WHEN TRY_CONVERT({target}, {x}) = {x} THEN TRY_CONVERT({target}, {x}) END"
+
+
+def _links(approved: ApprovedMap, tables: dict[str, SourceTable], places: dict[str, tuple[str, str]],
+           sources: set[str], wanted: set[str]) -> list[Link]:
+    out = []
+    for rule in approved.lookups:
+        for index, column in enumerate(rule.columns):
+            if column.id not in wanted:
+                continue
+            if rule.decision.state != "approved":
+                raise refusal("MAP_INVALID")
+            found, keys, values = [], [], []
+            for target in rule.targets:
+                if target.source_id not in sources:
+                    continue
+                table = tables.get(target.table_id)
+                if table is None or target.table_id not in places:
+                    raise refusal("SOURCE_CHANGED", what=column.name)
+                database, schema = places[target.table_id]
+                found.append((database, table, schema, target.source_id))
+                keys.append(table.columns[target.key_column_id])
+                values.append(table.columns[target.value_column_ids[index]])
+            if {t[3] for t in found} != sources:
+                raise refusal("COVERAGE_INCOMPLETE", what=column.name)
+            out.append(Link(rule.via_column_id, column.id, index, tuple(found), tuple(keys), tuple(values),
+                            rule.unmatched == "block"))
+    return out
+
+
+def compile_live(approved: ApprovedMap, tables: dict[str, SourceTable], members: list[Member],
+                 lists: dict[str, tuple[str, str]], ask: Ask) -> Statement:
+    """`lists`: linked table id -> (database, schema). Every member of the group is read: a later one can correct an earlier
+    one. Only the columns that identity, corrections, the comparison of repeats and the question need are read."""
+    execution: ExecutionMap = approved.map
+    group, policy, correction = execution.group, execution.delivery_policy, execution.group.correction
+    date_id = execution.period_binding.canonical_date_column_id
+    identity = tuple(group.identity.canonical_key_ids)
+    if not identity or group.identity.decision.state != "approved" or group.correction.decision.state != "approved":
+        raise refusal("MAP_INVALID")
+    if correction.mode not in ("none", "latest") or len(correction.order_column_ids) > 1:
+        raise refusal("CORRECTION_UNSUPPORTED")
+    if execution.period_binding.mapping_time_column_id or any(m.effective_from or m.effective_to for m in group.mappings):
+        raise refusal("DATED_MAPPING_UNSUPPORTED")
+    marker = correction.order_column_ids[0] if correction.mode == "latest" and correction.order_column_ids else ""
+    linked = {c.id: (rule.via_column_id, c) for rule in approved.lookups for c in rule.columns}
+    asked = [ask.measure, *(f[0] for f in ask.filters), *(g for g in ask.groups if g not in ("month", "year"))]
+    wanted_links = {c for c in asked if c in linked}
+    collapse = policy.repeat_action == "collapse_equal_same_identity"
+    compared = list(policy.comparison_column_ids) if collapse else []
+    columns = {c.id: c for c in group.columns}
+    needed = [date_id, *identity, *compared, *(c for c in asked if c and c not in linked), *(linked[c][0] for c in wanted_links)]
+    needed = [c for c in dict.fromkeys(needed) if c != marker]
+    if not set(needed) <= set(columns):
+        raise refusal("MAP_INVALID")
+    encodings = {e.canonical_column_id: e.decimal_scale for e in execution.numeric_encodings}
+    every = [*needed, *([marker] if marker else [])]
+    name = {c: f"c{i}" for i, c in enumerate(needed)}
+    flag = {c: i for i, c in enumerate(every)}
+    mapping = {(m.table_id, m.canonical_column_id): m for m in group.mappings if m.decision.state == "approved"}
+    sources = sorted({m.source_id for m in members})
+    namespace = group.identity.namespace
+    keys = [name[c] for c in identity]
+
+    parts = []
+    for number, member in enumerate(members):
+        raws, values, flags = {}, [], []
+        for column_id in every:
+            found = mapping.get((member.table.table_id, column_id))
+            out = "mk" if column_id == marker else name[column_id]
+            kind = columns[column_id].type.kind
+            places = encodings.get(column_id, 0)
+            if kind == "float64" and column_id in identity:
+                raise refusal("CONVERSION_UNPROVEN", column=columns[column_id].name)
+            sql_type = {"int": "BIGINT", "bool": "BIGINT", "float64": "FLOAT", "date": "date",
+                        "decimal": f"DECIMAL(38, {places})"}.get(kind, "NVARCHAR(4000)")
+            if found is None:  # the column is not in this table: the proven periods say whether a question may use it
+                values.append(f"CAST(NULL AS {sql_type}) AS {out}")
+                flags.append(f"0 AS e{flag[column_id]}")
+                continue
+            source = member.table.columns[found.source_column_id]
+            raw = raws.setdefault(found.source_column_id, f"r{len(raws)}")
+            value = _value(kind, places, found, source, raw)
+            if kind == "text":
+                value = f"CAST({value} AS NVARCHAR(4000))"
+            values.append(f"{value} AS {out}")
+            flags.append(f"CASE WHEN {raw} IS NOT NULL AND ({value}) IS NULL THEN 1 ELSE 0 END AS e{flag[column_id]}")
+        inner = ", ".join(_raw(member.table.columns[c], alias) for c, alias in raws.items())
+        table = f"{quote(member.database)}.{quote(member.schema)}.{quote(member.table.name)}"
+        if not inner:
+            raise refusal("MAP_INVALID")
+        rows = f"SELECT {', '.join([*values, *flags])} FROM (SELECT {inner} FROM {table}) AS x"
+        key_bad = " OR ".join(f"y.{k} IS NULL" for k in keys)
+        marker_bad = f" OR y.e{flag[marker]} = 1" if marker else ""
+        ns = {"group": "0", "source": str(sources.index(member.source_id)), "table": str(number)}[namespace]
+        parts.append(
+            f"SELECT {number} AS t, {sources.index(member.source_id)} AS s, {ns} AS ns, "
+            f"CASE WHEN y.{name[date_id]} IS NULL OR y.{name[date_id]} >= {_day(member.end)} OR {key_bad}{marker_bad} "
+            f"THEN 1 ELSE 0 END AS rej, CASE WHEN y.{name[date_id]} < {_day(member.start)} THEN 1 ELSE 0 END AS late, "
+            + ", ".join([*(f"y.{name[c]} AS {name[c]}" for c in needed), *(["y.mk AS mk"] if marker else []),
+                         *(f"y.e{i} AS e{i}" for i in range(len(every)))])
+            + f" FROM ({rows}) AS y")
+
+    def text_column(column_id: str) -> bool:
+        return columns[column_id].type.kind == "text"
+
+    def lengths(alias: str, ids) -> list[str]:  # blanks at the end make another value
+        return [f"DATALENGTH({alias}.{name[c]})" for c in ids if text_column(c)]
+
+    key_names = ["ns", *keys]
+    ctes = [f"m AS ({' UNION ALL '.join(parts)})",
+            f"ok AS (SELECT * FROM m WHERE rej = 0)"]
+    group_keys = ", ".join([*(f"ok.{k}" for k in key_names), *lengths("ok", identity)])
+    ctes.append(f"tw AS (SELECT {', '.join(f'ok.{k} AS {k}' for k in key_names)}, "
+                + ("MAX(ok.mk) AS top_mark, COUNT(ok.mk) AS marked, " if marker else "")
+                + f"COUNT(*) AS n FROM ok GROUP BY {group_keys} HAVING COUNT(*) > 1)")
+
+    def on(left: str, right: str) -> str:
+        same = [f"{left}.{k} = {right}.{k}" for k in key_names]
+        same += [f"DATALENGTH({left}.{name[c]}) = DATALENGTH({right}.{name[c]})" for c in identity if text_column(c)]
+        return " AND ".join(same)
+
+    if collapse:
+        kept = list(dict.fromkeys([*identity, *needed]))
+        best = f"tw.{keys[0]} IS NULL"
+        if marker:  # the latest correction wins; an empty mark is earlier than every mark
+            top = "tw.top_mark" if correction.direction == "descending" else None
+            if top is None:
+                raise refusal("CORRECTION_UNSUPPORTED")
+            best += " OR ok.mk = tw.top_mark OR tw.top_mark IS NULL"
+        group_by = ", ".join(["ok.ns", *(f"ok.{name[c]}" for c in kept), *lengths("ok", kept)])
+        ctes.append(f"kp AS (SELECT ok.ns AS ns, {', '.join(f'ok.{name[c]} AS {name[c]}' for c in kept)}, "
+                    f"MIN(ok.s) AS s, MIN(ok.t) AS t, MIN(ok.late) AS late FROM ok LEFT JOIN tw ON {on('tw', 'ok')} "
+                    f"WHERE {best} GROUP BY {group_by})")
+    else:
+        ctes.append(f"kp AS (SELECT ns, {', '.join(name[c] for c in needed)}, s, t, late FROM ok)")
+    ctes.append(f"bk AS (SELECT {', '.join(f'kp.{k} AS {k}' for k in key_names)}"
+                + f" FROM kp GROUP BY {', '.join([*(f'kp.{k}' for k in key_names), *lengths('kp', identity)])} "
+                f"HAVING COUNT(*) > 1)")
+
+    links = _links(approved, tables, lists, set(sources), wanted_links)
+    joins, chosen = [], {}
+    for index, link in enumerate(links):
+        via = columns[link.via]
+        selects = []
+        for (database, table, schema, source_id), key, value in zip(link.tables, link.keys, link.values):
+            if (key.native in _TEXT) != (via.type.kind == "text") or value.native in _FLOAT:
+                raise refusal("CONVERSION_UNPROVEN", column=linked[link.column][1].name)
+            shown = "r1" if value.native in _TEXT else "CONVERT(NVARCHAR(4000), r1)"
+            selects.append(
+                f"SELECT {sources.index(source_id)} AS s, r0 AS k, {shown} AS v FROM (SELECT {_raw(key, 'r0')}, "
+                f"{_raw(value, 'r1')} FROM {quote(database)}.{quote(schema)}.{quote(table.name)}) AS x WHERE r0 IS NOT NULL")
+        ctes.append(f"lk{index} AS ({' UNION ALL '.join(selects)})")
+        match = f"l{index}.s = kp.s AND l{index}.k = kp.{name[link.via]}"
+        if via.type.kind == "text":
+            match += f" AND DATALENGTH(l{index}.k) = DATALENGTH(kp.{name[link.via]})"
+        joins.append(f" LEFT JOIN lk{index} AS l{index} ON {match}")
+        chosen[link.column] = f"l{index}.v"
+
+    def of(column_id: str) -> str:
+        return chosen.get(column_id) or f"kp.{name[column_id]}"
+
+    def is_text(column_id: str) -> bool:
+        return column_id in chosen or text_column(column_id)
+
+    where = [f"bk.{keys[0]} IS NULL"]
+    if ask.start is not None:
+        where += [f"kp.{name[date_id]} >= {_day(ask.start)}", f"kp.{name[date_id]} < {_day(ask.end)}"]
+    for column_id, comparison, value in ask.filters:
+        if comparison not in ("=", "!=", "<", "<=", ">", ">="):
+            raise refusal("PLAN_UNSUPPORTED")
+        if is_text(column_id):
+            if comparison == "=":
+                where.append(_same_text(of(column_id), value))
+            elif comparison == "!=":
+                where.append(f"{of(column_id)} IS NOT NULL AND NOT ({_same_text(of(column_id), value)})")
             else:
-                return None
-        except (InvalidOperation, ValueError):
-            return None
-        if not result.is_finite():
-            return None
-        return format(result, "f")
-
-    def affine_valid(value: Any, factor: str, offset: str, kind: str, precision: int | None, scale: int | None) -> int:
-        if value is None:
-            return 1
-        try:
-            result = affine_decimal(value, factor, offset)
-        except (InvalidOperation, ValueError):
-            return 0
-        if not result.is_finite():
-            return 0
-        if kind == "int":
-            return int(result == result.to_integral_value())
-        if kind != "decimal" or scale is None:
-            return 0
-        try:
-            quantized = result.quantize(Decimal(1).scaleb(-scale))
-        except InvalidOperation:
-            return 0
-        return int(quantized == result and len(quantized.as_tuple().digits) <= precision)
-
-    connection.create_function("live_exact_affine", 6, affine, deterministic=True)
-    connection.create_function("live_exact_affine_valid", 6, affine_valid, deterministic=True)
-
-    def exact_div(total: Any, count: Any, scale: int) -> str | None:
-        if total is None or count is None or count == 0:
-            return None
-        try:
-            numerator, denominator = Decimal(str(total)), Decimal(str(count))
-            with localcontext() as context:
-                context.prec = len(numerator.as_tuple().digits) + len(denominator.as_tuple().digits) + scale + 2
-                rounded = (numerator / denominator).quantize(Decimal(1).scaleb(-scale))
-            return format(rounded, f".{scale}f")
-        except (InvalidOperation, ValueError, ZeroDivisionError) as exc:
-            raise ValueError("average_failed") from exc
-
-    connection.create_function("live_exact_div", 3, exact_div, deterministic=True)
-    connection.create_aggregate("live_exact_aggregate", 3, ExactAggregate)
-
-
-def compile_approved_sql(plan: LivePlan, approved: Any, source_members: tuple[LiveSourceMember, ...], *,
-                         database_id: str, dialect: str, max_result_rows: int | None = None,
-                         exchange_distinct_keys: bool = False) -> CompiledQuery:
-    """Resolve a canonical-ID live plan against one approved map and one source database."""
-    execution = approved.map
-    group = execution.group
-    if (group.decision.state != "approved" or group.identity.decision.state != "approved"
-            or group.correction.decision.state != "approved" or group.correction.mode != "none"
-            or group.identity.namespace != "table"):
-        raise ValueError("live_map_identity_or_correction_unsupported")
-    if execution.delivery_policy.repeat_action != "keep_all":
-        raise ValueError("live_repeat_policy_requires_staging")
-    available = {column.id: column for column in group.columns}
-    needed = set(plan.dimensions)
-    needed.update(plan.filters and (column for column, _op, _value in plan.filters) or ())
-    if plan.measure_id:
-        needed.add(plan.measure_id)
-    if plan.period_column_id:
-        needed.add(plan.period_column_id)
-    if not needed <= set(available):
-        raise ValueError("live_plan_column_not_in_map")
-    approved_ids = {member.table_id for member in group.members if member.state == "approved"}
-    by_id = {item.table_id: item for item in source_members}
-    if not approved_ids <= set(by_id):
-        raise ValueError("live_member_binding_missing")
-    source_by_id = {item.table_id: item for item in source_members if item.database_id == database_id}
-    selected = [member for member in group.members if member.state == "approved" and member.table_id in source_by_id]
-    if not selected:
-        raise ValueError("live_database_has_no_approved_members")
-    map_rows = {(item.table_id, item.canonical_column_id): item for item in group.mappings}
-    projections: list[MemberProjection] = []
-    for member in selected:
-        source = source_by_id[member.table_id]
-        required = needed | set(group.identity.canonical_key_ids)
-        names: dict[str, str] = {}
-        conversions: dict[str, tuple[str, ...]] = {}
-        numeric_types: dict[str, tuple[str, int | None, int | None]] = {}
-        identity_source_by_id: dict[str, str] = {}
-        for column_id in required:
-            mapping = map_rows.get((member.table_id, column_id))
-            if mapping is None or mapping.decision.state != "approved":
-                raise ValueError("live_member_mapping_missing")
-            if mapping.effective_from is not None or mapping.effective_to is not None or mapping.codes:
-                raise ValueError("period_code_mapping_requires_live_case_support")
-            source_name = source.columns.get(mapping.source_column_id)
-            if source_name is None:
-                raise ValueError("live_source_column_missing")
-            names[column_id] = source_name
-            canonical_type = available[column_id].type
-            numeric_types[column_id] = (canonical_type.kind, canonical_type.precision, canonical_type.scale)
-            source_type = source.column_types.get(mapping.source_column_id)
-            if source_type is None:
-                raise ValueError("live_source_type_missing")
-            source_kind, _source_precision, source_scale = source_type
-            numeric_kind = canonical_type.kind in ("int", "decimal")
-            if numeric_kind and source_kind == "text":
-                raise ValueError("text_numeric_conversion_exactness_unproven")
-            if (canonical_type.kind == "decimal" and source_kind == "decimal"
-                    and source_scale is not None and canonical_type.scale is not None
-                    and source_scale > canonical_type.scale):
-                raise ValueError("source_scale_reduction_exactness_unproven")
-            requires_numeric_cast = numeric_kind and (source_kind != canonical_type.kind
-                                                      or source_type[1] != canonical_type.precision
-                                                      or source_scale != canonical_type.scale)
-            if source_kind == "float64" and plan.shape in ("sum", "average"):
-                raise ValueError("floating_reduction_equality_unproven")
-            if not numeric_kind and source_kind != canonical_type.kind:
-                raise ValueError("source_target_type_conversion_unsupported")
-            if mapping.scale != "1" or mapping.offset != "0" or requires_numeric_cast:
-                conversions[column_id] = ("multiply", mapping.scale, mapping.offset)
-            if column_id in group.identity.canonical_key_ids:
-                if source.column_nullable.get(mapping.source_column_id, True):
-                    raise ValueError("live_identity_nullable")
-                identity_source_by_id[column_id] = mapping.source_column_id
-        identity_sources = tuple(identity_source_by_id[column_id] for column_id in group.identity.canonical_key_ids)
-        if identity_sources not in source.unique_keys:
-            raise ValueError("live_identity_unique_key_unproven")
-        row_id = names[group.identity.canonical_key_ids[0]]
-        projections.append(MemberProjection(member.table_id, (source.schema_name, source.table_name), row_id,
-                                            names, conversions, numeric_types, tuple(group.identity.canonical_key_ids)))
-    return compile_sql(plan, projections, dialect=dialect, max_result_rows=max_result_rows,
-                       exchange_distinct_keys=exchange_distinct_keys)
-
-
-def _converted(column: str, conversion: tuple[str, ...], dialect: str, bind,
-               numeric_type: tuple[str, int | None, int | None] | None) -> tuple[str, str | None]:
-    op = conversion[0] if conversion else "identity"
-    if op == "identity":
-        return column, None
-    if op == "multiply" and len(conversion) == 3:
-        factor, offset = conversion[1:]
-        if numeric_type is None:
-            raise ValueError("canonical_numeric_type_required")
-        kind, precision, scale = numeric_type
-        if (kind == "decimal" and precision is not None and scale is not None and precision > 0
-                and scale >= 0 and scale <= precision):
-            target_type = f"decimal({precision},{scale})"
-        elif kind == "int":
-            target_type = "bigint"
+                raise refusal("PLAN_UNSUPPORTED")
         else:
-            raise ValueError("exact_numeric_type_required")
-        if dialect == "tsql":
-            source = f"TRY_CONVERT({target_type}, {column})"
-            expression = f"({source} * CONVERT({target_type}, {bind(factor)}) + CONVERT({target_type}, {bind(offset)}))"
-            value = f"TRY_CONVERT({target_type}, {expression})"
-            invalid = (f"CASE WHEN {column} IS NOT NULL AND ({source} IS NULL OR {value} IS NULL "
-                       f"OR {value} <> {expression}) THEN 1 ELSE 0 END")
-            return value, invalid
-        value = f"live_exact_affine({column}, {bind(factor)}, {bind(offset)}, {bind(kind)}, {bind(precision)}, {bind(scale)})"
-        invalid = f"CASE WHEN {column} IS NOT NULL AND live_exact_affine_valid({column}, {bind(factor)}, {bind(offset)}, {bind(kind)}, {bind(precision)}, {bind(scale)}) = 0 THEN 1 ELSE 0 END"
-        return value, invalid
-    raise ValueError("unsupported_conversion")
+            number = Decimal(value)
+            if not number.is_finite():
+                raise refusal("PLAN_UNSUPPORTED")
+            where.append(f"{of(column_id)} {'<>' if comparison == '!=' else comparison} {number:f}")
+    groups, lengths_of_groups = [], []
+    for index, item in enumerate(ask.groups):
+        if item in ("month", "year"):
+            expression = f"CONVERT(NVARCHAR({7 if item == 'month' else 4}), kp.{name[date_id]}, 23)"
+            groups.append(f"{expression} AS g{index}")
+            continue
+        expression = of(item)
+        groups.append(f"{expression if is_text(item) else f'CONVERT(NVARCHAR(4000), {expression})'} AS g{index}")
+        if is_text(item):  # blanks at the end make another group
+            groups.append(f"DATALENGTH({expression}) AS gl{index}")
+            lengths_of_groups.append(f"gl{index}")
+    measure = of(ask.measure) if ask.measure else ""
+    kind = columns[ask.measure].type.kind if ask.measure in columns else "text"
+    places = encodings.get(ask.measure, 0) if kind == "decimal" else 0
+    if ask.operation in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and kind not in ("int", "bool", "decimal", "float64"):
+        raise refusal("PLAN_UNSUPPORTED")
+    # filtered rows with the lost late rows taken out
+    mine = f"tw AS t2 ON {on('t2', 'kp')}"
+    body = (f" FROM kp LEFT JOIN bk ON {on('bk', 'kp')} LEFT JOIN {mine}" + "".join(joins)
+            + f" WHERE {' AND '.join(where)} AND (kp.late = 0 OR t2.{keys[0]} IS NOT NULL)")
+    ctes.append("f AS (SELECT " + ", ".join([*groups, f"{measure or '1'} AS x"]) + body + ")")
 
+    labels = [f"g{i}" for i in range(len(ask.groups))]
+    width, flags = len(labels), len(every)
 
-def compile_sql(plan: LivePlan, members: tuple[MemberProjection, ...] | list[MemberProjection], *, dialect: str,
-                max_result_rows: int | None = None, exchange_distinct_keys: bool = False) -> CompiledQuery:
-    if dialect not in ("sqlite", "tsql") or plan.shape not in _SHAPES or not members:
-        raise ValueError("unsupported_live_plan_or_dialect")
-    if plan.shape != "count" and plan.measure_id is None and plan.shape != "date_range":
-        raise ValueError("measure_required")
-    needed = set(plan.dimensions)
-    if plan.measure_id:
-        needed.add(plan.measure_id)
-    if plan.period_column_id:
-        needed.add(plan.period_column_id)
-    needed.update(column for column, _op, _value in plan.filters)
-    params: dict[str, Any] = {}
+    def row(kind_: str, t: str = "-1", g=(), v: str = "", w: str = "", c: str = "", e=()) -> str:
+        cells = [f"{literal(kind_)} AS kind", f"{t} AS t",
+                 *(f"{g[i] if i < len(g) else 'CAST(NULL AS NVARCHAR(4000))'} AS g{i}" for i in range(max(width, 1))),
+                 f"{v or f'CAST(NULL AS DECIMAL(38, {places}))'} AS v", f"{w or 'CAST(NULL AS FLOAT)'} AS w",
+                 f"{c or 'CAST(0 AS BIGINT)'} AS c",
+                 *(f"{e[i] if i < len(e) else 'CAST(0 AS BIGINT)'} AS e{i}" for i in range(flags))]
+        return "SELECT " + ", ".join(cells)
 
-    def bind(value: Any) -> str:
-        name = f"p{len(params)}"
-        params[name] = value
-        return ":" + name
-
-    projections: list[str] = []
-    diagnostics = {"_bad_" + column_id for column_id in needed
-                   if any(member.conversions.get(column_id, ("identity",))[0] == "multiply" for member in members)}
-    for member in members:
-        absent = needed.difference(member.columns)
-        if absent:
-            raise ValueError("required_member_column_missing")
-        row_col = quote_identifier(member.row_id_column, dialect)
-        expressions = [f"{quote_identifier(member.member_id, dialect)} AS _member", f"{row_col} AS _row"]
-        bad_expressions: dict[str, str] = {}
-        for column_id in sorted(needed):
-            physical = quote_identifier(member.columns[column_id], dialect)
-            conversion = member.conversions.get(column_id, ("identity",))
-            expr, invalid = _converted(physical, conversion, dialect, bind, member.numeric_types.get(column_id))
-            expressions.append(f"{expr} AS {quote_identifier(column_id, dialect)}")
-            if invalid is not None:
-                bad_expressions[column_id] = invalid
-        for diagnostic in sorted(diagnostics):
-            column_id = diagnostic.removeprefix("_bad_")
-            if member.conversions.get(column_id, ("identity",))[0] == "multiply":
-                invalid = bad_expressions[column_id]
-            else:
-                invalid = "0"
-            expressions.append(f"{invalid} AS {quote_identifier(diagnostic, dialect)}")
-        source = quote_qualified(member.table_name, dialect)
-        projections.append("SELECT " + ", ".join(expressions) + " FROM " + source)
-    aligned = " UNION ALL ".join(projections)
-    where: list[str] = []
-    for column, op, value in plan.filters:
-        if op not in _COMPARISONS:
-            raise ValueError("unsupported_filter")
-        where.append(f"{quote_identifier(column, dialect)} {op} {bind(value)}")
-    if plan.period_column_id and plan.start is not None:
-        where.append(f"{quote_identifier(plan.period_column_id, dialect)} >= {bind(plan.start)}")
-    if plan.period_column_id and plan.end is not None:
-        where.append(f"{quote_identifier(plan.period_column_id, dialect)} < {bind(plan.end)}")
-    filtered = "SELECT * FROM (" + aligned + ") AS aligned"
-    if where:
-        filtered += " WHERE " + " AND ".join(where)
-    group = ", ".join(quote_identifier(item, dialect) for item in plan.dimensions)
-    if plan.shape == "count":
-        aggregate = "COUNT_BIG(*)" if dialect == "tsql" else "COUNT(*)"
-    elif plan.shape == "distinct_count":
-        aggregate = f"COUNT(DISTINCT {quote_identifier(plan.measure_id, dialect)})"
-    elif plan.shape == "sum":
-        value = quote_identifier(plan.measure_id, dialect)
-        aggregate = (f"live_exact_aggregate({value}, {bind('sum')}, NULL)" if dialect == "sqlite"
-                     else f"SUM({value})")
-    elif plan.shape == "average":
-        if plan.result_scale is None or plan.result_scale < 0:
-            raise ValueError("average_scale_required")
-        value = quote_identifier(plan.measure_id, dialect)
-        if dialect == "sqlite":
-            aggregate = f"live_exact_div(SUM({value}), COUNT({value}), {bind(plan.result_scale)})"
+    count = "COUNT_BIG(*)"
+    by = (" GROUP BY " + ", ".join([*labels, *lengths_of_groups])) if labels else ""
+    if ask.operation == gm.ROWS:
+        result = row("figure", g=labels, c=count) + " FROM f" + by
+    elif ask.operation == gm.DIFFERENT:
+        distinct = [*labels, *lengths_of_groups, "x", *(["DATALENGTH(x) AS xl"] if is_text(ask.measure) else [])]
+        result = (row("figure", g=labels, c=count) + f" FROM (SELECT DISTINCT {', '.join(distinct)} FROM f "
+                  "WHERE x IS NOT NULL) AS d" + by)
+    elif ask.operation in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX):
+        function = {gm.OP_MIN: "MIN", gm.OP_MAX: "MAX"}.get(ask.operation, "SUM")
+        if kind == "float64":
+            figure = {"w": f"{function}(x)"}
         else:
-            types = {member.numeric_types.get(plan.measure_id) for member in members}
-            if len(types) != 1:
-                raise ValueError("average_output_type_required")
-            numeric_type = next(iter(types))
-            if not numeric_type or numeric_type[0] != "decimal" or numeric_type[1] is None or plan.result_scale > numeric_type[1]:
-                raise ValueError("average_output_type_required")
-            target_type = f"decimal({numeric_type[1]},{plan.result_scale})"
-            aggregate = f"TRY_CONVERT({target_type}, TRY_CONVERT({target_type}, SUM({value})) / NULLIF(COUNT({value}), 0))"
-    elif plan.shape == "smallest":
-        value = quote_identifier(plan.measure_id, dialect)
-        aggregate = (f"live_exact_aggregate({value}, {bind('smallest')}, NULL)" if dialect == "sqlite"
-                     else f"MIN({value})")
-    elif plan.shape == "largest":
-        value = quote_identifier(plan.measure_id, dialect)
-        aggregate = (f"live_exact_aggregate({value}, {bind('largest')}, NULL)" if dialect == "sqlite"
-                     else f"MAX({value})")
+            figure = {"v": f"{function}(CAST(x AS DECIMAL(38, {places})))"}
+        result = row("figure", g=labels, c="COUNT_BIG(x)", **figure) + " FROM f" + by
     else:
-        if not plan.period_column_id:
-            raise ValueError("date_column_required")
-        aggregate = f"MIN({quote_identifier(plan.period_column_id, dialect)}), MAX({quote_identifier(plan.period_column_id, dialect)})"
-    exchanging_keys = plan.shape == "distinct_count" and exchange_distinct_keys
-    if exchanging_keys:
-        selected_parts = [(group + ", " if group else "")
-                          + quote_identifier(plan.measure_id, dialect) + " AS _key"]
-    elif plan.shape == "date_range":
-        date_column = quote_identifier(plan.period_column_id, dialect)
-        selected_parts = [f"MIN({date_column}) AS _minimum, MAX({date_column}) AS _maximum"]
-    else:
-        selected_parts = [(group + ", " if group else "") + aggregate + " AS _value"]
-        if plan.shape == "average":
-            value = quote_identifier(plan.measure_id, dialect)
-            selected_parts.extend((f"SUM({value}) AS _sum", f"COUNT({value}) AS _count"))
-    selected = ", ".join(selected_parts)
-    sql = "WITH aligned AS (" + aligned + "), issues AS (SELECT "
-    if diagnostics:
-        sql += ", ".join(f"COALESCE(SUM({quote_identifier(name, dialect)}), 0) AS {quote_identifier(name, dialect)}"
-                         for name in sorted(diagnostics))
-    else:
-        sql += "0 AS _issue_marker"
-    sql += " FROM aligned), filtered AS (SELECT * FROM aligned"
-    if where:
-        sql += " WHERE " + " AND ".join(where)
-    sql += "), results AS (SELECT "
-    if exchanging_keys:
-        sql += "DISTINCT " + selected + ", 1 AS _result_present FROM filtered WHERE "
-        sql += quote_identifier(plan.measure_id, dialect) + " IS NOT NULL"
-    else:
-        sql += selected + ", 1 AS _result_present FROM filtered"
-        if group:
-            sql += " GROUP BY " + group
-    sql += ") SELECT results.*, "
-    sql += ", ".join(f"issues.{quote_identifier(name, dialect)}" for name in sorted(diagnostics)) if diagnostics else "issues._issue_marker"
-    sql += " FROM issues LEFT JOIN results ON 1 = 1"
-    if max_result_rows is not None:
-        if max_result_rows <= 0:
-            raise ValueError("invalid_result_limit")
-        if dialect == "tsql":
-            sql = sql.replace(" SELECT results.*", f" SELECT TOP ({bind(max_result_rows + 1)}) results.*")
-        else:
-            sql += f" LIMIT {bind(max_result_rows + 1)}"
-    return CompiledQuery(sql, params, tuple(sorted(needed)), tuple(sorted(diagnostics)))
+        raise refusal("PLAN_UNSUPPORTED")
 
+    branches = [result,
+                row("values", t="t", c="SUM(CAST(rej AS BIGINT))",
+                    e=[f"SUM(CAST(e{i} AS BIGINT))" for i in range(flags)]) + " FROM m GROUP BY t",
+                row("conflict", t="ok.t", c=count) + f" FROM ok JOIN bk ON {on('bk', 'ok')} GROUP BY ok.t",
+                row("late", t="kp.t", g=[f"CONVERT(NVARCHAR(10), kp.{name[date_id]}, 23)"], c=count)
+                + f" FROM kp LEFT JOIN {mine} WHERE kp.late = 1 AND t2.{keys[0]} IS NULL "
+                  f"GROUP BY kp.t, kp.{name[date_id]}"]
+    if not collapse:
+        branches.append(row("repeat", t="ok.t", c=count) + f" FROM ok JOIN tw ON {on('tw', 'ok')} GROUP BY ok.t")
+    elif marker and policy.null_marker_policy == "block":
+        branches.append(row("unmarked", t="ok.t", c=count) + f" FROM ok JOIN tw ON {on('tw', 'ok')} "
+                        "WHERE tw.marked > 0 AND tw.marked < tw.n GROUP BY ok.t")
+    for index, link in enumerate(links):
+        same_key = f"l.s = kp.s AND l.k = kp.{name[link.via]}"
+        lengths_of_key = ", DATALENGTH(k)" if columns[link.via].type.kind == "text" else ""
+        if columns[link.via].type.kind == "text":
+            same_key += f" AND DATALENGTH(l.k) = DATALENGTH(kp.{name[link.via]})"
+        branches.append(row("manylink", t=str(index), c=count)
+                        + f" FROM (SELECT s, k FROM lk{index} GROUP BY s, k{lengths_of_key} HAVING COUNT(*) > 1) AS q "
+                          "HAVING COUNT(*) > 0")
+        if link.block_unmatched:
+            branches.append(row("unmatched", t="kp.t", g=[literal(str(index))], c=count)
+                            + f" FROM kp LEFT JOIN lk{index} AS l ON {same_key} WHERE kp.{name[link.via]} IS NOT NULL "
+                              "AND l.k IS NULL GROUP BY kp.t")
+    sql = f"WITH {', '.join(ctes)} SELECT * FROM ({' UNION ALL '.join(branches)}) AS answer"
+    return Statement(sql, tuple(every), places, tuple(links))
