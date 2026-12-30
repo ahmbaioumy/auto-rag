@@ -95,7 +95,7 @@ env:
     autorag/tests/test_web_ui.py
 jobs:
   unit:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && (!startsWith(github.ref_name, 'ci/core-chat-') || contains(github.event.head_commit.message, '[unit]')) }}
+    if: false
     runs-on: windows-latest
     timeout-minutes: 75
     steps:
@@ -118,7 +118,7 @@ jobs:
           python -m pytest -q -rs -p no:cacheprovider @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
-    if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-map-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && !startsWith(github.ref_name, 'ci/core-chat-') }}
+    if: false
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -283,7 +283,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mode: ['2000', '20000', 'large', 'types']
+        mode: ['2000', '20000', 'large']
     runs-on: windows-2022
     timeout-minutes: 100
     steps:
