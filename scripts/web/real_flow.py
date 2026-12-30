@@ -90,6 +90,8 @@ def numbers(text: str) -> list[str]:
 
 
 class Flow:
+    most_questions = 80
+
     def __init__(self, out: Path, size: str, months: bool = False) -> None:
         self.out, self.run, self.size, self.published = out, rs.Run(out), size, False
         self.months, self.granted, self.tables = months, list(rs.GRANTED), 6
@@ -430,7 +432,7 @@ class Flow:
         seen: list[str] = []
         clicks = 0
         self.wrong_suggestions: list[str] = []
-        while page.locator("input[name=question_id]").count() and len(seen) < 80:
+        while page.locator("input[name=question_id]").count() and len(seen) < self.most_questions:
             ident = page.locator("input[name=question_id]").first.get_attribute("value")
             title = " ".join(page.locator("main article h2").first.inner_text().split())
             if ident in seen:
