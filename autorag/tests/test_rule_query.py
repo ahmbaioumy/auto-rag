@@ -3,7 +3,14 @@ from __future__ import annotations
 
 import unittest
 
+from pathlib import Path
+import re
+
+import yaml
+
+from autorag.engine import build_prompts
 from autorag.engine.rule_query import analyze
+from autorag.tests import rule_query_cases as rq
 
 
 class RuleQueryInventoryTests(unittest.TestCase):
@@ -48,13 +55,14 @@ class RuleQueryInventoryTests(unittest.TestCase):
         self.assertTrue(report.date_limits)
         self.assertTrue(report.date_warnings)
         self.assertTrue(report.steps)
-        self.assertEqual([step["kind"] for step in report.steps], ["cte", "select"])
+        self.assertEqual([text.split(":")[0] for _, text in report.steps], ["cte base", "select"])
         self.assertEqual(report.measures[0].name, "total")
         self.assertEqual(report.measures[0].formula.text, "SUM(amount)")
 
     def test_report_template_holes_are_located(self):
         report = analyze("SELECT SUM(amount) FROM sale WHERE sale_id = {{kind:order_id}}")
-        self.assertEqual(report.holes[0].text, "{{kind:order_id}}")
+        self.assertEqual((report.holes[0].name, report.holes[0].kind), ("order_id", "variable"))
+        self.assertEqual(report.measures[0].reason, "value_missing")
         self.assertEqual(report.tables[0].text, "sale")
         self.assertEqual(len(report.measures), 1)
 
@@ -63,8 +71,8 @@ class RuleQueryInventoryTests(unittest.TestCase):
                          "COUNT(CASE WHEN state = 'closed' THEN 1 ELSE 0 END) AS closed_rows FROM ticket")
         self.assertEqual(len(report.measures), 2)
         self.assertIn("case_else_zero_empty_and_null", report.measures[0].reason_keys)
-        self.assertIn("count_else_nonnull_counts_all_rows", report.measures[1].reason_keys)
-        self.assertTrue(all("no_approved_calculation_binding" in measure.reason_keys for measure in report.measures))
+        self.assertEqual(report.measures[1].reason, "count_else_nonnull_counts_all_rows")
+        self.assertEqual(report.measures[0].form.status, "proposal")
         self.assertTrue(all(measure.own_filter for measure in report.measures))
 
     def test_parse_failure_is_explicitly_not_readable(self):
@@ -78,8 +86,8 @@ class RuleQueryInventoryTests(unittest.TestCase):
         self.assertIn("opaque_command_not_readable", opaque.reason_keys)
         nested = analyze("SELECT SUM(amount) AS total FROM sale WHERE id IN "
                          "(SELECT sale_id FROM refund) UNION SELECT SUM(amount) AS total FROM archived_sale")
-        self.assertIn("subquery", [step["kind"] for step in nested.steps])
-        self.assertIn("union", [step["kind"] for step in nested.steps])
+        self.assertIn("sub-query", [text.split(":")[0] for _, text in nested.steps])
+        self.assertIn("union", [text.split(":")[0] for _, text in nested.steps])
         self.assertEqual(len(nested.measures), 2)
 
     def test_ratio_and_midnight_equality_stay_explanation_only(self):
@@ -87,9 +95,40 @@ class RuleQueryInventoryTests(unittest.TestCase):
                          "WHERE created_at = '2026-01-01'")
         self.assertEqual(report.measures[0].kind, "ratio")
         self.assertEqual(report.measures[0].state, "explained only")
-        self.assertIn("whole_number_division_semantics_unproven", report.measures[0].reason_keys)
-        self.assertIn("division_by_zero_behavior_unproven", report.measures[0].reason_keys)
+        self.assertEqual(report.measures[0].reason, "division_type_unknown")
         self.assertIn("date_equality_midnight", [warning["key"] for warning in report.date_warnings])
+
+    def test_every_invented_report_query_gets_its_hand_written_verdict(self):
+        total, wrong = 0, []
+        for topic in rq.TOPICS:
+            for kind, expected, query in rq.cases(topic):
+                total += 1
+                report = analyze(query, catalog=rq.catalog(topic))
+                refused = [m.reason for m in report.measures if m.form is None]
+                got = "-" if not report.measures else refused[0] if refused else "ok"
+                if got != expected:
+                    wrong.append(f"{topic} [{kind}] expected {expected}, got {got}: {query}")
+        self.assertGreaterEqual(total, 200)
+        self.assertEqual(wrong, [], "\n".join(wrong))
+
+    def test_without_the_catalogue_a_join_and_a_division_are_doubtful(self):
+        join = analyze("SELECT COUNT(*) AS n FROM orders o JOIN shops s ON s.id = o.shop_id")
+        self.assertEqual(join.measures[0].reason, "join_keys_unknown")
+        division = analyze("SELECT SUM(paid) / COUNT(*) AS each FROM orders")
+        self.assertEqual(division.measures[0].reason, "division_type_unknown")
+
+    def test_the_dialect_is_the_build_setting_and_every_code_has_a_text(self):
+        self.assertEqual(build_prompts.settings()["sql_dialect"], "tsql")
+        other = analyze("SELECT COUNT(*) AS n FROM orders", dialect="sqlite")
+        self.assertEqual(other.measures[0].reason, "dialect_not_supported")
+        root = Path(__file__).resolve().parents[1]
+        texts = yaml.safe_load((root / "ui" / "strings.proposal.yaml").read_text(encoding="utf-8"))
+        codes: set[str] = set()
+        for name in ("rule_query.py", "rule_form.py"):
+            source = (root / "engine" / name).read_text(encoding="utf-8")
+            codes |= set(re.findall(r'(?:Refuse\(|blocked or |failed = |reason = |notes\.append\()"([a-z_]{6,})"', source))
+        self.assertTrue(codes)
+        self.assertEqual(sorted(code for code in codes if f"RULE-QUERY-{code}" not in texts), [])
 
 
 if __name__ == "__main__":

@@ -2516,6 +2516,13 @@ build_route:
 
 # The staged Build (plan of 29 Dec): all limits are settings. Instructions for the AI are files; the admin may replace them.
 build:
+  sql_dialect:
+    name: "SQL dialect of the report queries"
+    default: "tsql"
+    recommended: "tsql"
+    range: "tsql"
+    help: "Report queries are read as Microsoft SQL Server writes them: the live source and the stored procedures of the first companies are SQL Server, and the calculation form is written in its notation. Another dialect is read for the inventory only and gets no calculation form."
+    topic: "build"
   read_columns:
     name: "Columns of one table in one call to the AI"
     default: 4
