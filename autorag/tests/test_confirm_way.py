@@ -356,3 +356,9 @@ def test_a_refused_right_or_missing_calculation_is_not_tried_again(shop):
     assert len(model.systems) == 1
     _out, _last, model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM nothing", "repeat")
     assert len(model.systems) == 2
+
+
+def test_two_conditions_nobody_said_do_not_put_the_bare_total_first(shop):
+    out, _last, _model = _ask(shop, "How many jobs are there?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Finished' AND YEAR(opened) = 2019", "guessed")
+    assert get_message("CONFIRM-ASSUMED", what="") in _offered(out)[0], _offered(out)

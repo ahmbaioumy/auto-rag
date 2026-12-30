@@ -937,10 +937,17 @@ def _described(layer: Layer, reading: Reading, unbased: bool) -> reading_order.R
         unbased_conditions=tuple(c.target for c in conditions if not c.has_basis))
 
 
+def _parts(form: Mapping[str, Any]) -> int:
+    """How many conditions a plan holds, its period counted as one."""
+    return len(form["filters"]) + bool(form["year"] or form.get("from"))
+
+
 def first_rule(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
                confirmed: Mapping[str, Any] | None = None) -> tuple[list[Reading], bool, str]:
     """(the buttons in order, whether the first may stand first, why). The model's reading `form` gives way only when it
-    stands first and (1) the same reading without a condition nobody said is allowed, or (2) it leaves words of the
+    stands first and (1) it holds exactly ONE condition or period nobody said and the same reading without it is
+    allowed (several such parts: the model did not understand the question, and taking all of them away would show a total
+    the person did not ask for), or (2) it leaves words of the
     question out and exactly one other reading is carried whole. Several such readings: a tie, none stands first."""
     out = list(found)
     model = next((r for r in out if r.form == form), None)
@@ -948,7 +955,7 @@ def first_rule(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
         return out, True, "a reading of the app that takes up words of the question stands before the model's"
     bare_form = cleaned(layer, form, confirmed)
     bare = next((r for r in out if r.form == bare_form), None)
-    if bare is not None and len(unused(layer, bare.form)) <= len(unused(layer, form)):
+    if bare is not None and _parts(form) - _parts(bare.form) == 1 and len(unused(layer, bare.form)) <= len(unused(layer, form)):
         chosen = reading_order.choose_first((_described(layer, model, True), _described(layer, bare, False)))
         if chosen.first is not None and chosen.first.label == bare.sentence:
             return [bare, *(r for r in out if r is not bare)], True, chosen.reason
