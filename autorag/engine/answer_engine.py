@@ -809,7 +809,7 @@ class AnswerEngine:
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
-        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default off
+        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default on
 
     @property
     def _catalogue(self) -> Catalogue:

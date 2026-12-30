@@ -121,7 +121,11 @@ class Words(rf.Flow):
         calls = self.log_lines()
         page.fill("#question", question)
         began = time.monotonic()
-        self.send(lambda: page.click("form[action='/ask'] button[type=submit]"))
+        # the box's own button: the buttons of earlier answers are forms of /ask too and stand before it
+        self.send(lambda: page.click("form.ask-form button[type=submit]"))
+        asked = " ".join(page.locator("#answer article .turn-question").last.inner_text().split())
+        if asked != question:
+            raise RuntimeError(f"the question was not sent: the last turn reads {asked[:150]!r}")
         seconds = round(time.monotonic() - began, 1)
         article = page.locator("#answer article").last
         said = " ".join(article.inner_text().split())
@@ -200,6 +204,7 @@ class Words(rf.Flow):
         counts = {k: sum(e.get("outcome") == k for e in self.asked) for k in ("right", "wrong", "asked", "refused")}
         counts.update({"first_button_" + k: sum(e.get("first_button") == k for e in self.asked)
                        for k in ("right", "wrong", "refused")},
+                      time_refusals=sum("did not finish within the time" in e["said"] for e in self.asked),
                       with_ai=sum(e["ai"] for e in self.asked), without_ai=sum(not e["ai"] for e in self.asked),
                       asked_of=len(SET))
         print("WORDS TOTAL " + json.dumps(counts), flush=True)
