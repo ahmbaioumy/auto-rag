@@ -359,6 +359,10 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
         if not (isinstance(node, exp.Anonymous) and str(node.this) == GAP):
             return node
         kind, start, end = node.expressions[0].this, node.expressions[1].copy(), node.expressions[2].copy()
+        if kind == "times":
+            return exp.Paren(this=exp.Mul(this=start, expression=end))
+        if kind == "filled":
+            return exp.Case(ifs=[exp.If(this=exp.Not(this=exp.Is(this=start, expression=exp.Null())), true=end)])
         if kind != "day":
             found = seconds(start, end)
             size = GAP_SECONDS[kind]

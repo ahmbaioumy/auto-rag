@@ -6,6 +6,12 @@ explanation, no code fence.
 THE STATEMENT
 - One SELECT. One figure: COUNT(*), COUNT(DISTINCT column), SUM(column), AVG(column), MIN(column), MAX(column), or
   SUM(column * column) of two columns of the same table.
+- Or one figure calculated from such figures with + - * / and numbers: SUM(a) / SUM(b), SUM(a + b + c) / COUNT(*). A rate
+  over many rows is the one total divided by the other, never the AVG of a division or of a stored percentage.
+- A share with its own condition above and below: SUM(CASE WHEN a THEN 1 ELSE 0 END) * 100.0 / SUM(CASE WHEN b THEN 1
+  ELSE 0 END); in a, b and in the WHERE of COUNT(*) or SUM, conditions may be joined by AND, OR, NOT, IN and BETWEEN.
+- Classes of a score: one CASE per class with the limits of the definition, the difference of two classes in points:
+  (SUM(CASE WHEN s >= 9 THEN 1 ELSE 0 END) - SUM(CASE WHEN s <= 6 THEN 1 ELSE 0 END)) * 100.0 / SUM(CASE WHEN s >= 0 THEN 1 ELSE 0 END).
 - Use only the tables and columns of the SCHEMA. Write a name in double quotes when the SCHEMA does.
 - Tables: join only along the LINKS, with JOIN ... ON a.key = b.key (never LEFT JOIN). The column inside SUM, AVG, MIN,
   MAX or COUNT(DISTINCT) comes from the most detailed table of the statement (the one with the most rows), or is the key
@@ -15,7 +21,7 @@ THE STATEMENT
   one column of the other: each thing counts once for each value, and the groups are not added up to a total.
 - A table kept in parts is asked for as one table: a thing that stands in several parts is one thing.
 - Things that appear on several rows are counted with COUNT(DISTINCT key column).
-- WHERE: conditions joined by AND only; each compares one column with one value: = <> < <= > >=.
+- WHERE: conditions joined by AND (also OR, NOT where the line above allows); each compares one column with one value: = <> < <= > >=.
 - A year or a month: YEAR(date_column) = 2019, MONTH(date_column) = 3. Never strftime.
 - A time between two dates of one row is DATEDIFF(day, start_column, end_column) (calendar days), or with hour, minute or
   second for elapsed time; use it inside AVG, SUM, MIN or MAX, or compare it with a number in WHERE. "Later than" or
@@ -38,7 +44,7 @@ THE STATEMENT
   FROM rows r WHERE r.key = t.key) (at least one: EXISTS). Further conditions join with AND, inside for the rows,
   outside for the things.
 - One stored number of one named thing (not a total): SELECT column FROM ... WHERE name_column = 'value'.
-- Never write OR, IN, NOT, BETWEEN, LIKE, IS NULL, HAVING anywhere else (but the forms above), a UNION for anything else, CASE anywhere else, CAST,
+- Never write OR, IN, NOT, BETWEEN (but in shares, counts and sums as above), LIKE, IS NULL, HAVING anywhere else (but the forms above), a UNION for anything else, CASE anywhere else, CAST,
   ROUND or a calculation other than the ones above. Nothing after the statement; end it with ;
 - Put every condition of the question into the statement. Never leave one out to make the statement fit.
 

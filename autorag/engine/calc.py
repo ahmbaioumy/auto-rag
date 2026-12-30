@@ -1,0 +1,547 @@
+"""A figure that is CALCULATED FROM several plain figures: a ratio of two sums, a sum of several columns, shares with OR and
+NOT, a difference of two classes, a weighted average by a confirmed base.
+
+Every part is a plain SELECT that goes through the same translator and the same guarded calculation as any other statement;
+here the parts are only added, taken away and divided. A zero or empty divisor gives no figure and is said; never the mean of
+ratios (a division inside AVG or SUM is refused by the translator)."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+from itertools import combinations
+from typing import Any, Mapping
+
+from sqlglot import exp
+
+from autorag.engine import answer_verifier as av
+from autorag.engine import compound
+from autorag.engine import generated_measures as gm
+from autorag.engine import shapes
+from autorag.engine.config import get_message
+
+CALC = "calc"
+MOST_CONDITIONS = 5  # alternatives of one OR: each combination of them is one more calculation
+_NEGATED = {exp.EQ: exp.NEQ, exp.NEQ: exp.EQ, exp.LT: exp.GTE, exp.GTE: exp.LT, exp.GT: exp.LTE, exp.LTE: exp.GT}
+_ARITHMETIC = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
+_AGGREGATES = (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)
+
+
+class _Not(Exception):
+    """Not a calculation of this kind: the statement goes the plain way, whose reader says what it can not do."""
+
+
+@dataclass(frozen=True)
+class Leaf:
+    terms: tuple[tuple[int, str], ...]  # (+1 | -1, plain statement); none: no row can meet the condition
+    narrowed: bool  # it has a condition of its own: a group it does not hold counts 0, else it has no figure
+    where: str  # the condition of its own that is not plain "and", as written ("" = the statement itself says all)
+
+
+@dataclass(frozen=True)
+class Formula:
+    tree: tuple  # ("leaf", i) | ("num", Decimal) | (operator, left, right)
+    leaves: tuple[Leaf, ...]
+    percent: bool = False
+    top: int = 0
+    low: bool = False
+    empties: tuple[str, ...] = ()  # columns added up that may hold empty values
+
+
+def _unwrapped(node: exp.Expression) -> exp.Expression:
+    while True:
+        if isinstance(node, (exp.Paren, exp.Alias)) or isinstance(node, exp.Cast) and compound._keeps(node):  # noqa: SLF001
+            node = node.this
+        elif isinstance(node, exp.Round):  # the answer writes its own decimals
+            node = node.this
+        elif isinstance(node, exp.Nullif) and compound._number(node.expression) == "0":  # noqa: SLF001
+            node = node.this  # a zero divisor gives no figure here anyway
+        elif isinstance(node, exp.Coalesce) and [compound._number(e) for e in node.expressions] == ["0"]:  # noqa: SLF001
+            node = node.this
+        else:
+            return node
+
+
+# ---- conditions --------------------------------------------------------------------------------------------------------------
+
+def _alternatives(node: exp.Expression, negated: bool = False) -> list[list[exp.Expression]]:
+    """The condition as alternatives of comparisons joined by AND. NOT is carried down to the comparisons; this holds for
+    empty values too (a row is counted only where the condition is true)."""
+    while isinstance(node, exp.Paren):
+        node = node.this
+    if isinstance(node, exp.Not):
+        return _alternatives(node.this, not negated)
+    if isinstance(node, (exp.And, exp.Or)):
+        left, right = _alternatives(node.this, negated), _alternatives(node.expression, negated)
+        if isinstance(node, exp.Or) != negated:
+            return [*left, *right]
+        made = [[*a, *b] for a in left for b in right]
+        if len(made) > MOST_CONDITIONS:
+            raise _Not
+        return made
+    if isinstance(node, exp.Between):
+        low = exp.GTE(this=node.this.copy(), expression=node.args["low"].copy())
+        high = exp.LTE(this=node.this.copy(), expression=node.args["high"].copy())
+        return _alternatives(exp.And(this=low, expression=high), negated)
+    if isinstance(node, exp.In) and node.expressions and not node.args.get("query"):
+        each = [exp.EQ(this=node.this.copy(), expression=value.copy()) for value in node.expressions]
+        joined = each[0]
+        for one in each[1:]:
+            joined = exp.Or(this=joined, expression=one)
+        return _alternatives(joined, negated)
+    if negated:
+        if type(node) not in _NEGATED:
+            raise _Not
+        node = _NEGATED[type(node)](this=node.this.copy(), expression=node.expression.copy())
+    return [[node]]
+
+
+def _literal(node: exp.Expression) -> tuple[str, type, Any] | None:
+    """(column, comparison, value) of "column comparison number|word"; None for anything else (a date function, ...)."""
+    if type(node) not in _NEGATED or not isinstance(node.this, exp.Column) or not isinstance(node.expression, exp.Literal):
+        return None
+    value: Any = node.expression.this
+    if not node.expression.is_string:
+        value = Decimal(value)
+    return node.this.sql().casefold(), type(node), value
+
+
+def _holds(value: Any, comparison: type, limit: Any) -> bool:
+    return {exp.EQ: value == limit, exp.NEQ: value != limit, exp.LT: value < limit, exp.LTE: value <= limit,
+            exp.GT: value > limit, exp.GTE: value >= limit}[comparison]
+
+
+def _plain(conditions: list[exp.Expression], sign: int = 1, whole: frozenset = frozenset()) -> list[tuple[int, list[exp.Expression]]]:
+    """A conjunction with several comparisons of one column, as signed conjunctions with one each (the plan's form)."""
+    found: dict[str, list[tuple[exp.Expression, type, Any]]] = {}
+    for node in conditions:
+        if one := _literal(node):
+            found.setdefault(one[0], []).append((node, one[1], one[2]))
+
+    def without(*drop: exp.Expression) -> list[exp.Expression]:
+        return [c for c in conditions if not any(c is d for d in drop)]
+
+    for items in found.values():
+        if len(items) < 2 or len({type(v) for _, _, v in items}) != 1:
+            continue
+        equal = next((i for i in items if i[1] is exp.EQ), None)
+        if equal is not None:
+            if not all(_holds(equal[2], comparison, value) for _, comparison, value in items):
+                return []
+            return _plain(without(*(n for n, _, _ in items if n is not equal[0])), sign, whole)
+        differs = next((i for i in items if i[1] is exp.NEQ), None)
+        if differs is not None:  # the others already leave out the empty values
+            rest = without(differs[0])
+            value = exp.EQ(this=differs[0].this.copy(), expression=differs[0].expression.copy())
+            return [*_plain(rest, sign, whole),
+                    *_plain([*without(*(n for n, _, _ in items)), *_both(items, differs[0]), value], -sign, whole)]
+        if not isinstance(items[0][2], Decimal):  # two days of one date column are the period, read by the translator
+            continue
+        lower = [i for i in items if i[1] in (exp.GT, exp.GTE)]
+        upper = [i for i in items if i[1] in (exp.LT, exp.LTE)]
+        low = max(lower, key=lambda i: (i[2], i[1] is exp.GT), default=None)
+        high = min(upper, key=lambda i: (i[2], i[1] is exp.LTE), default=None)
+        spare = [n for n, _, _ in items if (low is None or n is not low[0]) and (high is None or n is not high[0])]
+        if spare:
+            return _plain(without(*spare), sign, whole)
+        if low is None or high is None:
+            continue
+        if low[2] > high[2] or low[2] == high[2] and (low[1] is exp.GT or high[1] is exp.LT):
+            return []
+        above = _NEGATED[high[1]](this=high[0].this.copy(), expression=high[0].expression.copy())
+        return [*_plain(without(high[0]), sign, whole), *_plain([*without(low[0], high[0]), above], -sign, whole)]
+    for node in conditions:  # "not this word": every row less the rows with it (only where no row is empty)
+        if _other_word(node, whole):
+            equal = exp.EQ(this=node.this.copy(), expression=node.expression.copy())
+            return [*_plain(without(node), sign, whole), *_plain([*without(node), equal], -sign, whole)]
+    return [(sign, conditions)]
+
+
+def _other_word(node: exp.Expression, whole: frozenset) -> bool:
+    return isinstance(node, exp.NEQ) and isinstance(node.this, exp.Column) and isinstance(node.expression, exp.Literal) \
+        and node.expression.is_string and node.this.name.casefold() in whole
+
+
+def _both(items: list, dropped: exp.Expression) -> list[exp.Expression]:
+    return [n for n, _, _ in items if n is not dropped]
+
+
+def _terms(alternatives: list[list[exp.Expression]], whole: frozenset) -> list[tuple[int, list[exp.Expression]]]:
+    """Rows that meet ANY alternative: added, less those counted twice (inclusion and exclusion)."""
+    made: list[tuple[int, list[exp.Expression]]] = []
+    for size in range(1, len(alternatives) + 1):
+        for chosen in combinations(alternatives, size):
+            joined: dict[str, exp.Expression] = {}
+            for conditions in chosen:
+                for condition in conditions:
+                    joined.setdefault(condition.sql(), condition)
+            made += _plain(list(joined.values()), 1 if size % 2 else -1, whole)
+    return made
+
+
+# ---- the statement -----------------------------------------------------------------------------------------------------------
+
+class _Reader:
+    def __init__(self, select: exp.Select, columns: Mapping[str, Any]) -> None:
+        self.select, self.columns = select, columns
+        self.leaves: list[Leaf] = []
+        self.empties: list[str] = []
+        self.group = [f.copy() for f in (select.args["group"].expressions if select.args.get("group") else ())]
+        where = select.args.get("where")
+        self.where = where.this if where is not None else None
+        self.whole = frozenset(name for name, column in columns.items() if not column.nullable)  # never empty
+        self.special = where is not None and (where.find(exp.Or, exp.Not, exp.In) is not None
+                                              or any(_other_word(n, self.whole) for n in where.find_all(exp.NEQ)))
+
+    def column(self, node: exp.Expression) -> Any:
+        return self.columns.get(node.name.casefold()) if isinstance(node, exp.Column) else None
+
+    def leaf(self, figure: exp.Expression, own: exp.Expression | None = None) -> tuple:
+        conditions = [c for c in (self.where, own) if c is not None]
+        alternatives = _alternatives(exp.and_(*(c.copy() for c in conditions), wrap=True)) if conditions else [[]]
+        terms = _terms(alternatives, self.whole) if conditions else [(1, [])]
+        if (len(alternatives) > 1 or len(terms) != 1) and not isinstance(figure, (exp.Count, exp.Sum)):
+            raise _Not  # only counts and sums may be added and taken away
+        if len(alternatives) > 1 and isinstance(figure, exp.Count) and isinstance(figure.this, exp.Distinct):
+            raise _Not
+        made = []
+        for sign, found in terms:
+            one = self.select.copy()
+            one.set("expressions", [*(g.copy() for g in self.group), figure.copy()])
+            one.set("where", exp.Where(this=exp.and_(*(c.copy() for c in found))) if found else None)
+            one.set("order", None)
+            one.set("limit", None)
+            made.append((sign, compound._written(one)))  # noqa: SLF001
+        said = own if own is not None else (self.where if self.special else None)
+        if own is not None and self.special:
+            said = exp.and_(self.where.copy(), own.copy(), wrap=True)
+        leaf = Leaf(tuple(made), own is not None, said.sql() if said is not None else "")
+        if leaf not in self.leaves:
+            self.leaves.append(leaf)
+        return ("leaf", self.leaves.index(leaf))
+
+    def read(self, node: exp.Expression) -> tuple:
+        node = _unwrapped(node)
+        if type(node) in _ARITHMETIC:
+            return (_ARITHMETIC[type(node)], self.read(node.this), self.read(node.expression))
+        if isinstance(node, exp.Literal) and not node.is_string:
+            return ("num", Decimal(node.this))
+        if isinstance(node, exp.Neg):
+            return ("-", ("num", Decimal(0)), self.read(node.this))
+        if isinstance(node, _AGGREGATES):
+            return self.aggregate(node)
+        raise _Not
+
+    def aggregate(self, node: exp.Expression) -> tuple:
+        inner = _unwrapped(node.this)
+        if isinstance(inner, exp.Case):
+            return self.case(node, inner)
+        if isinstance(node, exp.Sum) and isinstance(inner, (exp.Add, exp.Sub)):  # several columns: each summed on its own
+            left, right = exp.Sum(this=inner.this.copy()), exp.Sum(this=inner.expression.copy())
+            return (_ARITHMETIC[type(inner)], self.aggregate(left), self.aggregate(right))
+        if isinstance(node, exp.Sum) and isinstance(inner, exp.Mul):
+            for factor, other in ((inner.this, inner.expression), (inner.expression, inner.this)):
+                if compound._number(factor):  # noqa: SLF001
+                    return ("*", ("num", Decimal(compound._number(factor))),  # noqa: SLF001
+                            self.aggregate(exp.Sum(this=other.copy())))
+            first, second = self.column(_unwrapped(inner.this)), self.column(_unwrapped(inner.expression))
+            for share, base, a, b in ((first, second, inner.this, inner.expression),
+                                      (second, first, inner.expression, inner.this)):
+                if share is not None and base is not None and share.base and share.base == base.name.casefold():
+                    return self.leaf(exp.Sum(this=_derived("times", a, b)))
+        column = self.column(inner)
+        if column is not None and isinstance(node, (exp.Sum, exp.Avg)):
+            if column.per_row and isinstance(node, exp.Sum):
+                raise _Not  # a result per row is never added up
+            if column.nullable and column.name not in self.empties:
+                self.empties.append(column.name)
+            if isinstance(node, exp.Avg) and column.per_row and column.base:  # weighted by the confirmed base
+                base = self.columns.get(column.base)
+                if base is None:
+                    raise _Not
+                weight = exp.column(base.name, table=inner.table or None, quoted=True)
+                return ("/", self.leaf(exp.Sum(this=_derived("times", inner, weight))),
+                        self.leaf(exp.Sum(this=_derived("filled", inner, weight))))
+            if isinstance(node, exp.Avg) and column.per_row:
+                raise _Not
+        return self.leaf(node.copy())
+
+    def case(self, node: exp.Expression, case: exp.Case) -> tuple:
+        """SUM/COUNT/AVG(CASE WHEN c THEN x [ELSE 0] END)."""
+        if case.this is not None or len(case.args.get("ifs") or ()) != 1:
+            raise _Not
+        when, default = case.args["ifs"][0], case.args.get("default")
+        then = _unwrapped(when.args["true"])
+        nothing = default is None or isinstance(default, exp.Null)
+        zero = not nothing and compound._number(default) == "0"  # noqa: SLF001
+        star = exp.Count(this=exp.Star())
+        if isinstance(node, exp.Count) and nothing and isinstance(then, (exp.Literal, exp.Column)):
+            if isinstance(then, exp.Column):
+                raise _Not
+            return self.leaf(star, when.this)
+        said = compound._number(then)  # noqa: SLF001
+        if isinstance(node, exp.Sum) and (zero or nothing):
+            if said:
+                part = self.leaf(star, when.this)
+                return part if said == "1" else ("*", ("num", Decimal(said)), part)
+            if isinstance(then, exp.Column):
+                return self.leaf(exp.Sum(this=then.copy()), when.this)
+        if isinstance(node, exp.Avg) and zero and said:
+            return ("/", ("*", ("num", Decimal(said)), self.leaf(star, when.this)), self.leaf(star))
+        raise _Not
+
+
+def _derived(kind: str, share: exp.Expression, base: exp.Expression) -> exp.Expression:
+    ends = [share.copy(), base.copy()]
+    for column in ends:  # a name may be a word of the language
+        column.this.set("quoted", True)
+    return exp.Anonymous(this="GM_GAP", expressions=[exp.column(kind), *ends])
+
+
+def _leaf_of(tree: tuple, leaves: list[Leaf]) -> Leaf | None:
+    if tree[0] == "leaf":
+        return leaves[tree[1]]
+    if tree[0] == "*":
+        return next((found for side in tree[1:] if (found := _leaf_of(side, leaves)) is not None), None)
+    return None
+
+
+def _points(tree: tuple, leaves: list[Leaf]) -> bool:
+    """A class of rows less another class: the figure is a difference in points, not a percentage."""
+    if tree[0] == "-":
+        one, two = _leaf_of(tree[1], leaves), _leaf_of(tree[2], leaves)
+        if one is not None and two is not None and one.narrowed and two.narrowed:
+            return True
+        return _points(tree[1], leaves) or _points(tree[2], leaves)
+    return tree[0] in "+*/" and (_points(tree[1], leaves) or _points(tree[2], leaves))
+
+
+def _hundred(tree: tuple) -> bool:
+    if tree[0] == "num":
+        return tree[1] == 100
+    return tree[0] in ("*", "/") and (_hundred(tree[1]) or _hundred(tree[2]))
+
+
+def _divides(tree: tuple) -> bool:
+    return tree[0] not in ("leaf", "num") and (tree[0] == "/" or _divides(tree[1]) or _divides(tree[2]))
+
+
+def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
+    """`columns`: lower-case name -> the card's column (name, nullable, per_row, base). None: a plain statement, or a form
+    this can not calculate (the plain reader then says so)."""
+    tree = compound._parse(sql)  # noqa: SLF001
+    if not isinstance(tree, exp.Select) or tree.args.get("from_") is None or tree.args.get("having") is not None \
+            or tree.args.get("distinct") is not None or isinstance(tree.args["from_"].this, exp.Subquery) \
+            or len(list(tree.find_all(exp.Select))) != 1:
+        return None
+    figures = [f for f in tree.expressions if f.find(*_AGGREGATES) is not None]
+    if len(figures) != 1:
+        return None
+    figure = _unwrapped(figures[0])
+    reader = _Reader(tree, columns)
+    plain = isinstance(figure, _AGGREGATES)
+    if plain and not reader.special:
+        inner = _unwrapped(figure.this)
+        column = reader.column(inner)
+        two = isinstance(figure, exp.Sum) and isinstance(inner, (exp.Add, exp.Sub))
+        weighted = isinstance(figure, exp.Avg) and column is not None and column.per_row and column.base
+        if not (two or weighted or isinstance(inner, exp.Case)):
+            return None
+    try:
+        made = reader.read(figure)
+        if not reader.leaves:
+            return None
+        top, low = _ranking(tree, figures[0])
+    except _Not:
+        return None
+    divides = _divides(made)
+    percent = divides and _hundred(made) and not _points(made, reader.leaves)
+    return Formula(made, tuple(reader.leaves), percent, top, low, tuple(reader.empties))
+
+
+def _ranking(select: exp.Select, figure: exp.Expression) -> tuple[int, bool]:
+    order, limit = select.args.get("order"), select.args.get("limit")
+    if order is None:
+        if limit is not None:
+            raise _Not
+        return 0, False
+    if limit is None:
+        return 0, False  # the order of a whole result changes no number
+    first = order.expressions[0]
+    by = first.this
+    named = figure.alias.casefold() if isinstance(figure, exp.Alias) else ""
+    said = limit.expression
+    ranked = isinstance(by, exp.Column) and by.name.casefold() == named or \
+        by.sql() == (figure.this if isinstance(figure, exp.Alias) else figure).sql()
+    if not ranked or len(order.expressions) != 1 or not isinstance(said, exp.Literal) or not str(said.this).isdigit():
+        raise _Not
+    return int(said.this), not first.args.get("desc")
+
+
+def value_of(tree: tuple, values: list[dict], labels: tuple, leaves: tuple[Leaf, ...]) -> Decimal | None:
+    """None: a part has no value for these labels, or a divisor is zero."""
+    kind = tree[0]
+    if kind == "num":
+        return tree[1]
+    if kind == "leaf":
+        found = values[tree[1]].get(labels)
+        return Decimal(0) if found is None and leaves[tree[1]].narrowed else found
+    one, two = (value_of(side, values, labels, leaves) for side in tree[1:])
+    if one is None or two is None or kind == "/" and not two:
+        return None
+    return one + two if kind == "+" else one - two if kind == "-" else one * two if kind == "*" else one / two
+
+
+# ---- the chat ----------------------------------------------------------------------------------------------------------------
+
+def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
+    """(the answer, its rows): every part through the guarded calculation, then the arithmetic."""
+    from autorag.engine import answer_engine as ae
+
+    e, formula = way.engine, reading.formula
+    access = e._ask_back._access(principal_id)  # noqa: SLF001
+    before = e._store.active_generation()  # noqa: SLF001
+    values: list[dict] = []
+    last = None
+    resources: list[str] = []
+    for terms in reading.parts:  # one list per leaf: (sign, [(form, joins), ...] added together)
+        total: dict[tuple, Decimal] = {}
+        for sign, adds in terms:
+            for form, joins in adds:
+                e._tls.catalogue, e._tls.cut = None, False  # noqa: SLF001
+                got = e.calculate(form, principal_id, joins)
+                if got.answer.message_id and got.answer.message_id != ae.MSG_NO_DATA:
+                    return got.answer, ()
+                if getattr(e._tls, "cut", False):  # noqa: SLF001 - a part that is not shown whole is never calculated with
+                    return way._refuse(principal_id, "CAT-REFUSE-TOO-MANY"), ()  # noqa: SLF001
+                if got.answer.message_id:
+                    continue
+                last = got.answer
+                resources += got.answer.resources
+                for labels, value in got.rows:
+                    if value is not None:
+                        total[tuple(labels)] = total.get(tuple(labels), Decimal(0)) + sign * av.exact_number(value)
+        values.append(total)
+    after = e._store.active_generation()  # noqa: SLF001
+    if access != e._ask_back._access(principal_id) or (before != after  # noqa: SLF001
+                                                      and not e._store.only_words_since(before, after)):  # noqa: SLF001
+        return way._refuse(principal_id, "PLAN-SAY-CHANGED"), ()  # noqa: SLF001
+    if last is None:
+        return way._refuse(principal_id, "CALC-NOTHING"), ()  # noqa: SLF001
+    every = sorted({labels for found in values for labels in found}) or [()]
+    rows, without = [], []
+    for labels in every:
+        value = value_of(formula.tree, values, labels, formula.leaves)
+        if value is None:
+            without.append(", ".join(labels))
+        else:
+            rows.append((labels, value))
+    if not rows:
+        return way._refuse(principal_id, "CALC-NO-BASE"), ()  # noqa: SLF001
+    rows = ae.cg_top(rows, formula.top, lambda row: row[1], formula.low)
+    settings = av.VerifierSettings.from_config(e._config)  # noqa: SLF001
+    whole = all(value == value.to_integral_value() for _, value in rows)
+    shown = e._combined(last, rows, None if whole else settings.display_percent_decimals, percent=formula.percent)  # noqa: SLF001
+    shown = replace_resources(shown, resources)
+    if without and without != [""]:
+        shown = ae._noted(shown, ae.AnswerNote("calc_no_base", (("groups", "; ".join(without)),), "CALC-NOTE-NO-BASE"))  # noqa: SLF001
+    if formula.empties:
+        note = ae.AnswerNote("calc_empty", (("columns", ", ".join(formula.empties)),), "CALC-NOTE-EMPTY")
+        shown = ae._noted(shown, note)  # noqa: SLF001
+    return shown, tuple(rows)
+
+
+def replace_resources(answer: Any, resources: list[str]) -> Any:
+    """The answer names every table and column of every part: a right taken away later hides it in the history too."""
+    from dataclasses import replace
+
+    return replace(answer, resources=tuple(dict.fromkeys([*answer.resources, *resources])))
+
+
+def words(tree: tuple, said: list[str]) -> str:
+    kind = tree[0]
+    if kind == "num":
+        return str(tree[1].normalize() if tree[1] != tree[1].to_integral_value() else int(tree[1]))
+    if kind == "leaf":
+        return f"[{said[tree[1]]}]"
+    if kind == "*" and ("num", Decimal(1)) in tree[1:]:
+        return words(tree[2] if tree[1] == ("num", Decimal(1)) else tree[1], said)
+    sign = {"+": "+", "-": "\u2212", "*": "\u00d7", "/": "\u00f7"}[kind]
+    sides = [f"({words(side, said)})" if side[0] in ("+", "-") else words(side, said) for side in tree[1:]]
+    return f"{sides[0]} {sign} {sides[1]}"
+
+
+def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str, str], formula: Formula,
+          parts: list, reply: str, confirmed: Mapping[str, Any] | None) -> Any:
+    """One reading of the calculation, said part by part; at once only when nothing in it was assumed."""
+    from autorag.engine import catalogue as cg
+    from autorag.engine import confirm_way, question_plan as qp
+
+    e = way.engine
+    said, marks, lost, forms, joins_of = [], [], [], [], ()
+    for leaf, terms in zip(formula.leaves, parts):
+        for _sign, adds in terms:
+            for form, joins in adds:
+                e._tls.catalogue = layer.catalogue  # noqa: SLF001
+                try:
+                    plan = cg.read_plan(form)
+                    e._plan_rights(layer.catalogue, plan, principal_id)  # noqa: SLF001
+                    cg.prepare(layer.catalogue, plan, operation_words=plan.operation)
+                except cg.Refused:
+                    e._tls.catalogue = None  # noqa: SLF001
+                    return e.calculate(form, principal_id, joins).answer  # the true reason
+                forms.append(form)
+                marks += [m for m in confirm_way.assumed(layer, _without_gaps(form), confirmed, left_out=False)]
+                lost.append({(word, what) for word, _kind, what in confirm_way.unused(layer, _without_gaps(form))})
+                joins_of = joins_of or tuple(joins)
+        if not terms:
+            said.append(get_message("CALC-NO-ROWS", where=leaf.where))
+            continue
+        first = _without_gaps(terms[0][1][0][0])
+        if (made := shapes._GAP.fullmatch(str(terms[0][1][0][0]["column"]))) and made["kind"] in shapes.MADE:  # noqa: SLF001
+            names = {end: layer.raw[f"{made['table']}.{made[end]}"].name for end in ("start", "end")}
+            key_ = f"CALC-{made['kind'].upper()}"
+            said.append(get_message("CALC-ONLY", what=get_message(key_, share=names["start"], base=names["end"]),
+                                    where=_readable(layer, leaf.where)) if leaf.where
+                        else get_message(key_, share=names["start"], base=names["end"]))
+        elif leaf.where:
+            first = {**first, "filters": []}
+            said.append(get_message("CALC-ONLY", what=qp.plan_words(first, layer.entries), where=_readable(layer, leaf.where)))
+        else:
+            said.append(qp.plan_words(first, layer.entries))
+    if not forms:
+        return way._refuse(principal_id, "CALC-NOTHING")  # noqa: SLF001
+    for word, what in sorted(lost[0].intersection(*lost[1:]), key=str):
+        marks.append(get_message("CONFIRM-M-UNUSED", word=word))
+    sentence = get_message("CALC-SAY", formula=words(formula.tree, said))
+    if formula.percent:
+        sentence += " " + get_message("CALC-PERCENT")
+    if formula.top:
+        sentence += ", " + get_message("PLAN-SAY-BOTTOM" if formula.low else "PLAN-SAY-TOP", top=formula.top)
+    sentence += f" ({layer.row_words(layer.table_of(_without_gaps(forms[0])['column']))})"
+    marks = tuple(dict.fromkeys(marks))
+    if marks:
+        sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
+    reading = confirm_way.Reading(forms[0], joins_of, sentence, marks, CALC, tuple(parts), formula.top, formula.low, formula)
+    if not marks and way._on("confirm_at_once"):  # noqa: SLF001
+        return way._figure(principal_id, key, question, reading, reply)  # noqa: SLF001
+    return way._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),  # noqa: SLF001
+                        not confirm_way.other_date(layer, reading.form))
+
+
+def _without_gaps(form: Mapping[str, Any]) -> dict[str, Any]:
+    """The form as words are made of it: a column made from two is said by its first one."""
+    found = shapes._GAP.fullmatch(str(form["column"]))  # noqa: SLF001
+    if not found or found["kind"] not in shapes.MADE:
+        return dict(form)
+    column = found["start" if found["kind"] == "times" else "end"]
+    return {**form, "column": f"{found['table']}.{column}"}
+
+
+def _readable(layer: Any, where: str) -> str:
+    """The condition as written, with the columns called by their names and the words of the language for and, or, not."""
+    tree = compound.sqlglot.parse_one(where, read="sqlite")
+    names = {entry["id"].rsplit(".", 1)[-1].casefold(): entry.get("name") for entry in layer.entries if "id" in entry}
+    for column in list(tree.find_all(exp.Column)):
+        name = names.get(column.name.casefold()) or column.name
+        column.replace(exp.column(exp.to_identifier(str(name), quoted=False)))
+    return tree.sql(dialect="sqlite")

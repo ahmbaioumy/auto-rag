@@ -92,6 +92,12 @@ def _message(app, statement: str) -> str:
     if made[0] != "plan":
         return str(made[1])
     kind, statements = made[1], made[2]
+    if kind == "calc":
+        form, joins = confirm_way._pairs(made)[0]  # noqa: SLF001
+        formula = made[3]
+        out, _rows = way.figures(confirm_way.Reading(form, tuple(joins), "", (), kind, tuple(statements), 0, False,
+                                                     formula), user)
+        return str(out.message)
     form, joins = statements[0]
     out, _rows = way.figures(confirm_way.Reading(form, tuple(joins), "", (), kind,
                                                  tuple((f, tuple(j)) for f, j in statements)), user)
@@ -136,8 +142,14 @@ def test_the_chosen_base_is_kept_and_named(kiln):
     gm.confirm_one(world.store, world.model(), "batches.yield", "of:put_in", by="admin")
     proposal = _proposal(world, "batches.yield")
     assert proposal.decision == "of:put_in" and not gm.is_asked(proposal), proposal
-    got, why, _form = _ran(app, "SELECT AVG(yield) FROM batches")
-    assert got is None and why, got  # the weighted figure is not built yet: still no plain average
+    # with the confirmed base the average is weighted by it: the total that came out over the total put in
+    _check(app, "SELECT AVG(yield) FROM batches", "SELECT SUM(yield * put_in) / SUM(put_in) FROM batches")
+    _check(app, "SELECT kiln, AVG(yield) FROM batches GROUP BY kiln",
+           "SELECT kiln, SUM(yield * put_in) / SUM(put_in) FROM batches GROUP BY kiln")
+    plain = _hand(app, "SELECT AVG(yield) FROM batches")[0][1]
+    assert abs(plain - _ran(app, "SELECT AVG(yield) FROM batches")[0][0][1]) > Decimal("0.001")  # not the mean of ratios
+    got, why, _form = _ran(app, "SELECT SUM(yield) FROM batches")
+    assert got is None and why, got
 
 
 @pytest.mark.parametrize("table, column", [("readings", "temperature"), ("answers", "score")])

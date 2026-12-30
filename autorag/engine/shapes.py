@@ -41,7 +41,8 @@ def one_form(parts: Sequence[tuple[Mapping[str, Any], Any]], table_of: Callable[
 
 # ---- the time between two dates of one row ------------------------------------------------------------------------------------
 
-_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
+MADE = ("times", "filled")  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
+_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 _DATEDIFF = re.compile(r"\bDATEDIFF\s*\(", re.IGNORECASE)
 
 
@@ -77,12 +78,17 @@ def with_gaps(catalogue: Any, plan: Any) -> Any:
         if found is None or name in known or name in made:
             continue
         ends = [known.get(f"{found['table']}.{found[key]}") for key in ("start", "end")]
-        if any(e is None or e.kind != gm.COLUMN or e.role != gm.R_DATE or e.table != found["table"] for e in ends):
+        numbers = found["kind"] in MADE
+        if any(e is None or e.kind != gm.COLUMN or e.table != found["table"] for e in ends) \
+                or (not numbers and any(e.role != gm.R_DATE for e in ends)) \
+                or (numbers and (not ends[0].per_row or ends[0].base != ends[1].column)):  # the confirmed base only
             raise cg.Refused(cg.UNKNOWN, name=name)
-        said = gap_name(catalogue, name)
+        said = gap_name(catalogue, name) if not numbers else get_message(
+            f"CALC-{found['kind'].upper()}", share=ends[0].name, base=ends[1].name)
         column = name[len(found["table"]) + 1:]
+        operations = (gm.OP_SUM,) if numbers else (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)
         made[name] = gm.Entry(name, gm.COLUMN, found["table"], column, said, said, gm.R_QUANTITY,
-                              tuple((op, True) for op in (gm.OP_SUM, gm.OP_AVG, gm.OP_MIN, gm.OP_MAX)),
+                              tuple((op, True) for op in operations),
                               column_type="INTEGER" if found["kind"] in ("day", "second") else "REAL",
                               parts=tuple((e.column, e.column_type) for e in ends))
     return replace(catalogue, entries=(*catalogue.entries, *made.values())) if made else catalogue
@@ -108,7 +114,9 @@ def remarks(engine: Any, prepared: Any, principal_id: str) -> list[tuple[str, tu
     rule = engine._gate.row_filter(principal_id, f"{source}/{table.name.replace('.', '/')}")  # noqa: SLF001
     if rule is not None and not pg.lets_every_row(rule):
         return [("gap_left_out", (), "GAP-NOTE-LEFT-OUT")]
-    for made, _kind, _start, _end in table.gaps:
+    for made, kind, _start, _end in table.gaps:
+        if kind in MADE:
+            continue
         column = exp.column(made, table="gm_t")
 
         def count(condition: exp.Expression) -> int:

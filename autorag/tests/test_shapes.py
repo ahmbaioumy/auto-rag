@@ -41,8 +41,12 @@ def _ran(app, statement: str):
     if made[0] != "plan":
         return None, made[1], None
     kind, statements = made[1], made[2]
-    form, joins = statements[0]
-    reading = confirm_way.Reading(form, tuple(joins), "", (), kind, tuple((f, tuple(j)) for f, j in statements))
+    form, joins = confirm_way._pairs(made)[0]  # noqa: SLF001
+    if kind == "calc":  # several figures put together: the parts are lists, the formula comes with them
+        formula = made[3]
+        reading = confirm_way.Reading(form, tuple(joins), "", (), kind, tuple(statements), formula.top, formula.low, formula)
+    else:
+        reading = confirm_way.Reading(form, tuple(joins), "", (), kind, tuple((f, tuple(j)) for f, j in statements))
     out, rows = way.figures(reading, user)
     if out.message_id:
         return None, out.message_id, form

@@ -30,6 +30,8 @@ class Column:
     identity: bool = False
     product_columns: tuple[str, str] = ()
     entity_key: str = ""  # the column the engine also groups by when this one is part of a thing's name
+    per_row: bool = False  # a result per row (a share, a rate): never added up or plainly averaged
+    base: str = ""  # of such a result: the lower-case name of the column the admin confirmed it is a share of
     named_by: str = ""  # this is a key: "for each ..." is said with this name column (or numbered table) instead
 
 
@@ -406,11 +408,13 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     def gap(kind: str, start: Column, end: Column) -> Column:
         """The time between two dates of one row of one table, as a column of the plan."""
         ends = [_last(column.id) for column in (start, end)]
-        if not (start.date and end.date and start.id != end.id and _table_of(start) == _table_of(end)) \
+        numbers = kind in shapes.MADE  # a × b and "b where a is filled": only with the confirmed base
+        fits = start.per_row and start.base == end.name.casefold() if numbers else start.date and end.date
+        if not (fits and start.id != end.id and _table_of(start) == _table_of(end)) \
                 or any(mark in name for name in ends for mark in ".~"):
             raise _Reject("gap")
         return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "INTEGER" if kind in ("day", "second")
-                      else "REAL", True, frozenset({"sum", "average", "smallest", "largest"}))
+                      else "REAL", True, frozenset({"sum"} if numbers else {"sum", "average", "smallest", "largest"}))
 
     def written_gap(node: Any) -> Column | None:
         """DATEDIFF(unit, start, end), written GM_GAP before parsing."""
@@ -422,7 +426,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         used(node)
         used(arguments[0])
         kind = used.name(arguments[0].this).casefold()
-        if kind != "day" and kind not in mg.GAP_SECONDS:
+        if kind != "day" and kind not in mg.GAP_SECONDS and kind not in shapes.MADE:
             raise _Reject("gap")
         return gap(kind, bind(arguments[1]), bind(arguments[2]))
 

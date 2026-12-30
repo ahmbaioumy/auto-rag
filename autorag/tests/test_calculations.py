@@ -1,0 +1,158 @@
+"""PROOF of calculations made of several figures (core-shapes2), on two unlike invented databases: every figure of the app is
+worked out a second time with plain SQL written by hand on the same rows; what can not be shown to be right is refused."""
+from __future__ import annotations
+
+import random
+from decimal import Decimal
+
+import pytest
+
+from autorag.tests.test_confirm_way import _ask
+from autorag.tests.test_shapes import _check, _closed, _database, _hand, _ran, _refused, _shop
+
+
+def _phones(db) -> None:
+    """A call centre: one table per call, one per half day with sums."""
+    rng = random.Random(3)
+    db.execute("CREATE TABLE teams (team_id INTEGER PRIMARY KEY, team_name TEXT NOT NULL)")
+    db.executemany("INSERT INTO teams VALUES (?,?)", [(1, "Amber"), (2, "Birch"), (3, "Cedar")])
+    db.execute("CREATE TABLE calls (call_id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES teams, "
+               "call_date DATE NOT NULL, answered TEXT NOT NULL, wait_seconds INTEGER, talk_seconds INTEGER, "
+               "hold_seconds INTEGER, score INTEGER)")
+    rows = []
+    for i in range(1, 401):
+        answered = "yes" if rng.random() < 0.8 else "no"
+        wait = None if i % 37 == 0 else rng.randrange(0, 60)
+        rows.append((i, rng.randrange(1, 4), f"2024-{rng.randrange(1, 4):02d}-{rng.randrange(1, 28):02d}", answered, wait,
+                     rng.randrange(20, 600) if answered == "yes" else 0,
+                     None if i % 11 == 0 else rng.randrange(0, 90), None if i % 5 == 0 else rng.randrange(0, 11)))
+    db.executemany("INSERT INTO calls VALUES (?,?,?,?,?,?,?,?)", rows)
+    db.execute("CREATE TABLE halfdays (halfday_id INTEGER PRIMARY KEY, team_id INTEGER NOT NULL REFERENCES teams, "
+               "work_date DATE NOT NULL, offered INTEGER NOT NULL, abandoned INTEGER NOT NULL)")
+    halves = []
+    for i in range(1, 121):
+        team = i % 3 + 1
+        offered = 0 if team == 3 else rng.randrange(1, 90)  # one team is never offered anything: its base is zero
+        halves.append((i, team, f"2024-{i % 3 + 1:02d}-{i % 27 + 1:02d}", offered, rng.randrange(0, offered + 1)))
+    db.executemany("INSERT INTO halfdays VALUES (?,?,?,?,?)", halves)
+
+
+def _bakery(db) -> None:
+    """A bakery: baked and thrown away per shift, orders with a mark."""
+    rng = random.Random(9)
+    db.execute("CREATE TABLE bakes (bake_id INTEGER PRIMARY KEY, shop TEXT NOT NULL, bake_date DATE NOT NULL, "
+               "baked INTEGER NOT NULL, sold INTEGER NOT NULL, given_away INTEGER NOT NULL, oven TEXT NOT NULL)")
+    rows = []
+    for i in range(1, 241):
+        baked = rng.randrange(40, 300)
+        sold = rng.randrange(0, baked)
+        rows.append((i, ("Ferry", "Hill", "Market")[i % 3], f"2023-{i % 12 + 1:02d}-{i % 28 + 1:02d}", baked, sold,
+                     rng.randrange(0, baked - sold + 1), ("stone", "deck")[i % 2]))
+    db.executemany("INSERT INTO bakes VALUES (?,?,?,?,?,?,?)", rows)
+
+
+@pytest.fixture(scope="module")
+def phones(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "phones", _phones)
+    yield app
+    world.close()
+
+
+@pytest.fixture(scope="module")
+def bakery(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "bakery", _bakery)
+    yield app
+    world.close()
+
+
+# ---- shape 1: ratios of sums --------------------------------------------------------------------------------------------------
+
+def test_a_ratio_of_two_sums_is_not_a_mean_of_ratios(bakery):
+    _check(bakery, "SELECT SUM(sold) * 100.0 / SUM(baked) FROM bakes",
+           "SELECT SUM(sold) * 100.0 / SUM(baked) FROM bakes")
+    _check(bakery, "SELECT shop, SUM(baked - sold - given_away) * 1.0 / SUM(baked) FROM bakes WHERE YEAR(bake_date) = 2023 "
+                   "AND oven = 'stone' GROUP BY shop",
+           "SELECT shop, SUM(baked - sold - given_away) * 1.0 / SUM(baked) FROM bakes WHERE oven = 'stone' GROUP BY shop")
+    _check(bakery, "SELECT (SUM(sold) + SUM(given_away)) / NULLIF(SUM(baked), 0) FROM bakes",
+           "SELECT (SUM(sold) + SUM(given_away)) * 1.0 / SUM(baked) FROM bakes")
+    _refused(bakery, "SELECT AVG(sold * 1.0 / baked) FROM bakes", _ran(bakery, "SELECT AVG(sold * 1.0 / baked) FROM bakes")[1])
+
+
+def test_several_columns_above_empty_values_and_a_zero_base(phones):
+    _check(phones, "SELECT SUM(talk_seconds + hold_seconds) * 1.0 / COUNT(CASE WHEN answered = 'yes' THEN 1 END) FROM calls",
+           "SELECT (SUM(talk_seconds) + SUM(hold_seconds)) * 1.0 / SUM(answered = 'yes') FROM calls")
+    got, why, _ = _ran(phones, "SELECT team_id, SUM(abandoned) * 100.0 / SUM(offered) FROM halfdays GROUP BY team_id")
+    assert got is not None, why
+    assert sorted(labels[0] for labels, _ in got) == ["Amber", "Birch"], got  # the zero base has no figure, never a 0
+    _refused(phones, "SELECT SUM(abandoned) * 100.0 / SUM(offered) FROM halfdays WHERE team_id = 3", "CALC-NO-BASE")
+
+
+def test_the_weighted_average_takes_the_confirmed_base_only(phones):
+    _refused(phones, "SELECT SUM(score * talk_seconds) / SUM(talk_seconds) FROM calls",
+             _ran(phones, "SELECT SUM(score * talk_seconds) / SUM(talk_seconds) FROM calls")[1])
+
+
+def test_a_ratio_over_month_tables_and_over_a_link(tmp_path_factory):
+    world, app = _database(tmp_path_factory, "monthshop", _shop)
+    try:
+        _check(app, "SELECT SUM(amount) * 1.0 / COUNT(DISTINCT order_id) FROM orders WHERE YEAR(order_date) = 2024",
+               "SELECT SUM(amount) * 1.0 / COUNT(DISTINCT order_id) FROM every_order WHERE order_date >= '2024-01-01'")
+        _check(app, "SELECT SUM(o.amount) * 1.0 / COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id "
+                    "WHERE c.town = 'Corvale'",
+               "SELECT SUM(o.amount) * 1.0 / COUNT(*) FROM every_order o JOIN customers c ON o.customer_id = c.customer_id "
+               "WHERE c.town = 'Corvale'")
+    finally:
+        world.close()
+
+
+def test_a_closed_column_closes_the_calculation(phones):
+    _closed(phones, "SELECT SUM(talk_seconds + hold_seconds) * 1.0 / COUNT(*) FROM calls", "calls/hold_seconds")
+    _closed(phones, "SELECT SUM(abandoned) * 1.0 / SUM(offered) FROM halfdays", "halfdays/offered")
+
+
+# ---- shape 2: shares of rows with OR and NOT, another condition above than below ----------------------------------------------
+
+def test_a_share_with_not_below_and_another_condition_above(phones):
+    _check(phones, "SELECT SUM(CASE WHEN answered = 'yes' AND wait_seconds <= 20 THEN 1 ELSE 0 END) * 100.0 / "
+                   "SUM(CASE WHEN NOT (answered = 'no' AND wait_seconds <= 5) THEN 1 ELSE 0 END) FROM calls",
+           "SELECT SUM(answered = 'yes' AND wait_seconds <= 20) * 100.0 / "
+           "SUM(NOT (answered = 'no' AND wait_seconds <= 5)) FROM calls")
+    _check(phones, "SELECT team_id, COUNT(CASE WHEN answered = 'no' OR wait_seconds > 30 THEN 1 END) * 100.0 / COUNT(*) "
+                   "FROM calls WHERE YEAR(call_date) = 2024 GROUP BY team_id",
+           "SELECT team_name, SUM(answered = 'no' OR IFNULL(wait_seconds > 30, 0)) * 100.0 / COUNT(*) FROM calls "
+           "JOIN teams USING (team_id) GROUP BY team_name")
+
+
+def test_shares_with_or_in_the_bakery_and_a_closed_column(bakery):
+    _check(bakery, "SELECT SUM(CASE WHEN oven = 'deck' OR baked > 200 THEN sold ELSE 0 END) * 1.0 / SUM(baked) FROM bakes",
+           "SELECT SUM(CASE WHEN oven = 'deck' OR baked > 200 THEN sold ELSE 0 END) * 1.0 / SUM(baked) FROM bakes")
+    _check(bakery, "SELECT COUNT(*) FROM bakes WHERE shop = 'Hill' OR shop = 'Ferry' AND NOT baked <= 100",
+           "SELECT COUNT(*) FROM bakes WHERE shop = 'Hill' OR shop = 'Ferry' AND NOT baked <= 100")
+    _closed(bakery, "SELECT COUNT(CASE WHEN oven = 'deck' OR baked > 200 THEN 1 END) * 1.0 / COUNT(*) FROM bakes",
+            "bakes/oven")
+
+
+# ---- shape 3: classes of a score and their difference in points ----------------------------------------------------------------
+
+def test_top_class_less_bottom_class_is_in_points(phones):
+    _check(phones, "SELECT (SUM(CASE WHEN score >= 9 THEN 1 ELSE 0 END) - SUM(CASE WHEN score <= 6 THEN 1 ELSE 0 END)) "
+                   "* 100.0 / SUM(CASE WHEN score >= 0 THEN 1 ELSE 0 END) FROM calls",
+           "SELECT (SUM(score >= 9) - SUM(score <= 6)) * 100.0 / COUNT(score) FROM calls")
+    _check(phones, "SELECT team_id, SUM(CASE WHEN score >= 9 THEN 100.0 ELSE 0 END) / COUNT(*) - "
+                   "SUM(CASE WHEN score <= 6 THEN 100.0 ELSE 0 END) / COUNT(*) FROM calls GROUP BY team_id",
+           "SELECT team_name, (SUM(IFNULL(score >= 9, 0)) - SUM(IFNULL(score <= 6, 0))) * 100.0 / COUNT(*) FROM calls "
+           "JOIN teams USING (team_id) GROUP BY team_name")
+
+
+# ---- the chat: the reading is said part by part, a button, then the number -------------------------------------------------------
+
+def test_the_chat_says_the_calculation_and_gives_the_number(bakery):
+    out, last, _model = _ask(bakery, "What share of the baked was sold in the Hill shop?",
+                             "SELECT SUM(sold) * 100.0 / SUM(baked) FROM bakes WHERE shop = 'Hill'", "calc")
+    if out.choices:
+        out = bakery[1]._confirm_way.clicked(out.choices[0].value, bakery[2], "calc")  # noqa: SLF001
+        last = bakery[1]._confirm_way.last[(bakery[2], "calc")]  # noqa: SLF001
+    assert out.message_id is None, out.message
+    want = _hand(bakery, "SELECT SUM(sold) * 100.0 / SUM(baked) FROM bakes WHERE shop = 'Hill'")[0][1]
+    assert abs(Decimal(str(last["rows"][0][1])) - want) < Decimal("0.000001"), (last["rows"], want)
+    assert "\u00f7" in last["sentence"] and "%" in out.text, (last["sentence"], out.text)

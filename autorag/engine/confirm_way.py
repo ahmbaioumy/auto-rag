@@ -24,7 +24,7 @@ from sqlglot import exp
 
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
-from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
+from autorag.engine import ask_back, build_examples, calc, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
@@ -234,6 +234,7 @@ class Layer:
                     id=identifier, name=entry.column, type=entry.column_type, nullable=entry.nullable,
                     operations=operations, group=bool(shown["group"]), date=entry.role == gm.R_DATE,
                     identity=entry.role == gm.R_ID and not entry.nullable,
+                    per_row=bool(entry.per_row), base=str(entry.base or "").casefold(),
                     entity_key=key.id if key is not None and key.id != identifier
                     and not any(k.parent_table == table for k in self.composites) else ""))
         for entry in self.catalogue.entries:
@@ -835,6 +836,16 @@ class Reading:
     parts: tuple[tuple[dict[str, Any], tuple], ...] = ()  # (plan, joins) of each statement of the other kinds
     top: int = 0
     low: bool = False
+    formula: Any = None  # of a calculation from several parts: how they are put together
+
+
+def _pairs(made: tuple) -> list:
+    """(plan, joins) of every statement of a reading that was made."""
+    return made[2] if made[1] != calc.CALC else _calc_pairs(made[2])
+
+
+def _calc_pairs(parts) -> list:
+    return [pair for terms in parts for _, adds in terms for pair in adds]
 
 
 _PERIOD = ("year", "month", "from", "to")
@@ -1026,7 +1037,7 @@ class ConfirmWay:
             return False
         e = self.engine
         try:
-            for form, _joins in made[2]:
+            for form, _joins in _pairs(made):
                 e._tls.catalogue = layer.catalogue  # noqa: SLF001
                 plan = cg.read_plan({k: v for k, v in form.items() if k != "low"} | ({"low": True} if form.get("low") else {}))
                 e._plan_rights(layer.catalogue, plan, principal_id)  # noqa: SLF001
@@ -1080,6 +1091,8 @@ class ConfirmWay:
         """(the answer, its rows) of one reading; every figure goes through the engine's guarded calculation."""
         e = self.engine
         e._tls.catalogue = None  # noqa: SLF001
+        if reading.kind == calc.CALC:
+            return calc.figures(self, reading, principal_id)
         if reading.kind == compound.ONE:
             calculation = e.calculate(reading.form, principal_id, reading.joins)
             return calculation.answer, calculation.rows
@@ -1344,12 +1357,15 @@ class ConfirmWay:
             made = self._read(layer, reply)
         self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1],
                           "why": made[1] if made[0] == "refused" else "",
-                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else [],
+                          "plan": [form for form, _ in _pairs(made)] if made[0] == "plan" else [],
                           "examples": [x.question for x in near]}
-        if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
+        if closed and (made[0] != "plan" or not _explained(layer, _pairs(made), closed)):
             return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
             kind, statements, group = made[1], made[2], made[3]
+            if kind == calc.CALC:
+                return calc.offer(self, layer, question, principal_id, key, group, statements, reply,
+                                  earlier[2] if earlier else None)
             if kind != compound.ONE:
                 return self._offer_several(layer, question, principal_id, key, kind, statements, group, reply,
                                            earlier[2] if earlier else None)
@@ -1390,9 +1406,11 @@ class ConfirmWay:
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
         sql = shapes.marked(sql.strip())
+        groups = layer.kept_in_parts()
+        if formula := calc.take(sql, self._columns_of(layer, sql)):
+            return self._read_calc(layer, formula, groups)
         if why := _per_row(layer, sql):
             return "refused", get_message(why), ""
-        groups = layer.kept_in_parts()
         flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
         taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
         found = []
@@ -1421,6 +1439,57 @@ class ConfirmWay:
         group = next((name for name, members in groups.items() if len(found) == len(members)
                       and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
         return "plan", taken.kind, found, group
+
+    @staticmethod
+    def _columns_of(layer: Layer, sql: str) -> dict[str, Any]:
+        """The columns of the tables the statement names, by their names (a name two tables share is left out)."""
+        said = {word.casefold() for word in re.findall(r"\w+", sql)}
+        parts = layer.kept_in_parts()
+        named = [t for t in layer.tables if t.split(".")[-1].casefold() in said
+                 or any(t in members and name.casefold() in said for name, members in parts.items())]
+        found: dict[str, Any] = {}
+        twice: set[str] = set()
+        for table in named:
+            for column in layer.relation(table.split(".")[-1]).columns:
+                if not column.id.startswith(f"{table}.") or column.product_columns:
+                    continue
+                name = column.name.casefold()
+                if name in found and not any(table in m and found[name].id.rsplit(".", 1)[0] in m for m in parts.values()):
+                    twice.add(name)
+                found[name] = column
+        return {name: column for name, column in found.items() if name not in twice}
+
+    def _read_calc(self, layer: Layer, formula: Any, groups: Mapping[str, Sequence[str]]) -> tuple:
+        """("plan", CALC, [per part of the formula: [(sign, [(form, joins), ...])]], formula) | ("refused", why, "")."""
+        leaves = []
+        for leaf in formula.leaves:
+            terms = []
+            for sign, statement in leaf.terms:
+                taken = compound.take(statement, {name: [t.split(".")[-1] for t in members]
+                                                  for name, members in groups.items()})
+                if taken.kind not in (compound.ONE, compound.PARTS):
+                    return "refused", get_message("CALC-NOT-THIS"), ""
+                found = []
+                for one in taken.statements:
+                    translated = self._translate(layer, one)
+                    if not translated.accepted:
+                        return "refused", translated.refusal.sentence, ""
+                    form = _form(translated.plan)
+                    if form.get("per") or form.get("top"):
+                        return "refused", get_message("CALC-NOT-THIS"), ""
+                    found.append((form, translated.joins))
+                if taken.kind == compound.PARTS:
+                    found = [part for part in found if _may_hold(layer, part[0])] or found
+                    if shapes.needs_together(found[0][0]):
+                        made = shapes.one_form(found, layer.table_of)
+                        if made is None:
+                            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+                        found = [made]
+                    elif len(found) > 1 and found[0][0]["operation"] not in (gm.ROWS, gm.OP_SUM):
+                        return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+                terms.append((sign, found))
+            leaves.append(terms)
+        return "plan", calc.CALC, leaves, formula
 
     def _translate(self, layer: Layer, statement: str) -> Any:
         def made(sql: str) -> Any:
@@ -1600,7 +1669,8 @@ class ConfirmWay:
             text = get_message("CONFIRM-EQUAL", what=difference_words(found))
         resources = []
         for reading in found:
-            forms = [reading.form, *(form for form, _ in reading.parts)]
+            forms = [reading.form, *(form for form, _ in (_calc_pairs(reading.parts) if reading.kind == calc.CALC
+                                                          else reading.parts))]
             names = tuple(dict.fromkeys(n for form in forms for n in cg.named_columns(catalogue, cg.read_plan(form))))
             resources += [p + (f"/{c}" if c else "") for t, c in names for p in mb.table_paths((t,), catalogue.source_id)]
         out = Answer(ar.METRIC, message_id=plan_way.ASK, message=text, choices=buttons,
