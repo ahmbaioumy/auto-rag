@@ -17,7 +17,7 @@ THE STATEMENT
 - GROUP BY a column, or YEAR(date_column), or YEAR(date_column), MONTH(date_column). Select the grouped columns too.
 - "The most", "the fewest", "the N largest": GROUP BY the thing, then ORDER BY the figure DESC (smallest: ASC) LIMIT N
   (LIMIT 1 when no number is asked). Use ORDER BY and LIMIT for nothing else.
-- Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column = '2019-01-15'.
+- Several months in a row: date_column >= '2019-01-01' AND date_column < '2019-04-01'. One day: date_column >= '2019-01-15' AND date_column < '2019-01-16'.
 - Comparing two periods or two values: the same SELECT twice, once for each, joined by UNION ALL.
 - A share or percentage of rows: SELECT COUNT(CASE WHEN column = value THEN 1 END) * 100.0 / COUNT(*); the WHERE holds
   only the conditions of both the part and the whole.

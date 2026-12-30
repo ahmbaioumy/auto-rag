@@ -1070,9 +1070,13 @@ class ConfirmWay:
         start = re.search(r"\bSELECT\b", text, re.IGNORECASE)
         if not start:
             return "refused", get_message("CONFIRM-NO-STATEMENT"), ""
-        sql = text[start.start():].split("```")[0].split(";")[0].strip()
+        sql, _, after = text[start.start():].split("```")[0].partition(";")
+        if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
+            return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
+        sql = sql.strip()
         groups = layer.kept_in_parts()
-        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()})
+        flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
+        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
         found = []
         for statement in taken.statements:
             translated = self._translate(layer, statement)

@@ -96,6 +96,8 @@ _REASONS: Mapping[str, str] = {
     "empty_link": "The app cannot join over a link with empty or unmatched rows yet.",
     "several_links": "Two connections lead to that table, so the app cannot tell which one is meant.",
     "entity_grouping": "The app groups things with names one by one, not by equal names.",
+    "exact_time": "This date also holds the time of day: write one day as date >= 'day' AND date < 'the next day'.",
+    "tie_order": "The app cannot break ties or order empty figures another way: order by the figure only.",
 }
 
 
@@ -528,6 +530,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             filters.append({"column": column.id, "value": value, "op": op})  # '5' beside a number column is 5
             return
         if right.is_string:
+            if column.date and "time" in column.type.casefold() and op in ("=", "<=", ">"):
+                raise _Reject("exact_time")  # "= day", "<= day" and "> day" mean midnight there, not the whole day
             if column.date and (op in (">=", "<") or op != "!=" and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
                 date_columns[column.id] = column
                 found_bounds = date_bounds.setdefault(column.id, [])
@@ -683,6 +687,9 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
                 raise _Reject("unsupported_shape")
             for part in node.walk():
                 used(part)
+            nulls = key.args.get("nulls_first")
+            if limit is not None and (place_ or nulls is not None and bool(nulls) == bool(key.args.get("desc"))):
+                raise _Reject("tie_order")  # ties are all shown; a second key or other NULL order would pick among them
             if place_ == 0:
                 low = not key.args.get("desc")
     if limit is not None:

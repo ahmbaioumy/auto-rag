@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Mapping, Sequence
+from typing import Collection, Mapping, Sequence
 
 import sqlglot
 from sqlglot import exp
@@ -53,17 +53,22 @@ def renamed(select: exp.Expression, old: str, new: str) -> exp.Expression:
 
 
 def _leaves(tree: exp.Expression) -> list[exp.Select] | None:
-    """The SELECTs of UNION / EXCEPT, or None when a part is something else (its own ORDER BY or LIMIT included)."""
+    """The SELECTs of UNION / EXCEPT, or None when a part is something else or the joining itself says more than that: a
+    LIMIT or OFFSET over the whole would be lost, so such a statement is left as it is."""
     if isinstance(tree, exp.Select):
         return [tree]
     if isinstance(tree, (exp.Union, exp.Except)):
+        said = {key for key, value in tree.args.items() if value not in (None, False, "", [])}
+        if said - {"this", "expression", "distinct", "order"}:
+            return None
         left, right = _leaves(tree.this), _leaves(tree.expression)
         return None if left is None or right is None else [*left, *right]
     return None
 
 
-def take(sql: str, groups: Mapping[str, Sequence[str]]) -> Taken:
-    """`groups`: name of a table kept in parts -> the names of its parts. `sql` unchanged (kind ONE) when nothing applies."""
+def take(sql: str, groups: Mapping[str, Sequence[str]], flags: Collection[str] = ()) -> Taken:
+    """`groups`: name of a table kept in parts -> the names of its parts. `flags`: the columns that hold only 0 and 1.
+    `sql` unchanged (kind ONE) when nothing applies."""
     tree = _parse(sql)
     same = Taken(ONE, (sql,))
     if tree is None:
@@ -75,7 +80,7 @@ def take(sql: str, groups: Mapping[str, Sequence[str]]) -> Taken:
         if len(leaves) > 1:
             leaf.set("order", None)
     if len(leaves) > 1:
-        for name, members in groups.items():
+        for name, members in (groups.items() if not tree.find(exp.Except) else ()):  # "without that part" is no sum of parts
             normal, used = [], []
             for leaf in leaves:
                 tables = [_short(t.name) for t in leaf.find_all(exp.Table)]
@@ -91,7 +96,7 @@ def take(sql: str, groups: Mapping[str, Sequence[str]]) -> Taken:
             return Taken(COMPARE, (_written(leaves[0]), _written(leaves[1])))
         return same
     select = leaves[0]
-    share = _share(select)
+    share = _share(select, {f.casefold() for f in flags})
     if share is not None:
         return share
     for name, members in groups.items():
@@ -100,15 +105,39 @@ def take(sql: str, groups: Mapping[str, Sequence[str]]) -> Taken:
     return same
 
 
+_EXACT_CASTS = (exp.DataType.Type.FLOAT, exp.DataType.Type.DOUBLE)  # what is written only to keep a division exact
+
+
+def _keeps(cast: exp.Cast) -> bool:
+    """A cast that cuts nothing off: to a float, or to a decimal with places. To a whole number (or a DECIMAL without
+    places, which is one) it changes the figure and stays, so the statement is refused."""
+    to = cast.to
+    if isinstance(cast, exp.TryCast) or to is None:
+        return False
+    if to.this in _EXACT_CASTS or to.sql().upper() == "REAL":
+        return True
+    places = [str(p.this.this) for p in to.expressions]
+    return to.this == exp.DataType.Type.DECIMAL and len(places) == 2 and places[1].isdigit() and int(places[1]) > 0
+
+
 def _unwrapped(node: exp.Expression) -> exp.Expression:
-    while isinstance(node, (exp.Paren, exp.Cast)):
+    while isinstance(node, exp.Paren) or isinstance(node, exp.Cast) and _keeps(node):
         node = node.this
     return node
 
 
 def _number(node: exp.Expression) -> str:
+    """"0", "1" or "100" when the node is exactly that number (100.0 is, 100.5 is not)."""
     node = _unwrapped(node)
-    return str(node.this).split(".")[0] if isinstance(node, exp.Literal) and not node.is_string else ""
+    if not isinstance(node, exp.Literal) or node.is_string:
+        return ""
+    found = re.fullmatch(r"(\d+)(?:\.0*)?", str(node.this))
+    return found[1] if found else ""
+
+
+def _hundreds(node: exp.Expression) -> int:
+    """How often a factor 100 (or a CASE that says 100) is written: more than once is not a share any more."""
+    return sum(1 for n in node.find_all(exp.Literal) if _number(n) == "100")
 
 
 def _without_hundred(node: exp.Expression) -> exp.Expression:
@@ -116,7 +145,7 @@ def _without_hundred(node: exp.Expression) -> exp.Expression:
     node = _unwrapped(node)
     if isinstance(node, exp.Mul):
         for one, other in ((node.this, node.expression), (node.expression, node.this)):
-            if _number(one) == "100":
+            if _number(one) in ("100", "1"):
                 return _without_hundred(other)
     return node
 
@@ -143,13 +172,33 @@ def _conditions(node: exp.Expression | None) -> list[exp.Expression]:
     return [node]
 
 
-def _share(select: exp.Select) -> Taken | None:
+def _share_order(select: exp.Select, ratio: exp.Expression, group: list[str]) -> bool | None:
+    """True: the order is by the share and says which groups to take. False: it only sorts what is shown anyway.
+    None: it picks by something else, or breaks ties in a way the app would not."""
+    order, limit = select.args.get("order"), select.args.get("limit")
+    if order is None:
+        return False
+    named = {f.alias.casefold() for f in select.expressions if isinstance(f, exp.Alias) and f.this is ratio}
+    first = order.expressions[0]
+    by = first.this
+    ranked = _written(by) == _written(ratio) or isinstance(by, exp.Column) and by.name.casefold() in named \
+        or _number(by) == str(1 + next(at for at, f in enumerate(select.expressions) if f is ratio or f.this is ratio))
+    if first.args.get("nulls_first") is not None and bool(first.args["nulls_first"]) == bool(first.args.get("desc")):
+        return None
+    if limit is None:
+        return ranked
+    return True if ranked and len(order.expressions) == 1 else None
+
+
+def _share(select: exp.Select, flags: set[str]) -> Taken | None:
     """The share of the rows that meet a condition, in the ways it is written."""
     fields = [f.this if isinstance(f, exp.Alias) else f for f in select.expressions]
     ratios = [f for f in fields if isinstance(_without_hundred(f), (exp.Div, exp.Avg))]
     if len(ratios) != 1:
         return None
     ratio = _without_hundred(ratios[0])
+    if _hundreds(ratios[0]) > 1:
+        return None
     top, condition, whole_where = None, None, None
     if isinstance(ratio, exp.Avg):
         condition = _case_condition(ratio.this, counted=False)
@@ -157,7 +206,8 @@ def _share(select: exp.Select) -> Taken | None:
         top, bottom = _without_hundred(ratio.this), _unwrapped(ratio.expression)
         if isinstance(bottom, exp.Subquery) and isinstance(bottom.this, exp.Select):
             inner = bottom.this
-            if len(inner.expressions) != 1 or not _all_rows(inner.expressions[0]) or not _all_rows(top) \
+            if {k for k, v in inner.args.items() if v not in (None, False, "", [])} - {"expressions", "from_", "where"} \
+                    or len(inner.expressions) != 1 or not _all_rows(inner.expressions[0]) or not _all_rows(top) \
                     or _written(inner.args.get("from_")) != _written(select.args.get("from_")) \
                     or inner.args.get("joins") or select.args.get("joins") or inner.args.get("group"):
                 return None
@@ -172,7 +222,7 @@ def _share(select: exp.Select) -> Taken | None:
                 condition = _case_condition(top.this, counted=True)
             elif isinstance(top, exp.Sum):
                 condition = _case_condition(top.this, counted=False)
-                if condition is None and isinstance(top.this, exp.Column):  # the column that says yes with 1
+                if condition is None and isinstance(top.this, exp.Column) and top.this.name.casefold() in flags:
                     condition = exp.EQ(this=top.this.copy(), expression=exp.Literal.number(1))
     if condition is None:
         return None
@@ -182,6 +232,9 @@ def _share(select: exp.Select) -> Taken | None:
     group = [_written(g) for g in (select.args.get("group").expressions if select.args.get("group") else ())]
     keep = [f.copy() for at, f in enumerate(select.expressions) if at != place]
     if any(_written(f.this if isinstance(f, exp.Alias) else f) not in group for f in keep):
+        return None
+    ranked_by = _share_order(select, ratios[0].this if isinstance(ratios[0], exp.Alias) else ratios[0], group)
+    if ranked_by is None:
         return None
     whole.set("expressions", [*keep, figure])
     whole.set("order", None)
@@ -193,7 +246,7 @@ def _share(select: exp.Select) -> Taken | None:
         conditions = [*_conditions(select.args.get("where")), *_conditions(condition)]
     part = whole.copy()
     part.set("where", exp.Where(this=exp.and_(*(c.copy() for c in conditions))))
-    for name in ("order", "limit"):  # "which has the highest share": the order and the number of groups asked for
+    for name in ("order", "limit") if ranked_by else ():  # "which has the highest share": the order and how many groups
         if select.args.get(name) is not None:
             part.set(name, select.args[name].copy())
     order = part.args.get("order")
@@ -206,7 +259,8 @@ def _share(select: exp.Select) -> Taken | None:
 
 
 def _all_rows(node: exp.Expression) -> bool:
-    node = _without_hundred(node.this if isinstance(node, exp.Alias) else node)
+    """COUNT(*) as it stands: a factor on it (COUNT(*) * 100 below the line) would change the figure."""
+    node = _unwrapped(node.this if isinstance(node, exp.Alias) else node)
     return isinstance(node, exp.Count) and isinstance(_unwrapped(node.this), exp.Star)
 
 
