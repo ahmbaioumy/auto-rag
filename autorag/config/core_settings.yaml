@@ -24,8 +24,14 @@ shown:
   build.rename_gap: {min: 1, max: 12, unit: months}
   build.code_length: {min: 1, max: 10, rare: true, unit: letters}
   build.list_rows: {min: 10, max: 100000, rare: true, unit: rows}
+  build.link_min_share: {min: 0.5, max: 1, decimal: true, protects: numbers, rare: true, unit: share}
+  build.step_seconds: {min: 60, max: 86400, rare: true, unit: seconds}
+  build.link_rows: {min: 100, max: 5000000, rare: true, unit: rows}
+  build.link_candidates: {min: 0, max: 1000, rare: true}
+  build.amount_questions: {min: 0, max: 10, rare: true}
   build.list_columns: {min: 2, max: 40, rare: true, unit: columns}
   build.partial_gap_days: {min: 0, max: 15, protects: numbers, unit: days}
+  build.period_share: {min: 0.5, max: 1, protects: numbers, decimal: true, rare: true, unit: share}
   build.period_tables_min: {min: 1, max: 100, rare: true, unit: tables}
   build.take_over: {protects: numbers, rare: true}
   build.text_change_share: {min: 0, max: 45, decimal: true, protects: numbers, rare: true, unit: share, scale: 0.01}
@@ -176,6 +182,7 @@ left_out:
       - build.not_units
       - build.vague_units
       - build.money_units
+      - build.period_words
   - reason: "An internal file name, table name or marker of the app; changing it would lose stored data."
     settings:
       - build_route.journal_file

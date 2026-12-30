@@ -13,21 +13,23 @@ from autorag.engine.build_contract import (
     Choice, ChoiceEffect, DecimalValue, Question, QuestionScope, StringListValue, StringValue,
 )
 from autorag.engine.build_connect import Canonical, ConnectedGroup
-from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, month_span, ordered
+from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, ordered
+from autorag.engine.build_periods import is_month, is_token, label, overlaps, span as period_span, year_starts
 from autorag.engine.build_prompts import texts
 from autorag.engine.group_candidates import cryptic, not_english, stem
 from autorag.engine.package_render import column_line
 from autorag.engine.source_package import Dependency, Evidence
 
 _MONTHS = ("January February March April May June July August September October November December").split()
+_SHOWN = 12  # periods named one by one in a question; more are counted
 
 
 def _month(period: str | None, fallback: str) -> str:
     if not period:
-        return fallback
-    if not (len(period) == 7 and period[4] == "-" and period[5:].isdigit()):
-        return period  # a list without a month in its name is called by its name
-    return f"{_MONTHS[int(period[5:]) - 1]} {period[:4]}"
+        return fallback  # a list without a period is called by its name
+    if not is_token(period):
+        return period  # already a name
+    return label(period, _MONTHS)
 
 
 def _t(key: str, **values: Any) -> str:
@@ -39,7 +41,9 @@ def _s(value: str) -> StringValue:
 
 
 def _months(periods: Sequence[str]) -> str:
-    return ", ".join(_month(p, p) for p in sorted(periods))
+    shown = sorted(periods, key=period_span)
+    named = ", ".join(_month(p, p) for p in shown[:_SHOWN])
+    return named if len(shown) <= _SHOWN else _t("BUILD-M-MORE", named=named, count=len(shown) - _SHOWN)
 
 
 def _kind(canonical: Canonical) -> str:
@@ -68,10 +72,9 @@ class _Builder:
     def span(self, subjects: Sequence[str], periods: Sequence[str]) -> QuestionScope:
         start = end = None
         if periods:
-            first, last = min(periods), max(periods)
-            start = dt.datetime(int(first[:4]), int(first[5:]), 1, tzinfo=dt.timezone.utc)
-            year, month = int(last[:4]) + int(last[5:]) // 12, int(last[5:]) % 12 + 1
-            end = dt.datetime(year, month, 1, tzinfo=dt.timezone.utc)
+            spans = [period_span(p) for p in periods]
+            start = dt.datetime.combine(min(a for a, _b in spans), dt.time(), tzinfo=dt.timezone.utc)
+            end = dt.datetime.combine(max(b for _a, b in spans), dt.time(), tzinfo=dt.timezone.utc)
         return QuestionScope(subject_ids=tuple(dict.fromkeys(subjects)), period_start=start, period_end=end)
 
     def evidence(self, group: ConnectedGroup, pairs: Sequence[tuple[str, Any]]) -> tuple[Evidence, ...]:
@@ -143,9 +146,10 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     def group_line(group: ConnectedGroup) -> str:
         sure = [m for m in group.members if m.id not in group.doubtful]
         names = sorted({m.name for m in sure})
-        periods = sorted(m.period for m in sure if m.period)
+        periods = sorted((m.period for m in sure if m.period), key=period_span)
         if len(periods) >= 2:
-            return f"{names[0]} … {names[-1]}: " + _t("BUILD-M-MONTHS", first=_month(periods[0], ""),
+            key = "BUILD-M-MONTHS" if all(map(is_month, periods)) else "BUILD-M-PERIODS"
+            return f"{names[0]} … {names[-1]}: " + _t(key, first=_month(periods[0], ""),
                                                       last=_month(periods[-1], ""), count=len(sure))
         return f"{', '.join(names)} ({len(sure)})"
 
@@ -165,7 +169,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     # grain, identity, repeats and corrections: the largest group and every series in which the app saw repeats
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
-                if g.series and (n == 0 or any(r.identical or r.conflicting for _c, r in g.identity))]
+                if g.series and (n == 0 or g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -181,6 +185,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                    ("snapshot", "BUILD-A-SNAPSHOT", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("snapshot"),)),
                    ("cumulative", "BUILD-A-CUMULATIVE", _t("BUILD-C-GRAIN"), "set_grain", tables, (_s("cumulative"),))),
                   after=base)
+        if group.twins:  # the same line under two record numbers: two events, or one list loaded twice
+            build.add("correction", ("twins", *tables), _t("BUILD-Q-TWINS", count=group.twins), scope,
+                      (("separate", "BUILD-A-TWINS-SEPARATE", _t("BUILD-C-TWINS-SEPARATE"), "set_duplicate_rule", tables,
+                        (_s("keep_all"),)),
+                       ("copies", "BUILD-A-TWINS-COPIES", _t("BUILD-C-TWINS-COPIES"), "set_duplicate_rule", tables,
+                        (_s("copies"),))), after=base)
         if not group.identity:
             continue
         column, repeats = chosen_identity(group)
@@ -236,11 +246,20 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             lines.append(_grouped(group.members[0].name, len(group.members), kinds))
         elif found:
             lines.append(f"{group.members[0].name}: " + ", ".join(found))
+    readings = _readings(findings.unproven)
     if clear:
         taken = _t("BUILD-M-TAKEN", count=findings.taken) if findings.taken else ""
-        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken, build.span(clear, []),
-                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)),
+        without = ((("without", "BUILD-A-WITHOUT", _t("BUILD-C-WITHOUT"), "set_mapping", clear, tuple(listed)),)
+                   if readings else ())
+        build.add("mapping", clear, _t("BUILD-Q-CLEAR", list="\n".join(lines)) + taken + readings, build.span(clear, []),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "set_mapping", clear, tuple(listed)), *without,
                    ("no", "BUILD-A-NO", _t("BUILD-C-APART"), "reject", clear, ())), after=base)
+
+    if readings and not clear:
+        ids = tuple(findings.unproven)
+        build.add("mapping", ("readings", *ids), readings.strip(), build.span(ids, []),
+                  (("yes", "BUILD-A-YES", _t("BUILD-C-MAPPING"), "other", ids, ()),
+                   ("without", "BUILD-A-WITHOUT", _t("BUILD-C-WITHOUT"), "reject", ids, ())), after=base)
 
     # renamed, then units, codes and types of each column
     family_question: dict[str, Question] = {}
@@ -258,27 +277,42 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     seen: set[tuple[str, str]] = set()
     for group in groups:
         by_id = {c.id: c for c in group.canonicals}
-        for canonical_id, target in group.links:
-            canonical = by_id[canonical_id]
-            if (canonical.name, target) in seen:
+        proposed = [b for b in findings.brought if findings.topic is group]
+        # also the links the app found itself (none are declared for them)
+        links = [*((b.vias, b.target) for b in proposed), *((vias, target) for vias, target, _keys in group.links)]
+        for vias, target in links:
+            canonicals = [by_id[v] for v in vias]
+            column = " + ".join(c.name for c in canonicals)
+            if (column, target) in seen or (findings.topic is group and (tuple(vias), target) in findings.refused_links):
                 continue
-            seen.add((canonical.name, target))
-            ids = tuple(c.resource.id for c in canonical.members.values())
-            brought = next((b for b in findings.brought if b.via == canonical_id and b.target == target), None)
+            seen.add((column, target))
+            ids = tuple(c.resource.id for canonical in canonicals for c in canonical.members.values())
+            brought = next((b for b in proposed if b.vias == tuple(vias) and b.target == target), None)
             values = (_s(target),)
             if brought is None:
-                wording = _t("BUILD-Q-LINK", column=canonical.name, target=target)
+                wording = _t("BUILD-Q-LINK", column=column, target=target)
             else:
-                wording = _t("BUILD-Q-BRING", column=canonical.name, target=target, names=", ".join(
+                wording = _t("BUILD-Q-BRING", column=column, target=target, names=", ".join(
                     _t("BUILD-M-BRING" if c != n else "BUILD-M-BRING-SAME", column=c, name=n)
                     for c, n in zip(brought.columns, brought.names)))
                 values += (StringListValue(kind="string_list", value=brought.columns),
                            StringListValue(kind="string_list", value=brought.names))
-            build.add("relationship", (canonical.name, target), wording,
-                      build.span(ids, scope_periods(canonical, periods_of)),
-                      (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), "set_relationship", ids, values),
-                       ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
-                      build.evidence(group, list(canonical.members.items())[:1]), after=base, other=(ids, values))
+                if brought.rows is not None:  # the proof: one entry per key, and how many lines find none
+                    missing = brought.rows - brought.matched
+                    wording += "\n" + _t("BUILD-M-LINK-MISSING" if missing else "BUILD-M-LINK-ALL", target=target,
+                                         matched=brought.matched, rows=brought.rows, missing=missing)
+            periods = [p for canonical in canonicals for p in scope_periods(canonical, periods_of)]
+            link = ("set_relationship", ids, values)
+            if brought is not None and len({m.package.source_id for m in group.members}) > 1:
+                # over several databases an equal key counts as one only when the admin says so, here and without a click more
+                agreed = (("yes", "BUILD-A-SHARED-YES", _t("BUILD-C-LINK") + " " + _t("BUILD-C-SHARED"), *link),
+                          ("apart", "BUILD-A-SHARED-APART", _t("BUILD-C-LINK") + " " + _t("BUILD-C-NOT-SHARED"), *link))
+            else:
+                agreed = (("yes", "BUILD-A-YES", _t("BUILD-C-LINK"), *link),)
+            build.add("relationship", (column, target), wording, build.span(ids, periods),
+                      (*agreed, ("no", "BUILD-A-NO", _t("BUILD-C-NO-LINK"), "reject", ids, (_s(target),))),
+                      build.evidence(group, list(canonicals[0].members.items())[:1]), after=base, other=(ids, values))
+    _sale_amounts(build, findings, periods_of, base)
     documents: dict[str, set[str]] = {}
     for group in groups:
         for name, ids in group.side_tables:
@@ -304,7 +338,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             first_present = min((periods_of[t] for t in canonical.members if periods_of[t]), default=None)
             new = bool(periods) and first_present is not None and periods[-1] < first_present
             wording = (_t("BUILD-Q-NEW", column=canonical.name, period=_month(first_present, "")) if new else
-                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(m.name for m in absent)))
+                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(dict.fromkeys(m.name for m in absent))))
             family = family_question.get(canonical.id)
             build.add("coverage", ("absent", canonical.id), wording, build.span(ids, periods),
                       (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", ids, (_s("unavailable"),)),
@@ -323,8 +357,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   after=base)
     by_member = {m.id: m for m in topic.members}
     for partial in findings.partial:
-        first, after = month_span(partial.period)
-        month, day = _month(partial.period, ""), f"{partial.day.day} {_month(partial.period, '')}"
+        month, day = _month(partial.period, ""), f"{partial.day.day} {_MONTHS[partial.day.month - 1]} {partial.day.year}"
         key = "BUILD-Q-PARTIAL-LIST" if partial.declared else "BUILD-Q-PARTIAL"
         evidence = ()
         if partial.declared:
@@ -340,10 +373,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   evidence, after=base, other=((partial.table_id,), ()))
     if findings.missing_months:
         months = _months(findings.missing_months)
-        build.add("coverage", ("gap", *findings.missing_months), _t("BUILD-Q-GAP", months=months),
+        key = "BUILD-Q-GAP" if all(map(is_month, findings.missing_months)) else "BUILD-Q-GAP-DAYS"
+        build.add("coverage", ("gap", *findings.missing_months), _t(key, months=months),
                   build.span(tuple(by_member), findings.missing_months),
                   (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", tuple(by_member),
                     (_s("unavailable"),)),), after=base)
+    _periods(build, findings, topic, base)
     for overlap in findings.overlaps:
         build.add("membership", ("overlap", *overlap.member_ids),
                   _t("BUILD-Q-OVERLAP", shared=overlap.shared, rows=overlap.rows, tables=overlap.names,
@@ -351,6 +386,58 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   (("out", "BUILD-A-OUT", _t("BUILD-C-OUT"), "select_members", overlap.member_ids, (_s("excluded"),)),
                    ("more", "BUILD-A-MORE", _t("BUILD-C-MORE"), "reject", overlap.member_ids, ())), after=base)
     return tuple(build.questions)
+
+
+def _periods(build, findings: Findings, topic: ConnectedGroup, base) -> None:
+    """Lists whose name and rows do not prove a period: one question (the business year: one of its own). Lists whose days
+    overlap lists of another period: which of the two is counted, never both."""
+    by_member = {m.id: m for m in topic.members}
+    unsure = [item for item in findings.periods if item.table_id in by_member]
+
+    def effect(periods: Mapping[str, str]) -> tuple:
+        return tuple(StringListValue(kind="string_list", value=(table_id, period)) for table_id, period in periods.items())
+
+    def lines(found) -> str:
+        said = []
+        for item in found[:_SHOWN]:
+            said.append(_t(f"BUILD-L-PERIOD-{item.why}", name=item.name, named=_month(item.named, ""),
+                           rows=_month(item.rows, "")) if item.rows else _t("BUILD-L-PERIOD-empty", name=item.name))
+        more = [_t("BUILD-M-MORE-LISTS", count=len(found) - _SHOWN)] if len(found) > _SHOWN else []
+        return "\n".join([*dict.fromkeys(said), *more])
+
+    fiscal = [item for item in unsure if item.why == "fiscal"]
+    starts = year_starts(fiscal)
+    if fiscal:
+        ids = tuple(item.table_id for item in fiscal)
+        choices = tuple((f"start-{start}", _MONTHS[start - 1], _t("BUILD-C-YEAR-START", month=_MONTHS[start - 1],
+                         first=_month(min(found.values(), key=period_span), ""),
+                         last=_month(max(found.values(), key=period_span), "")), "set_coverage", ids, effect(found))
+                        for start, found in starts)
+        build.add("coverage", ("year-start", *ids), _t("BUILD-Q-YEAR-START", lists=lines(fiscal)), build.span(ids, []),
+                  choices, after=base, other=(ids, ()))
+    other = [item for item in unsure if item.why != "fiscal"]
+    if other:
+        ids = tuple(item.table_id for item in other)
+        rows = {item.table_id: item.rows for item in other if item.rows}
+        named = {item.table_id: item.named for item in other if item.named}
+        choices = []
+        if rows:
+            choices.append(("rows", "BUILD-A-ROWS", _t("BUILD-C-ROWS"), "set_coverage", ids, effect(rows)))
+        if len(named) == len(other):
+            choices.append(("names", "BUILD-A-NAMES", _t("BUILD-C-NAMES"), "set_coverage", ids, effect(named)))
+        build.add("coverage", ("periods", *ids), _t("BUILD-Q-PERIODS", lists=lines(other)), build.span(ids, []),
+                  tuple(choices), after=base, other=(ids, ()))
+    held = {m.id: m.period or m.held for m in topic.members if m.id not in topic.doubtful}
+    longer, shorter = overlaps(held)
+    if longer:
+        ids = (*longer, *shorter)
+        names = lambda found: ", ".join(f'"{by_member[t].name}"' for t in found[:_SHOWN])
+        out = lambda found: (_s("excluded"), *(_s(t) for t in found))
+        build.add("membership", ("periods-overlap", *ids),
+                  _t("BUILD-Q-PERIOD-OVERLAP", longer=names(longer), shorter=names(shorter)), build.span(ids, []),
+                  (("shorter", "BUILD-A-SHORTER", _t("BUILD-C-SHORTER"), "select_members", tuple(longer), out(longer)),
+                   ("longer", "BUILD-A-LONGER", _t("BUILD-C-LONGER"), "select_members", tuple(shorter), out(shorter))),
+                  after=base)
 
 
 def _left_out(build, group, periods_of, base) -> None:
@@ -383,6 +470,16 @@ def _left_out(build, group, periods_of, base) -> None:
                   (("belongs", "BUILD-A-BELONGS", _t("BUILD-C-BELONGS"), "select_members", ids, ()),
                    ("out", "BUILD-A-SOMETHING-ELSE", _t("BUILD-C-SOMETHING-ELSE"), "select_members", ids, (_s("excluded"),))),
                   build.evidence(group, [(m.id, m.package.payload.columns[0]) for m in found[:3]]), after=base)
+
+
+def _readings(unproven: Mapping[str, tuple[str, str, str]]) -> str:
+    """What the AI reads without evidence, one line per field name, shown inside one question."""
+    lines = dict.fromkeys(_t("BUILD-L-READING", name=name, reading=", ".join(x for x in (meaning, unit) if x))
+                          for name, meaning, unit in unproven.values())
+    if not lines:
+        return ""
+    more = [_t("BUILD-M-MORE-LISTS", count=len(lines) - _SHOWN)] if len(lines) > _SHOWN else []
+    return "\n" + _t("BUILD-M-READS", lines="\n".join([*list(lines)[:_SHOWN], *more]))
 
 
 def _unread(build, claims, topic, periods_of, base) -> None:
@@ -484,6 +581,45 @@ def _codes(build, group, canonical: Canonical, page: CodePage, periods_of, famil
     periods = scope_periods(canonical, periods_of)
     build.add("codes", ("page", canonical.id), wording, build.span(ids, periods), tuple(choices), evidence,
               after=(family,) if family else base, other=(ids, tuple(values)))
+
+
+def _sale_amounts(build, findings: Findings, periods_of, base) -> None:
+    """One question per price column, with three lines as they stand: what a line is worth. Nothing is chosen for him."""
+    topic = findings.topic
+    if topic is None:
+        return
+    by_id = {c.id: c for c in topic.canonicals}
+    for amount in findings.amounts:
+        used = [by_id[i] for i in (amount.price, amount.quantity, amount.discount) if i]
+        price = by_id[amount.price]
+        names = {"price": price.name, "quantity": by_id[amount.quantity].name if amount.quantity else "",
+                 "discount": by_id[amount.discount].name if amount.discount else ""}
+        lines = []
+        for value, count, off in amount.examples:
+            line = _t("BUILD-M-LINE", column=price.name, value=value)
+            if amount.quantity:
+                line += ", " + _t("BUILD-M-LINE", column=names["quantity"], value=count)
+            if amount.discount:
+                line += ", " + _t("BUILD-M-LINE", column=names["discount"], value=off or "-")
+            lines.append(line)
+        wording = _t("BUILD-Q-AMOUNT", **names) + "\n" + "\n".join(lines)
+        if amount.fits:
+            wording += "\n" + _t("BUILD-M-AMOUNT-FITS", column=amount.fits)
+        if amount.returns:
+            wording += "\n" + _t("BUILD-M-AMOUNT-RETURNS")
+        ids = tuple(c.resource.id for canonical in used for c in canonical.members.values())
+        # the columns in their places: the price, the quantity, the discount ("" where there is none)
+        parts = StringListValue(kind="string_list", value=tuple(
+            next(iter(by_id[i].members.values())).resource.id if i else "" for i in
+            (amount.price, amount.quantity, amount.discount)))
+        by_mode = {"piece": ("piece", "BUILD-A-PIECE", _t("BUILD-C-PIECE", **names), "set_amount", ids, (_s("piece"), parts)),
+                   "line": ("line", "BUILD-A-LINE", _t("BUILD-C-LINE", **names), "set_amount", ids, (_s("line"), parts))}
+        if amount.quantity:
+            key = "BUILD-C-PRODUCT-DISCOUNT" if amount.discount else "BUILD-C-PRODUCT"
+            by_mode["product"] = ("product", "BUILD-A-PRODUCT", _t(key, **names), "set_amount", ids, (_s("product"), parts))
+        choices = [by_mode.pop(amount.proposal), *by_mode.values()]  # what the data suggests stands first
+        build.add("amount", (price.id,), wording, build.span(ids, scope_periods(price, periods_of)), tuple(choices),
+                  after=base)
 
 
 def scope_periods(canonical: Canonical, periods_of: Mapping[str, str | None]) -> list[str]:
