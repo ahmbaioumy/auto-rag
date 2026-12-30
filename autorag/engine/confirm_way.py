@@ -13,6 +13,7 @@ import collections
 import datetime as _dt
 import difflib
 import re
+import time
 from decimal import Decimal
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
@@ -22,6 +23,7 @@ from autorag.engine import answer_verifier as av
 from autorag.engine import ask_back, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
+from autorag.engine import policy_gate as pg
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
@@ -344,6 +346,10 @@ def _form(plan: Any) -> dict[str, Any]:
         "split": list(plan.split), "year": plan.year, "month": plan.month, "top": plan.top}
     if plan.per:
         form["per"] = plan.per
+    if plan.things:
+        form["things"] = True
+    if plan.having:
+        form["having"] = list(plan.having)
     if plan.date_column:
         form["date"] = plan.date_column
     if plan.days:
@@ -418,6 +424,7 @@ def _period_said(layer: Layer, year: int, month: int) -> bool:
 
 
 def used_tables(layer: Layer, form: Mapping[str, Any]) -> set[str]:
+    """The tables a plan reads or whose things it names (the key it groups by names the table above it)."""
     named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("per", "")]
     used = {layer.table_of(i) for i in named if i and i not in (cg.YEAR, cg.MONTH)}
     for link in layer.links:  # a key of a linked table is that table named
@@ -443,6 +450,15 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
         return str(shown["name"]) if shown else identifier.split(".")[-1]
 
     same_figure = kept and (kept["column"], kept["operation"]) == (form["column"], form["operation"])
+    per = layer.raw.get(form.get("per", ""))
+    if per is not None and per.kind == gm.COLUMN and form.get("per") != kept.get("per"):  # the things: named or said
+        above = [k.parent for k in layer.parents(per.table) if k.column == per.column]
+        if not (layer.names_column(per.id) or any(layer.names_table(p) for p in above)
+                or (per.key_member and layer.names_table(per.table))):
+            marks.append(get_message("CONFIRM-M-GROUP", column=title(per.id)))
+    if form.get("having") and form["having"][1] not in layer.numbers and form["having"] != kept.get("having"):
+        marks.append(get_message("CONFIRM-M-FILTER", column=title(per.id if per is not None else table),
+                                 value=cg.shown(form["having"][1], form["having"][0])))
     if not same_figure:
         if form["operation"] == gm.ROWS:
             if not layer.names_table(table):
@@ -454,6 +470,13 @@ def assumed(layer: Layer, form: Mapping[str, Any], confirmed: Mapping[str, Any] 
                 marks.append(get_message("CONFIRM-M-COUNTED", name=title(form["column"])))
         elif not layer.names_column(form["column"]):
             marks.append(get_message("CONFIRM-M-FIGURE", name=title(form["column"])))
+    when = form.get("date", "")  # the thing has a date of its own AND dated records point at it: which date is meant is open
+    if (form["year"] or form.get("from")) and when != kept.get("date") and layer.table_of(when) == table \
+            and not set(name_stems(when)) & set(name_stems(table)) and not layer.names_column(when) and any(
+                e.role == gm.R_DATE and e.kind == gm.COLUMN and e.id in layer.shown
+                for k in layer.links if k.parent == table and k.child != table
+                for e in layer.catalogue.entries if e.table == k.child):
+        marks.append(get_message("CONFIRM-M-DATE", name=title(when)))
     earlier = {(f["column"], f["value"], f.get("op", "=")) for f in kept.get("filters", ())}
     for item in form["filters"]:
         column, value = item["column"], item["value"]
@@ -553,6 +576,7 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
                 taken.add(word)
                 break
     used_numbers = {f["value"] for f in form["filters"]} | {str(form["year"]), str(form["top"])}
+    used_numbers |= {str(v) for v in form.get("having", ())[1:]}
     used_numbers |= {v[:4] for v in (form.get("from", ""), form.get("to", "")) if v}
     # the parts of the plan's own days, and of a month written as 2019-04: no other small number is a period's
     ends = [v for v in (form.get("from", ""), form.get("to", "")) if v]
@@ -614,7 +638,22 @@ def readings(layer: Layer, form: Mapping[str, Any]) -> list[dict[str, Any]]:
     said = layer.names_table(table)
     lines = layer.line_links(table)
     operation = form["operation"]
-    if operation == gm.ROWS:
+    # things with lines are counted while the lines are named: the lines may be what is meant
+    of_things = form.get("per", "") if form.get("things") and not form.get("having") else \
+        form["column"] if operation == gm.DIFFERENT else ""
+    for link in lines:
+        if f"{table}.{link.column}" == of_things and said and not form["split"] \
+                and layer.table_compacts[table] not in layer.table_compacts[link.parent] \
+                and layer.table_compacts[link.parent] not in layer.table_compacts[table]:
+            other = {k: v for k, v in form.items() if k not in ("per", "things")}
+            other.update(operation=gm.ROWS, column=table)
+            asked = [stem(w) for w in _TOKEN.findall(layer.question)]
+            first_at = [min((at for at, w in enumerate(asked) if w in name_stems(t)), default=len(asked))
+                        for t in (table, link.parent)]
+            (lead if first_at[0] < first_at[1] else others).append(other)
+    if form.get("things"):
+        pass  # a number of things has no other reading of this kind
+    elif operation == gm.ROWS:
         for link in layer.parents(table):
             # a table named beside the counted one and used by no condition: it may be what is to be counted
             parent = layer.names_table(link.parent) and link.parent not in used_tables(layer, {**form, "column": table}) \
@@ -872,6 +911,8 @@ class ConfirmWay:
         access = e._ask_back._access(principal_id)  # noqa: SLF001
         before = e._store.active_generation()  # noqa: SLF001
         parts = list(reading.parts)
+        if reading.kind == compound.WITHOUT and not self._all_seen(principal_id, parts):
+            return self._refuse(principal_id, "CONFIRM-NOT-ALL-SEEN"), ()
         if reading.kind == compound.PARTS and reading.form["operation"] == gm.OP_AVG:  # each average is weighed by its rows
             tables = {entry.id: entry.table for entry in e.catalogue_now().entries}
             parts += [({**form, "operation": gm.ROWS, "column": tables[form["column"]]}, joins) for form, joins in reading.parts]
@@ -906,6 +947,18 @@ class ConfirmWay:
                 note = ae.AnswerNote("share_of", (("part", av.number_text(part.get(labels, Decimal(0)), settings, None)),
                                                   ("whole", av.number_text(whole[labels], settings, None))),
                                      "CONFIRM-NOTE-SHARE")
+        elif reading.kind == compound.WITHOUT:  # all things less those that have a row
+            whole, part = exact
+            if not part.get(()):  # not one has a row (in the period): the rows may just be missing from the data
+                return self._refuse(principal_id, "CONFIRM-NONE-AT-ALL"), ()
+            rows = [((), whole.get((), Decimal(0)) - part.get((), Decimal(0)))]
+            shown = e._combined(good[-1].answer, rows, 0)  # noqa: SLF001
+        elif reading.kind == compound.LOOKUP:
+            count, value = exact
+            if count.get(()) != 1:
+                return self._refuse(principal_id, "CONFIRM-NOT-ONE-ROW"), ()
+            rows = list(value.items())
+            shown = good[-1].answer
         elif reading.kind == compound.COMPARE:
             one, two = (f for f, _ in reading.parts)
             names = differences(one, two)
@@ -942,6 +995,22 @@ class ConfirmWay:
         if note is not None:
             shown = ae._noted(shown, note)  # noqa: SLF001
         return shown, tuple(rows)
+
+    def _all_seen(self, principal_id: str, parts: Sequence[tuple[Mapping[str, Any], Any]]) -> bool:
+        """"Without any" is only true when the person sees every row: no row rule on a table of the calculation, and no
+        published layer whose periods may be incomplete."""
+        e = self.engine
+        catalogue = e.catalogue_now()
+        if catalogue.topic is not None:
+            return False
+        entries = {entry.id: entry.table for entry in catalogue.entries}
+        tables = {entries.get(i, i) for form, _ in parts
+                  for i in (form["column"], form.get("per", ""), *(f["column"] for f in form["filters"])) if i}
+        for table in tables:
+            rule = e._gate.row_filter(principal_id, f"{catalogue.source_id}/{table.replace('.', '/')}")  # noqa: SLF001
+            if rule is not None and not pg.lets_every_row(rule):
+                return False
+        return True
 
     def _refuse(self, principal_id: str, message_id: str, **fields: str) -> Any:
         from autorag.engine.answer_engine import Answer, _Call
@@ -1020,9 +1089,15 @@ class ConfirmWay:
         if said:
             lines.append("STORED VALUES IN THE QUESTION: " + "; ".join(f"'{v}' = {c}" for c, v in said))
         user = "\n".join(lines)
-        reply = self._ask(ai, user, principal_id, system)
+        seconds = self._set("confirm_model_seconds")  # ONE limit for the question: the try and every new try share it
+        deadline = time.monotonic() + seconds
+        reply = self._ask(ai, user, principal_id, system, deadline)
         if reply is None:
-            return None
+            if not self._ready(ai):
+                return None  # no model to ask: the app's other way answers
+            # the model was asked and gave nothing: asking it again on another way would only make the person wait longer
+            late = time.monotonic() >= deadline - 1
+            return self._refuse(principal_id, "CONFIRM-AI-LATE" if late else "CONFIRM-AI-EMPTY")
         made = self._read(layer, reply)
         first = (reply, made[1] if made[0] == "refused" else "")
         for _again in range(self._set("confirm_repairs")):
@@ -1030,12 +1105,14 @@ class ConfirmWay:
                 break
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
-                              principal_id, system)
+                              principal_id, system, deadline)
             if again is None:
                 break
             reply = again
             made = self._read(layer, reply)
-        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1]}
+        self.last[key] = {"reply": reply, "status": made[0], "first": first[0], "first_why": first[1],
+                          "why": made[1] if made[0] == "refused" else "",
+                          "plan": [form for form, _ in made[2]] if made[0] == "plan" else []}
         if closed and (made[0] != "plan" or not _explained(layer, made[2], closed)):
             return self._refuse(principal_id, cg.PROTECTED)
         if made[0] == "plan":
@@ -1053,9 +1130,17 @@ class ConfirmWay:
             return self._refuse(principal_id, "CONFIRM-MISSING")
         return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason=made[1])
 
-    def _ask(self, ai: Any, user: str, principal_id: str, system: str) -> str | None:
+    @staticmethod
+    def _ready(ai: Any) -> bool:
+        ready = getattr(ai, "ready_adapter", None)
+        return callable(ready) and ready() is not None and ai.enabled()
+
+    def _ask(self, ai: Any, user: str, principal_id: str, system: str, deadline: float) -> str | None:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            return None
         got = ai.plan_form(user, principal_id, system_prompt=system, schema=_SCHEMA, think=False,
-                           seconds=self._set("confirm_model_seconds"), max_tokens=self._set("confirm_out_tokens"),
+                           seconds=seconds, deadline=deadline, max_tokens=self._set("confirm_out_tokens"),
                            schema_name="statement", free_text="reply")
         return str(got["reply"]) if got and got.get("reply") else None
 
@@ -1068,15 +1153,21 @@ class ConfirmWay:
         start = re.search(r"\bSELECT\b", text, re.IGNORECASE)
         if not start:
             return "refused", get_message("CONFIRM-NO-STATEMENT"), ""
-        sql = text[start.start():].split("```")[0].split(";")[0].strip()
+        sql, _, after = text[start.start():].split("```")[0].partition(";")
+        if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
+            return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
+        sql = sql.strip()
         groups = layer.kept_in_parts()
-        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()})
+        flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
+        taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
         found = []
         for statement in taken.statements:
             translated = self._translate(layer, statement)
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
+        if taken.kind not in (compound.ONE, compound.WITHOUT) and any(form.get("per") for form, _ in found):
+            return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
             return "refused", get_message("CONFIRM-NOT-TOGETHER"), ""
         if taken.kind == compound.PARTS:
@@ -1163,7 +1254,7 @@ class ConfirmWay:
             except cg.Refused:
                 e._tls.catalogue = None  # noqa: SLF001
                 return e.calculate(form, principal_id, joins).answer  # the true reason
-        checked = forms[:1] if kind != compound.COMPARE else forms
+        checked = forms if kind in (compound.COMPARE, compound.WITHOUT) else forms[:1]
         marks = [m for form in checked for m in assumed(layer, form, confirmed, left_out=False)]
         lost = [{(word, what) for word, _kind, what in unused(layer, form)} for form in checked]
         same = lost[0].intersection(*lost[1:])
@@ -1176,6 +1267,10 @@ class ConfirmWay:
             sentence = get_message("CONFIRM-COMPARE", first=said[0], second=said[1])
         elif kind == compound.SHARE:
             sentence = get_message("CONFIRM-SHARE", part=said[0], whole=said[1])
+        elif kind == compound.WITHOUT:
+            sentence = get_message("CONFIRM-WITHOUT", whole=said[0], part=said[1])
+        elif kind == compound.LOOKUP:  # the value of the one row: said as the value, not as "the largest"
+            sentence = get_message("CONFIRM-LOOKUP", value=said[1], count=said[0])
         else:
             table = layer.table_of(forms[0]["column"])
             names = ", ".join(layer.title(m) for m in members or [layer.table_of(f["column"]) for f in forms])
@@ -1242,7 +1337,8 @@ class ConfirmWay:
         buttons = tuple(ask_back.Choice(s, s) for s in pending.shown) + (ask_back.Choice(none, none),)
         resources = []
         for reading in found:
-            names = cg.named_columns(catalogue, cg.read_plan(reading.form))
+            forms = [reading.form, *(form for form, _ in reading.parts)]
+            names = tuple(dict.fromkeys(n for form in forms for n in cg.named_columns(catalogue, cg.read_plan(form))))
             resources += [p + (f"/{c}" if c else "") for t, c in names for p in mb.table_paths((t,), catalogue.source_id)]
         out = Answer(ar.METRIC, message_id=plan_way.ASK, message=text, choices=buttons,
                      resources=tuple(dict.fromkeys(resources)))

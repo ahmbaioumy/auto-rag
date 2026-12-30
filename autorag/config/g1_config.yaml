@@ -1462,7 +1462,7 @@ answer:
   # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
   # the model). Larger reads more tables and takes longer.
   confirm_card_tokens: 2500
-  # Topic: answers. Plain name: "Seconds for one reading". Default 90, recommended 90, range 10-300.
+  # Topic: answers. Plain name: "Seconds for one question (the AI's reading and its new tries together)". Default 90, recommended 90, range 10-300.
   confirm_model_seconds: 90
   # Topic: answers. Plain name: "Longest reply of the model for one reading". Default 400, recommended 400, range 100-2000.
   confirm_out_tokens: 400
