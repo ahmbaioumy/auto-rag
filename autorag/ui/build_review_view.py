@@ -192,13 +192,15 @@ def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: 
                            for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
         label = _say(t, "BUILD-REVIEW-SCAN-PLACE", page=cell.get("page", ""), column=cell["column"], row=cell["row"],
                      name=cell.get("row_name", ""))
-        rows.append('<tr><th scope="row">{}</th><td><figure>{}</figure></td><td dir="auto">{}</td>'
-                    '<td dir="auto">{}</td><td><label class="visually-hidden" for="f-{}">{}</label>'
-                    '<input id="f-{}" name="{}" type="text" value="{}" dir="auto"></td></tr>'.format(
-                        label, pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"), _e(cell["read"]),
-                        _e(cell.get("second_read", "")), _e(cell["key"]), label,
-                        _e(cell["key"]), _e(cell["key"]), _e(cell.get("value", cell["read"]))))
-    table = '<div class="table-scroll"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        rows.append('<tr><th scope="row">{}</th><td><figure>{}</figure></td><td dir="auto" data-label="{}">{}</td>'
+                    '<td dir="auto" data-label="{}">{}</td><td data-label="{}"><input id="f-{}" name="{}" type="text" '
+                    'value="{}" aria-label="{}" dir="auto"></td></tr>'.format(
+                        label, pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
+                        _say(t, "BUILD-REVIEW-SCAN-FIRST"), _e(cell["read"]),
+                        _say(t, "BUILD-REVIEW-SCAN-SECOND"), _e(cell.get("second_read", "")),
+                        _say(t, "BUILD-REVIEW-SCAN-CORRECT"), _e(cell["key"]), _e(cell["key"]),
+                        _e(cell.get("value", cell["read"])), label))
+    table = '<div class="table-scroll scan-review"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
         "".join('<th scope="col">{}</th>'.format(_say(t, key)) for key in
                 ("BUILD-REVIEW-SCAN-HEADING", "BUILD-REVIEW-SCAN-PICTURE", "BUILD-REVIEW-SCAN-FIRST",
                  "BUILD-REVIEW-SCAN-SECOND", "BUILD-REVIEW-SCAN-CORRECT")), "".join(rows))

@@ -303,7 +303,7 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
         for reading in others:
             placed = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
             text = " ".join(item.text for item in placed)
-            if text and text.casefold() != word.text.casefold():
+            if text:
                 return text
         return ""
 

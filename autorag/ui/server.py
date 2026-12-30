@@ -780,7 +780,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
 
     def response_html(body: str, status_code: int = 200) -> HTMLResponse:
         return HTMLResponse(body, status_code=status_code, headers={
-            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+            "Content-Security-Policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
             "X-Content-Type-Options": "nosniff", "Referrer-Policy": _REFERRER_POLICY,
             "X-Frame-Options": "DENY", "Cache-Control": "no-store",
         })
@@ -852,7 +852,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 frame_context.reset(frame_token)
                 current_path_context.reset(path_token)
                 csrf_context.reset(csrf_token)
-        response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
+        response.headers.setdefault("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'")
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", _REFERRER_POLICY)
         response.headers.setdefault("X-Frame-Options", "DENY")
