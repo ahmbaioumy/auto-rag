@@ -177,7 +177,7 @@ def one_database(out: Path, tag: str, database: Path, question: str, statement: 
                 page.fill("#question", text)
                 began = time.monotonic()
                 with page.expect_response(lambda r: r.url.endswith("/ask") and r.request.method == "POST", timeout=240000) as reply:
-                    page.click("form[action='/ask'] button[type=submit]")
+                    page.click("form.ask-form button[type=submit]")  # an answer holds its own "try again" form before it
                 seconds = time.monotonic() - began
                 got = reply.value  # what the server sent: told apart from what the page then shows
                 body = got.text() if got.status != 204 else ""

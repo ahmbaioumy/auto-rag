@@ -17,6 +17,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import quote_plus
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, Response
@@ -881,6 +882,72 @@ class SourcesController:
                 self._write_state()
             self._publish_documents(preview["folder"], chosen)
 
+    # ---- web pages: the admin's addresses; reading happens at Test and at Build only
+    def web_addresses(self) -> list[str]:
+        with self._lock:
+            return [str(a) for a in self._state.get("web_addresses") or ()]
+
+    def web_enabled(self) -> bool:
+        return bool(self.svc.engine_setting("web_read", "enabled"))
+
+    def add_web_address(self, address: str) -> str:
+        """"" or why it was refused."""
+        from autorag.engine import web_package_adapter as web
+        from autorag.engine.sensitive import build_floor_policy
+
+        refused = web.address_refusal(address, build_floor_policy(self.svc))
+        if refused:
+            return refused
+        plain = address.strip()
+        with self._lock:
+            if plain not in self.web_addresses():
+                self._state["web_addresses"] = [*self.web_addresses(), plain]
+                self._write_state()
+        return ""
+
+    def remove_web_address(self, key: str) -> None:
+        from autorag.engine.web_package_adapter import address_key
+
+        with self._lock:
+            self._state["web_addresses"] = [a for a in self.web_addresses() if address_key(a) != key]
+            self._state["web_tests"] = {k: v for k, v in (self._state.get("web_tests") or {}).items() if k != key}
+            self._write_state()
+
+    def test_web_address(self, key: str) -> None:
+        from autorag.engine import web_package_adapter as web
+
+        address = next((a for a in self.web_addresses() if web.address_key(a) == key), "")
+        if not address:
+            return
+        if not self.web_enabled():
+            reason, tables, pieces = "web_reading_is_off", 0, 0
+        else:
+            reader = web.reader_for(self.svc, self.web_addresses(), self.egress)
+            reason, tables, pieces = web.check_address(reader, address)
+        with self._lock:
+            self._state["web_tests"] = {**(self._state.get("web_tests") or {}),
+                                        key: {"reason": reason, "tables": tables, "pieces": pieces}}
+            self._write_state()
+
+    def web_view(self, local_time: Any) -> dict[str, Any]:
+        from autorag.engine import web_package_adapter as web
+
+        kept = web.load_state(Path(self.data_root) / str(self.svc.engine_setting("web_read", "state_file")))
+        with self._lock:
+            tests = dict(self._state.get("web_tests") or {})
+        rows = []
+        for address in self.web_addresses():
+            key = web.address_key(address)
+            pages = [p for p in (kept.pages if kept else ()) if p.address == key]
+            bad = next((p for p in pages if p.state != "read"), None)
+            read = min((p.read_at for p in pages if p.read_at), default="")
+            rows.append({"key": key, "address": address, "test": tests.get(key),
+                         "state": bad.state if bad else "read" if pages else "", "reason": bad.reason if bad else "",
+                         "read": local_time(read) if read else "",
+                         "tables": sum(len(p.tables) for p in pages), "pieces": sum(len(p.passages) for p in pages),
+                         "notes": [note for p in pages for note in p.notes]})
+        return {"enabled": self.web_enabled(), "rows": rows}
+
     def _publish_documents(self, folder: str, names: Sequence[str], read: Sequence[Any] = ()) -> None:
         """The PDF files into the knowledge layer. The caller holds the store's coordination lock."""
         from autorag.engine.pdf_library import publish_documents
@@ -1022,6 +1089,7 @@ class SourcesController:
                 kept = {key: self._state[key] for key in ("connection_checks", "table_choices", "pdf_folder", "pdf_files",
                                                           "pdf_indexed", "pdf_warnings", "pdf_built_at", "pdf_update_failed",
                                                           "pending_source", "source_change_pending",
+                                                          "web_addresses", "web_tests",
                                                           "local_storage_consent", "local_storage_consent_at", "local_storage_consent_by")
                         if key in self._state}
                 self._state = {**kept, "state": "running", "step": "scan", "step_text": "UI-SOURCE-BUILD-READING", "reason": "",
@@ -1102,7 +1170,8 @@ class SourcesController:
             cfg = self.svc._validate_and_build(merged)
         folder = str(self._state.get("pdf_folder") or "")
         files = [Path(folder) / str(name) for name in self._state.get("pdf_files", [])] if folder else []
-        if not entries and not files:
+        addresses = self.web_addresses() if self.web_enabled() else []
+        if not entries and not files and not addresses:
             return failed("UI-SOURCE-BUILD-NO-CONNECTIONS")
         tell(step="layer", step_text="UI-SOURCE-BUILD-LAYER", done=0, total=0, calls=0, ocr_reviews=[])
         self._build_token = CancelToken()
@@ -1113,7 +1182,13 @@ class SourcesController:
                 sources = [app_sources.knowledge_source(cfg, self.svc, audit=self.audit, egress=self.egress, entry=entry,
                                                         data_root=self.data_root, protected_roots=self.protected_roots)
                            for entry in entries]
+                web = None
+                if addresses:
+                    from autorag.engine.web_package_adapter import reader_for
+
+                    web = reader_for(self.svc, addresses, self.egress)
                 built = layer.build_layer(sources, svc=self.svc, config=cfg, data_root=self.data_root, adapter=adapter,
+                                          web=web, addresses=addresses,
                                           token=self._build_token, stopped=self._stop.is_set, audit=self.audit,
                                           files=files, on_call=lambda calls: tell(calls=calls),
                                           accept_unaligned=self._accept_unaligned)
@@ -1419,7 +1494,9 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             add=bool(query.get("add")),
             edit_tables=bool(query.get("edit_tables") or query.get("select") or search),
             pdf_folder=str(pdf_preview.get("folder") or pdf_folder), pdf_files=pdf_preview.get("files", ()),
-            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error)
+            pdf_selected=pdf_preview.get("selected", ()), pdf_error=pdf_error,
+            web={**controller.web_view(lambda value: _local_time(ctx.config, value)),
+                 "refused": str(query.get("web_refused") or "")})
         result = ctx.page(html, 200)
         ctx.keep_session(result, token)
         return result
@@ -1584,6 +1661,23 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             return failure(request, token, admin, "source_pdf_selection_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_pdfs", str(len(selected)))
         return done(ctx, token, "/admin/sources")
+
+    @app.post("/admin/sources/web/{action}")
+    async def sources_web(request: Request, action: str) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        refused = ""
+        if action == "add":
+            refused = await run_in_threadpool(controller.add_web_address, str(data.get("address") or ""))
+        elif action == "test":
+            await run_in_threadpool(controller.test_web_address, str(data.get("key") or ""))
+        elif action == "remove":
+            await run_in_threadpool(controller.remove_web_address, str(data.get("key") or ""))
+        ctx.auth.audit_admin_action(admin, "source_web_" + action if action in ("add", "test", "remove") else "source_web",
+                                    refused or "done")  # never the address
+        return done(ctx, token, "/admin/sources" + ("?web_refused=" + quote_plus(refused) if refused else "") + "#web")
 
     @app.post("/admin/sources/pack")
     async def sources_pack(request: Request) -> Response:
