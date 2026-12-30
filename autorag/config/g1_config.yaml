@@ -163,6 +163,7 @@ topic_table:
     column_open: "The meaning of {column} is not approved yet."
     encoding_open: "It is not decided how the decimal places of {column} are kept."
     member_period_open: "The period of the table {table} is not decided."
+    periods_overlap: "Two lists hold the same days for different periods ({table} and {other}); these days are not added up."
     member_open: "The table {table} ({start}) is not approved yet."
     table_missing: "The table {table} ({start}) is not in the copy."
     column_absent: "{column} is not recorded in the table from {start}."
@@ -2742,6 +2743,20 @@ build:
     recommended: 3
     range: "0..15"
     help: "Days missing at the end of a month before the app asks whether it is recorded in full."
+    topic: "build"
+  period_share:
+    name: "Share of rows that fixes the period of a list"
+    default: 0.8
+    recommended: 0.8
+    range: "0.5..1"
+    help: "A list holds the day, week, month, quarter, half or year in which at least this share of its rows is dated; the admin confirms it."
+    topic: "build"
+  period_words:
+    name: "Words in table names that say a period"
+    default: {"months": [["january", "jan", "januar", "janvier", "يناير", "كانون الثاني"], ["february", "feb", "februar", "février", "فبراير", "شباط"], ["march", "mar", "märz", "mars", "مارس", "آذار", "اذار"], ["april", "apr", "avril", "أبريل", "ابريل", "إبريل", "نيسان"], ["may", "mai", "مايو", "أيار", "ايار"], ["june", "jun", "juni", "juin", "يونيو", "يونية", "حزيران"], ["july", "jul", "juli", "juillet", "يوليو", "يولية", "تموز"], ["august", "aug", "août", "أغسطس", "اغسطس", "آب"], ["september", "sep", "sept", "septembre", "سبتمبر", "أيلول", "ايلول"], ["october", "oct", "oktober", "octobre", "أكتوبر", "اكتوبر", "تشرين الأول"], ["november", "nov", "novembre", "نوفمبر", "تشرين الثاني"], ["december", "dec", "dezember", "décembre", "ديسمبر", "كانون الأول"]], "week": ["week", "wk", "kw", "w", "أسبوع", "الأسبوع", "اسبوع"], "quarter": ["quarter", "qtr", "q", "الربع", "ربع"], "half": ["half", "h", "النصف"], "fiscal": ["fy", "fiscal", "gj"], "to_date": ["ytd", "year to date"]}
+    recommended: {"months": [["january", "jan", "januar", "janvier", "يناير", "كانون الثاني"], ["february", "feb", "februar", "février", "فبراير", "شباط"], ["march", "mar", "märz", "mars", "مارس", "آذار", "اذار"], ["april", "apr", "avril", "أبريل", "ابريل", "إبريل", "نيسان"], ["may", "mai", "مايو", "أيار", "ايار"], ["june", "jun", "juni", "juin", "يونيو", "يونية", "حزيران"], ["july", "jul", "juli", "juillet", "يوليو", "يولية", "تموز"], ["august", "aug", "août", "أغسطس", "اغسطس", "آب"], ["september", "sep", "sept", "septembre", "سبتمبر", "أيلول", "ايلول"], ["october", "oct", "oktober", "octobre", "أكتوبر", "اكتوبر", "تشرين الأول"], ["november", "nov", "novembre", "نوفمبر", "تشرين الثاني"], ["december", "dec", "dezember", "décembre", "ديسمبر", "كانون الأول"]], "week": ["week", "wk", "kw", "w", "أسبوع", "الأسبوع", "اسبوع"], "quarter": ["quarter", "qtr", "q", "الربع", "ربع"], "half": ["half", "h", "النصف"], "fiscal": ["fy", "fiscal", "gj"], "to_date": ["ytd", "year to date"]}
+    range: "list of words"
+    help: "Words in table names that say a month, week, quarter, half year, business year or year to date."
     topic: "build"
   not_units:
     name: "Words the AI may give as a unit that are none"

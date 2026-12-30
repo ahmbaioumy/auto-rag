@@ -12,10 +12,10 @@ from typing import Any, Mapping, Sequence
 from autorag.engine.build_contract import (
     Answer, CoverageRule, DeliveryPolicy, ExecutionMap, NumericEncoding, PeriodBinding, Question,
 )
-from autorag.engine.build_findings import month_span
+from autorag.engine.build_findings import padded_codes
+from autorag.engine.build_periods import name_period, span as month_span
 from autorag.engine.build_questions import question_states
 from autorag.engine.execution_map import ApprovedMap, LookupColumn, LookupRule, LookupTarget
-from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
     Decision, Dependency, Envelope, Evidence, Grain, Presence, Rights, Scalar, TypeSpec, Version,
@@ -300,7 +300,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             listed = set(no.effect.target_ids)
             for column in columns:
                 if column.ids() & listed:
-                    if state == "answered" and chosen.id == "yes" and (kept is None or column.ids() & listed <= set(kept)):
+                    if state == "answered" and chosen.id in ("yes", "without") and (kept is None or column.ids() & listed <= set(kept)):
                         column.yes.append(question)
                     else:
                         column.refused = True
@@ -341,6 +341,16 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         else:
             group_blocked = True
 
+    period_of = {m.id: m.period for m in topic.members}
+    for question in asked("set_coverage"):  # the periods the admin decided
+        chosen = given.chosen(question)
+        if chosen is not None and (chosen.id in ("rows", "names") or chosen.id.startswith("start-")):
+            period_of.update(dict(v.value for v in chosen.effect.values))
+    for question in asked("select_members"):  # days that overlap are counted once
+        chosen = given.chosen(question)
+        if chosen is not None and chosen.id in ("shorter", "longer"):
+            excluded.update({t: question for t in chosen.effect.target_ids})
+
     partial: dict[str, dt.date | None | bool] = {}  # table id -> last day; None = complete; False = open
     for question in asked("set_coverage", "through"):
         table_id = question.choices[0].effect.target_ids[0]
@@ -372,6 +382,11 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
+    confirmed = any(any(c.id == "without" for c in q.choices) and given.choice(q) == "yes" for q in given.questions)
+    if not confirmed:  # a reading without evidence goes in only after a yes
+        for column_id, (_name, meaning, unit) in findings.unproven.items():
+            meanings.update({column_id: None} if meaning else {})
+            units.update({column_id: None} if unit else {})
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())
@@ -393,15 +408,15 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     for table_id in dict.fromkeys([*member_ids, *excluded]):
         package = by_table[table_id]
         inside = table_id not in excluded
-        period = next((m.period for m in topic.members if m.id == table_id), None)
+        period = period_of.get(table_id)
         span = month_span(period) if period and inside else (None, None)
         said = belongs.get(table_id) if table_id in topic.doubtful else members_question if members_yes else None
-        state = "excluded" if not inside else ("approved" if said else "proposed")
+        state = "excluded" if not inside else ("approved" if said and period else "proposed")  # no days: not counted, named
         decision = (decisions.yes(excluded[table_id]) if not inside else
-                    decisions.yes(said) if said else decisions.open(table_id))
+                    decisions.yes(said) if state == "approved" else decisions.open(table_id))
         members.append(Member(table_id=table_id, source_id=package.source_id, schema_hash=package.payload.schema_hash,
                               content_hash=package.content_fingerprint, period_start=_utc(span[0]),
-                              period_end=_utc(span[1]), period_meaning="data of the month" if span[0] else None,
+                              period_end=_utc(span[1]), period_meaning="data of the period" if span[0] else None,
                               state=state, decision=decision))
         for column in columns:
             source = column.members.get(table_id) if inside else None
@@ -517,6 +532,8 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
         return "date", 0
     if not kinds & set(_NUMBERS):
         return "text", 0
+    if padded_codes(column.members, facts):
+        return "text", 0  # leading zeros are never lost
     if "float64" in kinds:
         return "float64", 0
     places = 0
@@ -534,8 +551,14 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
 
 def _topic_name(topic) -> str:
     member = topic.members[0]
-    token = parse_period(member.name).token
-    name = member.name.replace(token, "").strip("_- ") if token else member.name
+    named = name_period(member.name)
+    token = named.matched if named else ""
+    name = member.name.casefold().replace(token, "").strip("_-. ") if token else member.name
+    if name == member.name.casefold().strip("_-. "):
+        name = member.name
+    else:  # as it is written, without the period
+        place = member.name.casefold().find(name)
+        name = member.name[place:place + len(name)] if name and place >= 0 else name
     return name or member.name
 
 

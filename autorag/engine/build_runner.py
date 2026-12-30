@@ -2,6 +2,7 @@
 from __future__ import annotations
 import hashlib
 import json
+import re
 import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Protocol, Sequence
@@ -281,6 +282,36 @@ def checked_units(claims: list[Any], groups: Sequence[Any], facts: Any, settings
             if c.field == "unit" and c.subject_ids[0] in doubted else c for c in claims]
 
 
+_SAYS_NOTHING = re.compile(r"[^\W\d_]{0,3}[\W_]?\d+|[^\W\d_]")  # f1, col_3, x: a place, not a word
+
+
+def no_guessed_names(claims: list[Any], groups: Sequence[Any], facts: Any, said: Sequence[Any], limit: int) -> list[Any]:
+    """A field whose names say nothing (f1) and for which there is no other evidence gets no meaning from the AI: no
+    comment, no document that names it, no key or link, no value a person can read. It is shown as not understood."""
+    from autorag.engine.build_findings import readable
+    from autorag.engine.build_texts import mention
+
+    silent: set[str] = set()
+    for group in groups:
+        payloads = [m.package.payload for m in group.members]
+        linked = {c for p in payloads for key in p.keys for c in key.columns}
+        linked |= {c for p in payloads for link in p.links for c in link.left_columns}
+        for canonical in group.canonicals:
+            columns = canonical.members.items()
+            if not all(_SAYS_NOTHING.fullmatch(name) for name in canonical.names) or any(
+                    c.comment or c.resource.id in linked for _t, c in columns):
+                continue
+            if any(mention(name, passage.text) is not None if len(name) > 1 else re.search(rf"(?<!\w){re.escape(name)}(?!\w)",
+                   passage.text) for name in canonical.names for passage in said):
+                continue
+            if hasattr(facts, "codes") and any(readable(value) for table_id, c in columns
+                                               for value in facts.codes(table_id, c.resource.id, limit) or ()):
+                continue
+            silent.update(c.resource.id for _t, c in columns)
+    return [c.model_copy(update={"value": None, "unknown_reason": "not understood", "validation": "pending"})
+            if c.field == "meaning" and c.subject_ids[0] in silent else c for c in claims]
+
+
 TIME_CEILING_SECONDS = 200 * 3600.0  # one line of a list rarely holds more than 200 hours
 
 
@@ -290,6 +321,7 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
     from autorag.engine.build_findings import survey
+    from autorag.engine.build_periods import resolve
     from autorag.engine.build_read import VAGUE
     from autorag.engine.build_texts import passages
     from autorag.engine.build_takeover import SHOWN, plan, read_again, taken_claims
@@ -342,11 +374,15 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
             group = replace(group, text_links=links)
         groups.append(group)
 
+    groups, unsure_periods = resolve(groups, facts, float(work.settings["period_share"]),
+                                     int(work.settings["partial_gap_days"]))
     claims = checked_units(claims, groups, facts, work.settings)
+    claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
     meanings, identity = supported_claims(claims)
     findings = survey(groups, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
                       passages(texts), [link for group in groups for link in group.text_links])
     findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+    findings.periods = unsure_periods
     findings.taken = sum(len(take.taken) for take in takes.values())
     questions = registry.handler("ASK")(groups, meanings, work.settings, findings)
     work.journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)

@@ -14,7 +14,8 @@ from autorag.engine.build_prompts import schema
 from autorag.engine.build_read import Statement, Work, _dump, checked_evidence, open_items
 from autorag.engine.build_runner import Call
 from autorag.engine.build_texts import dated_from, segments
-from autorag.engine.group_candidates import CandidateSettings, cryptic, detect_unit_jump, parse_period
+from autorag.engine.build_periods import name_token
+from autorag.engine.group_candidates import CandidateSettings, cryptic, detect_unit_jump
 from autorag.engine.package_render import Item, Slice, _record, column_line, shown
 from autorag.engine.source_package import Envelope
 
@@ -83,6 +84,7 @@ def _family(kind: str) -> str:
 class Member:
     package: Envelope
     period: str | None
+    held: str | None = None  # the days its rows hold, when its name does not prove the period (build_periods)
 
     @property
     def id(self) -> str:
@@ -149,7 +151,7 @@ class ConnectedGroup:
 
     @property
     def series(self) -> bool:
-        return sum(m.period is not None for m in self.members) >= 2
+        return sum((m.period or m.held) is not None for m in self.members) >= 2
 
 
 def stated_meanings(code: str, text: str) -> str | None:
@@ -160,7 +162,7 @@ def stated_meanings(code: str, text: str) -> str | None:
 
 
 def members_of(packages: Mapping[str, Envelope], ids: Sequence[str]) -> tuple[Member, ...]:
-    found = [Member(packages[i], parse_period(packages[i].payload.table.name).value) for i in ids]
+    found = [Member(packages[i], name_token(packages[i].payload.table.name)) for i in ids]
     return tuple(sorted(found, key=lambda m: (m.period is None, m.period or "", m.name, m.id)))
 
 

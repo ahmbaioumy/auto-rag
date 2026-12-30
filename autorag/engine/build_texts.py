@@ -9,6 +9,7 @@ import datetime as dt
 import re
 from dataclasses import dataclass
 from decimal import Decimal
+from autorag.engine.build_periods import name_period, span
 from typing import Any, Mapping, Sequence
 
 from autorag.engine.source_package import Evidence
@@ -140,9 +141,8 @@ def side_of(member: Any, date_column: Any, facts: Any, day: dt.date, share: floa
     if found is None:
         if not member.period:
             return "inside"
-        first = f"{day.year:04d}-{day.month:02d}"
-        return "after" if member.period > first or (member.period == first and day.day == 1) else (
-            "before" if member.period < first else "inside")
+        first, after = span(member.period)
+        return "after" if first >= day else "before" if after <= day else "inside"
     return "after" if found >= 1 - share else "before" if found <= share else "inside"
 
 
@@ -235,13 +235,16 @@ def missing_lists(topic: Any) -> tuple[tuple[str, str], ...]:
     places: dict[str, str] = {}
     for member in topic.members:
         match = _NUMBERED.match(member.name)
-        if member.period or not match:
+        named = name_period(member.name)  # "week_04" is a number of the series even when its days are known
+        if not match or (member.period and not (named and named.kind == "week" and named.year is None)):
             continue
+        everywhere.setdefault(match[1], set()).add(int(match[2]))
+        if member.id in topic.doubtful:
+            continue  # not confirmed as belonging: it fills no number
         source = member.package.source_id
         uri = member.package.original_locator.uri
         places[source] = "" if uri.startswith("sqlserver:") else uri  # a database has only ids here
         by_source.setdefault((source, match[1]), {})[int(match[2])] = len(match[2])
-        everywhere.setdefault(match[1], set()).add(int(match[2]))
     result = []
     for (source, stem), numbers in sorted(by_source.items(), key=lambda item: (places[item[0][0]], item[0][1])):
         low, high = min(everywhere[stem]), max(everywhere[stem])
