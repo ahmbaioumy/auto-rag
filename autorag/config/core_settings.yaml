@@ -144,6 +144,7 @@ shown:
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, unit: choices}
+  answer.confirm_two_readings: {choices: ['on', 'off'], protects: numbers, rare: true}
   answer.w2_chat_examples: {min: 1, max: 6, rare: true, unit: examples}
   answer.w2_chat_sentences: {min: 1, max: 4, rare: true, unit: sentences}
   answer.chars_per_token: {min: 1, max: 8, rare: true, unit: letters}

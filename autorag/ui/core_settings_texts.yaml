@@ -140,6 +140,7 @@ settings:
   answer.dialog_friendly_replies: ["Friendly replies in chat", "Greetings and small talk get a short friendly reply.", "Greetings are answered.", "Only data questions are answered."]
   answer.dialog_rounds: ["Questions back before giving up", "In a leading chat, how often the app asks before it stops.", "More patience.", "Stops sooner."]
   answer.dialog_list_tokens: ["Size of the list the leading AI reads", "Longest list given to the AI that leads the chat, counted in word pieces.", "More is visible, slower.", "Only entries named by the question."]
+  answer.confirm_two_readings: ["Read the question a second time before asking you", "When a click would be needed, the AI reads the question once more in another order.", "Better order of the buttons, more waiting.", "Faster, one reading only."]
   answer.w2_chat_examples: ["Examples shown when the AI cannot chat", "How many proven example questions are suggested.", "More examples.", "Fewer examples."]
   answer.w2_chat_sentences: ["Longest friendly reply", "Most sentences of a friendly reply.", "Longer replies.", "Shorter replies."]
   answer.chars_per_token: ["Letters per word piece", "Used to estimate text length when the AI cannot count.", "Texts are estimated shorter, a request may be too long.", "Texts are estimated longer, less fits."]

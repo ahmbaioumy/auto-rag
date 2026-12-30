@@ -80,3 +80,22 @@ models:
     url: https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf
     file: Qwen3-8B-Q4_K_M.gguf
     sha256: d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785
+  # compared with 8b by scripts/bench/chatmeasure.py --model; downloaded on the GitHub machine only; all three Apache-2.0
+  14b:
+    name: qwen3-14b
+    licence: apache-2.0
+    url: https://huggingface.co/Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q4_K_M.gguf
+    file: Qwen3-14B-Q4_K_M.gguf
+    sha256: 500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0
+  coder7b:
+    name: qwen2.5-coder-7b-instruct
+    licence: apache-2.0
+    url: https://huggingface.co/Qwen/Qwen2.5-Coder-7B-Instruct-GGUF/resolve/13fb94bfda8c8cf22497dc57b78f391a9acb426a/qwen2.5-coder-7b-instruct-q4_k_m.gguf
+    file: qwen2.5-coder-7b-instruct-q4_k_m.gguf
+    sha256: 509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c
+  granite8b:
+    name: granite-4.2-8b
+    licence: apache-2.0
+    url: https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/resolve/40810e10af3567962da08f06a982d795f4238bd5/granite-4.2-8b-Q4_K_M.gguf
+    file: granite-4.2-8b-Q4_K_M.gguf
+    sha256: 16a9369d0805f80b7377d25d87f937a90c05dc04ad79173a52001e42c9aab311
