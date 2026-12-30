@@ -160,13 +160,13 @@ class RowAccess(unittest.TestCase):
         self.assertNotIn("staff pay", card.split('class="turn-answer', 1)[-1])
         self.assertNotIn('name="question"', card)
 
-    def test_reload_and_history_show_no_button_also_after_the_rows_are_given_back(self) -> None:
+    def test_reload_and_history_show_no_button_while_the_rows_differ(self) -> None:
         chat = self._listed()
         self.assertIn("staff pay", _reload(chat))
         _rows(chat, "Tier2")
         self.assertNotIn("staff pay", _reload(chat))
-        _rows(chat)  # given back: the rights version moved twice, the old list stays away like an old answer
-        self.assertNotIn("staff pay", _reload(chat))
+        _rows(chat)  # given back: judged by the rights of today, which are those the list was made under
+        self.assertIn("staff pay", _reload(chat))
 
     def test_change_after_a_row_change_lists_nothing(self) -> None:
         chat = _chat(self, (tp._SHOP[0], _PAY))

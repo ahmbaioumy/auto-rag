@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from autorag.engine import app_sources, app_update
+from autorag.engine import app_sources, app_update, finished_layer
 from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped, admin_choice
 from autorag.engine.ai_path import setting as ai_setting
@@ -382,8 +382,12 @@ def _step_facts(config: Any, sources: Any, knowledge: Any, model: Any, update: A
     if not isinstance(build_record, dict):
         build_record = {}
     build_succeeded = build_record.get("state") == "ready"
-    build_ok = built and build_succeeded and not bool(getattr(sources, "pending_source_change", False)) \
-        and not bool(knowledge.review(principal).get("open"))
+    # the new way: once its layer is published the Build step is done; the old source review has no page there
+    settings = getattr(config, "settings_file", lambda: None)()
+    layer = bool(settings is not None and config.engine_setting("build_route", "new_build")
+                 and finished_layer.load(settings) is not None)
+    build_ok = built and not bool(getattr(sources, "pending_source_change", False)) \
+        and (layer or build_succeeded and not bool(knowledge.review(principal).get("open")))
     model_info = model.snapshot() if model is not None else {}
     model_state, ai_on = str(model_info.get("state", "")), bool(admin_choice(config, "answers_questions"))
     model_ready = model_state == "ready"

@@ -27,7 +27,7 @@ from autorag.tests.fixtures.g6 import builders
 
 class _Gate:
     def check(self, principal_id, resources):
-        return SimpleNamespace(allowed=principal_id == "reader")
+        return SimpleNamespace(allowed=principal_id == "reader", effective_role_scope=(), acl_version="1")
 
 
 def _selection(pdf: Path):
@@ -321,7 +321,7 @@ class _Switch:
         self.allowed = True
 
     def check(self, principal_id, resources):
-        return SimpleNamespace(allowed=self.allowed)
+        return SimpleNamespace(allowed=self.allowed, effective_role_scope=(), acl_version="1")
 
 
 class _Store:

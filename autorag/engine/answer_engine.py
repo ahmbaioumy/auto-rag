@@ -700,6 +700,8 @@ def _places(formula: str, dialect: str, column_types: Sequence[str], settings: a
     """The decimals a figure of these columns is written with; None: the general setting. An average or a ratio may need more
     places than its column, never fewer than the general setting. `outer`: the second step of a two-step figure, which is the
     figure shown: it is calculated whatever the inner sum is."""
+    if outer == "count":
+        return 0  # a number of things
     scales = [int(found[1]) for found in (_SCALE.search(str(kind or "")) for kind in column_types) if found]
     if not scales:
         return None
@@ -1285,7 +1287,7 @@ class AnswerEngine:
                 or any(not _is_number(value) or value == 0 for _, value in rows)):
             return None
         addable = _may_total(prepared.spec.formula, self._connector.dialect, [m.additivity for m in prepared.measures],
-                             operation=plan.operation, outer=plan.operation if plan.per else "", overlap=prepared.overlap)
+                             operation=plan.operation, outer=plan.second, overlap=prepared.overlap)
         keys = {gm.ROWS: "ROWS", gm.DIFFERENT: "DIFFERENT", gm.OP_SUM: "SUM", gm.OP_AVG: "AVG", gm.OP_MIN: "MIN",
                 gm.OP_MAX: "MAX", gm.OP_LAST: "LAST"}
         # a two-step figure carries its own full name; any other is named with its operation
@@ -1583,7 +1585,7 @@ class AnswerEngine:
         marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
-                         av.VerifierSettings.from_config(self._config), outer=plan.operation if plan.per else "")
+                         av.VerifierSettings.from_config(self._config), outer=plan.second)
         return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
 
     def _share(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
@@ -3625,7 +3627,7 @@ class AnswerEngine:
                     if c.name in known]
             two_steps = call.plan.plan if call.plan is not None and call.plan.plan.per else None
             if _may_total(spec.formula, self._connector.dialect, [m.additivity for m in used],
-                          outer=two_steps.operation if two_steps else "",
+                          outer=two_steps.second if two_steps else "",
                           overlap=bool(call.plan is not None and call.plan.overlap), measures=len(builds)):
                 call.additive.add(spec.metric_id)
                 call.summable.add(spec.metric_id)
@@ -3660,7 +3662,7 @@ class AnswerEngine:
                             label_column=built.decision.columns[0] if call.group_by else None, label=label, filters=applied, period=span,
                             certificate_id=built.certificate["certificate_id"], latest_day=call.latest_day)
             places = _places(spec.formula, self._connector.dialect, [m.column_type for m in used],
-                             av.VerifierSettings.from_config(self._config), outer=two_steps.operation if two_steps else "")
+                             av.VerifierSettings.from_config(self._config), outer=two_steps.second if two_steps else "")
             bound = av.as_list([replace(claim, places=places) for claim in bound], av.VerifierSettings.from_config(self._config))
             if call.group_by:  # J6: the row label a user reads is words, never the id the plan marks such a group with
                 named = [row for row in rows if _is_number(row.get(mg.VALUE_COLUMN))]  # the rows `bind` read, in their order

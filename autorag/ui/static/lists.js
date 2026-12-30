@@ -14,6 +14,8 @@ document.addEventListener("input", (event) => {
   for (const column of section.querySelectorAll(".layer-column")) {
     column.hidden = query !== "" && !column.dataset.search.toLocaleLowerCase().includes(query);
   }
+  const heading = section.querySelector(".layer-attention");  // no heading over nothing
+  if (heading) heading.hidden = section.querySelector(":scope > .layer-column:not([hidden])") === null;
   const table = section.querySelector(".layer-table");
   if (table) table.open = query !== "" && table.querySelector(".layer-column:not([hidden])") !== null;
 });

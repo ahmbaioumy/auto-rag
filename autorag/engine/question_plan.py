@@ -250,7 +250,16 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
     entry = known.get(form["column"], {})
     table = entry.get("table", "")
     if form.get("per"):  # two steps, said as two steps
-        parts.append(get_message("PLAN-SAY-STEPS", thing=known.get(form["per"], {}).get("name", form["per"])))
+        thing = name(form["per"])
+        if form.get("things"):
+            figure = parts[0]
+            parts = [get_message("PLAN-SAY-THINGS", thing=thing, rows=name(form["column"]))]
+            if form.get("having"):
+                op, value = form["having"]
+                parts.append(get_message("PLAN-SAY-HAVING", figure=figure, condition=f"{cg.COMPARISONS[op]} {value}"))
+        else:
+            step = "PLAN-SAY-STEPS-COUNT" if entry.get("kind") == gm.TABLE else "PLAN-SAY-STEPS"
+            parts.append(get_message(step, thing=thing))
     elif form["operation"] in (gm.OP_AVG, gm.OP_MIN, gm.OP_MAX) and entry.get("kind") != gm.TABLE \
             and entry.get("role") != gm.R_DATE:  # the grain: one value per record, never per whole order or invoice
         parts.append(get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table)))

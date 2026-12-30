@@ -119,7 +119,7 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(escape(csrf_token))
     running = state.get("state") == "running"
     reason = str(state.get("reason") or "")
-    failure = '<p role="alert">{}</p>'.format(t(reason)) if reason and reason != state.get("step_text") else ""
+    failure = '<p role="alert">{}</p>'.format(t(reason, **(state.get("reason_values") or {}))) if reason and reason != state.get("step_text") else ""
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))
@@ -426,10 +426,11 @@ def progress_html(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     if state.get("figures"):  # no figure was checked: no line, never "0"
         lines.append(t("UI-SOURCE-PROGRESS-FIGURES", figures=state["figures"]))
     # the new Build says its own result (questions); it counts no tables and rows here, so no line says "0"
-    if state.get("state") in ("ready", "failed", "stopped") and state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
-        lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
-        lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state.get("last_reading") or
-                       messages("UI-SOURCE-BUILD-LATEST-UNKNOWN")))
+    if state.get("state") in ("ready", "failed", "stopped"):
+        if state.get("step_text") != "UI-SOURCE-BUILD-QUESTIONS":
+            lines.append(t("UI-SOURCE-BUILD-RESULT", tables=state.get("tables", 0), rows=state.get("rows", 0)))
+        if state.get("last_reading"):  # no time is known: no line, never "not recorded"
+            lines.append(t("UI-SOURCE-BUILD-LATEST", newest=state["last_reading"]))
     indexed = [str(name) for name in state.get("pdf_indexed", ())]
     if indexed:
         lines.append(t("UI-SOURCE-PDF-INDEXED", count=len(indexed)))
