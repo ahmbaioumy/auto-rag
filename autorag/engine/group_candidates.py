@@ -27,6 +27,7 @@ class CandidateSettings:
     unit_factors: tuple[float, ...] = (60.0, 100.0, 1000.0, 3600.0)
     unit_log_tolerance: float = 0.22314355131420976
     resemble_share: float = 0.75
+    same_days_share: float = 0.5
     def __post_init__(self):
         if any(not math.isfinite(value) or value < 0 or value > 1 for value in (self.name_weight, self.schema_weight, self.period_weight, self.threshold)):
             raise ValueError("candidate_weights_and_threshold_must_be_unit_interval")
@@ -36,6 +37,7 @@ class CandidateSettings:
             raise ValueError("invalid_unit_factors")
 
 CANDIDATE_SETTINGS = (
+    SettingSpec("same_days_share", 0.5, 0.5, "0..1", "build_candidates", "Share of the shorter list's days that another list must hold too for the two to be different lists, not one series."),
     SettingSpec("name_weight", 0.45, 0.45, "0..1", "build_candidates", "Weight for normalized table-name similarity."),
     SettingSpec("schema_weight", 0.45, 0.45, "0..1", "build_candidates", "Weight for normalized schema similarity."),
     SettingSpec("period_weight", 0.10, 0.10, "0..1", "build_candidates", "Weight for compatible parsed periods."),
@@ -219,8 +221,29 @@ def content_share(left: CandidateTable, right: CandidateTable) -> float:
             free.pop(hit); matched += 1
     return matched / max(len(a), len(b))
 
+def same_days(tables: tuple[CandidateTable, ...], days: dict, settings: CandidateSettings = CandidateSettings()) -> set:
+    """Pairs of lists that are no series: their names say no period and both record the same days, so each one holds
+    something else. `days`: table id -> {date column name: (first day, last day)}. The same name (the same list of
+    several databases) is left as it is."""
+    from autorag.engine.build_periods import name_period
+
+    found = set()
+    for index, left in enumerate(tables):
+        for right in tables[index + 1:]:
+            if left.name.casefold() == right.name.casefold() or any(
+                    name_period(t.name) or parse_period(t.name).token for t in (left, right)):
+                continue
+            mine, theirs = days.get(left.id, {}), days.get(right.id, {})
+            for column in mine.keys() & theirs.keys():
+                (a, b), (c, d) = mine[column], theirs[column]
+                shared = (min(b, d) - max(a, c)).days + 1
+                if shared > settings.same_days_share * (min((b - a).days, (d - c).days) + 1):
+                    found.add(frozenset((left.id, right.id)))
+    return found
+
+
 def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup", ...],
-             settings: CandidateSettings = CandidateSettings()) -> tuple[tuple[str, ...], tuple[str, ...]]:
+             settings: CandidateSettings = CandidateSettings(), apart: set = frozenset()) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """(the main lists, the ids that resemble them but were not joined). Nothing here joins: each one is asked."""
     by_id = {t.id: t for t in tables}
     size = lambda ids: (len(ids), sum(len(by_id[i].columns) for i in ids))
@@ -233,6 +256,7 @@ def left_out(tables: tuple[CandidateTable, ...], groups: tuple["CandidateGroup",
         main = (ranked[0].id,)
     inside = set(main)
     found = [t.id for t in tables if t.id not in inside
+             and not any(frozenset((t.id, i)) in apart for i in main)
              and max(content_share(t, by_id[i]) for i in main) >= settings.resemble_share]
     return tuple(main), tuple(found)
 
@@ -247,7 +271,7 @@ def cryptic(name: str) -> bool:
 
 def not_english(name: str) -> bool:
     return any(c.isalpha() and not c.isascii() for c in name)
-def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSettings = CandidateSettings(), declared_pairs: tuple[tuple[str,str], ...] = ()) -> ScoreResult:
+def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSettings = CandidateSettings(), declared_pairs: tuple[tuple[str,str], ...] = (), apart: set = frozenset()) -> ScoreResult:
     if not math.isclose(settings.name_weight + settings.schema_weight + settings.period_weight, 1.0): raise ValueError("candidate_weights_must_sum_to_one")
     ordered = tuple(sorted(tables, key=lambda item: item.id))
     pairs = {}
@@ -263,7 +287,9 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
             score = settings.name_weight * name_score + settings.schema_weight * schema_score + settings.period_weight * period_score
             key = (left.id, right.id)
             forced = key in forced_pairs or (left.explicit_candidate and right.explicit_candidate)
-            pairs[key] = PairScore(*key, name_score, schema_score, period_score, score, score >= settings.threshold, forced)
+            joined = frozenset(key) not in apart
+            pairs[key] = PairScore(*key, name_score, schema_score, period_score, score, joined and score >= settings.threshold,
+                                   joined and forced)
     groups, assigned = [], set()
     for seed in ordered:
         if seed.id in assigned: continue
@@ -271,7 +297,8 @@ def score_candidates(tables: tuple[CandidateTable, ...], settings: CandidateSett
         for candidate in ordered:
             if candidate.id == seed.id or candidate.id in assigned: continue
             pair = pairs.get(tuple(sorted((seed.id, candidate.id))))
-            if pair and (pair.qualifying or pair.forced): members.append(candidate.id)
+            if pair and (pair.qualifying or pair.forced) and not any(frozenset((m, candidate.id)) in apart for m in members):
+                members.append(candidate.id)
         if len(members) > 1:
             weak = tuple((a,b) for i,a in enumerate(members) for b in members[i+1:] if (p:=pairs.get(tuple(sorted((a,b))))) and not (p.qualifying or p.forced))
             groups.append(CandidateGroup(seed.id, tuple(members), weak)); assigned.update(members)

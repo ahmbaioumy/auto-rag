@@ -298,3 +298,24 @@ def test_the_day_of_a_date_with_a_time_of_day():
     for text in ("29/02/2024", "02-03-2024", "2024-02-30", "2024-02-29 later", "2024-02", "2024/02-29"):
         with pytest.raises(ValueError):
             day_of(text)
+
+
+def test_lists_that_record_the_same_days_are_different_lists_not_a_series():
+    import datetime as dt
+
+    from autorag.engine.group_candidates import CandidateTable, left_out, same_days, score_candidates
+
+    def table(name):
+        return CandidateTable(id=name, name=name, columns=("when", "amount", "who"), type_families=("date", "int", "text"))
+
+    year = {"when": (dt.date(2024, 1, 1), dt.date(2024, 12, 31))}
+    regions = (table("harbour_orders"), table("valley_orders"), table("ridge_orders"))
+    apart = same_days(regions, {t.id: year for t in regions})
+    scored = score_candidates(regions, apart=apart)
+    assert len(apart) == 3 and not scored.groups and len(scored.unassigned_ids) == 3
+    assert left_out(regions, scored.groups, apart=apart)[1] == ()
+    # one after the other: still a series; a month named by each list: a series whatever the days say
+    later = {"old_orders": year, "new_orders": {"when": (dt.date(2025, 1, 1), dt.date(2025, 6, 30))}}
+    assert not same_days((table("old_orders"), table("new_orders")), later)
+    months = (table("orders_2024_01"), table("orders_2024_02"))
+    assert not same_days(months, {t.id: year for t in months})
