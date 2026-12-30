@@ -1,0 +1,13 @@
+# A chat: a question, four follow-ups, and one after the rights were taken away.
+turns:
+- say: What were sales in April 2018?
+  sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE strftime('%Y-%m', o.OrderDate) = '2018-04'
+- say: and in May?
+  sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE strftime('%Y-%m', o.OrderDate) = '2018-05'
+- say: and 2017?
+  sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE strftime('%Y-%m', o.OrderDate) = '2017-05'
+- say: and June?
+  sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE strftime('%Y-%m', o.OrderDate) = '2017-06'
+- say: and the month before?
+  sql: SELECT ROUND(SUM(d.UnitPrice * d.Quantity * (1 - d.Discount)), 2) FROM Orders o JOIN [Order Details] d ON d.OrderID = o.OrderID WHERE strftime('%Y-%m', o.OrderDate) = '2017-05'
+after_rights: and in 2018?

@@ -1,0 +1,208 @@
+"""Publish of the new Build: the reconciled one table of the approved map becomes the layer the chat reads.
+
+It takes what a finished Build leaves (the approved map, its statements, the materialized copy), so it does not care how
+the Build was run. Everything is prepared beside the store and becomes valid as a whole or not at all."""
+from __future__ import annotations
+
+import dataclasses
+import json
+import shutil
+import sqlite3
+import threading
+from contextlib import closing
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from autorag.engine import build_run
+from autorag.engine import finished_layer
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.engine import package_publish, topic_answers
+from autorag.engine.build_cards import make_cards
+from autorag.engine.build_journal import BuildJournal
+from autorag.engine.execution_map import ApprovedMap, read_readiness
+from autorag.engine.knowledge_build import KnowledgeSource
+from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+LAYER = "layer"  # the resource id of a layer fed by several sources
+# One fixed place: the store keeps one vault entry per store folder, so a new folder at every Publish would fill the vault.
+STAGING = "layer_staging"
+RECORD = "topic_layer.json"  # in every generation of a layer: whose layer it is
+
+
+def layer_id(source_ids: Sequence[str]) -> str:
+    """Who may ask the layer. One source: the rights on that source hold. Several: the layer is its own resource, which the
+    admin grants by hand, so that a right on one database never shows the data of another."""
+    return source_ids[0] if len(source_ids) == 1 else LAYER
+
+
+class PinnedConnector:
+    """Reads the layer file of the generation the answer is built from, so that one answer never mixes two publications."""
+
+    def __init__(self, path: Callable[[int], Path], current: Callable[[], int], connect: Callable[[Path], Any]) -> None:
+        self._path, self._current, self._connect = path, current, connect
+        self._open: dict[int, Any] = {}
+        self._tls = threading.local()
+
+    def pin(self, generation: int | None) -> None:
+        self._tls.generation = generation
+
+    def _connector(self) -> Any:
+        generation = getattr(self._tls, "generation", None)
+        generation = self._current() if generation is None else generation
+        if generation not in self._open:
+            connector = self._connect(self._path(generation))
+            if not connector.test_connection().ok:  # a new connector reads nothing before its probe
+                raise RuntimeError("layer_not_readable")
+            self._open[generation] = connector
+        return self._open[generation]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._connector(), name)
+
+
+def reading(ident: str, path: Callable[[], Path], svc: Any, audit: Any, egress: Any) -> KnowledgeSource:
+    """A SQLite file as a source the app reads."""
+    def connect(allowed: Sequence[str]) -> ReadOnlySqlConnector:
+        return ReadOnlySqlConnector.for_sqlite(path(), allowed_tables=list(allowed), config_service=svc,
+                                               audit_store=audit, egress_guard=egress)
+
+    return KnowledgeSource(ident, connect)
+
+
+def _stamp(path: Any) -> tuple[int, int] | None:
+    try:
+        found = Path(path).stat()
+    except (OSError, TypeError):
+        return None
+    return found.st_mtime_ns, found.st_size
+
+
+class LayerSettings:
+    """The app's settings plus the layer as a source; never saved. Every load reads the settings in force now, so a column
+    hidden meanwhile stays hidden."""
+
+    def __init__(self, svc: Any, ident: str, topic: Callable[[], Path]) -> None:
+        self._svc, self._ident, self._topic = svc, ident, topic
+        self._built: tuple[Any, Any] = (None, None)  # (what it was built from, the settings)
+
+    def load(self) -> Any:
+        """Asked many times for one question, so kept until a settings file or the layer's file changes."""
+        topic = str(self._topic())
+        key = (topic, *(_stamp(p) for p in (self._svc.defaults_path, self._svc.user_config_path)))
+        held, config = self._built
+        if held != key:
+            merged = self._svc.load().model_dump()
+            connection = {"id": self._ident, "dialect": "sqlite", "server": "local", "database": topic}
+            merged["sources"] = {**merged.get("sources", {}), "selected_tables": [], "sql_connections": [connection]}
+            config = self._svc._validate_and_build(merged)  # noqa: SLF001 - the service's own check of a settings tree
+            self._built = (key, config)
+        return config
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._svc, name)
+
+
+def publish_layer(approved: ApprovedMap, ready: Path, *, statements: Any, source_ids: Sequence[str], svc: Any,
+                  data_root: Path, store: KnowledgeStore, egress: Any, actor: str,
+                  audit: Any = None, packages: Sequence[Any] = ()) -> tuple[KnowledgeSource, LayerSettings]:
+    """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
+    from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
+    ident = layer_id(source_ids)
+    with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        table, map_hash = db.execute("SELECT table_name,map_hash FROM topic_tables WHERE group_id=?",
+                                     (approved.map.group.id,)).fetchone()
+        readiness = read_readiness(db)
+    if map_hash != approved.map.hash:
+        raise RuntimeError("layer_of_another_map")
+    folder = Path(data_root) / STAGING
+    shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
+    folder.mkdir(parents=True)
+    try:
+        topic, facts_file = topic_answers.write_files(ready, folder, table)
+        staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
+        prepared = LayerSettings(svc, ident, lambda: topic)
+        kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
+                           config=prepared.load(), audit_store=audit, pack={})
+        # What the admin has confirmed about figures stays; publishing itself confirms nothing
+        kept = [*_confirmed(store, ident), *_no_second_product(approved, staging, ident, prepared, actor)]
+        if kept:
+            kb.republish(staging, staging.active_generation(), add_items=kept)
+        cards = json.dumps(make_cards(approved, readiness, statements), ensure_ascii=False)
+        package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": approved.map.hash}).encode("utf-8")})
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    if svc.settings_file() is not None:  # what the data page says about the table now in use
+        finished_layer.save(svc.settings_file(), finished_layer.facts(approved, readiness, packages))
+
+    return _served(ident, store, svc, audit, egress)
+
+
+def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: str, prepared: Any,
+                       actor: str) -> list[Any]:
+    """A price the admin said the worth of a line for is not offered times a quantity beside it: its amount stands in a
+    column of its own, and an amount is never multiplied again."""
+    prices = {str(c.name) for rule in approved.amounts for c in approved.map.group.columns
+              if c.id == rule.price_column_id}
+    if not prices:
+        return []
+    build = gm.current_build(staging, ident, config_service=prepared, pack={},
+                             hidden_names=kb.read_hidden_names(staging, staging.active_generation()))
+    return [kb.confirmation_item(gm.decision(p.subject, gm.HIDDEN, by=actor, table=p.table, column=p.column,
+                                             column_type=p.column_type))
+            for p in gm.list_proposals(build) if "*" in p.column and p.column.split("*")[0] in prices]
+
+
+def _confirmed(store: KnowledgeStore, ident: str) -> list[Any]:
+    """The admin's decisions about the figures of the layer in use, when it is the same layer that is published again."""
+    record = served_record(store)
+    if record is None or record["source_id"] != ident:
+        return []
+    with store.reader_for(store.active_generation()) as reader:
+        return [kb.confirmation_item(c) for c in kb.confirmations_from_items(reader.read_items())]
+
+
+def _served(ident: str, store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings]:
+    def topic_of(generation: int) -> Path:
+        return store.gen_dir(generation) / topic_answers.FILE_NAME
+
+    def topic_now() -> Path:
+        return topic_of(store.active_generation())
+
+    def connect(allowed: Sequence[str]) -> PinnedConnector:
+        made = PinnedConnector(topic_of, store.active_generation,
+                               lambda path: reading(ident, lambda: path, svc, audit, egress).connect(allowed))
+        made.test_connection()
+        return made
+
+    return KnowledgeSource(ident, connect), LayerSettings(svc, ident, topic_now)
+
+
+def published(store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings] | None:
+    """The layer the store serves now, or None when what it serves is not one."""
+    record = served_record(store)
+    return None if record is None else _served(str(record["source_id"]), store, svc, audit, egress)
+
+
+def served_record(store: KnowledgeStore) -> dict[str, Any] | None:
+    generation = store.active_generation()
+    if generation is None or not (store.gen_dir(generation) / RECORD).is_file():
+        return None
+    with store.reader_for(generation) as reader:
+        return json.loads(reader.read_file(RECORD).decode("utf-8"))
+
+
+def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, actor: str,
+                audit: Any = None) -> tuple[KnowledgeSource, LayerSettings]:
+    """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
+    root = Path(root)
+    outcome, packages, approved = build_run.approve(root, svc)
+    ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
+    if ready is None or ready[0] != approved.map.hash:
+        raise build_run.RunError("build_changed")
+    record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
+    return publish_layer(approved, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+                         source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
+                         audit=audit, packages=packages)

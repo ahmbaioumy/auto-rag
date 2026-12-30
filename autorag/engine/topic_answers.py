@@ -1,0 +1,125 @@
+"""A published topic table answered by the app's own engine: what is proven, and the decimals kept as whole numbers.
+
+The topic file holds the ONE table of an approved group, its indexes and its readiness. A question about columns or periods
+that are not proven is refused with the reasons; nothing is added up over a gap."""
+from __future__ import annotations
+
+import datetime as dt
+import sqlite3
+from contextlib import closing
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from autorag.engine import catalogue as cg
+from autorag.engine import generated_measures as gm
+from autorag.engine import private_codes
+from autorag.engine.config import ConfigService
+from autorag.engine.execution_map import Readiness, check_period, read_readiness
+
+FILE_NAME = "topic.sqlite"
+FACTS_NAME = "topic_facts.sqlite"
+
+
+@dataclass(frozen=True)
+class TopicFacts:
+    table: str
+    ready: Readiness
+    ids: dict[str, str]  # column name -> column id
+    scales: dict[tuple[str, str], int]  # (table, column name) -> decimals of a whole number
+    private: frozenset[str] = frozenset()  # column names held as one-way codes: only different ones are counted
+    unshared: frozenset[str] = frozenset()  # key columns not proven to mean the same in every database
+
+    def refuse_private(self, asked: Any) -> None:
+        """A private column is never shown, filtered, grouped or compared; the true reason is said."""
+        def name(entry: str) -> str:
+            return entry.rpartition(".")[2]
+
+        used = [*(entry for entry, _value in asked.filters), *asked.split, asked.date_column]
+        for entry in [*used, asked.column]:  # an equal key may be another thing in another database: not told apart
+            if entry and name(entry) in self.unshared:
+                why = str(ConfigService().engine_setting("topic_table", "texts")["identity_unshared"])
+                raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
+        if asked.operation != gm.DIFFERENT:
+            used.append(asked.column)
+        for entry in used:
+            if entry and name(entry) in self.private:
+                why = str(ConfigService().engine_setting("topic_table", "texts")["private_column"])
+                raise cg.Refused(cg.TOPIC, why=why.format(column=name(entry)))
+
+    def require(self, prepared: Any, period: tuple[dt.date, dt.date] | None) -> None:
+        """Refused unless every column the plan reads is proven over the asked days (all days of the data when none)."""
+        columns = [self.ids[column] for table, column in prepared.columns if table == self.table and column in self.ids]
+        values = []
+        for entry, value in prepared.plan.filters:
+            column = entry.rpartition(".")[2]
+            key = (self.ids.get(column, ""), value)
+            if key in self.ready.code_values:
+                values.append(key)
+        if period is None:
+            date = self.ready.date_column_id
+            spans = [*self.ready.proven.get(date, ()),
+                     *((b.start, b.end) for b in self.ready.blocks if b.start is not None)]
+            if not spans:
+                raise cg.Refused(cg.TOPIC, why=" ".join(b.reason for b in self.ready.blocks) or cg.TOPIC)
+            period = (min(s for s, _e in spans), max(e for _s, e in spans))
+        found = check_period(self.ready, columns, period[0], period[1], values)
+        if found.state != "complete":
+            raise cg.Refused(cg.TOPIC, why=" ".join(found.reasons))
+
+
+def _quote(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
+
+
+def facts(path: str | Path) -> TopicFacts:
+    """`path`: the facts file beside the topic table."""
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        group_id, table = db.execute("SELECT group_id,table_name FROM topic_tables").fetchone()
+        described = db.execute("SELECT column_id,name,scale FROM topic_columns WHERE group_id=?", (group_id,)).fetchall()
+        private = db.execute("SELECT name FROM topic_columns WHERE group_id=? AND sql_type=?",
+                             (group_id, private_codes.CODE_SQL_TYPE)).fetchall()
+        unshared = db.execute("SELECT name FROM topic_unshared WHERE group_id=?", (group_id,)).fetchall() \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_unshared'").fetchone() else []
+        return TopicFacts(table, read_readiness(db, group_id), {name: column_id for column_id, name, _s in described},
+                          {(table, name): int(scale) for _i, name, scale in described if scale},
+                          frozenset(name for name, in private), frozenset(name for name, in unshared))
+
+
+_FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
+          "topic_coverage", "topic_blocks", "topic_code_coverage", "topic_links", "topic_unshared")
+
+
+def write_files(copy_path: str | Path, folder: str | Path, table: str) -> tuple[Path, Path]:
+    """(the topic file, the facts file). The topic file holds only the one table with its indexes: it is what questions
+    read. What says how far it is proven stands beside it. No source table and no other column of the copy goes along."""
+    topic, held = Path(folder) / FILE_NAME, Path(folder) / FACTS_NAME
+    for path in (topic, held):
+        path.unlink(missing_ok=True)
+    with closing(sqlite3.connect(held)) as db:
+        db.execute("ATTACH ? AS src", (str(copy_path),))
+        for name in _FACTS:
+            found = db.execute("SELECT sql FROM src.sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+            if found is None:
+                raise ValueError(f"topic_copy_incomplete:{name}")
+            db.execute(found[0])
+            db.execute(f"INSERT INTO main.{name} SELECT * FROM src.{name}")
+        db.commit()
+    with closing(sqlite3.connect(topic)) as db:
+        db.execute("PRAGMA journal_mode=OFF")
+        db.execute("ATTACH ? AS src", (str(copy_path),))
+        columns = db.execute("SELECT c.name,c.sql_type,c.scale FROM src.topic_columns c JOIN src.topic_tables t "
+                             "USING(group_id) WHERE t.table_name=? ORDER BY c.rowid", (table,)).fetchall()
+        if not columns:
+            raise ValueError("topic_copy_incomplete:columns")
+        # a decimal kept as a whole number is declared as the decimal it is
+        definitions = ",".join(f"{_quote(n)} {f'DECIMAL_SCALED(18,{scale})' if scale and kind == 'INTEGER' else kind}"
+                               for n, kind, scale in columns)
+        db.execute(f"CREATE TABLE {_quote(table)} ({definitions})")
+        names = ",".join(_quote(n) for n, _k, _s in columns)
+        db.execute(f"INSERT INTO main.{_quote(table)} ({names}) SELECT {names} FROM src.{_quote(table)} ORDER BY rowid")
+        for statement, in db.execute("SELECT sql FROM src.sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
+                                     (table,)).fetchall():
+            db.execute(statement)
+        db.commit()
+    return topic, held
