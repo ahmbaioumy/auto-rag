@@ -15,6 +15,14 @@ web:
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
   confirm_open_items: 3
 build_review:
+  scan_values_per_page:
+    name: "Doubtful scan values shown on one review page"
+    type: int
+    default: 24
+    recommended: 24
+    range: [1, 200]
+    topic: "Build review"
+    help: "Limits how many doubtful values are shown and confirmed together on one scanned-page review screen."
   example_count:
     name: "Examples shown for each month"
     default: 3

@@ -31,6 +31,8 @@ class OCRWord:
     unsure: str = ""  # why a number of this word may not be used; empty = the readings agree
     doubt: bool = False  # a word without a number that another reading reads differently (asked in tables only)
     confirmed: bool = False  # the total line of its column confirms the number whatever the confidence says
+    alternate_text: str = ""  # the second OCR reading at this place, when it differs
+    readings_agree: bool = False  # at least one second reading found this number in the same form
 
 
 @dataclass(frozen=True)
@@ -184,7 +186,7 @@ def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_word
 
 
 def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_words: tuple[str, ...],
-                   column_tolerance: int) -> set[int]:
+                   column_tolerance: int, agreed: set[int]) -> set[int]:
     """Words of a column whose total line fits the values above it exactly, where nothing but a low confidence spoke
     against any of them: all readings read the same and the page's own arithmetic agrees."""
     fits: set[int] = set()
@@ -205,7 +207,7 @@ def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_wor
                     continue
                 column.append(cell)
             if len(column) < 2 or any(unsure.get(id(cell), "low_confidence") != "low_confidence"
-                                      for cell in (*column, total)):
+                                      or id(cell) not in agreed for cell in (*column, total)):
                 continue
             if sum(_value(cell) for cell in column) == _value(total):
                 fits.update(id(word) for word in (*column, total))
@@ -284,13 +286,30 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
                     and _SPLIT_LEFT_RE.search(first.text) and _SPLIT_RIGHT_RE.search(second.text)):
                 for word in (first, second):
                     unsure.setdefault(id(word), "split_number")
+    def agrees(word: OCRWord) -> bool:
+        numbers = [_same(value) for value in _NUMBER_RE.findall(word.text)]
+        return bool(numbers and others) and all(
+            [_same(value) for item in reading if _overlap(word, item) for value in _NUMBER_RE.findall(item.text)]
+            == numbers for reading in others)
+
+    agreed = {id(word) for word in words if agrees(word)}
     if sum_confirms:
-        for ident in _sum_confirmed(lines, unsure, total_words, column_tolerance):
+        for ident in _sum_confirmed(lines, unsure, total_words, column_tolerance, agreed):
             unsure.pop(ident, None)
             confirmed.add(ident)
     for ident in _sum_failures(lines, unsure, total_words, column_tolerance):
         unsure.setdefault(ident, "total_does_not_fit")
+    def alternate(word: OCRWord) -> str:
+        for reading in others:
+            placed = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
+            text = " ".join(item.text for item in placed)
+            if text and text.casefold() != word.text.casefold():
+                return text
+        return ""
+
     return tuple(replace(word, unsure=unsure.get(id(word), word.unsure), doubt=id(word) in doubtful,
+                         alternate_text=alternate(word),
+                         readings_agree=agrees(word),
                          confirmed=id(word) in confirmed and id(word) not in unsure)
                  if id(word) in unsure or id(word) in doubtful or id(word) in confirmed else word for word in words)
 

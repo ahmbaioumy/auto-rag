@@ -181,3 +181,24 @@ def test_common_values_are_counted_over_every_row_and_never_of_a_private_column(
 
     assert Held().common_values("t", "n", 2) == [("183", 3), ("147", 2)]
     assert Held().common_values("t", "secret", 2) == []
+
+
+def test_scan_review_is_a_table_with_both_readings_and_one_edit_field():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    item = {"other": {"cells": [{"key": "cell:0", "row": "7", "column": "Revenue",
+                                     "read": "18", "second_read": "13", "crops": []}]},
+            "proofs": [{"column": "Revenue", "total": "12", "parts": ["5", "7"]}],
+            "answer": "", "id": "q", "proposal_hash": "h"}
+    html = build_review_view._scan(item, say, "", "")  # noqa: SLF001
+    assert "<table" in html and "Revenue" in html and "7" in html
+    assert "18" in html and "13" in html and 'name="cell:0"' in html
+    assert "12 = 5, 7" in html
+
+
+def test_scan_confirmation_carries_the_hash_of_the_values_reviewed():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    html = build_review_view.confirm({"question": "Read this page", "choice": "Correct values", "typed": [],
+                                      "confirmation_hash": "review-digest"},
+                                     {"question_id": "q", "proposal_hash": "proposal", "choice": "other",
+                                      "cell:0": "18"}, say, "csrf")
+    assert 'name="confirmation_hash" value="review-digest"' in html

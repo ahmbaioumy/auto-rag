@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from autorag.engine.ocr_reader import _NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, group_lines, is_total_line
+from autorag.engine.ocr_reader import _NUMBER_RE, _RTL_RE, OCRWord, _is_unsure, _value, group_lines, is_total_line
 from autorag.engine.source_rows import Broken, Place, Table, finish_table
 
 NOT_READ = "scan_number_not_read"
@@ -22,6 +22,7 @@ class ScanCell:
     unsure: bool
     crops: tuple[str, ...] = ()
     why: str = ""
+    second_read: str = ""
 
 
 @dataclass(frozen=True)
@@ -35,6 +36,7 @@ class ScanRow:
 class ScanTable:
     header: tuple[str, ...]
     rows: tuple[ScanRow, ...]
+    proofs: tuple[tuple[int, int, str, tuple[str, ...]], ...] = ()  # page, column index, total, confirmed parts
 
 
 def _cells(line: Sequence[OCRWord], gap_ratio: float) -> list[list[OCRWord]]:
@@ -61,6 +63,38 @@ def _column(cell: Sequence[OCRWord], spans: Sequence[tuple[float, float]]) -> in
         return overlap.index(max(overlap))
     middle = (left + right) / 2
     return min(range(len(spans)), key=lambda n: abs(middle - (spans[n][0] + spans[n][1]) / 2))
+
+
+def _sum_proofs(lines: Sequence[Sequence[OCRWord]], spans: Sequence[tuple[float, float]], *, page: int,
+                total_words: Sequence[str], minimum_confidence: float) -> tuple:
+    """Expose only exact arithmetic whose total and every part have agreeing usable readings."""
+    proofs = []
+    for index, line in enumerate(lines):
+        if not is_total_line(line, total_words):
+            continue
+        for total in line:
+            total_value = _value(total)
+            if total_value is None or _is_unsure(total, minimum_confidence) or not total.readings_agree:
+                continue
+            column_index = _column((total,), spans)
+            parts = []
+            part_values = []
+            for above in reversed(lines[:index]):
+                found = next((word for word in above if _value(word) is not None
+                              and _column((word,), spans) == column_index), None)
+                if found is None:
+                    if parts:
+                        break
+                    continue
+                if _is_unsure(found, minimum_confidence) or not found.readings_agree:
+                    parts = []
+                    part_values = []
+                    break
+                parts.append(found.text)
+                part_values.append(_value(found))
+            if len(parts) > 1 and sum(part_values) == total_value:
+                proofs.append((page, column_index, total.text, tuple(reversed(parts))))
+    return tuple(proofs)
 
 
 def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float, text_confidence: float,
@@ -97,9 +131,12 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
                          any(_is_unsure(w, minimum_confidence) if _NUMBER_RE.search(w.text)
                              else w.doubt or w.confidence < text_confidence for w in cell),
                          tuple(w.review_crop for w in cell if w.review_crop),
-                         next((w.unsure or "low_confidence" for w in cell if w.unsure or w.doubt), ""))
+                         next((w.unsure or "low_confidence" for w in cell if w.unsure or w.doubt), ""),
+                         " ".join(w.alternate_text for w in cell if w.alternate_text))
                 for cell in found), weak))
-        return ScanTable(tuple(_text(cell) for cell in header), tuple(rows))
+        proofs = _sum_proofs(lines, spans, page=page, total_words=total_words,
+                             minimum_confidence=minimum_confidence)
+        return ScanTable(tuple(_text(cell) for cell in header), tuple(rows), proofs)
     return None
 
 
@@ -125,7 +162,7 @@ def file_tables(sections: Sequence[Any], svc: Any) -> list[ScanTable]:
         if same is None:
             found.append(table)
         else:
-            found[same] = ScanTable(table.header, found[same].rows + table.rows)
+            found[same] = ScanTable(table.header, found[same].rows + table.rows, found[same].proofs + table.proofs)
     return found
 
 

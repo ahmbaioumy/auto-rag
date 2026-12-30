@@ -114,19 +114,23 @@ class _Builder:
 
 
 def _scan_pages(build: _Builder, cells: Sequence[Mapping[str, Any]]) -> None:
-    """One question for one scanned page: all its cells that were not read for certain."""
+    """One bounded review question per scanned page segment; confirmation covers only its shown cells."""
     pages: dict[tuple[str, int], list[Mapping[str, Any]]] = {}
     for cell in cells:
         pages.setdefault((cell["file"], cell["page"]), []).append(cell)
     for (file, page), held in pages.items():
-        columns = tuple(dict.fromkeys(cell["column_id"] for cell in held))
-        values = tuple(StringListValue(kind="string_list", value=(
-            cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"], cell["column"])) for cell in held)
-        again = "\n" + _t("BUILD-M-SCAN-AGAIN") if any(cell.get("weak") for cell in held) else ""
-        build.add("scan", (file, str(page), *(f"{c['column_id']}:{c['row']}:{c['read']}" for c in held)),
-                  _t("BUILD-Q-SCAN", file=file, page=page, count=len(held)) + again, build.span(columns, []),
-                  (("right", "BUILD-A-SCAN-RIGHT", _t("BUILD-C-SCAN-RIGHT"), "set_scan_values", columns, values),),
-                  other=(columns, values))
+        page_size = int(held[0].get("review_page_size", len(held) or 1))
+        chunks = [held[start:start + page_size] for start in range(0, len(held), page_size)]
+        for part, chunk in enumerate(chunks, start=1):
+            columns = tuple(dict.fromkeys(cell["column_id"] for cell in chunk))
+            values = tuple(StringListValue(kind="string_list", value=(
+                cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"], cell["column"])) for cell in chunk)
+            again = "\n" + _t("BUILD-M-SCAN-AGAIN") if any(cell.get("weak") for cell in chunk) else ""
+            build.add("scan", (file, str(page), str(part), *(f"{c['column_id']}:{c['row']}:{c['read']}" for c in chunk)),
+                      _t("BUILD-Q-SCAN", file=file, page=page, count=len(chunk), part=part, parts=len(chunks)) + again,
+                      build.span(columns, []),
+                      (("right", "BUILD-A-SCAN-RIGHT", _t("BUILD-C-SCAN-RIGHT"), "set_scan_values", columns, values),),
+                      other=(columns, values))
 
 
 def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]],

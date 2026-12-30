@@ -182,10 +182,13 @@ class BuildReviewService:
         entries = self._entries(question)
         if question.kind == "scan":
             item["other"] = self._own_fields(question)
-            held = {(c["column_id"], str(c["row"])): c["crops"] for c in build_run.load_scans(self.root, self.svc)}
+            held = {(c["column_id"], str(c["row"])): c for c in build_run.load_scans(self.root, self.svc)}
             values = next(c for c in question.choices if c.id == "other").effect.values
             for cell, v in zip(item["other"]["cells"], values):
-                cell["crops"] = held.get((v.value[1], v.value[2]), [])
+                source = held.get((v.value[1], v.value[2]), {})
+                cell["crops"] = source.get("crops", [])
+                cell["second_read"] = source.get("second_read", "")
+                item["proofs"] = source.get("proofs", [])
         elif entries:
             for entry in entries:
                 entry["private"] = all(i in columns and columns[i][1].privacy != "public" for i in entry["ids"])
@@ -280,7 +283,8 @@ class BuildReviewService:
 
     # ---- answering
     def answer(self, principal: str, question_id: str, proposal_hash: str, choice_id: str,
-               fields: Mapping[str, str], confirmed: bool) -> tuple[str, dict[str, Any]]:
+               fields: Mapping[str, str], confirmed: bool,
+               confirmation_hash: str | None = None) -> tuple[str, dict[str, Any]]:
         """("saved" | "stale" | "invalid" | "confirm", what the confirmation page shows)."""
         journal, questions, states, _answers = self._load()
         question = next((q for q in questions if q.id == question_id), None)
@@ -315,9 +319,12 @@ class BuildReviewService:
             shown = self._conversion(found, factor, values)
             if shown["result"] != NEAR:
                 check = shown
-        if (choice_id == "other" or check is not None) and not confirmed:
+        scan_confirmation = (sha256_hex(json.dumps([question_id, proposal_hash, verbatim], ensure_ascii=False))
+                             if choice_id == "other" and question.kind == "scan" else None)
+        scan_changed = scan_confirmation is not None and confirmed and confirmation_hash != scan_confirmation
+        if (choice_id == "other" or check is not None) and (not confirmed or scan_changed):
             return "confirm", {"question": question.wording.split("\n")[0], "choice": choice.label, "typed": typed,
-                               "conversion": check}
+                               "conversion": check, "confirmation_hash": scan_confirmation}
         try:
             journal.submit_answer(question_id, proposal_hash, principal, verbatim, choice_id, replace=True,
                                   confirmed_hash=sha256_hex(verbatim) if choice_id == "other" else None,

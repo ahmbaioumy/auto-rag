@@ -364,7 +364,10 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                 if cell.unsure and column is not None and column.privacy == "public":
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
-                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak, "why": cell.why})
+                                  "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
+                                  "proofs": _public_sum_proofs(scanned, columns, row.page),
+                                  "review_page_size": int(context.svc.engine_setting("build_review", "scan_values_per_page")),
+                                  "weak": row.weak, "why": cell.why})
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))
     texts = []
@@ -375,6 +378,16 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
     return replace(result, packages=_finalize((*texts, *tables), coverage), coverage=coverage,
                    limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows), scan_cells=tuple(cells),
                    scan_tables=())
+
+
+def _public_sum_proofs(scanned: Any, columns: Mapping[str, Any], page: int) -> list[dict[str, Any]]:
+    """A proof is shown only when its source column is public."""
+    shown = []
+    for proof_page, index, total, parts in scanned.proofs:
+        column = columns.get(str(index + 1))
+        if proof_page == page and column is not None and column.privacy == "public":
+            shown.append({"column": scanned.header[index], "total": total, "parts": parts})
+    return shown
 
 
 def _pdf_page_count(path: Path) -> int:

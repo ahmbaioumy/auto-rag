@@ -200,6 +200,56 @@ def test_every_value_that_was_not_read_for_certain_was_asked_one_question_a_page
         assert kinds.count("scan") == 2 and [c["column"] for c in built["asked"][1]] == ["Calls"]
 
 
+def test_page_review_chunks_are_limited_by_the_recorded_page_size():
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    cells = [{"file": "report.pdf", "page": 4, "table_id": "t", "column_id": "c", "row": n,
+              "read": str(n), "column": "Revenue", "review_page_size": 24} for n in range(200)]
+    builder = _Builder(0)
+    _scan_pages(builder, cells)
+    sizes = [len(q.choices[0].effect.values) for q in builder.questions]
+    assert sizes == [24] * 8 + [8]
+    assert sum(sizes) == len(cells)
+
+
+def test_exact_sum_confirmation_is_attached_as_a_visible_proof():
+    from autorag.engine.scan_table import page_table
+
+    raw = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+           ocr_reader.OCRWord("North", 0, 40, 50, 20, 95), ocr_reader.OCRWord("5", 200, 40, 12, 20, 50),
+           ocr_reader.OCRWord("South", 0, 80, 50, 20, 95), ocr_reader.OCRWord("7", 200, 80, 12, 20, 50),
+           ocr_reader.OCRWord("Total", 0, 120, 50, 20, 95), ocr_reader.OCRWord("12", 200, 120, 24, 20, 50))
+    judged = ocr_reader.judge_words(raw, (raw,), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                    total_words=("total",), column_tolerance=12, sum_confirms=True)
+    table = page_table(judged, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                       gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert table is not None
+    assert table.proofs == ((1, 1, "12", ("5", "7")),)
+    single_read = ocr_reader.judge_words(raw, (), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                         total_words=("total",), column_tolerance=12, sum_confirms=True)
+    lone = page_table(single_read, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                      gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert lone is not None and lone.proofs == ()
+
+
+def test_matching_sum_is_not_a_proof_when_different_readings_cancel_out():
+    from autorag.engine.scan_table import page_table
+
+    raw = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+           ocr_reader.OCRWord("North", 0, 40, 50, 20, 50), ocr_reader.OCRWord("5", 200, 40, 12, 20, 50),
+           ocr_reader.OCRWord("South", 0, 80, 50, 20, 50), ocr_reader.OCRWord("7", 200, 80, 12, 20, 50),
+           ocr_reader.OCRWord("Total", 0, 120, 50, 20, 50), ocr_reader.OCRWord("12", 200, 120, 24, 20, 50))
+    alternate = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+                 ocr_reader.OCRWord("North", 0, 40, 50, 20, 95), ocr_reader.OCRWord("6", 200, 40, 12, 20, 95),
+                 ocr_reader.OCRWord("South", 0, 80, 50, 20, 95), ocr_reader.OCRWord("6", 200, 80, 12, 20, 95),
+                 ocr_reader.OCRWord("Total", 0, 120, 50, 20, 95), ocr_reader.OCRWord("12", 200, 120, 24, 20, 95))
+    judged = ocr_reader.judge_words(raw, (alternate,), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                    total_words=("total",), column_tolerance=12, sum_confirms=True)
+    table = page_table(judged, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                       gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert table is not None and table.proofs == ()
+
+
 def test_one_right_number_from_the_scanned_table(built):
     assert int(calls(built, 1)) == sum(row[2] for row in rows_of("2025_01"))
 

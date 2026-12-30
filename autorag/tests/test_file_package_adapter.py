@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from autorag.engine.config import ConfigService
-from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
+from autorag.engine.file_package_adapter import FilePackageContext, _public_sum_proofs, ingest_file
 from autorag.engine.source_package import Rights
 
 
@@ -97,6 +97,15 @@ def test_picture_source_uses_ocr_span_and_withholds_uncertain_number(tmp_path: P
     assert span.text == "Total [number needs review]"
     assert "read_from_scan" in span.limitations and "scan_unsure_numbers:1" in span.limitations
     assert all("904" not in value for value in span.limitations)
+
+
+def test_scan_sum_proofs_never_include_a_private_column():
+    from types import SimpleNamespace
+
+    table = SimpleNamespace(header=("Public total", "Private total"),
+                            proofs=((1, 0, "12", ("5", "7")), (1, 1, "90", ("40", "50"))))
+    columns = {"1": SimpleNamespace(privacy="public"), "2": SimpleNamespace(privacy="private")}
+    assert _public_sum_proofs(table, columns, 1) == [{"column": "Public total", "total": "12", "parts": ("5", "7")}]
 
 
 def test_picture_source_emits_admin_review_question_with_cropped_scan_evidence(tmp_path: Path, monkeypatch):

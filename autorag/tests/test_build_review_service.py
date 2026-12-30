@@ -64,9 +64,10 @@ def answer_all(world, outcome, service, keep=lambda entries: [e["key"] for e in 
             continue
         choice = admin.answer(question)
         fields = fields_of(item) if choice == "other" else {}
-        result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, False)
+        result, found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, False)
         if result == "confirm":
-            result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, True)
+            result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, True,
+                                            confirmation_hash=found.get("confirmation_hash"))
         assert result == "saved", (item["title"], choice, fields, result)
     return data, seen
 
@@ -158,6 +159,38 @@ def test_a_conversion_without_figures_is_confirmed_a_second_time(built, tmp_path
     assert result == "confirm" and found["conversion"]["result"] == "missing"
     assert service.answer("ada", alone.id, alone.proposal_hash, "yes", {}, True)[0] == "saved"
     assert journal.answers() == {alone.id: "yes"}
+
+
+def test_a_scan_edit_changed_after_its_confirmation_page_requires_confirmation_again(built, tmp_path, monkeypatch):
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    world, _outcome = built
+    cells = [{"file": "report.pdf", "page": 1, "table_id": "t", "column_id": "c", "row": "7",
+              "read": "18", "column": "Revenue", "review_page_size": 24}]
+    builder = _Builder(0)
+    _scan_pages(builder, cells)
+    journal, service = run_dir(tmp_path, world, builder.questions)
+    build_run.file_of(tmp_path, SVC, "scan_file").write_text(json.dumps(cells), encoding="utf-8")
+    item = service.page(0)["question"]
+    first, shown = service.answer("ada", item["id"], item["proposal_hash"], "other", {"cell:0": "18"}, False)
+    assert first == "confirm" and shown["typed"] == [("Revenue 7", "18")]
+
+    changed, repeated = service.answer("ada", item["id"], item["proposal_hash"], "other", {"cell:0": "19"}, True,
+                                       confirmation_hash=shown["confirmation_hash"])
+    assert changed == "confirm" and repeated["typed"] == [("Revenue 7", "19")]
+    assert journal.answers() == {}
+    def stop():
+        raise RuntimeError("the save is interrupted")
+
+    monkeypatch.setattr(BuildJournal, "_now", staticmethod(stop))
+    with pytest.raises(RuntimeError):
+        service.answer("ada", item["id"], item["proposal_hash"], "other", {"cell:0": "19"}, True,
+                       confirmation_hash=repeated["confirmation_hash"])
+    monkeypatch.undo()
+    assert journal.answers() == {}
+    saved, _ = service.answer("ada", item["id"], item["proposal_hash"], "other", {"cell:0": "19"}, True,
+                              confirmation_hash=repeated["confirmation_hash"])
+    assert saved == "saved"
 
 
 def test_nothing_of_a_private_column_leaves_the_service(built, tmp_path):

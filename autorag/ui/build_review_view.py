@@ -185,21 +185,33 @@ _PICTURE = "data:image/png;base64,"
 
 
 def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: str) -> str:
-    """The cut-out pictures of one scanned page, each with the value as read in a field."""
+    """One keyboard-friendly table for the uncertain values on this scanned page."""
     rows = []
     for cell in item["other"]["cells"]:
         pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
                            for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
         label = _say(t, "BUILD-REVIEW-SCAN-PLACE", column=cell["column"], row=cell["row"])
-        rows.append('<li><figure>{0}</figure><label for="f-{1}">{2}</label><input id="f-{1}" name="{1}" type="text" '
-                    'value="{3}" dir="auto"></li>'.format(pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"),
-                                                          _e(cell["key"]), label, _e(cell["read"])))
-    fix = identity + '<ul class="scan-cells">{}</ul>'.format("".join(rows)) + _button(
+        rows.append('<tr><th scope="row">{}</th><td><figure>{}</figure></td><td dir="auto">{}</td>'
+                    '<td dir="auto">{}</td><td><label class="visually-hidden" for="f-{}">{}</label>'
+                    '<input id="f-{}" name="{}" type="text" value="{}" dir="auto"></td></tr>'.format(
+                        label, pictures or _say(t, "BUILD-REVIEW-SCAN-NOTHING"), _e(cell["read"]),
+                        _e(cell.get("second_read", "")), _e(cell["key"]), label,
+                        _e(cell["key"]), _e(cell["key"]), _e(cell["read"])))
+    table = '<div class="table-scroll"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        "".join('<th scope="col">{}</th>'.format(_say(t, key)) for key in
+                ("BUILD-REVIEW-SCAN-HEADING", "BUILD-REVIEW-SCAN-PICTURE", "BUILD-REVIEW-SCAN-FIRST",
+                 "BUILD-REVIEW-SCAN-SECOND", "BUILD-REVIEW-SCAN-CORRECT")), "".join(rows))
+    proofs = "".join("<li>{}</li>".format(_say(t, "BUILD-REVIEW-SCAN-PROOF", column=proof["column"],
+                                                    total=proof["total"], parts=", ".join(proof["parts"])))
+                     for proof in item.get("proofs", ()))
+    proof_list = ('<section class="notice"><h3>{}</h3><ul>{}</ul></section>'.format(
+        _say(t, "BUILD-REVIEW-SCAN-PROOFS"), proofs) if proofs else "")
+    fix = identity + table + _button(
         _say(t, "BUILD-REVIEW-SCAN-SAVE"), False, "choice", "other")
     right = identity + _button(_say(t, "BUILD-REVIEW-SCAN-RIGHT"), True, "choice", "right")
     unknown = identity + _button(_say(t, "BUILD-REVIEW-SCAN-CANNOT"), False, "choice", "dont_know")
     body = '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-HOW"))
-    body += _form("answer", guard, fix) + _form("answer", guard, right) + _form("answer", guard, unknown)
+    body += proof_list + _form("answer", guard, fix) + _form("answer", guard, right) + _form("answer", guard, unknown)
     if item["answer"]:
         label = t({"right": "BUILD-REVIEW-SCAN-RIGHT", "other": "BUILD-REVIEW-SCAN-SAVE"}.get(
             item["answer"], "BUILD-REVIEW-SCAN-CANNOT"))
@@ -274,6 +286,8 @@ def confirm(found: Mapping[str, Any], sent: Mapping[str, str], t: Callable[..., 
     if found.get("conversion"):
         body += _conversion(found["conversion"], t) + "<p>{}</p>".format(_say(t, "BUILD-REVIEW-SECOND-CHOICE"))
     inner = "".join(_hidden(k, v) for k, v in sent.items() if k not in ("csrf_token", "confirmed"))
+    if found.get("confirmation_hash"):
+        inner += _hidden("confirmation_hash", found["confirmation_hash"])
     inner += _hidden("confirmed", "yes") + _button(_say(t, "BUILD-REVIEW-CONFIRM"), True)
     return body + _form("answer", _hidden("csrf_token", csrf), inner) + "</article>" + \
         _link(PATH, _say(t, "BUILD-REVIEW-BACK"))

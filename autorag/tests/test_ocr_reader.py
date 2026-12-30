@@ -148,6 +148,14 @@ def test_one_question_per_page_holds_every_unsure_number_with_its_picture():
     assert page_review(words[1:2], minimum_confidence=70, page="Page 3", maximum_numbers=1) is None
 
 
+def test_doubtful_number_keeps_the_other_reading_for_admin_review():
+    first = _word("18", 10, 10, 95)
+    second = _word("13", 10, 10, 95)
+    judged = judge_words((first,), ((second,),), **JUDGE)
+    assert judged[0].text == "18"
+    assert judged[0].alternate_text == "13"
+
+
 def test_quote_marks_on_the_page_do_not_swallow_rows():
     rows = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
     rows += '5\t1\t1\t1\t1\t1\t0\t0\t9\t9\t90\t"Total\n5\t1\t1\t1\t1\t2\t20\t0\t9\t9\t90\t12\n'
@@ -563,6 +571,14 @@ def test_a_column_total_that_fits_confirms_only_numbers_that_were_merely_weak():
     assert not any(ocr_reader._is_unsure(word, 70) for word in confirmed)
     other = (_word("6", 0, 0, 50),) + words[1:]
     assert set(_unsure(judge_words(words, [other], sum_confirms=True, **judge))) >= {"5", "12"}
+
+
+def test_equal_sum_does_not_confirm_two_parts_when_readings_differ_and_errors_cancel():
+    primary = (_word("5", 0, 0, 50), _word("7", 0, 40, 50), _word("Total", -90, 80), _word("12", 0, 80, 50))
+    other = (_word("6", 0, 0, 95), _word("6", 0, 40, 95), *primary[2:])
+    judged = judge_words(primary, (other,), sum_confirms=True, **{**JUDGE, "column_tolerance": 12})
+    assert {word.text: word.unsure for word in judged if word.unsure} == {
+        "5": "readings_differ", "7": "readings_differ", "12": "low_confidence"}
 
 
 def test_a_slanted_page_is_turned_level():
