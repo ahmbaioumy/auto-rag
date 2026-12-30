@@ -29,10 +29,8 @@ def esc(value: Any) -> str:
 def _frame(t: Say, min_font_px: int, body: str, back: str = "") -> str:
     links = ('<p><a href="{}">{}</a></p>'.format(PAGE, t("UI-SOURCE-PREVIEW-ALL")) if back else "")
     links += '<p><a href="/admin/sources">{}</a></p>'.format(t("UI-SOURCE-PREVIEW-RETURN"))
-    return ('<style>.source-preview,.source-preview *{{font-size:max({px}px,1em)}}'
-            '.source-preview .scroll{{overflow-x:auto}}.source-preview td,.source-preview th{{vertical-align:top;white-space:nowrap;'
-            'overflow-wrap:normal;word-break:normal}}'
-            '.source-preview li{{margin-bottom:.5rem}}.source-preview li form{{display:inline;margin-left:.75rem}}</style>'
+    # the layout rules are in static/app.css: the app's security header lets no inline style work
+    return ('<style>.source-preview,.source-preview *{{font-size:max({px}px,1em)}}</style>'
             '<div class="admin-forms source-workflow source-preview"><h1>{title}</h1><p>{readonly}</p>{body}{links}</div>'
             ).format(px=int(min_font_px), title=t("UI-SOURCE-PREVIEW-TITLE"), readonly=t("UI-SOURCE-PREVIEW-READONLY"),
                      body=body, links=links)
