@@ -300,8 +300,8 @@ def _write(menu: ps.Menu, choice: Mapping[str, Any]) -> str:
             name = f"{_q(table)}.{_q(key)}"
             return f"SELECT COUNT(*) FROM (SELECT {name} {made.source()}{_where(found)} GROUP BY {name}) q"
     elif calculation == "value_of_one":
-        if column is None or not conditions or group != ps.NONE or periods or top:
-            raise Refused("One value of one thing needs the column and a condition that names the thing.")
+        if column is None or not column.numeric or not conditions or group != ps.NONE or periods or top:
+            raise Refused("One stored number of one thing needs a column of numbers and a condition that names the thing.")
         root = _lowest(menu, [home, *used])
         made = _Statement(menu, root, [home, *used])
         return f"SELECT {_said(column)} {made.source()}{_where([sql for _, sql in conditions])}"

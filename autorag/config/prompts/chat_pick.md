@@ -12,7 +12,7 @@ calculation
   the table of those rows, or a column of numbers to add up for each thing.
 - things_with, things_without: how many things of the table "of" have at least one row, or no row, in "other_table".
 - share: which percentage of the rows of the table "of" meet "part"; "conditions" hold for the whole and the part.
-- value_of_one: one stored value ("of") of one thing that the conditions name.
+- value_of_one: one stored number ("of", not a total) of one thing that the conditions name.
 - not_clear: two readings of the question fit. not_in_data: the tables do not hold what is asked.
 
 conditions: every condition of the question, one entry each: "words" are the words of the question it comes from, then the

@@ -269,6 +269,9 @@ def run(args: argparse.Namespace) -> int:
             return str(row["id"])
 
         for row in rows:
+            tried = every.get("pick", [])
+            if len(tried) == 3 and not any(r.get("ways") for r in tried):  # a list the server cannot take: stop early
+                raise RuntimeError("pick: the model server gave no choice for the first three questions")
             if args.minutes and time.monotonic() - A.STARTED > args.minutes * 60:
                 break
             name = row.get("database", "")

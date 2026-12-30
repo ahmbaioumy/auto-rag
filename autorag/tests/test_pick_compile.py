@@ -126,9 +126,8 @@ def _case(template: str, rng: random.Random) -> tuple[dict, str]:
         return (_choice(template, "trips", conditions=[_is("depots.area", area)], part=[_is("vans.make", make)], **dated),
                 f"SELECT AVG(v.make = '{make}') * 100 FROM {TRIPS} WHERE d.area = '{area}' AND {when}")
     if template == "value_of_one":
-        name = f"Depot {rng.randrange(9):02d}"
-        return (_choice(template, "depots.area", conditions=[_is("depots.depot_name", name)]),
-                f"SELECT d.area FROM depots d WHERE d.depot_name = '{name}'")
+        return (_choice(template, "vans.seats", conditions=[_is("vans.van_id", str(number))]),
+                f"SELECT v.seats FROM vans v WHERE v.van_id = {number}")
     if template == "group":
         return (_choice("total", "trips.km", group_by="vans.make", **dated),
                 f"SELECT v.make, SUM(t.km) FROM {TRIPS} WHERE {when} GROUP BY v.make")
@@ -242,9 +241,8 @@ def test_the_app_calculates_the_choice_as_the_database_would(business, template)
             assert all(row[-1] in (None, 0) for row in expected), (template, written.sql, out.message_id)
             continue
         answered += 1
-        if template == "value_of_one":
-            assert [str(expected[0][0])] == [str(labels[0] if labels else value) for labels, value in rows], written.sql
-            continue
+        if template == "share":  # the app holds a share as a part of one and shows it in percent
+            expected = [(float(row[-1]) / 100,) for row in expected]
         assert sorted(float(v) for _l, v in rows) == pytest.approx(sorted(float(r[-1]) for r in expected)), \
             (template, written.sql)
     assert answered
