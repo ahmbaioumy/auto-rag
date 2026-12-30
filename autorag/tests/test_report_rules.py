@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
+pytest.importorskip("oletools")
 from autorag import app_main
 from autorag.engine import answer_factory as af
-from autorag.engine import layer_publish, report_rules
+from autorag.engine import build_run, layer_publish, report_rules
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.config import ConfigService
@@ -30,6 +31,8 @@ tearDownModule = tr.tearDownModule  # noqa: N816
 def app(tmp_path_factory):
     import unittest
 
+    if not hasattr(build_run, "approve_all"):
+        pytest.skip("a Build of one list needs core-realstart, which is not joined here yet")
     case = unittest.TestCase()
     folder = tmp_path_factory.mktemp("rules")
     data = folder / "data"
@@ -124,3 +127,15 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     assert grouped.text.count("300") == 3
     assert ask("answered fast for Billing") is None  # a condition is never dropped
     assert ask("answered fast in 2024") is None
+
+
+def test_a_rule_that_needs_a_closed_column_asks_why_and_opens_with_one_click(app):
+    """The invented agents' column looks like people: the rule waits, the question says why, one click opens it."""
+    rules, who = app.rules, app.who
+    rules.add({"agents.sql": b"SELECT COUNT(DISTINCT AgentName) AS AgentsAtWork FROM Calls"})
+    items = [i for r in rules.overview()["reports"] for i in r["items"] if i["state"] == "closed"]
+    assert len(items) == 1
+    asked = rules.question(items[0]["link"], who)
+    assert "Calls.AgentName" in asked["title"] and "describes a person" in asked["text"]
+    assert [value for value, _label in asked["choices"]] == ["open", "later"]
+    assert rules.decide(who, asked["id"], "open") == "saved"

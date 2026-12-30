@@ -9,6 +9,8 @@ from pathlib import Path
 from autorag.tests import rule_project_files as made
 
 QUEUES = ("Billing", "Delivery", "Returns")
+AGENTS = ("Amal Haddad", "Ben Carter", "Chen Wei", "Dina Farouk", "Erik Berg", "Farah Nasser", "Gina Rossi",
+          "Hugo Martin", "Ivy Novak", "Jonas Weber", "Karim Saleh", "Lena Fischer")
 BOOK = "service report.xlsm"
 
 
@@ -18,15 +20,15 @@ def rows() -> list[tuple]:
         day = dt.date(2025, 1, 1) + dt.timedelta(days=number % 90)
         answered = 0 if number % 7 == 0 else 1
         found.append((number, QUEUES[number % 3], (number * 13) % 61, answered, 60 + (number * 7) % 300 if answered else 0,
-                      day.isoformat()))
+                      day.isoformat(), AGENTS[number % len(AGENTS)]))
     return found
 
 
 def database(path: Path) -> Path:
     with closing(sqlite3.connect(path)) as db:
         db.execute("CREATE TABLE Calls (CallId INTEGER PRIMARY KEY, QueueName TEXT NOT NULL, WaitSeconds INTEGER NOT NULL, "
-                   "IsAnswered INTEGER NOT NULL, TalkSeconds INTEGER NOT NULL, CallDate DATE NOT NULL)")
-        db.executemany("INSERT INTO Calls VALUES (?,?,?,?,?,?)", rows())
+                   "IsAnswered INTEGER NOT NULL, TalkSeconds INTEGER NOT NULL, CallDate DATE NOT NULL, AgentName TEXT NOT NULL)")
+        db.executemany("INSERT INTO Calls VALUES (?,?,?,?,?,?,?)", rows())
         db.commit()
     return path
 
