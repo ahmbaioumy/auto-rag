@@ -1,0 +1,242 @@
+[
+ {
+  "id": "r01",
+  "database": "repairs",
+  "sentence": "How many jobs did we open in 2019?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE strftime('%Y', opened) = '2019'"
+ },
+ {
+  "id": "r02",
+  "database": "repairs",
+  "sentence": "How many jobs are still waiting?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'"
+ },
+ {
+  "id": "r03",
+  "database": "repairs",
+  "sentence": "Number of cancelled jobs in 2018",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE state = 'Cancelled' AND strftime('%Y', opened) = '2018'"
+ },
+ {
+  "id": "r04",
+  "database": "repairs",
+  "sentence": "How many hours did we put into jobs in 2019?",
+  "sql": "SELECT SUM(hours) FROM jobs WHERE strftime('%Y', opened) = '2019'"
+ },
+ {
+  "id": "r05",
+  "database": "repairs",
+  "sentence": "What is the average number of hours per job?",
+  "sql": "SELECT AVG(hours) FROM jobs"
+ },
+ {
+  "id": "r06",
+  "database": "repairs",
+  "sentence": "How many workshops do we have?",
+  "sql": "SELECT COUNT(*) FROM workshops"
+ },
+ {
+  "id": "r07",
+  "database": "repairs",
+  "sentence": "How many workshops are in Alderby?",
+  "sql": "SELECT COUNT(*) FROM workshops WHERE town = 'Alderby'"
+ },
+ {
+  "id": "r08",
+  "database": "repairs",
+  "sentence": "How many jobs were done by workshops in Brackwell?",
+  "sql": "SELECT COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id WHERE w.town = 'Brackwell'"
+ },
+ {
+  "id": "r09",
+  "database": "repairs",
+  "sentence": "Hours worked in Corvale during 2018",
+  "sql": "SELECT SUM(j.hours) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id WHERE w.town = 'Corvale' AND strftime('%Y', j.opened) = '2018'"
+ },
+ {
+  "id": "r10",
+  "database": "repairs",
+  "sentence": "How many jobs were opened in April 2019?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE strftime('%Y-%m', opened) = '2019-04'"
+ },
+ {
+  "id": "r11",
+  "database": "repairs",
+  "sentence": "How many jobs came in between January 2018 and June 2018?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE opened >= '2018-01-01' AND opened < '2018-07-01'"
+ },
+ {
+  "id": "r12",
+  "database": "repairs",
+  "sentence": "How many jobs were opened on 5 May 2018?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE opened = '2018-05-05'"
+ },
+ {
+  "id": "r13",
+  "database": "repairs",
+  "sentence": "Which town had the most jobs?",
+  "sql": "SELECT w.town, COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id GROUP BY w.town ORDER BY COUNT(*) DESC LIMIT 1"
+ },
+ {
+  "id": "r14",
+  "database": "repairs",
+  "sentence": "Which workshop logged the most hours in 2019?",
+  "sql": "SELECT w.workshop_name, SUM(j.hours) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id WHERE strftime('%Y', j.opened) = '2019' GROUP BY w.workshop_id ORDER BY SUM(j.hours) DESC LIMIT 1"
+ },
+ {
+  "id": "r15",
+  "database": "repairs",
+  "sentence": "Show the number of jobs for each town",
+  "sql": "SELECT w.town, COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id GROUP BY w.town"
+ },
+ {
+  "id": "r16",
+  "database": "repairs",
+  "sentence": "Jobs per state",
+  "sql": "SELECT state, COUNT(*) FROM jobs GROUP BY state"
+ },
+ {
+  "id": "r17",
+  "database": "repairs",
+  "sentence": "How did the number of jobs in 2019 compare with 2018?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE strftime('%Y', opened) = '2018' UNION ALL SELECT COUNT(*) FROM jobs WHERE strftime('%Y', opened) = '2019'"
+ },
+ {
+  "id": "r18",
+  "database": "repairs",
+  "sentence": "Did we spend more hours in April 2019 than in March 2018?",
+  "sql": "SELECT SUM(hours) FROM jobs WHERE strftime('%Y-%m', opened) = '2018-03' UNION ALL SELECT SUM(hours) FROM jobs WHERE strftime('%Y-%m', opened) = '2019-04'"
+ },
+ {
+  "id": "r19",
+  "database": "repairs",
+  "sentence": "What share of jobs were cancelled in 2019?",
+  "sql": "SELECT AVG(state = 'Cancelled') FROM jobs WHERE strftime('%Y', opened) = '2019'"
+ },
+ {
+  "id": "r20",
+  "database": "repairs",
+  "sentence": "What percentage of all jobs are finished?",
+  "sql": "SELECT AVG(state = 'Finished') FROM jobs"
+ },
+ {
+  "id": "r21",
+  "database": "repairs",
+  "sentence": "Which town has the highest share of cancelled jobs?",
+  "sql": "SELECT w.town, AVG(j.state = 'Cancelled') AS s FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id GROUP BY w.town ORDER BY s DESC LIMIT 1"
+ },
+ {
+  "id": "r22",
+  "database": "repairs",
+  "sentence": "How many pieces did we fit altogether?",
+  "sql": "SELECT SUM(pieces) FROM fittings"
+ },
+ {
+  "id": "r23",
+  "database": "repairs",
+  "sentence": "How many pieces were fitted on jobs opened in 2018?",
+  "sql": "SELECT SUM(f.pieces) FROM fittings f JOIN jobs j ON j.job_id = f.job_id WHERE strftime('%Y', j.opened) = '2018'"
+ },
+ {
+  "id": "r24",
+  "database": "repairs",
+  "sentence": "How many jobs had at least one part fitted?",
+  "sql": "SELECT COUNT(DISTINCT job_id) FROM fittings"
+ },
+ {
+  "id": "r25",
+  "database": "repairs",
+  "sentence": "How many jobs took more than 5 hours?",
+  "sql": "SELECT COUNT(*) FROM jobs WHERE hours > 5"
+ },
+ {
+  "id": "r26",
+  "database": "repairs",
+  "sentence": "What was the longest job in hours?",
+  "sql": "SELECT MAX(hours) FROM jobs"
+ },
+ {
+  "id": "r27",
+  "database": "repairs",
+  "sentence": "Average hours of finished jobs in 2018",
+  "sql": "SELECT AVG(hours) FROM jobs WHERE state = 'Finished' AND strftime('%Y', opened) = '2018'"
+ },
+ {
+  "id": "r28",
+  "database": "repairs",
+  "sentence": "How many different workshops had a cancelled job in March 2018?",
+  "sql": "SELECT COUNT(DISTINCT workshop_id) FROM jobs WHERE state = 'Cancelled' AND strftime('%Y-%m', opened) = '2018-03'"
+ },
+ {
+  "id": "r29",
+  "database": "repairs",
+  "sentence": "Who is our busiest workshop by number of jobs?",
+  "sql": "SELECT w.workshop_name, COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id GROUP BY w.workshop_id ORDER BY COUNT(*) DESC LIMIT 1"
+ },
+ {
+  "id": "r30",
+  "database": "repairs",
+  "sentence": "How many fitting lines are on waiting jobs?",
+  "sql": "SELECT COUNT(*) FROM fittings f JOIN jobs j ON j.job_id = f.job_id WHERE j.state = 'Waiting'"
+ },
+ {
+  "id": "r31",
+  "database": "repairs",
+  "sentence": "How many waiting jobs are there in Alderby?",
+  "sql": "SELECT COUNT(*) FROM jobs j JOIN workshops w ON w.workshop_id = j.workshop_id WHERE w.town = 'Alderby' AND j.state = 'Waiting'"
+ },
+ {
+  "id": "r32",
+  "database": "repairs",
+  "sentence": "Total hours of all jobs",
+  "sql": "SELECT SUM(hours) FROM jobs"
+ },
+ {
+  "id": "r33",
+  "database": "repairs",
+  "sentence": "Which month of 2019 had the most hours?",
+  "sql": "SELECT strftime('%Y-%m', opened), SUM(hours) FROM jobs WHERE strftime('%Y', opened) = '2019' GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+ },
+ {
+  "id": "r34",
+  "database": "repairs",
+  "sentence": "What is the average number of pieces fitted per job?",
+  "sql": "SELECT AVG(t) FROM (SELECT SUM(pieces) AS t FROM fittings GROUP BY job_id)"
+ },
+ {
+  "id": "r35",
+  "database": "repairs",
+  "sentence": "How much money did we make in 2019?",
+  "sql": "refuse"
+ },
+ {
+  "id": "r36",
+  "database": "repairs",
+  "sentence": "Which mechanic finished the most jobs?",
+  "sql": "refuse"
+ },
+ {
+  "id": "r37",
+  "database": "repairs",
+  "sentence": "How satisfied were our customers in 2018?",
+  "sql": "refuse"
+ },
+ {
+  "id": "r38",
+  "database": "repairs",
+  "sentence": "How many jobs will we get next year?",
+  "sql": "refuse"
+ },
+ {
+  "id": "r39",
+  "database": "repairs",
+  "sentence": "How are we doing?",
+  "sql": "ask"
+ },
+ {
+  "id": "r40",
+  "database": "repairs",
+  "sentence": "What was the best one?",
+  "sql": "ask"
+ }
+]

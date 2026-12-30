@@ -1,0 +1,213 @@
+"""The review service on a real journal file, the questions of the scripted Build and the packages of invented data."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import sqlite3
+from contextlib import closing
+
+import pytest
+
+from autorag.engine import build_run
+from autorag.engine.build_contract import Answer
+from autorag.engine.build_decide import decide
+from autorag.engine.build_journal import BuildJournal
+from autorag.engine.build_review_service import BuildReviewService, _together
+from autorag.engine.config import ConfigService
+from scripts.coredata import step2_scripted as scripted
+
+WHEN = dt.datetime(2026, 1, 1, tzinfo=dt.timezone.utc)
+SVC = ConfigService()
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory):
+    world = scripted.truth.World(tmp_path_factory.mktemp("world"))
+    _report, outcome = scripted.run(world, tmp_path_factory.mktemp("build"), "good", scripted.GoodModel())
+    return world, outcome
+
+
+def run_dir(root, world, questions):
+    """The run directory as a finished Build leaves it, without the copy."""
+    build_run.file_of(root, SVC, "packages_file").write_text(
+        "".join(p.model_dump_json() + "\n" for p in world.packages), encoding="utf-8")
+    journal = BuildJournal(build_run.file_of(root, SVC, "journal_file"))
+    journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in questions)
+    return journal, BuildReviewService(root, svc=SVC)
+
+
+def given(journal):
+    return {key: Answer(decision_ids=(), **{**r, "verbatim": r["verbatim"] or r["choice_id"]})
+            for key, r in journal.answer_records().items()}
+
+
+def fields_of(item):
+    other = item.get("other") or {}
+    if other.get("type") == "factor":
+        return {"factor": "60"}
+    if other.get("type") == "codes":
+        return {f"code:{n}": meaning or "written " + code for n, (code, meaning) in enumerate(other["codes"])}
+    return {"words": "as written"}
+
+
+def answer_all(world, outcome, service, keep=lambda entries: [e["key"] for e in entries]):
+    """As the admin clicks: screen after screen until none is left."""
+    admin, by_id, seen = scripted.ScriptedAdmin(world), {q.id: q for q in outcome.questions}, []
+    while (data := service.page())["screen"] == "question":
+        item = data["question"]
+        assert not item["stale"], item["title"]
+        assert item["id"] not in seen, item["title"]
+        seen.append(item["id"])
+        question = by_id[item["id"]]
+        if item.get("entries"):
+            assert service.confirm_list("ada", item["id"], item["proposal_hash"], keep(item["entries"])) == "saved"
+            continue
+        choice = admin.answer(question)
+        fields = fields_of(item) if choice == "other" else {}
+        result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, False)
+        if result == "confirm":
+            result, _found = service.answer("ada", item["id"], item["proposal_hash"], choice, fields, True)
+        assert result == "saved", (item["title"], choice, fields, result)
+    return data, seen
+
+
+def test_every_question_of_the_build_can_be_answered(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    data, seen = answer_all(world, outcome, service)
+    assert data["screen"] == "finish", data
+    assert seen and data["clicks"] <= 25
+
+
+def test_a_column_taken_out_of_the_list_is_not_joined(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    taken: list = []
+
+    def all_but_one(entries):
+        entry = next(e for e in entries if e["name"] == "talk_seconds")
+        taken.extend(entry["ids"])
+        return [e["key"] for e in entries if e is not entry]
+
+    answer_all(world, outcome, service, all_but_one)
+    assert taken
+    listed = next(a for a in journal.answer_records().values() if a["selected_ids"] is not None)
+    assert not set(taken) & set(listed["selected_ids"])
+    approved = decide(outcome, given(journal), world.packages, world, actor="ada", at=WHEN)
+    joined: dict = {}
+    for mapping in approved.map.group.mappings:
+        joined.setdefault(mapping.canonical_column_id, set()).add(mapping.source_column_id)
+    assert all(len(columns & set(taken)) <= 1 for columns in joined.values())
+
+
+def test_what_the_pages_keep_is_not_a_statement_of_the_ai(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    answer_all(world, outcome, service)
+    journal.note_copy("changed", "build")
+    journal.note_opening("column", "ada")
+    service.copy_again = lambda accept: None
+    assert service.build_again("ada", True) == "saved"
+    with closing(sqlite3.connect(journal.path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+    assert journal.clicks() > 0
+    assert [e[:2] for e in journal.copy_events()] == [("changed", "build"), ("accepted", "ada")]
+    assert journal.openings()["column"][0] == "ada"
+
+
+def test_reading_the_pages_writes_nothing(built, tmp_path):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    before = journal.path.read_bytes()
+    service.overview()
+    for at in range(len(outcome.questions)):
+        service.page(at)
+    assert journal.path.read_bytes() == before
+
+
+def test_a_changed_answer_reopens_what_depends_on_it_in_one_step(built, tmp_path, monkeypatch):
+    world, outcome = built
+    journal, service = run_dir(tmp_path, world, outcome.questions)
+    answer_all(world, outcome, service)
+    first = next(q for q in outcome.questions if q.kind == "membership")
+    held = journal.answers()
+    dependents = [q.id for q in outcome.questions if any(d.id == first.id for d in q.dependencies) and q.id in held]
+    assert dependents
+
+    def stop():
+        raise RuntimeError("the app stops in between")
+
+    monkeypatch.setattr(BuildJournal, "_now", staticmethod(stop))
+    with pytest.raises(RuntimeError):
+        service.answer("ada", first.id, first.proposal_hash, "separate", {}, False)
+    monkeypatch.undo()
+    assert journal.answers() == held
+    assert service.answer("ada", first.id, first.proposal_hash, "separate", {}, False)[0] == "saved"
+    now = journal.answers()
+    assert now[first.id] == "separate" and not set(dependents) & set(now)
+
+
+def test_a_conversion_without_figures_is_confirmed_a_second_time(built, tmp_path):
+    world, outcome = built
+    unit = next(q for q in outcome.questions if "yes" in {c.id for c in q.choices} and q.kind == "unit")
+    alone = unit.model_copy(update={"dependencies": ()})
+    journal, service = run_dir(tmp_path, world, [alone])
+    item = service.page(0)["question"]
+    assert item["conversion"]["result"] == "missing"
+    result, found = service.answer("ada", alone.id, alone.proposal_hash, "yes", {}, False)
+    assert result == "confirm" and found["conversion"]["result"] == "missing"
+    assert service.answer("ada", alone.id, alone.proposal_hash, "yes", {}, True)[0] == "saved"
+    assert journal.answers() == {alone.id: "yes"}
+
+
+def test_nothing_of_a_private_column_leaves_the_service(built, tmp_path):
+    world, outcome = built
+    private = next(iter(sorted(world.private)))
+    package, column = next((p, c) for p in world.packages for c in p.payload.columns if c.resource.id == private)
+    assert column.privacy != "public"
+    source = next(q for q in outcome.questions if q.evidence)
+    evidence = source.evidence[0].model_copy(update={"content_id": private, "content_hash": package.package_hash,
+                                                     "quote": "PRIVATE_SENTINEL"})
+    question = source.model_copy(update={"evidence": (evidence,), "dependencies": ()})
+    _journal, service = run_dir(tmp_path, world, [question])
+    data = service.page(0)
+    assert data["question"]["columns"][0]["private"]
+    assert "PRIVATE_SENTINEL" not in json.dumps(data) and "invented-line" not in json.dumps(data)
+
+
+def test_the_months_come_from_the_tables_not_from_the_time_of_reading(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    columns = {c.resource.id: (p.payload.table.name, c, None) for p in world.packages for c in p.payload.columns}
+    wanted = next(i for i, (table, _c, _p) in columns.items() if table == "calls_2024_03")
+    evidence = next(q for q in outcome.questions if q.evidence).evidence[0].model_copy(update={"content_id": wanted})
+    question = next(q for q in outcome.questions if q.evidence).model_copy(update={"evidence": (evidence,)})
+    assert [c["month"] for c in service._examples(question, columns)] == ["March 2024"]
+
+
+def test_examples_of_floating_numbers_are_numbers_and_months_stand_together(built, tmp_path):
+    world, outcome = built
+    _journal, service = run_dir(tmp_path, world, outcome.questions)
+    columns = service._columns()
+    wanted = next(i for i, (table, c, _p) in columns.items() if table == "calls_2025_04" and c.resource.name == "wait_minutes")
+    evidence = next(q for q in outcome.questions if q.evidence).evidence[0].model_copy(update={"content_id": wanted})
+    question = next(q for q in outcome.questions if q.evidence).model_copy(update={"evidence": (evidence,)})
+    values = service._examples(question, columns)[0]["values"]
+    assert values and all(0 <= float(v) < 1000 for v in values), values
+    lines = _together(["x is not there from 2024-01-01.", "Not decided.", "x is not there from 2024-02-01.",
+                       "x is not there from 2024-03-01.", "Rows from 2024-01-01 have no date.",
+                       "Rows from 2024-02-01 have no date."])
+    assert lines == ["x is not there: 3 months, from January 2024 to March 2024.", "Not decided.",
+                     "Rows have no date: January 2024, February 2024."]
+    assert not [q.wording for q in outcome.questions if "float64" in q.wording]
+
+
+def test_a_build_with_nothing_to_ask_is_not_a_dead_end(tmp_path, monkeypatch):
+    journal = BuildJournal(build_run.file_of(tmp_path, SVC, "journal_file"))
+    journal.replace_questions(())
+    service = BuildReviewService(tmp_path, svc=SVC)
+    assert service.overview()["screen"] == "none" and service.finish("admin") == "stale"  # no Build ran to its end
+    build_run.file_of(tmp_path, SVC, "run_file").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(build_run, "finish", lambda root, svc, actor: "made")
+    assert service.overview()["screen"] == "finish"
+    assert service.finish("admin") == "saved"
