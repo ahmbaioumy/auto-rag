@@ -3,6 +3,7 @@
 .chat-history { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); }
 .chat-history h2 { font-size: 1rem; color: var(--muted); margin: 0 0 .5rem; }
 .all-chats { margin: .5rem 0 0; }
+.chat-history:has(#history-list:empty) { display: none; }
 body:has(.menu-toggle[open]) .chat-history { display: none; }
 @media (max-width: 42rem) { body:has(.menu-toggle[open]) .chat-history { display: block; } }
 #history-list { list-style: none; margin: 0; padding: 0; }

@@ -1290,7 +1290,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         notice = ('<section class="card">{}</section>'.format(_no_data_html(config_service, is_admin))
                   if not transcript and not getattr(answers, "connected", True) else "")
         request.state.side = ('<section class="chat-history"><h2>{}</h2><ul id="history-list">{}</ul>{}</section>'.format(
-            t("UI-HISTORY"), "".join(chats), more) if chats else "")
+            t("UI-HISTORY"), "".join(chats), more)
+            if chats or callable(getattr(answers, "meanings_call", None)) else "")  # there also when empty: filled in place
         said_now = "".join('<p class="notice" role="status">{}</p>'.format(_escape(item)) for item in notices)
         return ('<link rel="stylesheet" href="/static/chat.css"><div class="chat-layout">' +
                 '<section class="chat-main"><h1 class="sr-only">' + t("UI-CHAT") + '</h1>' + said_now + notice + '<div id="answer">' + "".join(transcript) +
