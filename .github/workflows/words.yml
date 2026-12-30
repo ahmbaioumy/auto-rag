@@ -45,6 +45,8 @@ jobs:
           - {business: contact, part: 2, parts: 4}
           - {business: contact, part: 3, parts: 4}
           - {business: contact, part: 4, parts: 4}
+          - {business: hire, part: 1, parts: 2}
+          - {business: hire, part: 2, parts: 2}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false}
