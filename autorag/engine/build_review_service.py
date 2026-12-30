@@ -16,10 +16,9 @@ from autorag.engine import build_run
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
-from autorag.engine.build_findings import month_span
+from autorag.engine.build_periods import label, name_token
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
-from autorag.engine.group_candidates import parse_period
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.plausibility import NEAR
 from autorag.engine.sensitive import build_policy, column_key
@@ -32,7 +31,7 @@ _NO_FIGURES = {"period": "", "before": None}
 
 
 def month_name(period: str) -> str:
-    return "{} {}".format(_MONTHS[int(period[5:7]) - 1], period[:4])
+    return label(period, _MONTHS)
 
 
 def _written(value: Any) -> str:
@@ -218,7 +217,7 @@ class BuildReviewService:
         shown = []
         for column_id in wanted:
             table, column, profile = columns[column_id]
-            period = parse_period(table).value
+            period = name_token(table)
             private = column.privacy != "public"
             values = [] if private or profile is None else [_written(v) for v in profile.examples[:self.example_count()]]
             item = {"month": month_name(period) if period else table, "name": column.resource.name,
@@ -262,7 +261,7 @@ class BuildReviewService:
     def _conversion(self, found: Mapping[str, Any], factor: str, figures: Mapping[str, Any] | None) -> dict[str, Any]:
         before = found.get("before")
         month = found["period"]
-        shown = {"factor": factor, "period": month_name(month) if parse_period(month).value == month and month else month,
+        shown = {"factor": factor, "period": month_name(month) if re.fullmatch(r"\d{4}-\d{2}(-\d{2}/\d{4}-\d{2}-\d{2})?", month or "") else month,
                  "before": _number(before), "after": _number(None if before is None else before * float(factor)),
                  "typical": None, "typical_others": None, "result": "missing"}
         if figures and figures.get("typical") is not None and figures.get("typical_others") is not None:
@@ -349,8 +348,7 @@ class BuildReviewService:
                 day = dt.date.fromisoformat(values.get("day", ""))
             except ValueError:
                 return None
-            span = next((c for c in question.choices if c.id == "through"), None)
-            first, after = month_span(span.effect.values[0].value[:7])
+            first, after = question.scope.period_start.date(), question.scope.period_end.date()
             if set(values) != {"day"} or not first <= day < after:
                 return None
             return json.dumps({"day": day.isoformat()}), [("day", day.isoformat())]

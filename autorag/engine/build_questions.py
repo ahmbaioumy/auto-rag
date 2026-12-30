@@ -13,21 +13,23 @@ from autorag.engine.build_contract import (
     Choice, ChoiceEffect, DecimalValue, Question, QuestionScope, StringListValue, StringValue,
 )
 from autorag.engine.build_connect import Canonical, ConnectedGroup
-from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, month_span, ordered
+from autorag.engine.build_findings import CodePage, Findings, identity_of as chosen_identity, ordered
+from autorag.engine.build_periods import is_month, is_token, label, overlaps, span as period_span, year_starts
 from autorag.engine.build_prompts import texts
 from autorag.engine.group_candidates import cryptic, not_english, stem
 from autorag.engine.package_render import column_line
 from autorag.engine.source_package import Dependency, Evidence
 
 _MONTHS = ("January February March April May June July August September October November December").split()
+_SHOWN = 12  # periods named one by one in a question; more are counted
 
 
 def _month(period: str | None, fallback: str) -> str:
     if not period:
-        return fallback
-    if not (len(period) == 7 and period[4] == "-" and period[5:].isdigit()):
-        return period  # a list without a month in its name is called by its name
-    return f"{_MONTHS[int(period[5:]) - 1]} {period[:4]}"
+        return fallback  # a list without a period is called by its name
+    if not is_token(period):
+        return period  # already a name
+    return label(period, _MONTHS)
 
 
 def _t(key: str, **values: Any) -> str:
@@ -39,7 +41,9 @@ def _s(value: str) -> StringValue:
 
 
 def _months(periods: Sequence[str]) -> str:
-    return ", ".join(_month(p, p) for p in sorted(periods))
+    shown = sorted(periods, key=period_span)
+    named = ", ".join(_month(p, p) for p in shown[:_SHOWN])
+    return named if len(shown) <= _SHOWN else _t("BUILD-M-MORE", named=named, count=len(shown) - _SHOWN)
 
 
 def _kind(canonical: Canonical) -> str:
@@ -68,10 +72,9 @@ class _Builder:
     def span(self, subjects: Sequence[str], periods: Sequence[str]) -> QuestionScope:
         start = end = None
         if periods:
-            first, last = min(periods), max(periods)
-            start = dt.datetime(int(first[:4]), int(first[5:]), 1, tzinfo=dt.timezone.utc)
-            year, month = int(last[:4]) + int(last[5:]) // 12, int(last[5:]) % 12 + 1
-            end = dt.datetime(year, month, 1, tzinfo=dt.timezone.utc)
+            spans = [period_span(p) for p in periods]
+            start = dt.datetime.combine(min(a for a, _b in spans), dt.time(), tzinfo=dt.timezone.utc)
+            end = dt.datetime.combine(max(b for _a, b in spans), dt.time(), tzinfo=dt.timezone.utc)
         return QuestionScope(subject_ids=tuple(dict.fromkeys(subjects)), period_start=start, period_end=end)
 
     def evidence(self, group: ConnectedGroup, pairs: Sequence[tuple[str, Any]]) -> tuple[Evidence, ...]:
@@ -127,9 +130,10 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     def group_line(group: ConnectedGroup) -> str:
         sure = [m for m in group.members if m.id not in group.doubtful]
         names = sorted({m.name for m in sure})
-        periods = sorted(m.period for m in sure if m.period)
+        periods = sorted((m.period for m in sure if m.period), key=period_span)
         if len(periods) >= 2:
-            return f"{names[0]} … {names[-1]}: " + _t("BUILD-M-MONTHS", first=_month(periods[0], ""),
+            key = "BUILD-M-MONTHS" if all(map(is_month, periods)) else "BUILD-M-PERIODS"
+            return f"{names[0]} … {names[-1]}: " + _t(key, first=_month(periods[0], ""),
                                                       last=_month(periods[-1], ""), count=len(sure))
         return f"{', '.join(names)} ({len(sure)})"
 
@@ -288,7 +292,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
             first_present = min((periods_of[t] for t in canonical.members if periods_of[t]), default=None)
             new = bool(periods) and first_present is not None and periods[-1] < first_present
             wording = (_t("BUILD-Q-NEW", column=canonical.name, period=_month(first_present, "")) if new else
-                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(m.name for m in absent)))
+                       _t("BUILD-Q-MISSING", column=canonical.name, periods=_months(periods) or ", ".join(dict.fromkeys(m.name for m in absent))))
             family = family_question.get(canonical.id)
             build.add("coverage", ("absent", canonical.id), wording, build.span(ids, periods),
                       (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", ids, (_s("unavailable"),)),
@@ -307,8 +311,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   after=base)
     by_member = {m.id: m for m in topic.members}
     for partial in findings.partial:
-        first, after = month_span(partial.period)
-        month, day = _month(partial.period, ""), f"{partial.day.day} {_month(partial.period, '')}"
+        month, day = _month(partial.period, ""), f"{partial.day.day} {_MONTHS[partial.day.month - 1]} {partial.day.year}"
         key = "BUILD-Q-PARTIAL-LIST" if partial.declared else "BUILD-Q-PARTIAL"
         evidence = ()
         if partial.declared:
@@ -324,10 +327,12 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   evidence, after=base, other=((partial.table_id,), ()))
     if findings.missing_months:
         months = _months(findings.missing_months)
-        build.add("coverage", ("gap", *findings.missing_months), _t("BUILD-Q-GAP", months=months),
+        key = "BUILD-Q-GAP" if all(map(is_month, findings.missing_months)) else "BUILD-Q-GAP-DAYS"
+        build.add("coverage", ("gap", *findings.missing_months), _t(key, months=months),
                   build.span(tuple(by_member), findings.missing_months),
                   (("keep", "BUILD-A-UNAVAILABLE", _t("BUILD-C-UNAVAILABLE"), "set_coverage", tuple(by_member),
                     (_s("unavailable"),)),), after=base)
+    _periods(build, findings, topic, base)
     for overlap in findings.overlaps:
         build.add("membership", ("overlap", *overlap.member_ids),
                   _t("BUILD-Q-OVERLAP", shared=overlap.shared, rows=overlap.rows, tables=overlap.names,
@@ -335,6 +340,58 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                   (("out", "BUILD-A-OUT", _t("BUILD-C-OUT"), "select_members", overlap.member_ids, (_s("excluded"),)),
                    ("more", "BUILD-A-MORE", _t("BUILD-C-MORE"), "reject", overlap.member_ids, ())), after=base)
     return tuple(build.questions)
+
+
+def _periods(build, findings: Findings, topic: ConnectedGroup, base) -> None:
+    """Lists whose name and rows do not prove a period: one question (the business year: one of its own). Lists whose days
+    overlap lists of another period: which of the two is counted, never both."""
+    by_member = {m.id: m for m in topic.members}
+    unsure = [item for item in findings.periods if item.table_id in by_member]
+
+    def effect(periods: Mapping[str, str]) -> tuple:
+        return tuple(StringListValue(kind="string_list", value=(table_id, period)) for table_id, period in periods.items())
+
+    def lines(found) -> str:
+        said = []
+        for item in found[:_SHOWN]:
+            said.append(_t(f"BUILD-L-PERIOD-{item.why}", name=item.name, named=_month(item.named, ""),
+                           rows=_month(item.rows, "")) if item.rows else _t("BUILD-L-PERIOD-empty", name=item.name))
+        more = [_t("BUILD-M-MORE-LISTS", count=len(found) - _SHOWN)] if len(found) > _SHOWN else []
+        return "\n".join([*dict.fromkeys(said), *more])
+
+    fiscal = [item for item in unsure if item.why == "fiscal"]
+    starts = year_starts(fiscal)
+    if fiscal:
+        ids = tuple(item.table_id for item in fiscal)
+        choices = tuple((f"start-{start}", _MONTHS[start - 1], _t("BUILD-C-YEAR-START", month=_MONTHS[start - 1],
+                         first=_month(min(found.values(), key=period_span), ""),
+                         last=_month(max(found.values(), key=period_span), "")), "set_coverage", ids, effect(found))
+                        for start, found in starts)
+        build.add("coverage", ("year-start", *ids), _t("BUILD-Q-YEAR-START", lists=lines(fiscal)), build.span(ids, []),
+                  choices, after=base, other=(ids, ()))
+    other = [item for item in unsure if item.why != "fiscal"]
+    if other:
+        ids = tuple(item.table_id for item in other)
+        rows = {item.table_id: item.rows for item in other if item.rows}
+        named = {item.table_id: item.named for item in other if item.named}
+        choices = []
+        if rows:
+            choices.append(("rows", "BUILD-A-ROWS", _t("BUILD-C-ROWS"), "set_coverage", ids, effect(rows)))
+        if len(named) == len(other):
+            choices.append(("names", "BUILD-A-NAMES", _t("BUILD-C-NAMES"), "set_coverage", ids, effect(named)))
+        build.add("coverage", ("periods", *ids), _t("BUILD-Q-PERIODS", lists=lines(other)), build.span(ids, []),
+                  tuple(choices), after=base, other=(ids, ()))
+    held = {m.id: m.period or m.held for m in topic.members if m.id not in topic.doubtful}
+    longer, shorter = overlaps(held)
+    if longer:
+        ids = (*longer, *shorter)
+        names = lambda found: ", ".join(f'"{by_member[t].name}"' for t in found[:_SHOWN])
+        out = lambda found: (_s("excluded"), *(_s(t) for t in found))
+        build.add("membership", ("periods-overlap", *ids),
+                  _t("BUILD-Q-PERIOD-OVERLAP", longer=names(longer), shorter=names(shorter)), build.span(ids, []),
+                  (("shorter", "BUILD-A-SHORTER", _t("BUILD-C-SHORTER"), "select_members", tuple(longer), out(longer)),
+                   ("longer", "BUILD-A-LONGER", _t("BUILD-C-LONGER"), "select_members", tuple(shorter), out(shorter))),
+                  after=base)
 
 
 def _left_out(build, group, periods_of, base) -> None:

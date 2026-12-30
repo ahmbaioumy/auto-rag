@@ -394,6 +394,49 @@ def _is_catalogue_key_arg(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     return bool(parent.args) and parent.args[0] is node
 
 
+# The files of the Build: a value that is no setting of the admin stands here with its reason (core2-period step 5).
+# (file, pattern of the finding, reason). Anything not listed is a finding.
+_NUM = r"Unapproved numeric literal (?:{})$"
+_CODE = r"""strings\.en\.yaml: '(?:[a-z0-9]+(?:_[a-z0-9]+)+|cancelled|MODEL_INCOMPLETE)'$"""
+_CODE_REASON = "internal code of an error or state, compared by the program; screens take their words from the strings files"
+_BUILD_REASONS: tuple[tuple[str, str, str], ...] = tuple(
+    (name, _CODE, _CODE_REASON) for name in (
+        "build_checks.py", "build_connect.py", "build_contract.py", "build_decide.py", "build_journal.py", "build_layer.py",
+        "build_model_lease.py", "build_prompts.py", "build_read.py", "build_run.py", "build_runner.py")
+) + (
+    ("build_periods.py", _NUM.format("-?(?:2|3|4|5|6|7|12|13|31|2000)"),
+     "the calendar itself: days of a week, months of a year, quarter and half year, century of a two-digit year"),
+    ("build_findings.py", _NUM.format("7"), "place of the month part in a written date"),
+    ("build_findings.py", _NUM.format("2"), "a readable word has at least two letters"),
+    ("build_findings.py", _NUM.format(r"0\.5|1000"),
+     "bound of a proof, not a choice of the admin: share of a list a code column uses, rows looked at for examples"),
+    ("build_connect.py", _NUM.format(r"-2|1\.0|2"), "arithmetic: last but one, one divided by a factor, two lists make a series"),
+    ("build_connect.py", _NUM.format("1000"), "bound of work: codes of one column looked at"),
+    ("build_contract.py", _NUM.format("1|4|8|160|240"), "bounds of the reply format of the AI, part of the contract"),
+    ("build_checks.py", _NUM.format("200"), "digits of exact decimal arithmetic"),
+    ("build_decide.py", _NUM.format("9|18|60"), "digits and decimal places of exact decimal arithmetic and of the column type"),
+    ("build_facts.py", _NUM.format(r"500|1\.0"), "bound of work: numbers sampled per column; the share 1 means all"),
+    ("build_journal.py", _NUM.format("5|7"), "place of a field in a row of the journal"),
+    ("build_layer.py", _NUM.format("0"), "no second try inside one call; the runner repeats"),
+    ("build_prompts.py", _NUM.format("80|120"), "length bound of a field in the reply format of the AI"),
+    ("build_questions.py", _NUM.format("9|12"), "digits a factor is rounded to; how many names one question lists"),
+    ("build_read.py", _NUM.format("4"), "shortest word from which the Arabic article is taken off"),
+    ("build_review_service.py", _NUM.format("-2|100"), "writing of a number on the screen: cut '.0', no decimals from 100 on"),
+    ("build_run.py", _NUM.format(r"1\.0"), "the factor one: nothing is converted"),
+    ("build_runner.py", _NUM.format(r"1\.0|3600(?:\.0)?"), "factor one; seconds of an hour and the most one line of a list holds"),
+    ("build_sources.py", _NUM.format("60|84"), "length of a page title used as a list name; letter T of a column type"),
+    ("build_texts.py", _NUM.format(r"0\.5|60|240|3600"), "square root, seconds of a minute and an hour, length of a quoted place"),
+    ("build_texts.py", r"strings\.en\.yaml: .*(?:\\\\b|january february)", "pattern or month words that read a sentence of a document"),
+    ("build_review_service.py", r"strings\.en\.yaml: '\(\.\*\?\) from ", "pattern that reads a stored sentence"),
+    ("build_periods.py", r"strings\.en\.yaml: .*\(\?", "pattern that reads a period in a name"),
+)
+
+
+def _has_reason(path: Path, violation: "LiteralViolation") -> bool:
+    return path.parent.name == "engine" and any(
+        path.name == name and re.search(pattern, violation.detail) for name, pattern, _why in _BUILD_REASONS)
+
+
 def scan_python_file(path: Path) -> list[LiteralViolation]:
     """Default-deny AST scan for operational numeric literals, user-facing strings, prompts, URLs, and IPs."""
     source = path.read_text(encoding="utf-8")
@@ -526,7 +569,7 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
                     )
                 )
 
-    return violations
+    return [v for v in violations if not _has_reason(path, v)]
 
 
 def scan_engine_directory(engine_dir: Path = _ENGINE_DIR) -> list[LiteralViolation]:
