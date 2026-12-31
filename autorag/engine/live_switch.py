@@ -47,6 +47,15 @@ class LiveSwitch:
         self.clock = clock or (lambda: dt.datetime.now().astimezone())
         self._lock = threading.Lock()
         self._held: tuple[str, tuple, tuple] | None = None  # (published map, maps, packages)
+        self._running: dict[str, set[threading.Event]] = {}  # the live queries under way, by who asked
+
+    def stop(self, principal: str) -> int:
+        """The person pressed Stop (or left the page): their running live queries end. How many there were."""
+        with self._lock:
+            events = tuple(self._running.get(principal, ()))
+        for event in events:
+            event.set()
+        return len(events)
 
     def _entries(self) -> dict[str, Any]:
         config = self.svc.load()
@@ -125,9 +134,13 @@ class LiveSwitch:
 
     def figures(self, *, table: str, operation: str, measure: str, filters: Sequence[tuple[str, str, str]],
                 groups: Sequence[str], period: tuple[dt.date, dt.date] | None, date_column: str = "",
-                stop: threading.Event | None = None) -> tuple[list[tuple[tuple[str | None, ...], Any]], bool, dt.datetime]:
+                stop: threading.Event | None = None,
+                principal: str = "") -> tuple[list[tuple[tuple[str | None, ...], Any]], bool, dt.datetime]:
         """(rows as (labels, value), all from one moment, the time read). Names are the columns of the published table.
         LiveRefusal = no figure."""
+        stop = stop or threading.Event()
+        with self._lock:
+            self._running.setdefault(principal, set()).add(stop)
         try:
             approved, packages = self._map(table)
             ids = {str(c.name): c.id for c in approved.map.group.columns}
@@ -144,7 +157,7 @@ class LiveSwitch:
                       tuple((column_id(c), op, value) for c, op, value in filters),
                       tuple(column_id(g) for g in groups), *(period or (None, None)))
             live = LiveCalculator(None, approved, packages, self._places(), svc=self.svc, moving_data_accepted=True)
-            rows, snapshot = live.run(ask, stop or threading.Event())
+            rows, snapshot = live.run(ask, stop)
             return rows, snapshot, self.clock()
         except (LiveRefusal, EgressBlockedError):
             raise
@@ -154,6 +167,12 @@ class LiveSwitch:
         except Exception as exc:  # no figure and never the copy; the log keeps the kind of failure
             _LOG.error("live_failed error_type=%s", type(exc).__name__, exc_info=True)
             raise refusal("SOURCE_UNAVAILABLE") from exc
+        finally:
+            with self._lock:
+                left = self._running.get(principal, set())
+                left.discard(stop)
+                if not left:
+                    self._running.pop(principal, None)
 
     @staticmethod
     def moment(value: str | dt.datetime, today: dt.date | None = None) -> str:

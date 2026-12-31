@@ -370,7 +370,11 @@ class Answers:
 
     def cancel_ai(self, principal_id: str, *, without_ai: bool = False) -> int:
         """ai-wire W4: leaving the page or signing out stops this user's AI work (nothing of it is shown); "Answer without AI"
-        (`without_ai`) stops it too and the same question is then answered by the calculated path."""
+        (`without_ai`) stops it too and the same question is then answered by the calculated path. A running live query of
+        this user ends as well."""
+        stop = getattr(self._live, "stop", None)
+        if stop is not None:
+            stop(principal_id)
         runner = self._ai
         if runner is None:
             return 0

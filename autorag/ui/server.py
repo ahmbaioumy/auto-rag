@@ -1290,6 +1290,12 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 if len(kept) < len(listed) else "")
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
+        setting = getattr(config_service, "engine_setting", None)
+        live = setting is not None and setting("answer", "live_source") == "on"
+        if live and not ai_leads():  # a live query can take long: Stop ends it in the database
+            working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
+                       '<button type="submit" class="secondary stop-action">{}</button></form>').format(
+                           t("UI-WORKING"), csrf, t("UI-LIVE-STOP"))
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
             working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
                        '<button type="submit" class="secondary stop-action">{}</button></form>').format(

@@ -2368,7 +2368,8 @@ class AnswerEngine:
                 table=self._live_table(call), operation=operation,
                 measure="" if operation == gm.ROWS else name(prepared.plan.column), filters=filters,
                 groups=[name(g) for g in call.group_by], period=call.live_period,
-                date_column=name(prepared.plan.date_column) if prepared.plan.date_column else "")
+                date_column=name(prepared.plan.date_column) if prepared.plan.date_column else "",
+                principal=getattr(call, "principal", ""))
         except LiveRefusal as refused:
             raise _Stop(self._live_refusal(refused.code, str(refused))) from None
         call.live_at, call.live_snapshot = at, snapshot
