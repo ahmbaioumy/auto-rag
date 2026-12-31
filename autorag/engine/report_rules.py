@@ -459,6 +459,8 @@ class ReportRules:
             def expression(tree):
                 if "part" in tree:
                     return one(form.parts[tree["part"]])
+                if "const" in tree:
+                    return tree["const"]
                 op = {"+": "add", "-": "sub", "*": "mul", "/": "div"}[tree["op"]]
                 return self.say("arith_" + op, left=expression(tree["left"]), right=expression(tree["right"]))
 
@@ -503,7 +505,8 @@ class ReportRules:
             waiting = 0
             for rule in read["rules"]:
                 measure, state = rule["measure"], self._state(rule, answers)
-                item = {"name": words_of(measure.name) if measure.name else self.say("a_figure"), "macro": rule["macro"],
+                label = getattr(measure, "label", "")
+                item = {"name": self._clean(label) if label else words_of(measure.name) if measure.name else self.say("a_figure"), "macro": rule["macro"],
                         "state": state, "why": "", "link": "", "warn": "", "lines": "", "cell": rule.get("cell", False)}
                 if state == "unread":
                     item["why"], item["lines"] = self._why(measure), rule["lines"]

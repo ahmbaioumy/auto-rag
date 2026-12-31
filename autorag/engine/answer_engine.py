@@ -410,7 +410,7 @@ def _excel_source_details(service: ConfigService, source_id: str,
 
 
 def _filters_text(out: Answer) -> str:
-    said = tuple(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "=")  # "stock > 100", never "stock = > 100"
+    said = (*(f"{sign} " for op, sign in cg.COMPARISONS.items() if op != "="), cg.shown("", cg.FILLED))  # never "stock = > 100"
     return ", ".join(f"{k} {v}" if str(v).startswith(said) else f"{k} = {v}" for k, v in (out.filters or ())) or get_message(_NO_FILTERS)
 
 

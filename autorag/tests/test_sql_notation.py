@@ -144,7 +144,8 @@ class StrictNotation(unittest.TestCase):
     def test_count_and_distinct_require_proven_semantics(self):
         self.assertEqual(self.translate("SELECT COUNT(*) FROM Sales").plan.operation, "rows")
         self.assertEqual(self.translate("SELECT COUNT(DISTINCT Code) FROM Sales").plan.operation, "different")
-        self.assertEqual(self.translate("SELECT COUNT(Optional) FROM Sales").refusal.code, "nullable_count")
+        counted = self.translate("SELECT COUNT(Optional) FROM Sales")  # the rows that have a value in it
+        self.assertEqual((counted.plan.operation, [op for _, op in counted.plan.compare]), ("rows", ["filled"]))
         self.assertEqual(self.translate("SELECT COUNT(DISTINCT Region) FROM Sales").plan.column, "Sales.Region")
         without_operation = replace(relation(), columns=tuple(
             replace(column, operations=frozenset()) if column.id == "Sales.Code" else column

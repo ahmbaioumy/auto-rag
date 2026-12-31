@@ -575,3 +575,42 @@ def test_a_block_whose_second_condition_moves_is_not_one_grouped_figure():
                     {"F2": "=SUMIFS(C2:C3,A2:A3,D2,B2:B3,E2)", "F3": "=SUMIFS(C2:C3,A2:A3,D3,B2:B3,E3)"})
     result = formula_rule(content, _units(content, "sample.xlsx")[0])
     assert result.grouped_outputs == ()
+
+
+def test_whole_columns_of_a_list_are_read_and_others_refused():
+    rows = [["Channel", "Amount"], ["web", 10], ["store", None], ["web", 25]]
+    content = _book(rows, {"D1": "=SUM(B:B)", "D3": "=COUNTA(A:A)-1", "D5": '=COUNTIF(A:A,"web")',
+                           "D7": '=COUNTIF(A:A,"<>web")', "D9": '=SUMIF(A:A,"web",B:B)*2'})
+    found = {u.name: formula_rule(content, u) for u in _units(content, "whole.xlsx")}
+    assert [found[c].state for c in ("D1", "D3", "D5", "D9")] == ["understood"] * 4
+    assert found["D7"].state == "not_understood"
+    _calculated(found["D1"], 35)
+    bind_formula_measure(found["D3"].measure, "Records")
+    assert calculate_one(found["D3"], 3) == 3  # three rows and the heading, less one
+    below = _book(rows + [["x", None], [None, None], ["note", 5]], {"D1": "=SUM(B:B)"})
+    assert formula_rule(below, _units(below, "below.xlsx")[0]).state == "not_understood"
+
+
+def calculate_one(result, value):
+    from decimal import Decimal
+
+    from autorag.engine.rule_chain import calculate
+
+    return calculate(result.measure.form, lambda _query: {(): Decimal(value)})[()]
+
+
+def test_a_helper_column_is_added_up_from_its_own_columns():
+    rows = [["Pieces", "Price", "Total", "Big"]]
+    for number, (pieces, price) in enumerate(((2, 5), (30, 1), (40, 2)), 2):
+        rows.append([pieces, price, f"=A{number}*B{number}", f"=IF(A{number}>10,1,0)"])
+    content = _book(rows, {"F1": "=SUM(C2:C4)", "F3": "=SUM(D2:D4)"})
+    found = {u.name: formula_rule(content, u) for u in _units(content, "helper.xlsx") if u.name in ("F1", "F3")}
+    assert [c.column for c in found["F1"].measure.form.parts[0].columns] == ["Pieces", "Price"]
+    assert found["F3"].measure.form.parts[0].operation == "rows" and found["F3"].measure.form.parts[0].filters
+    assert dict(found["F1"].lists)["Intake"] == ("Pieces", "Price")
+
+
+def test_a_refused_formula_is_titled_by_the_words_beside_it():
+    content = _book([["Minutes"], [3]], {"B5": "Average talk time", "C5": "=NOW()"})
+    result = formula_rule(content, _units(content, "talk.xlsx")[0])
+    assert result.state == "not_understood" and result.measure.label == result.measure.name == "Average talk time"

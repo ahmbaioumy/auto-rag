@@ -238,6 +238,8 @@ _ORDER = {"<": exp.LT, "<=": exp.LTE, ">": exp.GT, ">=": exp.GTE}
 
 def member_filter_predicate(column: exp.Expression, item: Filter) -> exp.Expression:
     """Match one canonical member through the exact raw spellings found in the source; keep the predicate indexable."""
+    if item.op == "filled":
+        return exp.Not(this=exp.Is(this=column.copy(), expression=exp.Null()))
     values = tuple(dict.fromkeys(item.raw_values or (item.value,)))
     literal = exp.Literal.number if item.number else exp.Literal.string
     if item.op in _ORDER:

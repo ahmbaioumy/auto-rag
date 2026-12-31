@@ -45,6 +45,7 @@ WORDS = {"Carrier": ("Northline", "northline", "Seaway", "Hillfast"), "Region": 
          "Branch": ("Old Town", "Harbour", "old town", "Årsta"), "Genre": ("Crime", "Poetry", "Travel"),
          "Product": ("Lamp", "Chair", "LAMP", "Desk"), "Channel": ("Web", "Shop", "Phone")}
 NUMERIC = ("whole", "money", "gap", "signed", "zeros")
+HELPERS = ("Extended", "Flagged", "Kept", "Matched")  # columns of the workbook only, calculated from the list's own
 
 
 def _value(kind: str, column: str, rng: random.Random):
@@ -156,6 +157,26 @@ def formulas(name: str, rows: list[list], sheet: _Sheet) -> None:
         sheet.add("sumproduct", f"=SUMPRODUCT({span[first]},{span[second]})")
         value = rng.choice(WORDS[words[0]])
         sheet.add("sumproduct", f'=SUMPRODUCT(({span[words[0]]}="{value}")*{span[second]})')
+    # whole columns (Excel takes every cell of them: heading, total rows)
+    whole = {column: f"'Data {name}'!{letter}:{letter}" for column, letter in at.items()}
+    for column in numbers:
+        for function in ("SUM", "COUNT", "COUNTA", "AVERAGE", "MIN", "MAX"):
+            sheet.add("whole column", f"={function}({whole[column]})")
+        sheet.add("whole column", f"=COUNTA({whole[column]})-1")
+    for column, kind in columns:
+        if kind not in NUMERIC:
+            for function in ("COUNT", "COUNTA"):
+                sheet.add("whole column", f"={function}({whole[column]})")
+    for column in words:
+        for value in (WORDS[column][0], "<>" + WORDS[column][0], column):
+            sheet.add("whole column", f'=COUNTIF({whole[column]},"{value}")')
+            sheet.add("whole column", f'=SUMIF({whole[column]},"{value}",{whole[x]})')
+    sheet.add("whole column", f'=SUMIFS({whole[y]},{whole[words[0]]},"{WORDS[words[0]][0]}",{whole[x]},">=2")')
+    sheet.add("whole column", f"=SUMPRODUCT({whole[x]},{whole[y]})")
+    # the list's own helper columns, added up
+    for number in range(len(HELPERS)):
+        letter = get_column_letter(len(columns) + number + 1)
+        sheet.add("helper column", f"=SUM('Data {name}'!{letter}2:{letter}{last})")
     letter = at[x]
     for first_row, end in ((2, last - 1), (3, last), (2, last + 1), (2, 30)):
         sheet.add("wrong range", f"=SUM('Data {name}'!{letter}{first_row}:{letter}{end})")
@@ -202,6 +223,16 @@ def make(folder: Path) -> None:
                 cell = first.cell(number, at, value)
                 if kind == "blank" and value is None and number % 2:
                     cell.value = '=""'
+        numbers = [chr(65 + at) for at, (_c, kind) in enumerate(columns) if kind in NUMERIC]
+        word = next(chr(65 + at) for at, (_c, kind) in enumerate(columns) if kind == "word")
+        value = WORDS[next(c for c, kind in columns if kind == "word")][0]
+        for number, helper in enumerate(HELPERS):
+            first.cell(1, len(columns) + number + 1, helper)
+        for row in range(2, len(data[name]) + 2):
+            x, y = numbers[0], numbers[1]
+            for number, formula in enumerate((f"={x}{row}*{y}{row}", f"=IF({x}{row}>5,1,0)",
+                                              f'=IF({word}{row}="{value}",{y}{row},0)', f"=IF({y}{row}<=3,{x}{row},0)")):
+                first.cell(row, len(columns) + number + 1, formula)
         if name == "Orders":  # a total row without the word: only its formula says what it is
             for at, (_column, kind) in enumerate(columns, 1):
                 if kind in NUMERIC:
@@ -233,6 +264,9 @@ def judge(folder: Path) -> None:
     print("JUDGED", [f.name for f in files], flush=True)
 
 
+DATELESS = ("Shipments", "Loans")  # two unlike lists of one table without any date column: the Build must finish
+
+
 def database(path: Path, only: str) -> Path:
     """One database for each list: a Build takes the lists of one topic, these four are unlike."""
     types = {"word": "TEXT", "whole": "INTEGER", "money": "REAL", "gap": "INTEGER", "signed": "INTEGER",
@@ -242,11 +276,12 @@ def database(path: Path, only: str) -> Path:
             columns = list(LISTS[name].items())
             fields = ", ".join(f'"{c}" {types[k]}' + (" NOT NULL" if k in ("word", "whole", "money", "signed", "zeros") else "")
                                for c, k in columns)
-            db.execute(f'CREATE TABLE "{name}" ("{name}Key" INTEGER PRIMARY KEY, {fields}, "EntryDate" DATE NOT NULL)')
+            dated = () if name in DATELESS else ('"EntryDate" DATE NOT NULL',)
+            db.execute(f'CREATE TABLE "{name}" ({", ".join((f'"{name}Key" INTEGER PRIMARY KEY', fields, *dated))})')
             stored = [[n] + [v.isoformat() if isinstance(v, dt.date) else v for v in row]  # a day: the Build asks
-                      + [(dt.date(2025, 1, 1) + dt.timedelta(days=n % 90)).isoformat()]
+                      + ([] if name in DATELESS else [(dt.date(2025, 1, 1) + dt.timedelta(days=n % 90)).isoformat()])
                       for n, row in enumerate(rows, 1)]
-            db.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * (len(columns) + 2))})', stored)
+            db.executemany(f'INSERT INTO "{name}" VALUES ({",".join("?" * len(stored[0]))})', stored)
         db.commit()
     return path
 
@@ -321,6 +356,28 @@ def _close(app, judged) -> bool:
     return abs(float(app) - float(judged)) <= 1e-9 * max(1.0, abs(float(judged)))
 
 
+def _points_at_nothing(book, home: str, formula: str) -> bool:
+    """Every cell the formula names is empty (a named table has its rows: not nothing)."""
+    from openpyxl.formula import Tokenizer
+    from openpyxl.utils.cell import range_boundaries
+
+    for token in Tokenizer(formula).items:
+        if token.type != "OPERAND" or token.subtype != "RANGE":
+            continue
+        if "[" in token.value:
+            return False
+        prefix, mark, address = token.value.rpartition("!")
+        sheet = book[prefix.strip("'") if mark else home]
+        if token.value == "Rate":
+            sheet, address = book["Lists"], "D1"
+        left, top, right, bottom = range_boundaries(address.replace("$", ""))
+        for row in sheet.iter_rows(min_row=top or 1, max_row=bottom or sheet.max_row,
+                                   min_col=left or 1, max_col=right or sheet.max_column):
+            if any(cell.value is not None and cell.data_type != "f" for cell in row):
+                return False
+    return True
+
+
 def truth_240(say) -> None:
     """How many of the 240 formulas of the readers' own test are now calculations, and why the others are not."""
     from io import BytesIO
@@ -333,7 +390,9 @@ def truth_240(say) -> None:
     from autorag.engine.rule_formula import formula_rules
     from autorag.tests import test_rule_truth as truth
 
-    found, total = Counter(), 0
+    found, total, kinds = Counter(), 0, Counter()
+    by_nature = ("INDIRECT", "OFFSET", "TODAY", "RAND", "NOW(", "#REF!", "MyOwnMacro", "[1]", "Missing!", "UnknownName",
+                 "Orders[Nothing]", "Nowhere[", "_xludf", "CELL(", "GETPIVOTDATA")
     for seed in range(truth.FORMULA_BOOKS):
         rng = random.Random(seed)
         book = Workbook()
@@ -357,9 +416,21 @@ def truth_240(say) -> None:
                 continue
             for rule in formula_rules(content, unit):
                 total += 1
+                text = unit.evidence
+                if rule.state == "understood":
+                    kinds["understood"] += 1
+                elif any(word in text.replace('"INDIRECT(A1)"', "") for word in by_nature):
+                    kinds["refused by nature (NOW, TODAY, RAND, INDIRECT, OFFSET, #REF!, macro, other file, no such name)"] += 1
+                elif _points_at_nothing(book, unit.locator.split(":", 1)[1].rsplit("!", 1)[0], text):
+                    kinds["points at nothing in its workbook (every cell it names is empty)"] += 1
+                else:
+                    kinds["refused although a person would expect a figure"] += 1
                 reason = "understood: " + unit.evidence[:30] if rule.state == "understood" else rule.reason
                 found[re.sub(r"\b[A-Z]{1,3}\d+(:[A-Z]{1,3}\d+)?\b", "(cell)", reason) if rule.state != "understood" else reason] += 1
     say(f"THE 240: {total} formulas")
+    for kind, count in kinds.most_common():
+        say(f"  {count:4d}  {kind}")
+    say("  by reason:")
     for reason, count in found.most_common():
         say(f"  {count:4d}  {reason}")
 
