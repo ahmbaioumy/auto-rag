@@ -243,12 +243,12 @@ button.linklike:hover { background: none; }
 .admin-review th.ar-marks { width: 6.2rem; }
 .admin-review .ar-marks { white-space: nowrap; text-align: right; }
 .admin-review .ar-line { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.admin-review .ar-note { display: block; font-size: .875rem; font-weight: 400; }
+.admin-review .ar-note { display: block; font-size: 1rem; font-weight: 400; }
 .admin-review .ar-own { font-weight: 700; }
 .admin-review .ar-evidence { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
 .admin-review .ar-evidence > .ar-line { flex: 1 1 0; min-width: 0; }
 .admin-review .ar-evidence details[open] { flex-basis: 100%; }
-.admin-review details summary { cursor: pointer; font-size: .875rem; }
+.admin-review details summary { cursor: pointer; font-size: 1rem; }
 .admin-review .ar-i { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
   width: 40px; min-width: 40px; height: 40px; min-height: 40px; margin: 0 0 0 .25rem; padding: 0; position: relative;
   border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); color: inherit; font-size: 1.25rem;
@@ -265,7 +265,6 @@ button.linklike:hover { background: none; }
 .admin-review .ar-behind { display: none; }
 .admin-review tr:has(.ar-marks input[value="cross"]:checked) .ar-behind { display: block; }
 .admin-review .ar-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
-.admin-review .ar-save { background: var(--danger); border-color: var(--danger); }
 .admin-review .ar-pages { display: flex; flex-wrap: wrap; gap: .25rem; margin: .5rem 0; }
 .admin-review .ar-pages button { min-width: 40px; min-height: 40px; margin: 0; }
 .admin-review .ar-pages [aria-current="page"] { border-width: 3px; font-weight: 700; }

@@ -61,6 +61,16 @@
     remember();
     recount();
   });
+  form.addEventListener("keyup", (event) => {  // the space bar on a ticked mark takes it back, as a click does
+    const radio = event.target;
+    if (event.key !== " " || !radio.matches("input[type=radio]") || radio.dataset.was !== "1") return;
+    event.preventDefault();
+    radio.checked = false;
+    const row = radio.closest("tr");
+    if (row) head(row).value = "";
+    remember();
+    recount();
+  });
   form.addEventListener("input", recount);
   window.addEventListener("pageshow", () => { remember(); recount(); });
   remember();

@@ -242,7 +242,7 @@ def download(pages: Pages, url: str, out: Path, kind: str) -> Path:
     page.goto(url + LIST)
     link = page.locator(f"a[href='{LIST}/export.{kind}']").first
     if not link.is_visible():
-        page.locator("main summary").click()
+        page.locator("main summary", has_text=rs.text("METADATA-LIST-ANOTHER")).click()
     with page.expect_download() as got:
         link.click()
     target = out / f"downloaded.{kind}"
@@ -254,7 +254,7 @@ def upload(pages: Pages, url: str, path: Path) -> None:
     page = pages.page
     page.goto(url + LIST)
     if not page.locator("#metadata-file").is_visible():
-        page.locator("main summary").click()
+        page.locator("main summary", has_text=rs.text("METADATA-LIST-ANOTHER")).click()
     for attempt in (1, 2):
         page.set_input_files("#metadata-file", str(path))
         if attempt == 2:
@@ -568,9 +568,10 @@ def ticks(pages: Pages, url: str, out: Path, data_root: Path, browser, password:
     print(f"ROWS ON A PAGE {total}, PAGES {numbers}", flush=True)
     if marked(page, "accept") or marked(page, "cross"):
         pages.finding("list", "something is ticked before the admin did it")
-    page.locator("#admin-review-form table").evaluate("e => e.scrollIntoView()")
+    # the rows that need an own look stand first and say why; the screen is measured from the first simple row on
+    page.locator("tbody tr[data-tick='1']").first.evaluate("e => e.scrollIntoView()")
     heights = page.eval_on_selector_all("tbody tr[data-row]", "els => els.map(e => e.getBoundingClientRect().height)")
-    seen = page.eval_on_selector_all("tbody tr[data-row]", "els => els.filter(e => e.getBoundingClientRect().bottom <= 900).length")
+    seen = page.eval_on_selector_all("tbody tr[data-row]", "els => els.filter(e => { const b = e.getBoundingClientRect(); return b.top >= -1 && b.bottom <= 900; }).length")
     head_height = page.eval_on_selector("thead tr", "e => e.getBoundingClientRect().height")
     print(f"ROWS ON ONE SCREEN 1100x900: {seen}; row heights {sorted(set(round(h) for h in heights))}; head {head_height:.0f}",
           flush=True)
