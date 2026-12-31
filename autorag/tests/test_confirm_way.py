@@ -400,3 +400,22 @@ def test_a_word_nothing_explains_keeps_the_reading_without_the_condition_from_st
     plain, last, _model = _ask(shop, "How many jobs are there?",
                                "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "explained")
     assert plain.choices[0].label != get_message("CONFIRM-NONE"), last
+
+
+def test_a_named_list_the_layer_does_not_hold_gets_its_true_reason_and_no_figure_of_another(shop):
+    import dataclasses
+
+    engine = shop[1]
+    now, kept = engine.catalogue_now, engine.catalogue_now()
+    absent = dataclasses.replace(kept, absent_tables=("main.voyages",))
+    engine.catalogue_now = lambda: absent
+    try:
+        out, _last, model = _ask(shop, "How many voyages are there?", "SELECT COUNT(*) FROM jobs", "unusedlist")
+        assert out.message_id == "CONFIRM-LIST-UNUSED" and "voyages" in out.message, out
+        assert not out.choices and not model.systems
+        hidden = dataclasses.replace(absent, hidden_names=(*kept.hidden_names, "voyages"))
+        engine.catalogue_now = lambda: hidden
+        out, _last, _model = _ask(shop, "How many voyages are there?", "SELECT COUNT(*) FROM jobs", "hiddenlist")
+        assert out.message_id != "CONFIRM-LIST-UNUSED" and not out.choices, out
+    finally:
+        engine.catalogue_now = now

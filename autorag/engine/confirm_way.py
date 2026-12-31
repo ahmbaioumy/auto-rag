@@ -1405,6 +1405,26 @@ class ConfirmWay:
         finally:
             e._tls.catalogue = None  # noqa: SLF001
 
+    def _unused_list(self, layer: Layer, principal_id: str) -> Any:
+        """The question names a list of the source that the layer does not hold, and no list, column or value of the layer
+        carries that name: the true reason, never a figure of another list. A person who may not see the list, and a
+        hidden name, get the reply to a name that does not exist. None: no such list is named."""
+        e, catalogue = self.engine, layer.catalogue
+        held = {w for t in layer.tables for w in name_stems(t)}
+        held |= {w for i in layer.shown if i in layer.raw for w in name_stems(i)}
+        held |= {stem(w) for _, value in layer.values for w in _TOKEN.findall(value)}
+        for table in getattr(catalogue, "absent_tables", ()):
+            short = table.rsplit(".", 1)[-1]
+            parts = name_stems(short)
+            if not parts or set(parts) & held or not layer.names_table(short):
+                continue
+            hidden = {n.casefold() for n in e._hidden()}  # noqa: SLF001
+            if short.casefold() in hidden or table.casefold() in hidden \
+                    or not e._gate.check(principal_id, mb.table_paths((table,), catalogue.source_id)).allowed:  # noqa: SLF001
+                return e._refusal(cg.Refused(cg.UNKNOWN, name=short), principal_id)  # noqa: SLF001
+            return self._refuse(principal_id, "CONFIRM-LIST-UNUSED", name=short)
+        return None
+
     def answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                closed: Sequence[str] = ()) -> Any:
         """None: this way has nothing to say (no layer); the app's other way answers. `closed`: words of the question that
@@ -1429,6 +1449,9 @@ class ConfirmWay:
         layer = Layer(catalogue, entries, dated, said, members)
         if not layer.tables:
             return None
+        unused_list = self._unused_list(layer, principal_id)
+        if unused_list is not None:
+            return unused_list
         periods = self._periods_of(catalogue, entries, principal_id)
         near: tuple = ()
         if self._on("confirm_examples"):
