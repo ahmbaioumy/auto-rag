@@ -367,6 +367,9 @@ class AppModelService:
             adapter, process = self._active_adapter, self._active_process
         if adapter is None:
             return None
+        proc = getattr(process, "proc", None)
+        if getattr(adapter, "busy", False) is True and proc is not None and proc.poll() is None:
+            return True  # it is working on a call (the advance reading): a test beside it would only run out of time
         self._test_adapter(adapter, process)
         return True
 
@@ -486,7 +489,8 @@ class AppModelService:
                                            "available": int(getattr(exc, "available", 0))}
                 elif reason == _NOT_ANSWERING:
                     self._reason_values = {"checked_at": self._now()}
-            _LOG.warning("model_choice_failed reason=%s", type(exc).__name__)
+            _LOG.warning("model_choice_failed reason=%s", type(exc).__name__,
+                         exc_info=type(exc).__name__ == "EgressBlockedError")
             return False
 
     def _start_monitor(self) -> None:

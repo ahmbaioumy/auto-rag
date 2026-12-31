@@ -1,11 +1,15 @@
 /* The menu owns navigation; the transcript and composer use the full page width. */
 .chat-layout { display: flex; flex-direction: column; min-height: calc(100vh - 6.25rem); }
-.chat-history { margin-bottom: 1rem; }
+.chat-history { margin-top: 1rem; padding-top: .75rem; border-top: 1px solid var(--line); }
 .chat-history h2 { font-size: 1rem; color: var(--muted); margin: 0 0 .5rem; }
+.all-chats { margin: .5rem 0 0; }
+.chat-history:has(#history-list:empty) { display: none; }
+body:has(.menu-toggle[open]) .chat-history { display: none; }
+@media (max-width: 42rem) { body:has(.menu-toggle[open]) .chat-history { display: block; } }
 #history-list { list-style: none; margin: 0; padding: 0; }
-#history-list { display: flex; flex-wrap: wrap; gap: .5rem; }
+#history-list { display: flex; flex-direction: column; gap: .25rem; }
 #history-list a { display: block; min-height: 2.75rem; padding: .6rem .75rem; border: 1px solid var(--line); border-radius: .5rem;
-  color: var(--text); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  color: var(--text); text-decoration: none; overflow-wrap: anywhere; }
 #history-list a:hover, #history-list a[aria-current="page"] { background: var(--soft); }
 
 .chat-main { display: flex; flex-direction: column; min-width: 0; min-height: calc(100vh - 6.5rem); }
@@ -42,7 +46,7 @@
 .feedback-told { color: var(--muted); margin: .25rem 0 0; }
 #history-list li { display: flex; align-items: flex-start; gap: .25rem; max-width: 100%; min-width: 0; }
 #history-list li > a { min-width: 0; }
-#history-list time { color: var(--muted); }
+#history-list time { display: block; color: var(--muted); }
 .chat-menu > summary { list-style: none; cursor: pointer; min-width: 2.75rem; min-height: 2.75rem; display: flex;
   align-items: center; justify-content: center; border-radius: .5rem; color: var(--muted); }
 .chat-menu > summary::-webkit-details-marker { display: none; }
@@ -69,9 +73,8 @@ details ul { padding-left: 1.25rem; }
 .ask-form .muted { margin: .25rem 0 0; }
 
 @media (max-width: 44rem) {
-  #history-list { max-height: 10rem; overflow-y: auto; flex-wrap: wrap; }
-  #history-list a { max-width: 100%; background: var(--surface); white-space: normal; overflow-wrap: anywhere; }
-  #history-list time { display: block; }
+  #history-list { max-height: 14rem; overflow-y: auto; flex-wrap: wrap; flex-direction: row; }
+  #history-list a { max-width: 100%; background: var(--surface); }
   .turn-question p { max-width: 90%; }
 }
 #history-list:has(.chat-menu[open]) { max-height: none; }

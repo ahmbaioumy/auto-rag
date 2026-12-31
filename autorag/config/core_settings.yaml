@@ -113,6 +113,7 @@ shown:
   generated_measures.group_distinct_share: {min: 1, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.group_max_length: {min: 1, max: 1000, protects: privacy, rare: true, unit: letters}
   generated_measures.address_value_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
+  answer.live_source: {choices: ['on', 'off'], protects: numbers}
   answer.max_empty_value_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.stock_lookback_days: {min: 1, max: 366, protects: numbers, unit: days}
   answer.stock_missing_refuse_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
@@ -141,11 +142,19 @@ shown:
   answer.dialog_rounds: {min: 1, max: 5, rare: true, unit: questions}
   answer.dialog_list_tokens: {min: 600, max: 20000, rare: true, unit: pieces}
   answer.confirm_way: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_at_once: {choices: ['on', 'off'], protects: numbers, rare: true}
   answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
   answer.confirm_model_seconds: {min: 10, max: 300, unit: seconds}
+  answer.confirm_first_read_seconds: {min: 10, max: 600, unit: seconds}
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, unit: choices}
+  answer.confirm_two_readings: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_examples: {choices: ['on', 'off'], protects: numbers, rare: true}
+  answer.confirm_examples_count: {min: 3, max: 5, rare: true, unit: examples}
+  answer.confirm_examples_max: {min: 50, max: 5000, rare: true, unit: examples}
+  answer.confirm_examples_seconds: {min: 1, max: 120, rare: true, unit: seconds}
+  answer.confirm_grammar: {choices: ['on', 'off'], protects: numbers, rare: true}
   answer.w2_chat_examples: {min: 1, max: 6, rare: true, unit: examples}
   answer.w2_chat_sentences: {min: 1, max: 4, rare: true, unit: sentences}
   answer.chars_per_token: {min: 1, max: 8, rare: true, unit: letters}
@@ -191,6 +200,7 @@ shown:
   doc_retrieval.pdf_search_pool: {min: 10, max: 2000, rare: true, unit: passages}
   answer.confirm_card_tokens: {min: 500, max: 6000, rare: true, unit: pieces}
   answer.confirm_model_seconds: {min: 10, max: 300, rare: true, unit: seconds}
+  answer.confirm_first_read_seconds: {min: 10, max: 600, rare: true, unit: seconds}
   answer.confirm_out_tokens: {min: 100, max: 2000, rare: true, unit: pieces}
   answer.confirm_repairs: {min: 0, max: 2, rare: true, unit: times}
   answer.confirm_choices: {min: 1, max: 5, rare: true}

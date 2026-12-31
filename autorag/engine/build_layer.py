@@ -225,6 +225,8 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     inputs = {"update_id": uuid.uuid4().hex, "sources": source_ids,
               "files": [[p.name, hashlib.sha256(p.read_bytes()).hexdigest()] for p in map(Path, files)],
               "tables": sorted(config.get("sources.selected_tables") or ())}
+    if after_copy is None:  # the administrator's own Build asks about them; a daily update holds them back and goes on
+        inputs["held_columns"] = sorted(build_run.held_columns(data_root))
     outcome, stats = build_run.execute(data_root, svc, packages, model, tokens, run_id=project, stopped=stopped,
                                        inputs=inputs, scan_cells=scan_cells)
     journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))

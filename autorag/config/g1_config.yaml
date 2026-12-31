@@ -135,6 +135,14 @@ copy_writer:
   # the slot of the app's key store that holds the secret key of the one-way codes of private columns
   private_code_key_slot: private_code_key
 
+# A question answered directly from the source (the switch ON).
+live:
+  time_limit_seconds: 120       # one question, waiting included (5 to 3600)
+  parallel_statements: 2        # statements running at once on one server (1 to 16)
+  poll_seconds: 0.2             # how often Stop and the time limit are looked at (0.05 to 5)
+  result_rows: 1000             # groups one answer may hold (1 to 10000)
+  moving_data_accepted: false   # the admin accepts once that figures can move while a source without snapshots is read
+
 # The one table of an approved topic group (MATERIALIZE).
 topic_table:
   batch_size: 2000            # rows written at once (100 to 100000)
@@ -179,6 +187,7 @@ topic_table:
     thing_name: "{list} key"
     identity_unshared: "{column} is not confirmed to mean the same in every database, so it is not compared or counted across them."
     state_twice: "{table} holds one line per thing and day, but {count} times the same thing stands twice on a day. Until the administrator has this solved, no figure of it is given."
+    state_every_group: "Each line would have its own highest or lowest day. Ask for one item at a time, or ask which item is highest."
     state_no_thing: "{table} holds one line per thing and day, but it is not confirmed which column names the thing, so no figure of it is given."
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
@@ -1267,6 +1276,9 @@ join_evidence:
     text: [char, nchar, varchar, nvarchar, text, ntext]
 
 answer:
+  # Topic: answers. Plain name: "Read every figure live from the source". on = each figure is calculated in the source when
+  # it is asked; off = from the knowledge layer (the copy made by the last Build or update). Default off. Range on | off.
+  live_source: "off"
   max_empty_value_share: 0.05
   # Topic: answers. Plain name: "Steps to search a day with data for every part". Default 10, recommended 10, range 1-100.
   # A formula over several fields uses the newest day on which all of them have a value; after this many steps without such a
@@ -1498,20 +1510,40 @@ answer:
   # every number, what is open is asked and the reply continues the question. Default off, recommended off, range on | off.
   dialog_way: "off"
   # Topic: answers. Plain name: "Ask me to confirm what is calculated". The model reads the question with the cards of the
-  # layer, the app says its reading; what the question does not carry waits for a click. Default off, recommended off (until
-  # the measured numbers are better than without it), range on | off.
-  confirm_way: "off"
+  # layer, the app says its reading; what the question does not carry waits for a click. Default on, recommended on (owner:
+  # unsure = "Do you mean X?"), range on | off.
+  confirm_way: "on"
+  # Topic: answers. Plain name: "Show a number at once from the AI's reading". Default off: the AI's reading is always a
+  # button first; only what the app reads by itself is answered at once. Range on | off.
+  confirm_at_once: "off"
   # Topic: answers. Plain name: "Size of the cards the model reads". Default 2500, recommended 2500, range 500-6000 (tokens of
   # the model). Larger reads more tables and takes longer.
   confirm_card_tokens: 2500
   # Topic: answers. Plain name: "Seconds for one question (the AI's reading and its new tries together)". Default 90, recommended 90, range 10-300.
   confirm_model_seconds: 90
+  # Topic: answers. Plain name: "Seconds for the first question while the model still reads the data description". Default 240, recommended 240, range 10-600.
+  confirm_first_read_seconds: 240
   # Topic: answers. Plain name: "Longest reply of the model for one reading". Default 400, recommended 400, range 100-2000.
   confirm_out_tokens: 400
   # Topic: answers. Plain name: "New tries after a statement that cannot be calculated". Default 1, recommended 1, range 0-2.
   confirm_repairs: 1
   # Topic: answers. Plain name: "Most readings offered as buttons". Default 3, recommended 3, range 1-5.
   confirm_choices: 3
+  # Topic: answers. Plain name: "Read the question a second time when a click would be needed". Default off, recommended off,
+  # range on | off. The same reading twice stands first; two different ones are both asked about.
+  confirm_two_readings: "off"
+  # Topic: answers. Plain name: "Show the AI examples made from your data". The app makes example questions with their
+  # calculation from the confirmed layer and gives the nearest ones with each question. Default off, range on | off.
+  confirm_examples: "off"
+  # Topic: answers. Plain name: "Examples given with one question". Default 4, recommended 4, range 3-5.
+  confirm_examples_count: 4
+  # Topic: answers. Plain name: "Most examples made for one layer". Default 600, recommended 600, range 50-5000.
+  confirm_examples_max: 600
+  # Topic: answers. Plain name: "Longest time for making the examples". Default 20, recommended 20, range 1-120 seconds.
+  confirm_examples_seconds: 20
+  # Topic: answers. Plain name: "Hold the AI to the calculations the app can do". The reply can only be written in the forms
+  # the app reads, with the names open to the person. Default off, range on | off.
+  confirm_grammar: "off"
   # Topic: answers. Plain name: "Friendly replies in chat". Default and recommended: on. Range: on | off.
   dialog_friendly_replies: "on"
   # Topic: answers. Plain names: "Sentences the app answers itself": greeting, "what can you do", date and time, name of the

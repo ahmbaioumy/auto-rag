@@ -140,7 +140,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         topic, facts_file = topic_answers.write_files(ready, folder, *tables)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
-        kb.build_knowledge(reading(ident, lambda: topic, svc, audit, egress), store=staging, config_service=prepared,
+        layer = dataclasses.replace(reading(ident, lambda: topic, svc, audit, egress), judged_at_source=True)
+        kb.build_knowledge(layer, store=staging, config_service=prepared,
                            config=prepared.load(), audit_store=audit, pack={})
         # What the admin has confirmed about figures stays; publishing itself confirms nothing
         kept = [*_confirmed(store, ident),
@@ -199,7 +200,7 @@ def _served(ident: str, store: KnowledgeStore, svc: Any, audit: Any, egress: Any
         made.test_connection()
         return made
 
-    return KnowledgeSource(ident, connect), LayerSettings(svc, ident, topic_now)
+    return KnowledgeSource(ident, connect, judged_at_source=True), LayerSettings(svc, ident, topic_now)
 
 
 def published(store: KnowledgeStore, svc: Any, audit: Any, egress: Any) -> tuple[KnowledgeSource, LayerSettings] | None:

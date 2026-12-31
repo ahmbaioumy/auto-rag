@@ -51,7 +51,8 @@ def render_app_shell(metadata: dict[str, Any], content: str) -> str:
     links = "".join(links)
     return (_template("shell.html").replace("{{app_title}}", _text(metadata["app_title"]))
             .replace("{{menu_toggle}}", toggle)
-            .replace("{{navigation}}", links).replace("{{content}}", content))
+            .replace("{{navigation}}", links).replace("{{side}}", metadata.get("side", ""))
+            .replace("{{content}}", content))
 
 
 def _display(value: Any, catalog: dict[str, str]) -> str:

@@ -154,7 +154,8 @@ class FlowChecks:
             return {"status": "choose_reading", "message_id": "UI-FLOW-CHOOSE-READING",
                     "choices": tuple(str(choice.value) for choice in answer.choices)}
         if getattr(answer, "message_id", None):
-            return {"status": "not_checked", "message_id": str(answer.message_id)}
+            said = str(getattr(answer, "message", "") or "")  # the text with its reason filled in
+            return {"status": "not_checked", "message_id": str(answer.message_id), **({"message": said} if said else {})}
         figures = tuple(getattr(answer, "checked_figures", ()) or ())
         source_lines = tuple(getattr(answer, "source_lines", ()) or ())
         if len(figures) > 1:

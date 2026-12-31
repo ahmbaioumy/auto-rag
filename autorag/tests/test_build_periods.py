@@ -267,3 +267,70 @@ def test_a_list_whose_days_nobody_decided_stops_no_publish(tmp_path):
     report = reconcile(target, approved)
     assert report.ok, report.failures
     assert total(world, approved, result, target, _d("2025-01-01"), _d("2025-02-01"))[0] != "complete"
+
+
+def test_a_question_about_wording_does_not_hold_the_field_of_a_single_list_back():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine import build_decide
+
+    def choice(ident, kind):
+        return NS(id=ident, effect=NS(kind=kind, target_ids=("r1",), values=()))
+
+    column = NS(id="c1", refused=False, yes=[], ids=lambda: {"r1"})
+    topic, findings = NS(members=["list"], canonicals=[]), NS(code_pages={})
+    wording = NS(kind="mapping", choices=[choice("yes", "other"), choice("without", "reject")])
+    renamed = NS(kind="mapping", choices=[choice("yes", "set_mapping"), choice("no", "reject")])
+    assert build_decide._alone(topic, NS(questions=[wording]), findings, [column]) == {"c1"}
+    assert build_decide._alone(topic, NS(questions=[renamed]), findings, [column]) == set()
+
+
+def test_the_day_of_a_date_with_a_time_of_day():
+    import datetime as dt
+
+    import pytest
+
+    from autorag.engine.mapped_relation import day_of
+
+    for text in ("2024-02-29", "2024-02-29 23:59:59", "2024-02-29T00:00:01.1234567", "2024-02-29 10:00:00+04:00",
+                 "2024-02-29T10:00:00Z", "2024/02/29 07:05", "2024.2.29", "2024-02-29 10:00:00 +04:00"):
+        assert day_of(text) == dt.date(2024, 2, 29), text
+    for text in ("29/02/2024", "02-03-2024", "2024-02-30", "2024-02-29 later", "2024-02", "2024/02-29"):
+        with pytest.raises(ValueError):
+            day_of(text)
+
+
+def test_lists_that_record_the_same_days_are_different_lists_not_a_series():
+    import datetime as dt
+
+    from autorag.engine.group_candidates import CandidateTable, left_out, same_days, score_candidates
+
+    def table(name):
+        return CandidateTable(id=name, name=name, columns=("when", "amount", "who"), type_families=("date", "int", "text"))
+
+    year = {"when": (dt.date(2024, 1, 1), dt.date(2024, 12, 31))}
+    regions = (table("harbour_orders"), table("valley_orders"), table("ridge_orders"))
+    apart = same_days(regions, {t.id: year for t in regions})
+    scored = score_candidates(regions, apart=apart)
+    assert len(apart) == 3 and not scored.groups and len(scored.unassigned_ids) == 3
+    assert left_out(regions, scored.groups, apart=apart)[1] == ()
+    # one after the other: still a series; a month named by each list: a series whatever the days say
+    later = {"old_orders": year, "new_orders": {"when": (dt.date(2025, 1, 1), dt.date(2025, 6, 30))}}
+    assert not same_days((table("old_orders"), table("new_orders")), later)
+    months = (table("orders_2024_01"), table("orders_2024_02"))
+    assert not same_days(months, {t.id: year for t in months})
+
+
+def test_a_column_an_update_found_new_is_held_until_the_admin_confirms_it():
+    from types import SimpleNamespace as NS
+
+    from autorag.engine import build_decide, refresh_wire
+
+    def package(columns):
+        return NS(resource_id="t1", payload_kind="TABLE", payload=NS(table=NS(name="visits"), columns=[
+            NS(resource=NS(id=f"t1.{c}", name=c)) for c in columns]))
+
+    assert refresh_wire.new_columns([package(["when"])], [package(["when", "fee"])]) == {"t1.fee": "visits.fee"}
+    columns = [NS(id=name, refused=False, yes=[], ids=lambda name=name: {f"t1.{name}"}) for name in ("when", "fee")]
+    topic, findings = NS(members=["visits"], canonicals=[]), NS(code_pages={})
+    assert build_decide._alone(topic, NS(questions=[]), findings, columns, frozenset({"t1.fee"})) == {"when"}

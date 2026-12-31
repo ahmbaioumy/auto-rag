@@ -52,6 +52,8 @@ from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
+from autorag.engine.live_contract import LiveRefusal
+from autorag.engine.live_contract import refusal as live_refusal
 from autorag.engine import waiting_count
 from autorag.engine.audit import AuditStore, release_rows
 from autorag.engine.periods import included_days
@@ -103,6 +105,18 @@ MSG_PERIOD_FUTURE = "MSG-SEM-51"  # {start}: the period has not started, no numb
 MSG_INPUT_EMPTY = "MSG-SEM-52"  # {empty} {total}: entries of an input column that are empty and not counted
 MSG_STOCK_DAY = "MSG-SEM-53"  # {day}: the day the balances of a period answer belong to
 MSG_STATE_DAY = "MSG-SEM-132"  # {day}: the date of a list of states whose rows the number reads
+MSG_STATE_AVERAGE = "MSG-SEM-133"  # {days}
+MSG_STATE_AVERAGES = "MSG-SEM-134"  # {days}: the same, one average per group
+MSG_STATE_HIGHEST = "MSG-SEM-135"  # {days} {day}
+MSG_STATE_LOWEST = "MSG-SEM-136"  # {days} {day}
+MSG_STATE_TIE = "MSG-SEM-137"  # {count}
+MSG_STATE_GAPS = "MSG-SEM-138"  # {missing} {entities} {days}: thing-days without a line, over several days
+MSG_STATE_COUNTED = "MSG-SEM-139"  # {days}
+MSG_STATE_PART = "MSG-SEM-140"  # {part} {text}: a remark of one month or year of a split
+MSG_STATE_NEEDS_DAY = "MSG-SEM-141"
+MSG_STATE_LINES = "MSG-SEM-142"
+_STATE_KINDS = frozenset({"state_day", "state_average", "state_averages", "state_highest", "state_lowest", "state_tie",
+                          "state_gaps", "state_counted", "stock_entities_missing"})
 MSG_MEASURE_GROUP = "MSG-SEM-54"  # {measure} {group}: the label of one number when several measures share a breakdown
 MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of the formula when the parts differ
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
@@ -141,12 +155,17 @@ _NOTE_IDS = {
     "period_not_over": MSG_PERIOD_OPEN, "period_in_future": MSG_PERIOD_FUTURE, "input_empty_rows": MSG_INPUT_EMPTY,
     "persons_too_few": "CAT-NOTE-TOO-FEW", "tie": "CAT-NOTE-TIE",
     "found_automatically": MSG_FOUND_ALONE, "groups_overlap": MSG_GROUPS_OVERLAP, "spellings": MSG_SPELLINGS,
-    "stock_day": MSG_STOCK_DAY, "state_day": MSG_STATE_DAY, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "stock_day": MSG_STOCK_DAY, "state_day": MSG_STATE_DAY, "state_tie": MSG_STATE_TIE, "state_gaps": MSG_STATE_GAPS,
+    "state_counted": MSG_STATE_COUNTED,
+    "state_average": MSG_STATE_AVERAGE, "state_averages": MSG_STATE_AVERAGES, "state_highest": MSG_STATE_HIGHEST,
+    "state_lowest": MSG_STATE_LOWEST, "state_part": MSG_STATE_PART, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
     mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
     # OWN-28: what the app understood or was told, part of the released answer (beside the number, in history, after reload)
     "confirmed": ask_back.NOTE_CONFIRMED, "read_as": ask_back.NOTE_READ_AS, "year_taken": ask_back.NOTE_YEAR_TAKEN,
+    "read_live": "CAT-NOTE-READ-LIVE", "read_live_moving": "CAT-NOTE-READ-LIVE-MOVING",
+    "read_layer": "CAT-NOTE-READ-LAYER", "read_layer_only": "CAT-NOTE-READ-LAYER-ONLY",
     "definition": "MEA-DEF-NOTE",  # run-measures G2: the definition in words of a figure the Build made itself
     **_SOURCE_NOTES,  # the workbook could not be read now: the number is from the last reading, and why
     "stock_by_date_refused": MSG_STOCK_BY_DATE,  # AI loop: the split was refused, the answer says so
@@ -221,6 +240,7 @@ class Catalogue:
     entries: tuple[gm.Entry, ...] = ()  # run-catalog: tables, permitted columns and proposed products (engine.catalogue)
     # (table, column) of the source's columns a value of a question is never looked up in (protected, waiting)
     closed_columns: tuple[tuple[str, str], ...] = ()
+    absent_tables: tuple[str, ...] = ()  # tables of the source that no entry of the layer stands for
     layer: tuple[gm.Entry, ...] = ()  # the knowledge layer beside them: links, figures, value names (`catalogue.layer`)
     topic: Any = None  # a published topic table (`topic_answers.TopicFacts`): what is proven, and the decimals of columns
 
@@ -569,6 +589,11 @@ class _Call:
     claims: list[av.ClaimRecord] = field(default_factory=list)  # the released figures of the core (for the loop's cells)
     additive: set[str] = field(default_factory=set)  # measures whose groups add up (a share may be said)
     summable: set[str] = field(default_factory=set)  # measures of which "total" may be said
+    live: str = ""  # the admin's switch for this calculation (live_switch: live, layer, layer_only); "" = none
+    live_filters: tuple[mg.Filter, ...] = ()
+    live_period: tuple[_dt.date, _dt.date] | None = None
+    live_at: _dt.datetime | None = None  # when the source was read
+    live_snapshot: bool = True  # the figures are all of one moment
 
 
 Draft = Callable[[str, Sequence[av.ClaimRecord], Sequence[tr.Passage]], str]
@@ -794,7 +819,7 @@ class AnswerEngine:
         root = getattr(store, "root", None)  # the saved meanings lie beside the knowledge store and outlive every Build
         self._meanings = meanings.Store(Path(root) / meanings.FILE_NAME) if root is not None else None
         self._dialog_way = dialog_way.DialogWay(self, self._plan_way)  # dialog31: switch, default off
-        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default off
+        self._confirm_way = confirm_way.ConfirmWay(self, self._plan_way)  # core3: switch, default on
 
     @property
     def _catalogue(self) -> Catalogue:
@@ -1057,8 +1082,20 @@ class AnswerEngine:
             return self._dialog_answer(question, principal_id, conversation_id, ai, thinking, learn)
         self._tls.planner = planner
         self._tls.thinking = thinking
-        if self._confirm_way.on():
-            shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+        self._tls.code_after = None
+        if self._confirm_way.on() and not self._plan_way.is_button(question, principal_id, conversation_id):
+            if reader is not None:  # what the app's own reading proves stands at once; the AI's reading is a button
+                proven = self._code_proven(question, principal_id, conversation_id, reader, period, filters, draft,
+                                           default_period)
+                if proven is not None:
+                    return proven
+            after = self._tls.code_after
+            if after:  # where the AI's statement cannot be calculated, the app's own reading may still be offered
+                self._tls.instead = lambda: self._offer_reading(question, principal_id, conversation_id, after)
+            try:
+                shown = self._confirm_answer(question, principal_id, conversation_id, reader)
+            finally:
+                self._tls.instead = None
             if shown is not None:
                 return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1069,6 +1106,9 @@ class AnswerEngine:
         if confirmed is None:
             confirmed = self._plan_way.known(question, principal_id, conversation_id)
         if confirmed is not None:
+            if confirming and conversation_id:  # the next words continue this turn, not an older reading of the AI
+                self._confirm_way.forget(principal_id, conversation_id)
+                self._confirm_way.answered_without((principal_id, conversation_id), self._tls.asked or question)
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
@@ -1129,6 +1169,57 @@ class AnswerEngine:
             self._tls.planner = None
             self._tls.thinking = None
             self._tls.generation = None
+
+    def _code_proven(self, question: str, principal_id: str, conversation_id: str, ai: Any,
+                     period: tuple[_dt.date, _dt.date] | None, filters: tuple[mg.Filter, ...], draft: Draft | None,
+                     default_period: bool) -> Answer | None:
+        """A number without a click only where the app's own reading of the words, without the AI, gives it exactly. None:
+        anything else (no number, a question back, a name not used, a follow-up of an AI reading) goes the way with
+        confirmation."""
+        key = (principal_id, conversation_id)
+        if self._confirm_way.follows(key):
+            return None
+        vs.QUESTION.set(question)
+        vs.GROUPED.set(())
+        self._tls.typed = question
+        try:
+            with fa.one_context():
+                out, call, extra = self._ask_back.respond(
+                    question, principal_id, conversation_id,
+                    lambda asked: self._once(asked, principal_id, period, filters, draft, default_period))
+            if out.message_id and (self._plan_way.applies(out, question, principal_id)
+                                   or self._plan_way.applies_by_column(out, question, principal_id)):
+                self._tls.code_after = out.message_id
+            if out.message_id or out.choices or call is None or not call.claims \
+                    or self._plan_way.applies(out, question, principal_id) \
+                    or self._plan_way.applies_by_column(out, question, principal_id):
+                self._ask_back.forget(key)  # the question it may have asked back was never shown
+                return None
+            out = self._word_result(out, call, ai, question)
+        except EgressBlockedError:
+            raise
+        except Exception as error:  # the way with confirmation still answers; the fault is written down
+            self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
+            self._ask_back.forget(key)
+            return None
+        finally:
+            self._tls.catalogue = None
+            self._tls.typed = ""
+        self._record(principal_id, out, call, extra)
+        if conversation_id:
+            self._plan_way.answered(question, principal_id, conversation_id, [c.raw_value for c in call.claims])
+            self._confirm_way.answered_without(key, question)
+        return out
+
+    def _offer_reading(self, question: str, principal_id: str, conversation_id: str, after: str) -> Answer | None:
+        """The app's own reading of the question as buttons; never a figure without a click."""
+        self._tls.catalogue = None
+        reading = self._plan_way.offer(question, principal_id, conversation_id, after)
+        if reading is None or not reading.choices:
+            return None
+        self._confirm_way.forget(principal_id, conversation_id)
+        self._record(principal_id, reading, _Call(), {"plan_shown": True, "word_reader": after})
+        return reading
 
     def _dialog_answer(self, question: str, principal_id: str, conversation_id: str, ai: Any,
                        thinking: str | None, learn: bool = True) -> Answer:
@@ -1309,6 +1400,8 @@ class AnswerEngine:
             cut=cut or bool(plan.top), partial=_unfinished({note.kind for note in out.answer_notes}), dated=dated)
 
     # ---- a calculation from the catalogue (run-catalog) ----------------------------------------------------------------------
+
+    live: Any = None  # the app's `live_switch.LiveSwitch`; None = the engine reads its own connector only
 
     def catalogue_now(self) -> Catalogue:
         """The catalogue of the active generation."""
@@ -1565,6 +1658,7 @@ class AnswerEngine:
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
+        remarks: list[AnswerNote] = []
         place = plan.split.index(plan.time_split)
         for label, period in pieces:
             if plan.days:  # a range may start or end inside a month
@@ -1575,6 +1669,9 @@ class AnswerEngine:
             if out.message_id:
                 return Calculation(out)
             last = out
+            mine = [note for note in out.answer_notes if note.kind in _STATE_KINDS]
+            remarks += [AnswerNote("state_part", (("part", label), ("text", said)), MSG_STATE_PART)
+                        for said in note_sentences(tuple(mine))]
             for thing, (_, value) in zip(call.who, call.rows):
                 if prepared.operation in (gm.ROWS, gm.DIFFERENT) and value == 0:
                     continue
@@ -1585,6 +1682,8 @@ class AnswerEngine:
                   in zip(_labels([thing for thing, _ in found]), found)]
         marked = cg_top(marked, plan.top, lambda row: row[1], plan.low)
         rows = [(labels, value) for labels, value, _ in marked]
+        if remarks:
+            last = replace(last, answer_notes=(*(n for n in last.answer_notes if n.kind not in _STATE_KINDS), *remarks))
         places = _places(prepared.spec.formula, self._connector.dialect, [m.column_type for m in prepared.measures],
                          av.VerifierSettings.from_config(self._config), outer=plan.second)
         return self._calculation(self._combined(last, rows, places), rows, [thing for *_, thing in marked])
@@ -2013,11 +2112,25 @@ class AnswerEngine:
                     self._enough_persons(built, [{}], [{}], call)
             getattr(self._tls, "trial_resources", []).extend(planned)
             raise _Stop(Answer(route.kind))  # formula passed; no data is read for a reading that is only offered
+        # the admin's switch: the figures of this calculation from the source or from the published layer
+        call.live = self.live.mode() if self.live is not None and builds and self._catalogue.topic is not None else ""
+        live, call.live_filters = call.live == "live", filters
+        if live:
+            self._live_possible(route, question, principal_id, builds, call)
         if builds and period is None and language.load().asks_for_running_total(question):  # "so far" is not the newest day
             raise _Stop(Answer(route.kind, message_id=MSG_NO_LATEST))
-        on_state = False
+        on_state, over_days = False, ""
         if builds and (held := self._state_of(builds)) is not None and not (call.plan is not None and call.plan.range_only):
-            day = self._state_day(route, builds, principal_id, held, period, filters, call)
+            over_days = self._state_reading(call.plan, held, builds)
+            if over_days and over_days != "days":
+                first, last = self._state_dates(route, builds, principal_id, period)
+                if first == last:
+                    over_days = ""  # one day of the list: every figure is that day's
+                elif over_days == "one":
+                    raise _Stop(Answer(route.kind, message_id=MSG_STATE_NEEDS_DAY))
+                elif over_days == "lines" and self._state_lines_unclear(call.plan, held):
+                    raise _Stop(Answer(route.kind, message_id=MSG_STATE_LINES))
+            day = None if over_days else self._state_day(route, builds, principal_id, held, period, filters, call)
             if day is not None:  # one date of the list: states are never added over days
                 on_state = True
                 period = (day, day + _dt.timedelta(days=1))
@@ -2040,9 +2153,24 @@ class AnswerEngine:
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
         if call.plan is not None and call.plan.range_only:  # a split by year or month: only the days with data are asked here
+            if live and call.plan.edge:
+                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+            if live and call.plan.plan.time_split:  # the approved lists, not the days the copy happens to hold
+                try:
+                    first, last = self.live.coverage(self._live_table(call))
+                except LiveRefusal as refused:
+                    raise _Stop(self._live_refusal(refused.code, str(refused))) from None
+                call.date_range = (first, min(last, self._today_limit() - _dt.timedelta(days=1)))
+                raise _Stop(Answer(route.kind))
             self._plan_range(route, builds, principal_id, period, filters, call)
             raise _Stop(Answer(route.kind))
-        if builds and call.latest_day is None:  # n10 point A: every period counts only rows up to today
+        if live:  # the source is asked for the period up to today; the copy's first and last day say nothing about it
+            limit = self._today_limit()
+            if period is not None and period[0] >= limit:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
+                    AnswerNote("period_in_future", (("start", period[0].isoformat()),), MSG_PERIOD_FUTURE),)))
+            call.live_period = None if period is None else (period[0], min(period[1], limit))
+        if builds and not live and call.latest_day is None:  # n10 point A: every period counts only rows up to today
             bounded = self._up_to_today(route, builds, principal_id, period, filters, call)
             if bounded != period:
                 period = bounded
@@ -2051,6 +2179,8 @@ class AnswerEngine:
             if window is not None and window != period:  # n11 K4: the number reads the stock day(s), as the notes say
                 period = window
                 builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if over_days:  # after the period is cut at today: the remarks count the days the number reads
+            self._state_over_days(route, builds, principal_id, held, period, filters, over_days, call)
         found = self._passages(route, question, principal_id, passages, items)
         # the release covers every table the measures depend on (B2), not only the columns the plan reads
         resources = tuple(dict.fromkeys([r for _, built in builds for r in built.resources] + [p.resource for p in found]
@@ -2073,7 +2203,7 @@ class AnswerEngine:
         part_notes: tuple[AnswerNote, ...] = ()
         if builds:  # a data answer always states the filters, the period and any row limit the query used
             data_range, range_checked, part_notes = (self._partial_data_range(route, builds, principal_id, period, filters)
-                                                     if period is not None else (None, True, ()))
+                                                     if period is not None and not live else (None, True, ()))
             scope = {"filters": tuple(sorted((k, str(v)) for k, v in applied.items())), "period": span, "period_default": default_period,
                      "row_limited": any(built.row_limited for _, built in builds), "data_range": data_range}
             if any(pg.lets_no_row(rows) for rows in self._row_rules(builds, principal_id).values()):
@@ -2122,13 +2252,15 @@ class AnswerEngine:
             scope["answer_notes"] = tuple(answer_notes)
         claims = self._claims(builds, span, applied, call)
         answer_notes.extend(_link_answer_notes(builds))
+        if call.live:
+            answer_notes.append(self._read_note(call))
         call.claims = list(claims)
         if builds and call.group_by and period is not None:
             answer_notes.extend(self._partial_groups(route, builds, principal_id, period, filters, call))
         answer_notes.extend(call.group_notes)
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
-        if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
+        if builds and not live and (not (claims or call.masked or call.dated) or any(c.raw_value is None or c.raw_value == 0 for c in claims)):
             self._rows_visible(route, builds, principal_id, period, scope)
         if builds and (not (claims or call.masked or call.dated) or any(c.raw_value is None for c in claims)):
             # rows are visible for the period but none is left after the question's filter (SUM/AVG give NULL), or a denominator is
@@ -2161,6 +2293,67 @@ class AnswerEngine:
         if released.message_id is not None:
             raise _Stop(Answer(route.kind, message_id=released.message_id))
         return replace(released.response, handoff=handoff) if isinstance(released.response, Answer) else released.response
+
+    # ---- the switch: figures read from the source (engine/live_switch) --------------------------------------------------------
+
+    def _live_refusal(self, code: str, sentence: str = "") -> Answer:
+        if code == "NO_DATA":
+            return Answer(ar.REFUSAL, message_id=MSG_NO_DATA)
+        sentence = sentence or str(live_refusal(code))
+        return Answer(ar.REFUSAL, message_id="CAT-REFUSE-LIVE", message=get_message("CAT-REFUSE-LIVE", reason=sentence))
+
+    def _live_possible(self, route: ar.Route, question: str, principal_id: str,
+                       builds: Sequence[tuple[mb.MetricSpec, mb.Built]], call: _Call) -> None:
+        """What the source statement cannot do exactly gives no figure: never the copy's figure in its place."""
+        plan, lang = call.plan, language.load()
+        rows = self._row_rules(builds, principal_id)
+        columns = {f"{t}.{c}" for t, c in plan.columns} if plan is not None else set()
+        if (plan is None or len(builds) != 1 or plan.plan.per or plan.overlap or plan.plan.typed or plan.spec.where
+                or any(built.row_limited for _, built in builds) or not all(pg.lets_every_row(r) for r in rows.values())
+                or columns & self._crowd_columns() or lang.asks_for_latest(question) or lang.asks_for_today(question)
+                or call.latest_forced or self._state_of(builds) is not None):
+            raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+
+    def _live_table(self, call: _Call) -> str:
+        assert call.plan is not None
+        found = next((table for table, _ in call.plan.columns), "") or str(call.plan.plan.column).partition(".")[0]
+        return found.rpartition(".")[2]
+
+    def _live_rows(self, built: mb.Built, call: _Call) -> list[dict[str, Any]]:
+        """The rows of the plan as the statement on the layer would give them, calculated in the source."""
+        prepared = call.plan
+        assert prepared is not None
+        names = {d.id: d.column for d in self._catalogue.model.dimensions}
+
+        def name(entry: str) -> str:
+            return names.get(entry, entry.rpartition(".")[2])
+
+        filters = []
+        for found in call.live_filters:
+            if len(found.raw_values) != 1:  # several spellings counted as one: only the layer can
+                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+            value = str(found.raw_values[0])  # `number` only says how it is compared, never the value
+            filters.append((name(found.dimension), found.op, value))
+        operation = prepared.operation
+        try:
+            rows, snapshot, at = self.live.figures(
+                table=self._live_table(call), operation=operation,
+                measure="" if operation == gm.ROWS else name(prepared.plan.column), filters=filters,
+                groups=[name(g) for g in call.group_by], period=call.live_period,
+                date_column=name(prepared.plan.date_column) if prepared.plan.date_column else "")
+        except LiveRefusal as refused:
+            raise _Stop(self._live_refusal(refused.code, str(refused))) from None
+        call.live_at, call.live_snapshot = at, snapshot
+        columns = built.decision.columns[:len(call.group_by)]
+        return [{**dict(zip(columns, labels)), mg.VALUE_COLUMN: value} for labels, value in rows]
+
+    def _read_note(self, call: _Call) -> AnswerNote:
+        """Where the figure comes from and of when, said with every figure while the app has the switch."""
+        if call.live == "live":
+            kind = "read_live" if call.live_snapshot else "read_live_moving"
+            return AnswerNote(kind, (("time", self.live.moment(call.live_at)),), _NOTE_IDS[kind])
+        kind = "read_layer_only" if call.live == "layer_only" else "read_layer"
+        return AnswerNote(kind, (("time", self.live.moment(self._catalogue.read_at or "")),), _NOTE_IDS[kind])
 
     def _plan_filters(self, plan: cg.Prepared, route: ar.Route,
                       listed: Sequence[tuple[str, str]]) -> tuple[mg.Filter, ...]:
@@ -2234,8 +2427,9 @@ class AnswerEngine:
     def _source_lines(self, builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> tuple[SourceLine, ...]:
         """One line per measure; period and filters are filled from the answer's own scope when it is worded."""
         # a published Build answers from its copy: the time that copy was published, never the time of asking
-        read_at = (self._catalogue.topic is not None and self._catalogue.read_at
-                   or self._wall().replace(microsecond=0).isoformat())
+        live_at = getattr(getattr(getattr(self, "_tls", None), "call", None), "live_at", None)
+        read_at = (live_at is None and self._catalogue.topic is not None and self._catalogue.read_at
+                   or (live_at or self._wall()).replace(microsecond=0).isoformat())
         lines = []
         for spec, built in builds:
             plan = built.decision.plan
@@ -2934,6 +3128,113 @@ class AnswerEngine:
                 return facts.state[0], facts.state[1]
         return None
 
+    def _state_reading(self, plan: cg.Prepared | None, held: tuple[str, tuple[str, ...]],
+                       builds: Sequence[tuple[mb.MetricSpec, mb.Built]]) -> str:
+        """By the operation the plan holds, how a figure reads the days of a list of states: "" = its last day (a total, the
+        last value, things counted or ranked), "days" = the total of every day first, "lines" = lines or days are counted over
+        all the days asked, "one" = only clear for one day."""
+        if plan is None:  # no plan: a plain total is the one figure whose day is known
+            plain = all(isinstance(sqlglot.parse_one(spec.formula, dialect=self._connector.dialect), exp.Sum) for spec, _ in builds)
+            return "" if plain else "one"
+        if plan.daily:
+            return plan.daily
+        if plan.per:  # two steps over the things: their average is not one of the clear questions, their highest is a ranking
+            return "one" if plan.plan.operation == gm.OP_AVG else ""
+        if plan.operation == gm.ROWS or plan.operation == gm.DIFFERENT and any(m.column == held[0] for m in plan.measures):
+            return "lines"
+        return ""
+
+    def _state_lines_unclear(self, plan: cg.Prepared, held: tuple[str, tuple[str, ...]]) -> bool:
+        """"On how many days was it under 10": lines under a limit are days only when the one thing is named."""
+        columns = {d.id: d.column for d in self._catalogue.model.dimensions}
+        limited = any(d in plan.compare or d in plan.literal and columns.get(d) not in held[1] for d, _ in plan.filters)
+        pinned = {columns.get(d) for d, _ in plan.filters if d not in plan.compare} | {columns.get(d) for d in plan.groups}
+        topic = getattr(self._catalogue, "topic", None)
+        facts = topic.of(plan.measures[0].table) if topic else None
+        pinned |= {key for key, name in (facts.named if facts else {}).items() if name in pinned}  # named by its name
+        return limited and not set(held[1]) <= pinned
+
+    def _state_dates(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                     period: tuple[_dt.date, _dt.date] | None) -> tuple[_dt.date | None, _dt.date | None]:
+        """The first and last date of the list inside the asked days, up to today, whatever is asked about."""
+        limit = self._today_limit()
+        firsts, lasts = [], []
+        for _, sources in self._probe_groups(route, builds, principal_id, period, []):
+            for source in sources or ():
+                if source.time is None:
+                    continue
+                inside = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
+                if period:
+                    inside.append(exp.GTE(this=source.time.copy(), expression=mg._day(period[0])))
+                row, columns = self._probe(source, [("state_first", exp.Min(this=source.time.copy())),
+                                                    ("state_day", exp.Max(this=source.time.copy()))], where=inside)
+                firsts.append(_as_day(row.get(columns[0])))
+                lasts.append(_as_day(row.get(columns[1])))
+        return (min((d for d in firsts if d is not None), default=None),
+                max((d for d in lasts if d is not None), default=None))
+
+    def _state_over_days(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                         held: tuple[str, tuple[str, ...]], period: tuple[_dt.date, _dt.date] | None,
+                         filters: Sequence[mg.Filter], how: str, call: _Call) -> None:
+        """The remarks of a figure over several days of a list of states: how many days it read, the day of a highest or
+        lowest total, and the things that have no line on some of those days (counted, never filled)."""
+        limit = self._today_limit()
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            for source in sources or ():
+                if not isinstance(source.time, exp.Column):
+                    continue
+                keys = [exp.column(name, table=source.time.table, quoted=True) for name in held[1]]
+                inside = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
+                if period:
+                    inside.append(exp.GTE(this=source.time.copy(), expression=mg._day(period[0])))
+                inner, (on,) = source.query([("on_date", exp.Max(this=source.time.copy()))], group=[source.time.copy()],
+                                            where=[w.copy() for w in inside])
+                alias, counted = source.take("days"), source.take("day_count")
+                days = _count(self._probe_rows(exp.select(exp.alias_(exp.Count(this=exp.Star()), counted)
+                                                          ).from_(inner.subquery(alias)), (counted,)).get(counted))
+                if not days:
+                    continue
+                inner, (have,) = source.query([("days_held", exp.Count(this=exp.Distinct(expressions=[source.time.copy()])))],
+                                              group=keys, where=[w.copy() for w in inside])
+                alias, counted, lines = source.take("things"), source.take("thing_count"), source.take("thing_days")
+                found = self._probe_rows(exp.select(
+                    exp.alias_(exp.Count(this=exp.Star()), counted), exp.alias_(exp.Sum(this=exp.column(have, table=alias)), lines)
+                ).from_(inner.subquery(alias)), (counted, lines))
+                things, missing = _count(found.get(counted)), _count(found.get(counted)) * days - _count(found.get(lines))
+                if how == "lines":
+                    call.probe_notes.append(AnswerNote("state_counted", (("days", days),), MSG_STATE_COUNTED))
+                elif call.plan.plan.operation == gm.OP_AVG:
+                    kind, text = ("state_averages", MSG_STATE_AVERAGES) if call.group_by else ("state_average", MSG_STATE_AVERAGE)
+                    call.probe_notes.append(AnswerNote(kind, (("days", days),), text))
+                else:
+                    self._state_extreme(source, inside, days, call)
+                if missing > 0:
+                    call.probe_notes.append(AnswerNote("state_gaps", (
+                        ("missing", missing), ("entities", things), ("days", days)), MSG_STATE_GAPS))
+                return
+
+    def _state_extreme(self, source: mg.ProbeSource, inside: Sequence[exp.Expression], days: int, call: _Call) -> None:
+        """The day of the highest or lowest daily total: the same rows, totalled per day."""
+        highest = call.plan.plan.operation == gm.OP_MAX
+        value: exp.Expression = source.measures[0][1].copy()
+        for _, ref in source.measures[1:]:
+            value = exp.Mul(this=value, expression=ref.copy())
+        inner, (day, total) = source.query([("on_date", exp.Max(this=source.time.copy())), ("day_total", exp.Sum(this=value))],
+                                           group=[source.time.copy()], where=[w.copy() for w in inside])
+        alias, other, first, same = (source.take(name) for name in ("totals", "every_total", "the_day", "same_total"))
+        best = exp.select((exp.Max if highest else exp.Min)(this=exp.column(total, table=other))
+                          ).from_(inner.copy().subquery(other))
+        found = self._probe_rows(exp.select(
+            exp.alias_(exp.Min(this=exp.column(day, table=alias)), first), exp.alias_(exp.Count(this=exp.Star()), same)
+        ).from_(inner.subquery(alias)).where(exp.EQ(this=exp.column(total, table=alias), expression=best.subquery())), (first, same))
+        on = _as_day(found.get(first))
+        if on is None:
+            return
+        kind, text = ("state_highest", MSG_STATE_HIGHEST) if highest else ("state_lowest", MSG_STATE_LOWEST)
+        call.probe_notes.append(AnswerNote(kind, (("days", days), ("day", on.isoformat())), text))
+        if _count(found.get(same)) > 1:
+            call.probe_notes.append(AnswerNote("state_tie", (("count", _count(found.get(same)) - 1),), MSG_STATE_TIE))
+
     def _state_day(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                    held: tuple[str, tuple[str, ...]], period: tuple[_dt.date, _dt.date] | None,
                    filters: Sequence[mg.Filter], call: _Call) -> _dt.date | None:
@@ -2942,24 +3243,16 @@ class AnswerEngine:
         date, things = held
         if any(d.id in call.group_by and d.column == date for d in self._catalogue.model.dimensions):
             return None
-        limit = self._today_limit()
-
-        def inside(source: mg.ProbeSource) -> list[exp.Expression]:
-            found = [exp.LT(this=source.time.copy(), expression=mg._day(min(period[1], limit) if period else limit))]
-            return found + ([exp.GTE(this=source.time.copy(), expression=mg._day(period[0]))] if period else [])
-
-        days = []
-        for _, sources in self._probe_groups(route, builds, principal_id, period, []):
-            for source in sources or ():
-                if source.time is not None:
-                    row, columns = self._probe(source, [("state_day", exp.Max(this=source.time.copy()))], where=inside(source))
-                    days.append(_as_day(row.get(columns[0])))
-        day = max((d for d in days if d is not None), default=None)
+        _, day = self._state_dates(route, builds, principal_id, period)
         if day is None:
             return None
         call.probe_notes.append(AnswerNote("state_day", (("day", day.isoformat()),), MSG_STATE_DAY))
         start = day - _dt.timedelta(days=int(self._service.engine_setting("answer", "stock_lookback_days")))
-        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+        every, kept = builds, filters
+        if call.plan is not None and call.plan.compare:
+            kept = tuple(f for f in filters if f.dimension not in call.plan.compare)
+            every = self._planned(route, "", principal_id, period, kept, call, [spec for spec, _ in builds])
+        for _, sources in self._probe_groups(route, every, principal_id, period, kept):
             for source in sources or ():
                 if not isinstance(source.time, exp.Column):
                     continue
@@ -3658,8 +3951,12 @@ class AnswerEngine:
         for place, (spec, built) in enumerate(builds):
             columns = {dim.id: dim.column for dim in self._catalogue.model.dimensions}
             grouped = {shown: columns[dimension] for shown, dimension in zip(built.decision.columns, call.group_by)}
-            raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
-            failed, notes = mg.check_result(built.decision, raw)
+            if call.live == "live":
+                raw = self._live_rows(built, call)
+                failed, notes = None, built.decision.notes  # the source statement makes its own link checks
+            else:
+                raw = self._connector.execute_query(built.decision.sql(self._connector.dialect))
+                failed, notes = mg.check_result(built.decision, raw)
             if failed is not None:
                 link = failed.link
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
@@ -3680,14 +3977,14 @@ class AnswerEngine:
                 ))
             if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
                 builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
-            if built.decision.checks:  # the check columns are read here only; they are no part of the answer
+            if built.decision.checks and call.live != "live":  # the check columns are read here only; they are no part of the answer
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
             rows = self._release(raw, built.decision, grouped)
             raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:
                 raw, rows = self._plan_rows(built, raw, rows, call)
-                if call.plan.scale:
+                if call.plan.scale and call.live != "live":  # the source holds the figure itself, not whole parts
                     rows = [{**row, mg.VALUE_COLUMN: Decimal(str(row[mg.VALUE_COLUMN])).scaleb(-call.plan.scale)}
                             if _is_number(row.get(mg.VALUE_COLUMN)) else row for row in rows]
                     call.rows[:] = [(labels, Decimal(str(v)).scaleb(-call.plan.scale) if _is_number(v) else v)
@@ -3714,7 +4011,7 @@ class AnswerEngine:
                 call.group_notes.append(AnswerNote("group_member_unknown", (), "MSG-SEM-24"))
             if call.group_by:
                 row_limit = int(self._service.load().get("sources.max_rows_per_query"))
-                group_count = self._group_row_count(built)
+                group_count = len(raw) if call.live == "live" else self._group_row_count(built)
                 limit_note = self._group_row_limit_note(group_count, row_limit)
                 if limit_note is not None and not any(note.kind == "group_rows_limited" for note in call.group_notes):
                     call.group_notes.append(limit_note)

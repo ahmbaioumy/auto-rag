@@ -350,7 +350,7 @@ class AQuestionNeverWaits(unittest.TestCase):
         warming = threading.Thread(target=lambda: done.append(runner.warm("list", 30)))
         warming.start()
         self.assertTrue(started.wait(5))
-        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+        form = runner.plan_form("q", "ann", system_prompt="another list", schema={"required": ["operation"]}, think=False,
                                 seconds=5, max_tokens=8)
         warming.join(5)
         self.assertEqual((form, seen, done), ({"operation": "sum"}, [True], [False]))
@@ -383,7 +383,7 @@ class ACancelNeverWaitsForTheServer(unittest.TestCase):
         warming.start()
         self.assertTrue(started.wait(10))
         began = time.monotonic()
-        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+        form = runner.plan_form("q", "ann", system_prompt="another list", schema={"required": ["operation"]}, think=False,
                                 seconds=20, max_tokens=8)
         return form, time.monotonic() - began
 
@@ -475,6 +475,34 @@ class ClosingTheApp(unittest.TestCase):
         warming.join(5)
         self.assertEqual(seen, [True])
         self.assertFalse(runner.warm("list", 30))
+
+
+class AQuestionWaitsForTheReadingOfItsOwnBeginning(unittest.TestCase):
+    def test_the_reading_is_not_stopped_and_the_question_keeps_its_full_time(self) -> None:
+        world, _auth = trm._ready(self)  # noqa: SLF001
+        started, cancelled, left = threading.Event(), [], []
+
+        class Model:
+            def complete_json(self, question: str, keys: set[str], **more: Any) -> dict[str, Any]:
+                if more["schema_name"] != "warm":
+                    left.append(more["deadline"] - time.monotonic())
+                    return {"parsed": {"operation": "sum"}}
+                started.set()
+                time.sleep(2)
+                cancelled.append(more["cancel"].is_cancelled())
+                return {"parsed": {}}
+
+        adapter = Model()
+        runner = AiRunner(type("Models", (), {"get_adapter": lambda self: adapter})(), world.svc)
+        runner.enabled = lambda: True  # type: ignore[method-assign]
+        warming = threading.Thread(target=lambda: runner.warm("list", 30))
+        warming.start()
+        self.assertTrue(started.wait(5))
+        form = runner.plan_form("q", "ann", system_prompt="list", schema={"required": ["operation"]}, think=False,
+                                seconds=30, max_tokens=8, deadline=time.monotonic() + 3)
+        warming.join(5)
+        self.assertEqual((form, cancelled), ({"operation": "sum"}, [False]))
+        self.assertGreater(left[0], 2)  # the two seconds behind the reading did not count against the question
 
 
 if __name__ == "__main__":

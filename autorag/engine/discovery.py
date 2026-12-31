@@ -394,7 +394,9 @@ class _Scanner:
         catalog_page_rows: int | None,
         selected_tables: Sequence[str] | None = None,
         write_output: bool = True,
+        judged_at_source: bool = False,
     ) -> None:
+        self.judged_at_source = judged_at_source
         self.catalog, self.factory, self.svc, self.cfg, self.audit = catalog, factory, svc, config, audit_store
         # Selection acts before profiling: a table outside it is never assembled, so it is never profiled or sampled.
         self.selected = [str(t).strip() for t in (selected_tables or []) if str(t).strip()]
@@ -786,7 +788,8 @@ class _Scanner:
             self.spot("profiling_capped", schema=t.schema_name, table=t.name)
         elif t.row_count is None:
             t.row_count = total
-        min_rows = {c.name: self._min_rows(t, total, c.name, declared) for c in readable}
+        one_each = self._one_line_each(aggregate, total)
+        min_rows = {c.name: self._min_rows(t, total, c.name, declared, one_each) for c in readable}
         for i, c in infer:
             self._apply_value_type(c, aggregate, i)
         value_rows = int(self.cat("value_check_rows"))
@@ -945,7 +948,8 @@ class _Scanner:
                 if any(_not_text(value) for value in sample):
                     self._unusable(t, c)
                     continue
-                if len(sample) < self._min_rows(t, int(aggregate["n"]), c.name, declared):
+                lines = int(aggregate["n"])
+                if len(sample) < self._min_rows(t, lines, c.name, declared, self._one_line_each(aggregate, lines)):
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
@@ -1037,6 +1041,8 @@ class _Scanner:
                 if c.sensitive or c.unreadable or c.coded:
                     continue
                 vals = values.get(key, [])
+                if self.judged_at_source:  # a finished layer: this rule judged its columns at the real source already
+                    continue
                 if not self.policy.is_opaque_id_column(vals, distinct_share):
                     continue
                 mine = sets[key]
@@ -1397,12 +1403,18 @@ class _Scanner:
         self._report_bad_values(tables)
         return exempt
 
-    def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str]) -> int:
+    @staticmethod
+    def _one_line_each(aggregate: dict[str, Any], total: int) -> bool:
+        """A column holds a different value in every row: a list with one line for each thing, its key declared or not."""
+        return total > 1 and any(k[0] == "d" and k[1:].isdigit() and v is not None and int(v) == total
+                                 for k, v in aggregate.items())
+
+    def _min_rows(self, t: TableInfo, total: int, column: str, declared: Collection[str], one_each: bool = False) -> int:
         """How many filled values a column needs to be checked. A whole lookup table of places or branches (with a primary
-        key, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
+        key or one line for each thing, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
         The same holds for a key that points at such a table (its words name it). Every other short column stays hidden."""
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
-        if not (0 < total < needed and t.primary_key):
+        if not (0 < total < needed and (t.primary_key or one_each)):
             return needed
         from autorag.engine import generated_measures as gm  # late: generated_measures imports this module
 
@@ -1498,15 +1510,18 @@ def scan(
     catalog_page_rows: int | None = None,
     selected_tables: Sequence[str] | None = None,
     write_output: bool = True,
+    judged_at_source: bool = False,
 ) -> Snapshot:
     """Run the two-phase structure scan and return a snapshot that holds no sensitive value.
 
     `selected_tables` (None/empty = all) limits the tables BEFORE profiling; `write_output=False` writes no file
-    (the refresh path stores the snapshot only inside a published generation)."""
+    (the refresh path stores the snapshot only inside a published generation).
+    `judged_at_source`: the file read is a finished layer; a code column left open at the real source stays open."""
     svc = config_service or ConfigService()
     cfg = config or svc.load()
     return _Scanner(
-        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output
+        catalog_connector, data_connector_factory, svc, cfg, audit_store, catalog_page_rows, selected_tables, write_output,
+        judged_at_source,
     ).run()
 
 
