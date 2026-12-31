@@ -1581,6 +1581,8 @@ answer:
     last_year: ["last year"]
     this_month: ["this month"]
     last_month: ["last month"]
+    yesterday: ["yesterday"]
+    last_week: ["last week"]
     previous_year: ["the previous year", "the year before"]
     previous_month: ["the previous month", "the month before"]
   # Topic: answers. Plain name: "Words that leave something out". A reading cannot express it and says so. Editable list.

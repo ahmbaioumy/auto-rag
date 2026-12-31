@@ -295,6 +295,15 @@ def _by_source(seen, periods, lists: _Lists):
     return telling, meanings, support, name
 
 
+_NUMBER_OR_DAY = re.compile(r"\d{4}-\d\d-\d\d([ T][\d:.+]*)?|-?\d+(\.\d+)?")
+
+
+def _kind_column(rows: list[tuple], at: int) -> bool:
+    """A column that can say which part of a list explains a column is written in words. Numbers and days (an amount, a
+    record number, a date) pick a few lines of a list of records by chance, and they would then pass for a code list."""
+    return any(not _NUMBER_OR_DAY.fullmatch(str(row[at]).strip()) for _table, row in rows if row[at] is not None)
+
+
 def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None], lists: _Lists, per_source: bool = True):
     """A list whose rows give every written code of every month exactly one meaning, and two codes two meanings."""
     best = None
@@ -310,7 +319,7 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
             for text in others:
                 if key == text:
                     continue
-                filters = [None] + [(d, v) for d in others if d not in (key, text)
+                filters = [None] + [(d, v) for d in others if d not in (key, text) and _kind_column(rows, d)
                                     for v in sorted({r[d] for _t, r in rows if r[d] is not None})]
                 for only in filters:
                     matched = _match(seen, periods, rows, month, key, text, only)
