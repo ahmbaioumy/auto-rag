@@ -480,6 +480,9 @@ class Flow:
             raise RuntimeError("no figures were prepared")
         if not self.button(page, "BUILD-REVIEW-PUBLISH").count():
             raise RuntimeError("nothing can be published: " + " ".join(page.locator("main").inner_text().split())[:600])
+        for box in page.locator("input[name=without]").all():  # tables not used: publishing without them is said
+            box.check()
+            clicks += 1
         self.press(page, self.button(page, "BUILD-REVIEW-PUBLISH"), SLOW)
         clicks += 1
         self.shot(page, "32-published")

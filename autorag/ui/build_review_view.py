@@ -98,7 +98,9 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             body += '<p class="works">{}</p>{}'.format(_say(t, "BUILD-REVIEW-PUBLISHED"),
                                                       _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
         elif data.get("can_publish"):
-            body += _form("publish", guard, _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
+            said = '<p><label><input type="checkbox" name="without" value="yes" required> {}</label></p>'.format(
+                _say(t, "BUILD-REVIEW-PUBLISH-WITHOUT")) if (data.get("tables") or {}).get("left") else ""
+            body += _form("publish", guard, said + _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
         body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))

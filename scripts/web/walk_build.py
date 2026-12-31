@@ -238,6 +238,8 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
     pages.look("ready")
     if rs.text("BUILD-REVIEW-READY") not in page.locator("main").inner_text():
         pages.finding("ready", "the page does not say ready to publish")
+    for box in page.locator("input[name=without]").all():
+        box.check()
     pages.press(page.get_by_role("button", name=rs.text("BUILD-REVIEW-PUBLISH"), exact=True))
     clicks += 1
     pages.look("published")

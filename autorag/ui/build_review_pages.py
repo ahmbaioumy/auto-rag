@@ -109,6 +109,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return "invalid"
         return service.set_private_open(admin, column_id, action == "open")
 
+    def publish(service: Any, admin: str, form: dict[str, str]) -> str:
+        if set(form) - {"csrf_token", "without"} or form.get("without", "yes") != "yes":
+            return "invalid"
+        return service.publish(admin, without="without" in form)
+
     def plain(operation: Any):
         def run(service: Any, admin: str, form: dict[str, str]) -> str:
             return operation(service, admin) if set(form) == {"csrf_token"} else "invalid"
@@ -118,7 +123,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             ("answer", "build_review_answer", answer), ("batch", "build_review_batch", batch),
             ("private", "build_review_private", private),
             ("finish", "build_review_finish", plain(lambda service, admin: service.finish(admin))),
-            ("publish", "build_review_publish", plain(lambda service, admin: service.publish(admin))),
+            ("publish", "build_review_publish", publish),
             ("retry", "build_review_retry", plain(lambda service, admin: service.build_again(admin, False))),
             ("use-anyway", "build_review_inconsistent", plain(lambda service, admin: service.build_again(admin, True)))):
         def endpoint_for(name: str, run: Any):
