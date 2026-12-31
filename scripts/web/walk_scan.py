@@ -235,6 +235,10 @@ def main() -> int:
             empty = desk.evaluate("() => [...document.querySelectorAll('tr[data-row]')].filter(r => !r.dataset.shown)"
                                   ".every(r => !r.querySelector('input[type=text]').value)")
             check(f"{kind} a field without one agreed reading is empty", empty)
+            marked = desk.evaluate("() => [...document.querySelectorAll('tr[data-row] mark')].map(m => "
+                                   "m.closest('tr')).map(r => !!r.dataset.shown && "
+                                   "r.querySelector('input[type=text]').value === r.dataset.shown)")
+            check(f"{kind} a value with one differing reading is filled and marked", all(marked), len(marked))
             phone = signed_in(390)
             look(phone, f"{kind}-phone")
             wide = phone.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")

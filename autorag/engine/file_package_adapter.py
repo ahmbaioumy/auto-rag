@@ -370,7 +370,7 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
                                   "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
-                                  "readings": list(cell.readings), "agree": cell.agree,
+                                  "readings": list(cell.readings), "agree": cell.agree, "proposal": cell.proposal,
                                   "row_name": _row_name(row, columns, position),
                                   "proofs": _public_sum_proofs(scanned, columns, row.page),
                                   "review_page_size": int(context.svc.engine_setting("sources_admin", "ocr_review_page_values")),

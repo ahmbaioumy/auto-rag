@@ -193,10 +193,10 @@ def dump(output: Path) -> None:
     (output / "ocr_readings.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
 
 
-def click_cost(words, truth, limit: float) -> list[tuple[bool, bool, bool]]:
+def click_cost(words, truth, limit: float) -> list[tuple[bool, bool, bool, bool]]:
     """For every doubtful place of a page (the pieces of one printed number are one row of the review page):
-    (the head tick takes it, it differs from the first reading once it is right, no shown reading is right so it has
-    to be typed)."""
+    (the head tick takes it, its row needs a click of its own, no shown reading is right so it has to be typed, the
+    right value differs from the first reading). A proposed value counts as taken by the head tick."""
     places: dict[object, list] = {}
     for word in words:
         if not (ocr_reader._is_unsure(word, limit) and ocr_reader._NUMBER_RE.search(word.text)):
@@ -217,7 +217,10 @@ def click_cost(words, truth, limit: float) -> list[tuple[bool, bool, bool]]:
             ocr_reader.same_reading(text, other) for other in others)
         head = agree and all(word.unsure in ("", "low_confidence") for word in found)
         first = "" if all(word.unsure == "one_reading_only" for word in found) else text
-        result.append((head, first != right, right not in (text, *others)))
+        proposal = found[0].proposal if len(found) == 1 else ""
+        head = head or bool(proposal)
+        fix = (proposal or first) != right
+        result.append((head, not head or fix, right not in (text, *others), first != right))
     return result
 
 
@@ -227,13 +230,29 @@ def clicks_of(found: list, size: int) -> tuple[int, dict]:
     total = 0
     for start in range(0, len(found), size):
         part = found[start:start + size]
-        total += any(head for head, _c, _t in part) + sum(not head or changed for head, changed, _t in part) \
-            + 1 + any(changed for _h, changed, _t in part)
-    return total, {"head_tick_takes": sum(head for head, _c, _t in found),
-                   "one_click_each": sum(not head or changed for head, changed, _t in found),
-                   "of_them_typed": sum(typed for _h, _c, typed in found)}
+        total += any(item[0] for item in part) + sum(item[1] for item in part) + 1 + any(item[3] for item in part)
+    return total, {"head_tick_takes": sum(item[0] for item in found),
+                   "one_click_each": sum(item[1] for item in found),
+                   "of_them_typed": sum(item[2] for item in found)}
 
 
+def proposals(words, truth) -> tuple[int, list[tuple[str, str]]]:
+    """(how many values the app would fill in although one reading differs, those that are not what is printed)."""
+    count, wrong = 0, []
+    for word in words:
+        if not word.proposal:
+            continue
+        count += 1
+        here = [text.replace(" ", "") for text, (left, top, r, bottom) in truth
+                if min(r, word.left + word.width) - max(left, word.left) > 0
+                and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3]
+        if not any(ocr_reader.same_reading(text, word.proposal) for text in here):
+            wrong.append((", ".join(here) or "(no number there)", word.proposal))
+    return count, wrong
+
+
+# The rule for proposals was chosen on the pages of QUALITIES. These were not looked at before it was fixed.
+UNSEEN = {"clean": (20000, 400), "medium": (21000, 200), "bad": (22000, 200)}
 CUTS = (150, 250)  # one number cut out of the page and read once more, at these sizes (percent)
 
 
@@ -325,11 +344,12 @@ def measure_classes(output: Path, part: str) -> None:
     reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
     further = ocr_reader.parse_readings(str(svc.engine_setting("sources_admin", "ocr_extra_readings")))
     if part == "dense":
-        pages = [(index, None) for index in range(13000, 13005)]
+        pages = [(index, None) for index in range(23000, 23010)]
     else:
-        kind, first_page, count = next(q for q in QUALITIES if q[0].startswith(part))
+        kind = next(q for q in QUALITIES if q[0].startswith(part))[0]
+        first_page, count = UNSEEN[part]
         pages = [(index, kind) for index in range(first_page, first_page + count)]
-    places, numbers, wrong_sure = [], 0, 0
+    places, numbers, wrong_sure, proposed, proposed_wrong = [], 0, 0, 0, []
     started = time.perf_counter()
     for index, kind in pages:
         image, truth = dense_page(index) if kind is None else page(index, kind)
@@ -340,10 +360,16 @@ def measure_classes(output: Path, part: str) -> None:
         others = [ocr_reader.read_scaled(image, svc=svc, percent=size, page_mode=m) for size, m in further]
         judged = ocr_reader.mark_ink_beside(image, ocr_reader.judge_words(first, others, **settings), reach=reach)
         wrong_sure += len(score(judged, truth, settings["minimum_confidence"])[0])
+        count, wrong = proposals(ocr_reader.propose(image, judged, svc=svc), truth)
+        proposed += count
+        proposed_wrong += [(index, *item) for item in wrong]
         places += [{**place, "page": index} for place in
                    places_of(image, judged, truth, settings["minimum_confidence"], svc=svc)]
     print(f"CLASSES [{part}] pages={len(pages)} numbers={numbers} doubtful={len(places)} wrong_sure={wrong_sure} "
           f"seconds_per_page={(time.perf_counter() - started) / len(pages):.1f}")
+    print(f"PROPOSAL [{part}] n={proposed} right={proposed - len(proposed_wrong)}")
+    for index, expected, got in proposed_wrong:
+        print(f"PROPOSALWRONG [{part}] page {index}: printed {expected!r} proposed {got!r}")
     classes(places, part)
     output.mkdir(exist_ok=True)
     (output / f"ocr_places_{part}.json").write_text(json.dumps(places, ensure_ascii=False), encoding="utf-8")
@@ -372,6 +398,7 @@ def run() -> None:
         reasons: dict[str, int] = {}
         doubted, asking = 0, 0  # for the clicks of the review page
         costs: list = []
+        before: list = []
         for index in range(first_page, first_page + count):
             image, truth = page(index, kind)
             numbers += len(truth)
@@ -402,7 +429,8 @@ def run() -> None:
                             wrong_lines += [(kind, index, expected, got) for expected, got in wrong]
                             doubted += len(asked)
                             asking += bool(asked)
-                            costs += click_cost(judged, truth, limit)
+                            before += click_cost(judged, truth, limit)
+                            costs += click_cost(ocr_reader.propose(image, judged, svc=svc), truth, limit)
                             for item in asked:
                                 key = item.unsure or "low_confidence"
                                 reasons[key] = reasons.get(key, 0) + 1
@@ -413,6 +441,7 @@ def run() -> None:
             print(f"NUMBERS [{kind}] {label}: wrong_sure={total['wrong']} right_sure={total['right']} "
                   f"({100 * total['right'] / numbers:.1f}%) pages_asked={total['asked']} of {count}")
         print(f"NUMBERS [{kind}] why the chosen setting asks: {reasons}")
+        print("CLICKS before [{}] pages={} clicks=%d %s".format(kind, count) % clicks_of(before, size))
         clicks, how = clicks_of(costs, size)
         print(f"CLICKS [{kind}] {count} pages as one document: doubtful numbers={doubted} on {asking} pages, "
               f"review pages={math.ceil(doubted / size)}, clicks={clicks} {how}")
@@ -432,6 +461,8 @@ def run() -> None:
         wrong_lines += [("dense clean", index, expected, got) for expected, got in wrong]
         asked = sum(1 for item in judged if ocr_reader._is_unsure(item, chosen_limit)
                     and ocr_reader._NUMBER_RE.search(item.text))
+        print("CLICKS before [dense] page=%d clicks=%d %s" % (index, *clicks_of(click_cost(judged, truth, chosen_limit), size)))
+        judged = ocr_reader.propose(image, judged, svc=svc)
         print(f"DENSE page {index}: numbers={len(truth)} wrong_sure={len(wrong)} right_sure={len(right)} "
               f"doubtful={asked} clicks=%d %s" % clicks_of(click_cost(judged, truth, chosen_limit), size))
     print(f"SECONDS per page {seconds / pages_done:.2f}")

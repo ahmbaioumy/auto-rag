@@ -590,3 +590,36 @@ def test_a_slanted_page_is_turned_level():
         draw.rectangle((60, y, 740, y + 10), fill=0)
     assert ocr_reader.skew_angle(image, 3.0) == 0.0
     assert abs(ocr_reader.skew_angle(image.rotate(1.5, fillcolor=255), 3.0) + 1.5) <= 0.25
+
+
+def test_a_value_is_proposed_only_when_one_reading_differs_and_the_cut_out_confirms_it(monkeypatch):
+    from PIL import Image
+
+    from autorag.engine import ocr_reader
+
+    class Settings:
+        def engine_setting(self, _section, key):
+            return {"ocr_cut_reading_percent": 150, "ocr_cut_reading_border_px": 30, "ocr_ink_reach_ratio": 0}[key]
+
+    def word(text, others, why="readings_differ"):
+        return ocr_reader.OCRWord(text, 10, 10, 40, 20, 95.0, unsure=why, other_texts=others)
+
+    seen = {"again": "18"}
+    monkeypatch.setattr(ocr_reader, "cut_reading", lambda *_args, **_more: seen["again"])
+
+    def proposal(item):
+        found, = ocr_reader.propose(Image.new("L", (100, 50), 255), [item], svc=Settings())
+        assert found.unsure == item.unsure  # a proposal never makes a number sure
+        return found.proposal
+
+    assert proposal(word("18", ("18", "13"))) == "18"
+    assert proposal(word("18", ("18", ""))) == "18"
+    assert proposal(word("13", ("18", "18"))) == "18"
+    assert proposal(word("18", ("13", "19"))) == ""  # all differ
+    assert proposal(word("18", ("", ""))) == ""  # only one reading
+    assert proposal(word("18", ("18", "13"), "split_number")) == ""
+    assert proposal(word("“18", ("“18", "13"))) == ""  # a mark the program could not name
+    seen["again"] = "~18"
+    assert proposal(word("18", ("18", "13"))) == ""
+    seen["again"] = "13"
+    assert proposal(word("18", ("18", "13"))) == ""

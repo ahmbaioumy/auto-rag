@@ -34,6 +34,7 @@ class OCRWord:
     alternate_text: str = ""  # the second OCR reading at this place, when it differs
     readings_agree: bool = False  # at least one second reading found this number in the same form
     other_texts: tuple[str, ...] = ()  # what each further reading read at this place ("" = nothing)
+    proposal: str = ""  # the value to fill in for the admin where one reading differs; never used without the admin
 
 
 @dataclass(frozen=True)
@@ -631,6 +632,62 @@ def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int 
     return tuple(marked)
 
 
+def _majority(word: OCRWord) -> str:
+    """The number that all page readings but one saw, when the one left over reads something else or nothing.
+    "" = there is no such number, or something beside the text of a reading is no part of a number."""
+    readings = [word.text, *word.other_texts]
+    numbers = [text.replace(" ", "") for text in readings if _NUMBER_RE.search(text)]
+    for value in numbers:
+        same = [text for text in numbers if same_reading(value, text)]
+        if len(same) < 2 or len(same) != len(readings) - 1 or not _NUMBER_RE.fullmatch(value):
+            continue
+        if len(numbers) < len(readings) and not same_reading(word.text.replace(" ", ""), value):
+            return ""  # the first reading saw nothing: a case that was not measured
+        return value
+    return ""
+
+
+def cut_reading(image, word: OCRWord, *, svc, percent: int, border: int,
+                stop: Callable[[], bool] | None = None) -> str:
+    """One number cut out of the page, made larger and read once more as a single line."""
+    from PIL import Image, ImageOps
+
+    margin = word.height // 4
+    part = image.crop((max(0, word.left - margin), max(0, word.top - margin),
+                       min(image.width, word.left + word.width + margin),
+                       min(image.height, word.top + word.height + margin))).convert("L")
+    part = part.resize((max(1, part.width * percent // 100), max(1, part.height * percent // 100)),
+                       Image.Resampling.BICUBIC)
+    part = ImageOps.expand(part, border=border, fill=255)
+    return "".join(item.text for item in read_once(part, svc=svc, page_mode=7, stop=stop)).replace(" ", "")
+
+
+def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """Where the page readings differ in one of them only, the number is cut out and read once more. Only when that
+    reading gives the same number, and no unread mark stands beside it, is it offered to the admin filled in. The word
+    stays unsure: the admin looks at the picture and decides."""
+    words = tuple(words)
+    percent = int(_setting(svc, "ocr_cut_reading_percent"))
+    if not percent:
+        return words
+    border = int(_setting(svc, "ocr_cut_reading_border_px"))
+    found: dict[int, str] = {}
+    for index, word in enumerate(words):
+        value = _majority(word) if word.unsure == "readings_differ" else ""
+        if not value:
+            continue
+        again = cut_reading(image, word, svc=svc, percent=percent, border=border, stop=stop)
+        if _NUMBER_RE.fullmatch(again) and same_reading(again, value):
+            found[index] = value
+    if not found:
+        return words
+    checked = mark_ink_beside(image, [replace(word, unsure="", text=found[index]) if index in found else word
+                                      for index, word in enumerate(words)],
+                              reach=float(_setting(svc, "ocr_ink_reach_ratio")))
+    return tuple(replace(word, proposal=found[index]) if index in found and not checked[index].unsure else word
+                 for index, word in enumerate(words))
+
+
 def skew_angle(image, maximum: float, step: float = 0.25) -> float:
     """The small turn that makes the printed lines level: the one where dark and light rows differ most. 0 = level."""
     from PIL import Image, ImageOps
@@ -670,6 +727,7 @@ def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> 
     others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
     words = judge_words(first, others, **settings)
     words = mark_ink_beside(image, words, reach=float(_setting(svc, "ocr_ink_reach_ratio")))
+    words = propose(image, words, svc=svc, stop=stop)
     return _attach_review_crops(words, image, settings["minimum_confidence"],
                                 int(_setting(svc, "ocr_review_crop_max_pixels")))
 

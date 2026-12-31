@@ -236,7 +236,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_build_review_pages.py autorag/tests/test_build_review_service.py autorag/tests/test_file_package_adapter.py autorag/tests/test_scan_build.py
+          python -m pytest -q -rs -p no:cacheprovider autorag/tests/test_build_review_pages.py autorag/tests/test_build_review_service.py autorag/tests/test_file_package_adapter.py autorag/tests/test_scan_build.py autorag/tests/test_ocr_reader.py autorag/tests/test_reader_registry.py autorag/tests/test_sources_page.py autorag/tests/test_config.py
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   # how often the value that readings agree on is right, class by class (measurement only)
   ocrclicks:

@@ -218,7 +218,8 @@ def _scan_row(cell: Mapping[str, Any], sent: Mapping[str, str] | None, t: Callab
         value, skip = sent.get(key, ""), "skip:" + key in sent
         mark, pick = sent.get("mark:" + key, ""), sent.get("pick:" + key, "")
     typed = value.strip()
-    state = "skip" if skip else "own" if (typed or pick) and (typed or pick) != shown else \
+    chosen = typed if typed and typed != shown else pick or typed
+    state = "skip" if skip else "own" if chosen and chosen != shown else \
         "ok" if typed and mark == "ok" else "open"
     pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
                        for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
@@ -226,6 +227,8 @@ def _scan_row(cell: Mapping[str, Any], sent: Mapping[str, str] | None, t: Callab
     said = []
     if not found:
         said.append(_say(t, "BUILD-REVIEW-SCAN-NOTHING"))
+    elif cell.get("proposed"):
+        said.append("<mark>{}</mark>".format(_say(t, "BUILD-REVIEW-SCAN-ONE-DIFFERS")))
     elif not cell["agree"] and len(found) == 1:
         said.append(_say(t, "BUILD-REVIEW-SCAN-ONE-READING"))
     elif not cell["agree"]:

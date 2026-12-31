@@ -416,3 +416,19 @@ def test_a_column_left_out_for_mixed_kinds_is_said_on_the_page(built, tmp_path):
     assert [c["column"] for c in data["mixed"]] == ["Calls"] and len(data["question"]["other"]["cells"]) == 2
     html = build_review_view.page(data, lambda key, **values: "{} {}".format(key, values), "t")
     assert "BUILD-REVIEW-SCAN-MIXED {'column': 'Calls', 'table': 'report'}" in html.replace("&#x27;", "'")
+
+
+def test_a_proposed_value_is_filled_and_stored_and_shown_where_it_is_not_the_first_reading(built, tmp_path):
+    world, _outcome = built
+    cells = _scan_cells(("13", "7"))
+    cells[0].update(readings=["13", "18"], agree=False, proposal="18", why="readings_differ")
+    journal, service = _scan_run(tmp_path, world, cells)
+    item = service.page(0)["question"]
+    first = item["other"]["cells"][0]
+    assert (first["value"], first["shown"], first["proposed"], first["look"]) == ("18", "18", True, False)
+    # "all right" without fields would store the first reading: refused
+    assert service.answer("ada", item["id"], item["proposal_hash"], "right", {}, False, None, item["seen"])[0] == "invalid"
+    result, shown = _save(service, item, _ticked(item))
+    assert result == "confirm" and [(c["read"], c["value"]) for c in shown["changes"]] == [("13", "18")]
+    assert _save(service, item, _ticked(item), True, shown["confirmation_hash"])[0] == "saved"
+    assert json.loads(journal.answer_records()[item["id"]]["verbatim"])["scan"] == {"cell:0": "18", "cell:1": "7"}

@@ -242,13 +242,15 @@ class BuildReviewService:
 
     @staticmethod
     def _judged_cell(read: str, source: Mapping[str, Any]) -> dict[str, Any]:
-        """What the readings saw at one place. `shown`: the value filled in, only when every reading saw it."""
+        """What the readings saw at one place. `shown`: the value filled in, when every reading saw it, or when one
+        differs and the number cut out and read again confirms the others (`proposed`)."""
         cell = {**source, "read": read}
         agree = scan_answers.agrees(cell)
         found = scan_answers.readings(cell)
         if any(any(ch.isdigit() for ch in text) for text in found):  # "TTA" read for a number is no choice to offer
             found = [text for text in found if any(ch.isdigit() for ch in text)]
-        return {"readings": found, "agree": agree, "shown": read if agree else "",
+        proposal = "" if agree else source.get("proposal", "")
+        return {"readings": found, "agree": agree, "shown": read if agree else proposal, "proposed": bool(proposal),
                 "why": source.get("why", ""), "look": scan_answers.needs_look(cell)}
 
     def _resolve(self, question: Question, fields: Mapping[str, str]) -> tuple[str, Any]:
@@ -273,7 +275,7 @@ class BuildReviewService:
                 value = ""
             elif typed and typed != shown:
                 value = typed
-            elif pick and not typed:
+            elif pick and (not typed or pick != shown):
                 value = pick
             elif shown and typed == shown and fields.get("mark:" + key) == "ok":
                 value = shown
@@ -393,7 +395,7 @@ class BuildReviewService:
                 held = self._scan_cells()
                 values = next(c for c in question.choices if c.id == "other").effect.values
                 if fields or not all(self._judged_cell(v.value[3], held.get((v.value[1], v.value[2]), {}))["shown"]
-                                     for v in values):
+                                     == v.value[3] != "" for v in values):
                     return "invalid", {}
         else:
             changes = None

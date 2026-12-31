@@ -26,6 +26,7 @@ class ScanCell:
     second_read: str = ""
     readings: tuple[str, ...] = ()  # every different thing the readings saw here, the first reading first
     agree: bool = False  # something was read and every reading saw the same
+    proposal: str = ""  # filled in for the admin where one reading differs
 
 
 @dataclass(frozen=True)
@@ -151,7 +152,8 @@ def page_table(words: Sequence[OCRWord], *, page: int, minimum_confidence: float
                              else w.doubt or w.confidence < text_confidence for w in cell),
                          tuple(w.review_crop for w in cell if w.review_crop),
                          next((w.unsure or "low_confidence" for w in cell if w.unsure or w.doubt), ""),
-                         " ".join(w.alternate_text for w in cell if w.alternate_text), *_readings(cell))
+                         " ".join(w.alternate_text for w in cell if w.alternate_text), *_readings(cell),
+                         proposal=cell[0].proposal if len(cell) == 1 else "")
                 for cell in found), weak))
         proofs = _sum_proofs(lines, spans, page=page, total_words=total_words,
                              minimum_confidence=minimum_confidence) if sum_proofs else ()

@@ -54,7 +54,7 @@ def agrees(cell: Mapping[str, Any]) -> bool:
 
 def needs_look(cell: Mapping[str, Any]) -> bool:
     """The tick in the head of the list leaves such a value alone."""
-    return not agrees(cell) or cell.get("why", "") in _LOOK
+    return not (agrees(cell) or cell.get("proposal")) or cell.get("why", "") in _LOOK
 
 
 def _shape(cell: Mapping[str, Any]) -> tuple:

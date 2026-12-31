@@ -520,6 +520,22 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-INK-BESIDE
+  ocr_cut_reading_percent:
+    name: "Size of a doubtful number read once more (percent)"
+    default: 150
+    recommended: 150
+    range: [0, 400]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CUT-READING
+  ocr_cut_reading_border_px:
+    name: "White space around a number read once more (pixels)"
+    default: 30
+    recommended: 30
+    range: [0, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CUT-BORDER
   ocr_total_words:
     name: "Words that name a total line in a scanned table"
     default: "total,sum,المجموع,الإجمالي,إجمالي"
