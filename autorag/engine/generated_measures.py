@@ -1123,7 +1123,7 @@ def per_row_of(column: str, info: discovery.ColumnInfo, settings: Settings) -> s
             or set(re.findall(r"[a-z]+", said)) & settings.result_description_words):
         return "name"
     claims = (*settings.amount_words, *settings.money_words, *settings.quantity_words, *settings.stock_words)
-    return "values" if info.part_of_one and not _has(column, claims) else ""
+    return "values" if (info.part_of_one or info.beside_count) and not _has(column, claims) else ""
 
 
 def _allowed(column: str, settings: Settings, number: bool = True, role: str = "", single: bool = False,

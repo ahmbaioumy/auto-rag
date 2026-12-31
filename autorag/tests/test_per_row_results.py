@@ -193,3 +193,50 @@ def test_an_old_yes_to_the_average_is_asked_again_and_says_why(fuel):
     assert not proposal.decision and gm.is_asked(proposal) and "before" in proposal.reason, proposal
     assert _ran(app, "SELECT AVG(avg_price) FROM daily_fuel")[0] is None
     assert _hand(app, "SELECT COUNT(*) FROM daily_fuel")[0][1] == Decimal(len(DAYS))
+
+
+def _clinic(db) -> None:
+    """Nothing in a name, a sign or another column says that `fill` is a per cent; the table counts patients in a column."""
+    rng = random.Random(36)
+    db.execute("CREATE TABLE wards (ward_day_id INTEGER PRIMARY KEY, ward TEXT NOT NULL, patient_count INTEGER NOT NULL, "
+               "fill REAL NOT NULL, linen_kilos REAL NOT NULL)")
+    db.executemany("INSERT INTO wards VALUES (?,?,?,?,?)",
+                   [(i, ("east", "west")[i % 2], rng.randrange(1, 60), round(rng.uniform(40, 99), 1),
+                     round(rng.uniform(300, 900), 2)) for i in range(1, 91)])
+
+
+clinic = _app("clinic", _clinic)
+
+
+def test_a_column_to_a_hundred_beside_a_count_is_a_question(clinic):
+    world, app = clinic
+    proposal = _proposal(world, "wards.fill")
+    assert gm.is_asked(proposal) and gm.EACH in proposal.allowed, proposal
+    assert _ran(app, "SELECT AVG(fill) FROM wards")[0] is None
+    assert _proposal(world, "wards.linen_kilos").kind != gm.P_RESULT
+    gm.confirm_one(world.store, world.model(), "wards.fill", gm.EACH, by="admin")
+    _check(app, "SELECT AVG(fill) FROM wards", "SELECT AVG(fill) FROM wards")
+
+
+def test_a_plain_average_says_how_many_rows(clinic):
+    _world, app = clinic
+    said = _average_notes(app, "SELECT AVG(linen_kilos) FROM wards WHERE ward = 'east'")
+    want = _hand(app, "SELECT COUNT(*) FROM wards WHERE ward = 'east'")[0][1]
+    assert any(f"Average of {want} rows" in text for text in said), said
+
+
+def _average_notes(app, statement: str):
+    _path, engine, user = app
+    way = engine._confirm_way  # noqa: SLF001
+    engine._tls.catalogue = None  # noqa: SLF001
+    catalogue = engine.catalogue_now()
+    engine._tls.catalogue = catalogue  # noqa: SLF001
+    layer = confirm_way.Layer(catalogue, way.way._listing(catalogue, user), "")  # noqa: SLF001
+    made = way._read(layer, statement)  # noqa: SLF001
+    assert made[0] == "plan", made
+    kind, statements = made[1], made[2]
+    form, joins = statements[0]
+    out, _rows = way.figures(confirm_way.Reading(form, tuple(joins), "", (), kind,
+                                                 tuple((f, tuple(j)) for f, j in statements)), user)
+    assert out.message_id is None, out.message
+    return out.note_texts

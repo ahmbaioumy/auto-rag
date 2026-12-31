@@ -28,6 +28,7 @@ _MAY_QUERY = {
     "engine/join_evidence.py": "build time: how tables join",
     "engine/knowledge_refresh.py": "build and daily update: capture of the knowledge layer",
     "ui/sources_pages.py": "the admin's connection test",
+    "engine/shapes.py": "what must hold before a figure over parts, and the counts said beside a time figure (guarded release)",
 }
 _MAY_PLAN = {"engine/answer_engine.py", "engine/metric_builder.py"}
 _AROUND_THE_CORE = {"engine/answer_loop.py", "engine/loop_tools.py", "engine/ai_path.py", "engine/ask_back.py", "app_main.py"}

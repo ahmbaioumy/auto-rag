@@ -147,7 +147,7 @@ _NOTE_IDS = {
     "calc_no_base": "CALC-NOTE-NO-BASE", "calc_missing_days": "CALC-NOTE-MISSING-DAYS",
     "calc_window": "CALC-NOTE-WINDOW", "calc_empty": "CALC-NOTE-EMPTY",
     "version_said": "VERSION-NOTE-USED", "version_only": "VERSION-NOTE-ONLY", "version_newest": "VERSION-NOTE-NEWEST",
-    "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
+    "average_rows": "AVG-NOTE-ROWS", "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
     "filter_elsewhere": MSG_FILTER_ELSEWHERE,
@@ -1454,9 +1454,26 @@ class AnswerEngine:
             out, call = self._calculate_one(prepared, principal_id, asked.period())
             if prepared.text and not prepared.groups and out.message_id is None:
                 out = self._both_numbers(out, call.rows, prepared, principal_id, asked.period())
+            if asked.operation == gm.OP_AVG and not asked.per and not prepared.daily and out.message_id is None:
+                out = self._average_of(out, prepared, principal_id, asked.period())
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    def _average_of(self, out: Answer, prepared: cg.Prepared, principal_id: str,
+                    period: tuple[_dt.date, _dt.date] | None) -> Answer:
+        """A plain average says how many rows it is over, and that each counts the same: the mean of unequal things reads
+        otherwise. The rows are counted on the guarded path with the same filters; what can not be counted is not said."""
+        if not prepared.spec.formula.startswith("AVG("):
+            return out
+        counting = replace(prepared, operation=gm.OP_SUM, groups=(), extra=(), keyed=(), numbered=(), open_keys=(), overlap=False,
+                           unnamed=False, spec=replace(prepared.spec, formula="COUNT(" + prepared.spec.formula[4:]))
+        asked_for = getattr(self._tls, "asked_for", None)
+        counted, call = self._calculate_one(counting, principal_id, period)
+        self._tls.asked_for = asked_for
+        if counted.message_id or not call.rows or not call.rows[0][1]:
+            return out
+        return _noted(out, AnswerNote("average_rows", (("n", call.rows[0][1]),), _NOTE_IDS["average_rows"]))
 
     def few_persons(self, column: str, value: str, principal_id: str) -> bool:
         """refuse36: `value` of `column` ("table.column") is held by fewer persons than the calculation shows this person

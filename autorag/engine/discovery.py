@@ -147,6 +147,9 @@ class ColumnInfo(_SnapModel):
     # the column tells several versions of the same figures apart (`versions_of`): their stored values, oldest first where
     # they can be ordered
     versions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
+    # decimals from 0 up to the whole of a per cent, in a table that also counts something: it may be a share that no name,
+    # sign or other column of the row tells
+    beside_count: bool = Field(default=False, exclude_if=lambda value: not value)
 
     @property
     def about_a_person(self) -> bool:
@@ -1251,6 +1254,24 @@ class _Scanner:
         share = float(self.svc.engine_setting("generated_measures", "version_unique_share"))
         return count(keys) < rows and count((*keys, v.name)) >= share * rows
 
+    def _may_be_share(self, t: TableInfo, column: ColumnInfo, low: Any, high: Any) -> bool:
+        def setting(key: str) -> Any:
+            return self.svc.engine_setting("generated_measures", key)
+
+        def whole_number(type_name: Any) -> bool:
+            return str(type_name or "").split("(")[0].strip().casefold() in {str(x).casefold() for x in setting("integer_types_without_fraction")}
+
+        counted = {str(w).casefold() for w in (*setting("quantity_words"), *setting("amount_words"))}
+        try:
+            lowest, highest = float(low), float(high)
+        except (TypeError, ValueError):
+            return False
+        if (self._family(column.type_name) != "number" or whole_number(column.type_name)
+                or not 0 <= lowest <= highest <= float(setting("quotient_percent_whole"))
+                or highest <= float(setting("score_group_max_range"))):
+            return False
+        return any(c is not column and whole_number(c.type_name) and counted & set(_words(c.name)) for c in t.columns)
+
     def min_max(self, conn: ReadOnlySqlConnector, t: TableInfo) -> None:
         ref = self._ref(t.schema_name, t.name)
         eligible = [
@@ -1288,6 +1309,7 @@ class _Scanner:
             # S8-M1: the privacy check only saw a sample, so the lowest/highest value of the whole table is checked again here,
             # once at the source. The snapshot (JSON) and the HTML report both read this masked value.
             c.share_of_one = _between_zero_and_one(row.get(f"lo{i}"), row.get(f"hi{i}"))
+            c.beside_count = self._may_be_share(t, c, row.get(f"lo{i}"), row.get(f"hi{i}"))
             c.min_value, c.max_value = self._mask_sample(row.get(f"lo{i}")), self._mask_sample(row.get(f"hi{i}"))
 
     def quotients(self, conn: ReadOnlySqlConnector, t: TableInfo) -> None:
