@@ -353,7 +353,10 @@ class FiveDatabases(unittest.TestCase):
                             want = conn.execute(f"SELECT {'SUM(' + column + ')' if column else 'COUNT(*)'} "
                                                 f"FROM {table}").fetchone()[0]
                         said = [Decimal(n.replace(",", "")) for n in re.findall(r"-?\d[\d,]*(?:\.\d+)?", out.text)]
-                        self.assertIn(Decimal(str(want)), said, (draft["question"], out.text))
+                        # amounts in several currencies are one figure per currency, never added together (core-ccbuild 5)
+                        parts = [Decimal(n.replace(",", "")) for n in re.findall(r"^[A-Z]{3}: (-?[\d,.]+)$", out.text, re.M)]
+                        self.assertTrue(Decimal(str(want)) in said or len(parts) > 1 and sum(parts) == Decimal(str(want)),
+                                        (draft["question"], out.text, want))
 
 
 if __name__ == "__main__":
