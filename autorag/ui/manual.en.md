@@ -120,6 +120,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 ## Glossary
 
 - Description list: a file of item names and descriptions that an administrator reviews before a new Build and Publish uses the confirmed text.
+- Tick and cross: where the app proposes something, the tick says it is correct and the cross says it is not. The two signs above the list do the same for all rows you can see; rows that need your own look are left out. A cross opens the other choices. Nothing is kept until you press Save.
 - AI model: the part of the app that can help read a question.
 - AI profile: how much the app asks of the AI model, chosen to fit this PC.
 - Token: a piece of a word; the length of what an AI reads or writes is counted in tokens.
