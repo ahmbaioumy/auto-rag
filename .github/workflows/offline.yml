@@ -156,6 +156,7 @@ jobs:
           $code = $LASTEXITCODE
           $said
           if ($code -eq 0 -or $said -notmatch 'missing or incomplete: .*tesseract\.exe') { throw "no plain message" }
+          exit 0   # the start file's own exit code 1 was the wanted one
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
