@@ -20,6 +20,25 @@ document.addEventListener("input", (event) => {
   if (table) table.open = query !== "" && table.querySelector(".layer-column:not([hidden])") !== null;
 });
 
+// the search field under "Advanced": shows the settings that hold every word, in opened groups; empty = closed again
+document.addEventListener("input", (event) => {
+  if (!event.target.matches(".opt-search")) return;
+  const words = event.target.value.toLocaleLowerCase().split(/\s+/).filter(Boolean);
+  for (const group of event.target.closest(".advanced").querySelectorAll(":scope > details")) {
+    let found = false;
+    for (const setting of group.querySelectorAll(".opt")) {
+      const text = setting.textContent.toLocaleLowerCase();
+      setting.hidden = !words.every((word) => text.includes(word));
+      found = found || !setting.hidden;
+    }
+    group.hidden = !found;
+    group.open = words.length > 0 && found;
+  }
+});
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Enter" && event.target.matches(".opt-search")) event.preventDefault();  // never saves the page
+});
+
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (form.dataset.sent) event.preventDefault();

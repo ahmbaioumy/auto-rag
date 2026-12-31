@@ -270,7 +270,7 @@ def sql_switch_form(ctx: AdminContext, csrf: str) -> str:
         "on" if value else "off", " selected" if value is now else "", _t(ctx, said[value])) for value in (True, False))
     return ('<section id="sql-server"><h2>{}</h2><form method="post" action="/admin/model/sql-server">'
             '<input type="hidden" name="csrf_token" value="{}"><p><label>{} <select name="{}">{}</select></label><br>{} {}'
-            '</p><button>{}</button></form></section>').format(
+            '</p><button class="secondary">{}</button></form></section>').format(
         _t(ctx, "UI-SOURCES-PAGE"), csrf, _escape(spec["admin_label"]), _SQL_FIELD, options, _escape(spec["help"]),
         _t(ctx, "UI-ADMIN-AI-DEFAULT", default=_text(ctx.config, said[bool(spec["default"])]),
            recommended=_text(ctx.config, said[bool(spec["recommended"])])), _t(ctx, "UI-SAVE"))

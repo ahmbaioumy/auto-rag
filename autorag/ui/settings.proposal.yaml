@@ -12,6 +12,12 @@ web:
     range: [1, 8]
     topic: "Chat settings"
     help: "The first few common chat choices are open; the rest stay grouped until needed."
+  chat_main_settings:
+    name: "Which chat settings are on top of the page"
+    default: [answer.live_source, answer.confirm_at_once, answer.question_plan_thinking, answer.confirm_model_seconds, answer.confirm_choices, answer.dialog_friendly_replies]
+    recommended: [answer.live_source, answer.confirm_at_once, answer.question_plan_thinking, answer.confirm_model_seconds, answer.confirm_choices, answer.dialog_friendly_replies]
+    topic: "Chat settings"
+    help: "The settings an administrator looks for first. All others are under Advanced."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536
