@@ -150,7 +150,7 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
     try:  # what the layer holds and what the AI is shown: the causes in GAP.md are read from these two files
         catalogue = engine.catalogue_now()
         (out / f"layer-{name}.json").write_text(json.dumps(
-            {"entries": [[e.table, e.column, str(e.kind), e.name] for e in catalogue.entries],
+            {"entries": [[e.table, e.column, str(e.kind), e.name, str(e.role)] for e in catalogue.entries],
              "absent_tables": list(getattr(catalogue, "absent_tables", ()))}, indent=1, default=str), encoding="utf-8")
         (out / f"cards-{name}.txt").write_text("\n".join(engine._confirm_way.beginnings(user, ai)), encoding="utf-8")  # noqa: SLF001
     except Exception:  # noqa: BLE001 - the measurement itself goes on
@@ -196,6 +196,10 @@ def _keep_log(out: Path) -> None:
     log = rf.DATA / "app.log"
     if log.exists():
         (out / "server.log").write_text(rs.redact(log.read_text(encoding="utf-8", errors="replace")), encoding="utf-8")
+    for other in rf.DATA.rglob("*.log"):  # the model server's own log: why it ended
+        if other.name != "app.log":
+            kept = rs.redact(other.read_text(encoding="utf-8", errors="replace"))
+            (out / f"model-{other.name}").write_text(kept[-200_000:], encoding="utf-8")
 
 
 def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Sequence
 
 from autorag.engine import build_run
+from autorag.engine import plain_tables
 from autorag.engine import finished_layer
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -133,11 +134,14 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
             held = db.execute("SELECT cases FROM topic_state WHERE group_id=?", (one.map.group.id,)).fetchone() \
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_state'").fetchone() else None
             twice.append(0 if held is None else int(held[0]))
+        plain = plain_tables.plan(db, packages, maps, {one.map.group.id: table for one, table in zip(maps, tables)})
+        if not maps and not any(not entry.get("topic") for entry in plain):
+            raise RuntimeError("nothing_to_publish")
     folder = Path(data_root) / STAGING
     shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
     folder.mkdir(parents=True)
     try:
-        topic, facts_file = topic_answers.write_files(ready, folder, *tables)
+        topic, facts_file = topic_answers.write_files(ready, folder, *tables, plain=plain)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
         layer = dataclasses.replace(reading(ident, lambda: topic, svc, audit, egress), judged_at_source=True)
@@ -151,11 +155,11 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
                            ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.combined_hash(maps)}).encode("utf-8"), **(extra or {})},
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.layer_mark(maps, Path(ready))}).encode("utf-8"), **(extra or {})},
                                 streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
-    if svc.settings_file() is not None:  # what the data page says about the table now in use
+    if maps and svc.settings_file() is not None:  # what the data page says about the table now in use
         first, *more = [{**finished_layer.facts(one, ready_of, packages), "state_cases": cases}
                         for one, ready_of, cases in zip(maps, readiness, twice)]
         finished_layer.save(svc.settings_file(), {**first, "more": more})
@@ -226,7 +230,7 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     if ready is None or ready[0].startswith(build_run.NOTHING):
         raise build_run.RunError("build_changed")
     maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), maps)
-    if not maps or ready[0] != build_run.combined_hash(maps):
+    if ready[0] != build_run.layer_mark(maps, build_run.file_of(root, svc, "ready_file")):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
