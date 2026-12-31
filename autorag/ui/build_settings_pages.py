@@ -23,6 +23,7 @@ from autorag.engine import core_options, live_switch
 from autorag.engine.core_options import Rule
 from autorag.tools.config_loader import shared_yaml
 from autorag.ui.admin_pages import AdminContext, done, guard, _escape, _hidden, _t
+from autorag.ui.model_pages import sql_switch_form
 
 _TEXTS = Path(__file__).with_name("core_settings_texts.yaml")
 _SETTINGS = Path(__file__).with_name("settings.proposal.yaml")
@@ -181,7 +182,7 @@ def _control(ctx: AdminContext, rule: Rule, ident: str, name: str, value: Any,
 
 
 def _setting(ctx: AdminContext, rule: Rule, error: str = "", form: Mapping[str, str] | None = None,
-             focus: bool = False) -> str:
+             focus: bool = False, compact: bool = False) -> str:
     name, help_, higher, lower = texts()["settings"][rule.dotted]
     value = _current(ctx, rule)
     ident = "s-" + rule.dotted.replace(".", "-")
@@ -194,12 +195,18 @@ def _setting(ctx: AdminContext, rule: Rule, error: str = "", form: Mapping[str, 
     control = _control(ctx, rule, ident, name, value, form)
     if focus:  # the browser jumps to it
         control = re.sub(r' name="(?=[vm]:)', ' autofocus name="', control, count=1)
+    effects = '<ul class="effects muted">{}</ul>'.format(_effects(ctx, rule, higher, lower))
+    if compact:  # on top of the page: two sentences and the recommended value; the rest one click away, nothing removed
+        sentences = re.split(r"(?<=\.) ", help_)
+        help_, rest = " ".join(sentences[:2]), " ".join(sentences[2:])
+        effects = '<details class="what"><summary>{}</summary>{}{}</details>'.format(
+            _t(ctx, "CORE-WHAT"), "<p>{}</p>".format(_escape(rest)) if rest else "", effects)
     return ('<article class="opt" id="{}">{}<p class="marks">{}</p><p>{}</p>{}<p class="muted">{} <strong>{}</strong> · {}</p>'
-            '<ul class="effects muted">{}</ul>{}</article>').format(
+            '{}{}</article>').format(
                 "o-" + ident, control, marks, _escape(help_),
                 '<p class="field-error" role="alert">{}</p>'.format(_escape(error)) if error else "",
                 _t(ctx, "CORE-RECOMMENDED"), _escape(shown(ctx, rule, rule.default)), _t(ctx, "CORE-WHEN-LIVE" if rule.dotted == _LIVE else _WHEN.get(rule.section, "CORE-WHEN-BUILD")),
-                _effects(ctx, rule, higher, lower), (_live_lines(ctx) if rule.dotted == _LIVE else "") + reset)
+                effects, (_live_lines(ctx) if rule.dotted == _LIVE else "") + reset)
 
 
 _LIVE = "answer.live_source"  # the one switch that says where figures come from
@@ -235,19 +242,26 @@ def _back(ctx: AdminContext, href: str = _BASE, key: str = "CORE-ALL-GROUPS") ->
 
 
 def _layout(group: str) -> tuple[list[Rule], list[tuple[str, list[Rule]]], list[Rule]]:
-    """(settings open at the start, named closed parts, rare ones) of a page, in the order of the page."""
+    """(settings on top of the page, named groups under "Advanced", rare ones, also under "Advanced")."""
     rules = rules_of(group)
     regular = [rule for rule in rules if not rule.rare]
     rare = [rule for rule in rules if rule.rare]
+    web = shared_yaml(_SETTINGS)["web"]
+    count = int(web["chat_open_settings" if group == "chat" else "group_open_settings"]["default"])
     if group != "chat":
-        return regular, [], rare
-    count = int(shared_yaml(_SETTINGS)["web"]["chat_open_settings"]["default"])
+        regular.sort(key=lambda rule: rule.dotted not in web["group_main_settings"]["default"])  # these first, else as listed
+        rest = regular[count:]
+        return regular[:count], [("CORE-ADV-COMMON", rest)] if rest else [], rare
+    by_name = {rule.dotted: rule for rule in regular}
+    first = [by_name[name] for name in web["chat_main_settings"]["default"] if name in by_name][:count]
     parts: dict[str, list[Rule]] = {}
-    for rule in regular[count:]:
+    for rule in regular:
+        if rule in first:
+            continue
         heading = next((label for prefix, label in _CHAT_PARTS.items() if rule.key.startswith(prefix)),
                        "CORE-CHAT-OTHER")
         parts.setdefault(heading, []).append(rule)
-    return regular[:count], sorted(parts.items(), key=lambda part: part[0] == "CORE-CHAT-OTHER"), rare
+    return first, sorted(parts.items(), key=lambda part: part[0] == "CORE-CHAT-OTHER"), rare
 
 
 def spot(dotted: str) -> tuple[str, str]:
@@ -267,13 +281,16 @@ def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[
     focus = next((rule.dotted for rule in ordered if rule.dotted in errors), "")
     wanted = {*errors, request.query_params.get("at", "")}
 
-    def block(members: list[Rule]) -> str:
-        return "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed, rule.dotted == focus) for rule in members)
+    def block(members: list[Rule], compact: bool = False) -> str:
+        return "".join(_setting(ctx, rule, errors.get(rule.dotted, ""), typed, rule.dotted == focus, compact)
+                       for rule in members)
+
+    def shut(members: list[Rule]) -> str:  # open as sent; the script closes it unless it holds what was asked for
+        asked = request.query_params.get("open") or any(rule.dotted in wanted for rule in members)
+        return "" if asked else " data-close"
 
     def closed_list(kind: str, summary: str, members: list[Rule]) -> str:
-        shut = not (request.query_params.get("open") or any(rule.dotted in wanted for rule in members))
-        return '<details class="{}" open{}><summary>{}</summary>{}</details>'.format(
-            kind, " data-close" if shut else "", summary, block(members))
+        return '<details class="{}" open{}><summary>{}</summary>{}</details>'.format(kind, shut(members), summary, block(members))
 
     body = [_back(ctx), "<h1>{}</h1>".format(_t(ctx, GROUPS[group][0])), damage_notice(ctx)]
     if any(rule.protects for rule in rules):
@@ -285,11 +302,18 @@ def group_page(ctx: AdminContext, request: Request, group: str, errors: Mapping[
     body.append('<form class="core-form" method="post" action="{}/group/{}" novalidate>{}'.format(
         _BASE, group, _csrf(request)))
     body.append('<div class="save-bar"><button type="submit">{}</button></div>'.format(_t(ctx, "CORE-SAVE")))
-    body.append(block(first))
-    body.extend(closed_list("more chat-more", "{} ({})".format(_t(ctx, heading), len(members)), members)
-                for heading, members in parts)
-    if rare:
-        body.append(closed_list("more", _t(ctx, "CORE-MORE", count=len(rare)), rare))
+    body.append(block(first, True))
+    under = [rule for _heading, members in parts for rule in members] + rare
+    if under:
+        body.append('<details class="more advanced" open{}><summary>{}</summary><div class="layer-search-box" hidden>'
+                    '<label class="layer-search-label" for="opt-search">{}</label>'
+                    '<input id="opt-search" class="opt-search" type="search"></div>'.format(
+                        shut(under), _t(ctx, "CORE-ADVANCED", count=len(under)), _t(ctx, "CORE-ADVANCED-SEARCH")))
+        body.extend(closed_list("more chat-more", "{} ({})".format(_t(ctx, heading), len(members)), members)
+                    for heading, members in parts)
+        if rare:
+            body.append(closed_list("more", _t(ctx, "CORE-MORE", count=len(rare)), rare))
+        body.append('</details>')
     body.append('</form>')
     body.append('<form id="core-reset" method="post" action="{}/reset">{}</form>'.format(_BASE, _csrf(request)))
     body.append(_SCRIPT)
@@ -333,6 +357,7 @@ def start_page(ctx: AdminContext, request: Request) -> str:
     tiles.append((f"{_BASE}/file", _t(ctx, "CORE-GROUP-FILE"), _t(ctx, "CORE-TILE-FILE")))
     body.append('<div class="tiles">{}</div>'.format("".join(
         '<a class="tile" href="{}"><strong>{}</strong><span class="muted">{}</span></a>'.format(*tile) for tile in tiles)))
+    body.append(sql_switch_form(ctx, _escape(request.cookies.get("csrf", ""))))
     return "".join(body)
 
 

@@ -560,7 +560,17 @@ def _local_time(config: Any, value: str) -> str:
 def _choice(item: Any) -> dict[str, str]:
     """One button: what it shows and the question it sends (a plain string is both)."""
     value = str(_answer_value(item, "value", item))
-    return {"label": str(_answer_value(item, "label", value)), "value": value}
+    out = {"label": str(_answer_value(item, "label", value)), "value": value}
+    plain = str(_answer_value(item, "plain", "") or "")
+    return {**out, "plain": plain} if plain else out
+
+
+def _reading_html(config: Any, plain: str, full: str) -> str:
+    """The plain line, under it small how the question was read; without a plain line the full text alone."""
+    if not plain:
+        return _escape(full)
+    return '<span class="plain">{}</span>\n<small class="how-read">{}</small>'.format(
+        _escape(plain), _escape(_text(config, "CONFIRM-HOW", sentence=full)))
 
 
 def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
@@ -620,6 +630,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "note_texts": [str(item) for item in (_answer_value(answer, "note_texts", ()) or ()) if str(item)],
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
         "read_note": str(_answer_value(answer, "read_note", "") or ""),
+        "read_plain": str(_answer_value(answer, "read_plain", "") or ""),
         "exact_values": [str(item) for item in _answer_value(answer, "exact_values", ()) or ()],
         "unit": str(_answer_value(answer, "unit", "") or ""),  # the confirmed unit; an old turn keeps the one it had
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
@@ -1333,6 +1344,15 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 if len(kept) < len(listed) else "")
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
+        setting = getattr(config_service, "engine_setting", None)
+        try:
+            live = setting is not None and setting("answer", "live_source") == "on"
+        except (KeyError, ConfigError):  # a configuration without this section reads nothing live
+            live = False
+        if live and not ai_leads():  # a live query can take long: Stop ends it in the database
+            working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
+                       '<button type="submit" class="secondary stop-action">{}</button></form>').format(
+                           t("UI-WORKING"), csrf, t("UI-LIVE-STOP"))
         if ai_leads():  # ai-wire W4: at once "the AI is working", the page stays usable, and the calculated answer on request
             working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
                        '<button type="submit" class="secondary stop-action">{}</button></form>').format(
@@ -1470,7 +1490,7 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
                 turn.answer["wording_pending"] = False
         last = conv.turns[-1].answer if conv.turns else None  # a pressed button is shown as it read, not as it sends
         offered = last.get("choices", []) if isinstance(last, dict) else []
-        question = next((c["label"] for c in offered if c["value"] == question), question)
+        question = next((c.get("plain") or c["label"] for c in offered if c["value"] == question), question)
         turn = Turn(question, answer, datetime.now(timezone.utc).isoformat(), retry_question=data.get("question", "").strip())
         export = getattr(answers, "export_release", None)
         if kept_chats() and callable(export):
@@ -2119,7 +2139,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                            '<input type="hidden" name="conversation_id" value="{}">'
                            '<button type="submit" class="secondary" name="question" value="{}">{}</button></form>').format(
                                _escape(csrf), _escape(conversation_id), _escape(_choice(item)["value"]),
-                               _escape(_choice(item)["label"])) for item in choices)
+                               _reading_html(config, _choice(item).get("plain", ""), _choice(item)["label"]))
+                           for item in choices)
     if choices and (message_id or not source):  # a question back; with a number the buttons stand under it
         body = '<h2 class="card-title">{}</h2><p class="answer-text">{}</p><div class="choices">{}</div>{}{}'.format(
             t("UI-QUESTION-BACK"), _escape(text), buttons, notes_html, id_html)
@@ -2139,7 +2160,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     else:
         read_note = str(_answer_value(answer, "read_note", "") or "")
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
-            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source),
+            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_reading_html(
+                 config, str(_answer_value(answer, "read_plain", "") or ""), read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source),
                                                    str(_answer_value(answer, "unit", "") or "")), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),

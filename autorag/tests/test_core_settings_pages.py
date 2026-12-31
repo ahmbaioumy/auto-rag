@@ -189,8 +189,14 @@ class Pages(unittest.TestCase):
 
     def test_chat_settings_are_grouped_and_search_link_opens_the_closed_group(self):
         page = self.get("/group/chat")
-        self.assertEqual(page.split('<details class="more', 1)[0].count('<article class="opt"'), 8)
-        self.assertGreater(page.count('<details class="more'), 0)
+        top = page.split('<details class="more', 1)[0]
+        self.assertEqual(top.count('<article class="opt"'), len(pages._layout("chat")[0]))
+        self.assertLessEqual(top.count('<article class="opt"'), 8)
+        self.assertIn('id="o-s-answer-live_source"', top)
+        self.assertEqual(page.count('<details class="more advanced"'), 1)
+        self.assertIn('class="opt-search"', page)
+        every = [rule.dotted for rule in pages.rules_of("chat")]  # nothing is removed, nothing shown twice
+        self.assertEqual(sorted(re.findall(r'id="o-s-([^"]+)"', page)), sorted(n.replace(".", "-") for n in every))
         found = self.get("?q=whole question")
         match = re.search(r'href="(/admin/core-settings/group/chat\?at=answer\.read_whole_sentence#[^"]+)"', found)
         self.assertIsNotNone(match)

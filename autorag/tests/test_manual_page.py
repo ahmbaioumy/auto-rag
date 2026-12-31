@@ -61,7 +61,7 @@ class ManualContentTests(unittest.TestCase):
 
     def test_what_is_not_there_yet_is_marked_as_coming(self) -> None:
         blocks = COMING.findall(MANUAL)
-        self.assertEqual({name for name, _text in blocks}, {"sql-server"})
+        self.assertEqual({name for name, _text in blocks}, set())
         self.assertTrue(all(text.strip().startswith("Coming later:") for _name, text in blocks))
 
 

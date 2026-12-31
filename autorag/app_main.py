@@ -67,6 +67,7 @@ from autorag.engine.egress_guard import EgressGuard, WatchdogFailureError
 from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 from autorag.engine.path_allow import PathRejectedError, check_lexical_path, validate_path
 from autorag.engine.rights import AuthAcl, AuthPolicySource
+from autorag.engine.sql_connector import ConnectorSecurityError, ReadOnlySqlConnector
 
 _LOG = logging.getLogger("autorag.app")
 _SEC = "g9_security"
@@ -338,6 +339,11 @@ class Answers:
             self._active_answer_uses[key] = self._active_answer_uses.get(key, 0) + 1
         try:
             return getattr(engine._plan_way, name)(*args)  # noqa: SLF001
+        except ConnectorSecurityError:  # these calls try their figures on the data: none while SQL Server is off
+            connector = getattr(engine, "_connector", None)
+            if not (isinstance(connector, ReadOnlySqlConnector) and connector.server_switched_off()):
+                raise
+            return {"pairs": None, "saved": []}.get(name, src.MSG_SERVER_LOCKED)
         finally:
             engine._tls.catalogue = None  # noqa: SLF001
             connector = None
@@ -364,7 +370,11 @@ class Answers:
 
     def cancel_ai(self, principal_id: str, *, without_ai: bool = False) -> int:
         """ai-wire W4: leaving the page or signing out stops this user's AI work (nothing of it is shown); "Answer without AI"
-        (`without_ai`) stops it too and the same question is then answered by the calculated path."""
+        (`without_ai`) stops it too and the same question is then answered by the calculated path. A running live query of
+        this user ends as well."""
+        stop = getattr(self._live, "stop", None)
+        if stop is not None:
+            stop(principal_id)
         runner = self._ai
         if runner is None:
             return 0
@@ -436,6 +446,14 @@ class Answers:
                     thinking: str | None = None, search_documents: bool = False, learn: bool = True,
                     generation: int | None = None, pair_version: int = 0, check_generation: bool = True) -> ae.Answer:
         state = self._state(entrypoint)  # read BEFORE the answer: a change saved while it is made never matches
+        connector = getattr(engine, "_connector", None)
+
+        def switched_off() -> bool:  # SQL Server switched off by the admin, before or while the question is answered
+            if isinstance(connector, ReadOnlySqlConnector) and connector.server_switched_off():
+                return True
+            off = getattr(self._live, "server_off", None)  # a published layer of a server answers from a file
+            return off is not None and off()
+
         access = self._access(principal_id)
         reach = self._reach(principal_id)
         try:
@@ -453,6 +471,8 @@ class Answers:
             out = self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
+        elif switched_off():
+            out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
         elif self.report_rule is not None and (ruled := self.report_rule(question, principal_id, engine)) is not None:
             out = ruled  # an approved calculation of a report, named in the question
         else:
@@ -465,7 +485,14 @@ class Answers:
                 more["learn"] = learn
             if ai is not None and "ai" in takes:  # ai-wire: the AI loop leads inside the engine's own answer (same exits)
                 more.update(ai=ai, without_ai=without_ai, thinking=thinking)
-            out = engine.answer(question, principal_id, **more)
+            try:
+                out = engine.answer(question, principal_id, **more)
+            except ConnectorSecurityError:
+                if not switched_off():
+                    raise
+                out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
+            if switched_off():
+                out = ae.Answer("refused", message_id=src.MSG_SERVER_LOCKED)
             with self._lock:
                 pair_changed = pair_version != self._pair_version
             if pair_changed or (check_generation and generation is not None and self._store_generation() != generation):
@@ -473,7 +500,7 @@ class Answers:
             # documents only when nothing was calculated and no question was asked back; a data question stays with numbers.
             # "nothing in the data is called that" and the model's "the tables do not hold this" are the replies a question
             # about the documents gets; with nothing found there, they stay
-            if (out.kind == ar.TEXT or out.message_id in (plan_way.NOTHING_CALLED, "CONFIRM-MISSING")) and out.handoff is None and not out.choices:
+            if not switched_off() and (out.kind == ar.TEXT or out.message_id in (plan_way.NOTHING_CALLED, "CONFIRM-MISSING")) and out.handoff is None and not out.choices:
                 quoted = self._web_answer(principal_id, question)
                 if quoted is None and self._pdf_index_ready():
                     quoted = self._pdf_answer(principal_id, question, fallback=True)
@@ -1439,8 +1466,9 @@ def configured_sources(parts: Any, data_root: Path, protected_roots: Any) -> Cal
             try:
                 found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
                                                   entry=entry, data_root=data_root, protected_roots=protected_roots))
-            except src.SourceRefused:  # a file that is gone: the reader of this list names it as not read
-                pass
+            except src.SourceRefused as exc:  # a file that is gone: the reader of this list names it as not read
+                if exc.message_id == src.MSG_SERVER_LOCKED:  # switched off: nothing is read, and never without the server
+                    raise
         return found
 
     return sources
@@ -1978,6 +2006,8 @@ def run(server_factory: ServerFactory, *, config_service: ConfigService | None =
             step_done(step)
         except Exception as exc:
             _LOG.error("start_failed step=%s error_type=%s", step, type(exc).__name__)
+            if getattr(exc, "funcname", "") == "CredWrite":  # Windows refused to store a password: plain words, no detail
+                _LOG.error("%s", get_message("UI-VAULT-START-FAILED"))
             if isinstance(exc, WatchdogFailureError):
                 _LOG.error("%s", exc)  # the network lock's own halt message (no data in it)
             return 1

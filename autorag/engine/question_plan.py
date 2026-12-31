@@ -101,7 +101,7 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         if entry is None:
             continue
         table = known.get(entry["table"], {})
-        for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.split(".", 1)[-1].split("*")):
+        for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.rsplit(".", 1)[-1].split("*")):
             names += _forms(text) if text else []
     names += [f["value"] for f in form["filters"] if f["value"].casefold() in question.casefold()]
     names += [w for f in form["filters"] for w in f.get("said", ())]
@@ -223,7 +223,7 @@ def plan_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) ->
 
 
 def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done: str,
-             used: tuple[str, str] | None, edge: bool, daily: bool = False) -> str:
+             used: tuple[str, str] | None, edge: bool, daily: bool = False, listed_in: list[str] | None = None) -> str:
     """The parts of a plan as a list. `done`: the operation that is calculated; `used`: the (table, column) of the date it
     reads, None = the usual one; `edge`: the first or last day of a date column, days after today included."""
     known = _by_id(entries)
@@ -290,7 +290,46 @@ def _reading(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]], done
             parts.append(get_message("PLAN-SAY-UP-TO-TODAY"))
     if form["top"]:
         parts.append(get_message("PLAN-SAY-BOTTOM" if form.get("low") else "PLAN-SAY-TOP", top=form["top"]))
+    if listed_in is not None:
+        listed_in.extend(parts)
     return ", ".join(parts)
+
+
+def plain_words(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]]) -> str:
+    """The first line a person reads ("Units of shipment in March 2025"): made from the same parts as `plan_words`, so no
+    condition, group, period or "only the largest" can be missing. Left away are only the way of saying the figure and the
+    date column where the list has no other one. "" = not sure: then the full text stays."""
+    if form["operation"] == gm.SHARE or any(form.get(k) for k in ("per", "things", "counts", "having", "of")):
+        return ""
+    known = _by_id(entries)
+    entry = known.get(form["column"])
+    if entry is None:
+        return ""
+    named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"]]
+    table_name = lambda e: e["name"] if e["kind"] == gm.TABLE else known.get(e["table"], {}).get("name", e["table"])
+    said_as = [(e["kind"], table_name(e), e["name"]) for e in entries]
+    for identifier in named:  # two things with one name: the short line could not tell them apart
+        e = known.get(identifier)
+        if e is not None and said_as.count((e["kind"], table_name(e), e["name"])) > 1:
+            return ""
+    parts: list[str] = []
+    _reading(form, entries, form["operation"], None, False, listed_in=parts)
+    operation = form["operation"].upper()
+    before, _mark, after = get_message(f"PLAN-SAY-{operation}", name="\x00").partition("\x00")
+    name, rest = parts[0][len(before):len(parts[0]) - len(after)], parts[1:]
+    head = get_message(f"CONFIRM-PLAIN-{operation}", name=name)
+    table = entry["table"]
+    per_line = get_message("PLAN-SAY-PER-LINE", table=known.get(table, {}).get("name", table))
+    if per_line in rest:
+        rest.remove(per_line)
+        head = get_message("CONFIRM-PLAIN-PER", figure=head, table=known.get(table, {}).get("name", table))
+    dates = [e for e in entries if e["table"] == table and e["role"] == gm.R_DATE]
+    chosen = known.get(form.get("date", ""))
+    if len(dates) == 1 and (chosen is None or chosen["id"] == dates[0]["id"]):
+        dated_by = get_message("PLAN-SAY-DATE-BY", column="\x00").partition("\x00")[0]
+        rest = [part for part in rest if not part.startswith(dated_by)]
+    line = f"{head} {rest[0]}" if len(rest) == 1 else ", ".join([head, *rest])
+    return line[:1].upper() + line[1:]
 
 
 # ----- the two lines a person reads; `plan_words` above stays the plan's identity (what a button sends) -----
@@ -435,7 +474,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     elif entry.get("kind") != gm.TABLE:
         fields["x"] = _small(entry["name"])
         if entry.get("kind") == gm.PRODUCT:
-            price, quantity, *discount = entry.get("parts") or form["column"].split(".", 1)[-1].split("*")
+            price, quantity, *discount = entry.get("parts") or form["column"].rsplit(".", 1)[-1].split("*")
             if entry["name"] == get_message("CAT-PRODUCT-NAME", price=price, quantity=quantity) and not any(
                     e["table"] == table and _small(e["name"]) == get_message("ASK-AMOUNT") for e in entries):
                 fields["x"] = get_message("ASK-AMOUNT")

@@ -12,6 +12,7 @@ from typing import Any, Callable, Mapping
 from autorag.engine import column_model
 from autorag.engine import layer_changes as lc
 from autorag.engine import answer_model as am
+from autorag.engine.app_sources import MSG_SERVER_LOCKED
 from autorag.engine import discovery
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -51,6 +52,8 @@ def startup_update_due(last_success: datetime | None, now: datetime, daily_time:
 
 
 def classify_update_failure(kind: str, error_id: str | None = None) -> str:
+    if error_id == MSG_SERVER_LOCKED:  # SQL Server switched off by the admin
+        return "UI-SOURCE-SQL-LOCKED"
     reasons = {
         "database_unreachable": "UI-ADMIN-UPDATE-REASON-DATABASE",
         "credentials": "UI-ADMIN-UPDATE-REASON-CREDENTIALS",
@@ -64,7 +67,9 @@ def classify_update_failure(kind: str, error_id: str | None = None) -> str:
     return "UI-ADMIN-UPDATE-REASON-UNKNOWN"
 
 
-def classify_update_action(kind: str) -> str:
+def classify_update_action(kind: str, error_id: str | None = None) -> str:
+    if error_id == MSG_SERVER_LOCKED:
+        return "UI-SOURCE-SQL-SWITCH-LINK"
     actions = {
         "database_unreachable": "UI-ADMIN-UPDATE-ACTION-DATABASE",
         "credentials": "UI-ADMIN-UPDATE-ACTION-CREDENTIALS",

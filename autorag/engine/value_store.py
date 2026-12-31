@@ -33,6 +33,8 @@ ANY_SOURCE = "*"
 _WAITING = ".waiting"  # a removal that was asked for and is not done
 SECTION = "value_store"
 GROUPED: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("member_grouped", default=())  # broken down by
+# the columns whose values were not all listed for this answer (more than one query returns)
+CUT: contextvars.ContextVar[tuple[str, ...]] = contextvars.ContextVar("cut_member_lists", default=())
 _LOG = logging.getLogger(__name__)
 _REF = re.compile(r"[0-9a-f]+")
 QUESTION: contextvars.ContextVar[str] = contextvars.ContextVar("member_question", default="")  # the question being answered

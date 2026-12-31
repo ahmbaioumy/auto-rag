@@ -4,10 +4,10 @@ The way to the chat is real_flow.py's; the source is an SQL Server (after script
 with the same invented data. Twelve questions in own words with the switch off, on and off again; then a changed row, a
 removed right and a stopped source. Every expected number is own SQL on the untouched copy.
 
-    python scripts/web/real_live.py sqlserver|excel OUTPUT-FOLDER [4b|8b]
+    python scripts/web/real_live.py sqlserver|excel OUTPUT-FOLDER [4b|8b] [months]
 
-The shipped settings lock SQL Server connections. The SQL Server job therefore starts the app with the proofs' own
-unlocking file (autorag/proofs/live_sql_proof_overrides.yaml); nothing else differs.
+No proof file unlocks anything: the app starts with its shipped settings through the START file, and the administrator
+allows SQL Server with the button of step 2. months: the source delivers one shipment table per month, 24 of them.
 """
 from __future__ import annotations
 
@@ -36,64 +36,42 @@ NOT_LIVE = "This source cannot be read live"
 TYPES = {"INTEGER": "INT", "TEXT": "NVARCHAR(100)", "DATE": "DATE"}
 
 
-OVERRIDE = rf.ROOT / "autorag" / "proofs" / "live_sql_proof_overrides.yaml"
-
-
-def unlock() -> None:
-    """Every ConfigService of this process reads the proofs' unlocking file as well."""
-    from autorag.engine.config import ConfigService
-
-    real = ConfigService.__init__
-
-    def init(self, *args, **kwargs):
-        kwargs.setdefault("proof_override_path", OVERRIDE)
-        real(self, *args, **kwargs)
-
-    ConfigService.__init__ = init
-    check = ConfigService._validate_and_build  # the published layer's own view of the settings is checked again
-
-    def validate(self, merged, *, unlocked_proof_keys=frozenset()):
-        keys = unlocked_proof_keys | {"sources.sql_server_enabled", "sources.python_tds_enabled"}
-        return check(self, merged, unlocked_proof_keys=frozenset(keys))
-
-    ConfigService._validate_and_build = validate
-
-
-def serve() -> int:
-    from autorag import app_main
-
-    unlock()
-    return app_main.main([])
+MONTHS = 24
 
 
 class Live(rw.Words):
-    def __init__(self, out: Path, size: str, source: str) -> None:
-        super().__init__(out, size, False, True)
+    def __init__(self, out: Path, size: str, source: str, months: bool = False) -> None:
+        super().__init__(out, size, months, True)
         self.source, self.rounds = source, {}
 
-    def start(self) -> None:
-        if self.source != "sqlserver":
-            return super().start()
-        self.app = rs.App(rf.DATA / "app.log", self.url, (str(Path(__file__).resolve()), "serve"))
-        self.run.timing.setdefault("start_seconds", self.app.start(limit=300))
-
-    def stop(self) -> float:
-        if self.source != "sqlserver":
-            return super().stop()
-        if getattr(self, "app", None) is not None:
-            self.app.stop()
-        return 0.0
+    def split_by_month(self) -> None:
+        """More invented months before the first one, so that the source delivers MONTHS month tables; then split."""
+        first = dt.date.fromisoformat(self.sql("SELECT MIN(ship_date) FROM shipment")[0][0]).replace(day=1)
+        have = self.sql("SELECT COUNT(DISTINCT substr(ship_date, 1, 7)) FROM shipment")[0][0]
+        number = self.sql("SELECT MAX(shipment_id) FROM shipment")[0][0]
+        rows, month = [], first
+        for _ in range(MONTHS - have):
+            month = (month - dt.timedelta(days=1)).replace(day=1)
+            for n in range(600):
+                number += 1
+                rows.append((number, month.replace(day=n % 28 + 1).isoformat(), n % 12 + 1, n % 40 + 1, n % 60 + 1,
+                             20 + n * 7 % 880))
+        for path in (self.database, self.truth):
+            with contextlib.closing(sqlite3.connect(path)) as db, db:
+                db.executemany("INSERT INTO shipment VALUES (?,?,?,?,?,?)", rows)
+        super().split_by_month()
 
     # ---- the source --------------------------------------------------------------------------------------------------------
 
     def install(self) -> None:
         super().install()
         if self.source == "sqlserver":
-            self.truth = self.work / "truth.sqlite"
-            with contextlib.closing(sqlite3.connect(self.database)) as db, contextlib.closing(sqlite3.connect(self.truth)) as to:
-                db.backup(to)
+            if not self.months:  # with months the untouched copy was already made before the split
+                self.truth = self.work / "truth.sqlite"
+                with contextlib.closing(sqlite3.connect(self.database)) as db, \
+                        contextlib.closing(sqlite3.connect(self.truth)) as to:
+                    db.backup(to)
             self.load_server()
-            unlock()
         else:
             self.workbook = rf.BASES / "depot.xlsx"
             self.write_workbook()
@@ -146,6 +124,7 @@ class Live(rw.Words):
             self.go(page, "/admin/sources")
             self.press(page, "a[href*='kind=database']")
             self.press(page, "a[href*='kind=sql_server']")
+            self.allow_sql_server(tag)
             page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             password = self.sqlsrv.PASSWORDS[self.sqlsrv.READER]
             rs.SECRETS.append(password)
@@ -178,6 +157,86 @@ class Live(rw.Words):
                 and "5 of 6 tables are used" in detail and "staff_cost is not used" in detail):
             return super().ok("step 3: only the cost list is held back, and it is named", True, detail)
         return super().ok(name, ok, detail)
+
+    # ---- the admin's SQL Server switch -------------------------------------------------------------------------------------
+
+    def allow_sql_server(self, tag: str) -> None:
+        """SQL Server is chosen while the switch is off: one button, one more yes, then the connection form."""
+        page = self.admin
+        said = " ".join(page.locator("main").inner_text().split())
+        self.shot(page, tag + "-1-sql-server-off")
+        buttons = page.locator("#connect a[href*='allow=1']")
+        self.ok("SQL Server off: no form, one button", buttons.count() == 1 and page.locator("#sql-source-form").count() == 0
+                and rs.text("UI-SOURCE-SQL-LOCKED") in said, said[:400])
+        self.press(page, "#connect a[href*='allow=1']")
+        self.shot(page, tag + "-2-sql-server-confirm")
+        self.press(page, "form[action='/admin/model/sql-server'] button")
+        self.ok("after the second yes the connection form is there", page.locator("#sql-source-form").count() == 1, page.url)
+        self.shot(page, tag + "-3-sql-server-form")
+
+    def sql_switch(self, on: bool, tag: str) -> None:
+        """The same switch on the Settings page."""
+        page = self.admin
+        self.go(page, "/admin/core-settings")
+        page.select_option("#sql-server select[name=sql_server_enabled]", "on" if on else "off")
+        self.press(page, "#sql-server button")
+        self.shot(page, tag)
+        self.ok(f"the Settings page switches SQL Server {'on' if on else 'off'}",
+                page.input_value("#sql-server select[name=sql_server_enabled]") == ("on" if on else "off"), page.url)
+
+    def switched_off(self, march: tuple) -> None:
+        """Off refuses chat, connect, update and Build; on again answers as before."""
+        page = self.admin
+        self.sql_switch(False, "60-sql-switch-off")
+        gone = self.one(*march, "sql-off")
+        self.shot(self.user, "61-answer-sql-off")
+        self.ok("off: a question gets no number and says why", not rs.numbers_in(gone["figure"])
+                and "SQL Server" in gone["said"], gone["said"])
+        self.go(page, "/admin/sources?kind=sql_server")
+        self.shot(page, "62-connect-sql-off")
+        self.ok("off: no connection form", page.locator("#sql-source-form").count() == 0)
+        self.update_page()
+        if page.locator("form[action='/admin/update/run'] button").count():
+            row = self.update_now("63-update-sql-off")
+            said = " ".join(page.locator("main").inner_text().split())
+            self.ok("off: the update does not succeed and says why", not self.succeeded(row) and "SQL Server" in said,
+                    f"{row} | {said[:500]}")
+        else:
+            said = " ".join(page.locator("main").inner_text().split())
+            self.ok("off: the update page offers no run", True, said[:300])
+        self.press_build()
+        began = time.monotonic()
+        while time.monotonic() - began < 120 and rs.build_state().get("reason") != "MSG-REP-CLI-locked":
+            time.sleep(1)
+        found = rs.build_state()
+        self.shot(page, "64-build-sql-off")
+        self.ok("off: the Build reads nothing and says why", found.get("state") == "failed"
+                and found.get("reason") == "MSG-REP-CLI-locked", f"{found.get('state')} {found.get('reason')}")
+        self.sql_switch(True, "65-sql-switch-on")
+        again = self.one(*march, "sql-on-again")
+        self.ok("on again: the figure again", again["outcome"] == "right", again["said"])
+
+    # ---- the length of the settings pages ----------------------------------------------------------------------------------
+
+    def settings_pages(self) -> None:
+        """Every settings page as it opens, 1100 px wide: at most 3 screens high; the advanced settings found by a word."""
+        page = self.admin
+        self.go(page, "/admin/core-settings")
+        groups = page.locator(".tiles a[href*='/group/']").evaluate_all("all => all.map(a => a.getAttribute('href'))")
+        for path in ["/admin/core-settings", *groups, "/admin/model"]:
+            self.go(page, path)
+            high, screen = page.evaluate("() => [document.documentElement.scrollHeight, window.innerHeight]")
+            self.shot(page, "80-settings-" + path.rsplit("/", 1)[-1])
+            print(f"HEIGHT {path} {high} px = {high / screen:.1f} screens", flush=True)
+            self.ok(f"at most 3 screens: {path}", len(groups) > 3 and high <= 3 * screen, f"{high} px of screens of {screen}")
+        self.go(page, "/admin/core-settings/group/chat")
+        hidden = page.locator(".advanced .opt:visible").count()
+        page.locator(".advanced > summary").click()
+        page.fill(".opt-search", "whole question")
+        shown = page.locator(".advanced .opt:visible").count()
+        self.shot(page, "81-settings-search")
+        self.ok("closed at first; the search field shows the settings with the words", hidden == 0 and 0 < shown < 10,
+                f"{hidden} visible before, {shown} after the search")
 
     # ---- the switch and one question -------------------------------------------------------------------------------------
 
@@ -250,7 +309,9 @@ class Live(rw.Words):
     def change_row(self) -> str:
         statement = ("UPDATE shipment SET units = units + 100000 WHERE shipment_id = (SELECT MIN(shipment_id) FROM shipment "
                      "WHERE ship_date >= '2025-03-01' AND ship_date < '2025-04-01')")
-        self.sqlsrv._admin(statement, DATABASE)  # noqa: SLF001
+        there = statement.replace("shipment SET", "shipment_2025_03 SET").replace("FROM shipment ", "FROM shipment_2025_03 ") \
+            if self.months else statement
+        self.sqlsrv._admin(there, DATABASE)  # noqa: SLF001
         with contextlib.closing(sqlite3.connect(self.truth)) as db, db:
             db.execute(statement)
         return statement
@@ -262,6 +323,10 @@ class Live(rw.Words):
         note = LIVE if server else NOT_LIVE
         with self.part("wait for the AI"):
             self.ready()
+        if server and not self.months:
+            with self.part("the settings pages"):
+                self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+                self.settings_pages()
         off = self.round_("off", LAYER)
         with self.part("switch on"):
             self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
@@ -313,6 +378,9 @@ class Live(rw.Words):
                 db.execute("UPDATE shipment SET units = units - 100000 WHERE units > 100000")
         self.round_("off-again", LAYER)
         self.shot(self.user, "54-answer-off")
+        if server:
+            with self.part("SQL Server switched off"):
+                self.switched_off(march)
         for label, found in self.rounds.items():
             figure, whole = [e["figure_seconds"] for e in found], [e["seconds"] for e in found]
             if found:
@@ -322,13 +390,11 @@ class Live(rw.Words):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["serve"]:
-        raise SystemExit(serve())
-    if len(sys.argv) not in (3, 4) or sys.argv[1] not in ("sqlserver", "excel"):
-        raise SystemExit("usage: real_live.py sqlserver|excel output-folder [4b|8b]")
+    if len(sys.argv) not in (3, 4, 5) or sys.argv[1] not in ("sqlserver", "excel") or sys.argv[4:] not in ([], ["months"]):
+        raise SystemExit("usage: real_live.py sqlserver|excel output-folder [4b|8b] [months]")
     if not os.environ.get("GITHUB_ACTIONS"):
         raise SystemExit("GitHub runner only")
     rs.configure_utf8_output()
     out_dir = Path(sys.argv[2]).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
-    raise SystemExit(Live(out_dir, (sys.argv + ["8b"])[3], sys.argv[1]).go_all("chat-live"))
+    raise SystemExit(Live(out_dir, (sys.argv + ["8b"])[3], sys.argv[1], sys.argv[4:] == ["months"]).go_all("chat-live"))

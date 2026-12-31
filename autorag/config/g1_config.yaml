@@ -1217,6 +1217,9 @@ discovery_catalog:
     - sys.foreign_key_columns
     - sys.extended_properties
     - sys.partitions
+    - sys.tables
+    - sys.synonyms
+    - sys.computed_columns
   sqlite_pragmas: [table_info, foreign_key_list, index_list, index_info]
   sqlite_master_table: sqlite_master
   sqlite_schema_pragma: database_list
@@ -1914,6 +1917,10 @@ discovery_report:
   blind_spot_todo:
     standing_visibility_limit: known_limit
     view_definition_unreadable: ask_access
+    computed_column_definition_unreadable: ask_access
+    computed_column_calls_function: known_limit
+    external_table_not_read: known_limit
+    remote_object_not_read: known_limit
     procedure_definition_unreadable: ask_access
     column_not_readable: ask_access
     catalog_query_denied: ask_access

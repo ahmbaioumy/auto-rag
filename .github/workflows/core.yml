@@ -27,6 +27,9 @@ env:
     autorag/tests/test_condition_check.py
     autorag/tests/test_notation_check.py
     autorag/tests/test_question_plan.py
+    autorag/tests/test_plain_reading.py
+    autorag/tests/test_live_stop.py
+    autorag/tests/test_sql_switch.py autorag/tests/test_sql_exact.py
     autorag/tests/test_confirm_way.py
     autorag/tests/test_condition_basis_and_reading_order.py
     autorag/tests/test_build_examples.py
@@ -867,8 +870,11 @@ jobs:
       fail-fast: false
       matrix:
         source: [sqlserver, excel]
+        tables: [whole]
+        include:
+          - {source: sqlserver, tables: months}  # one shipment table per month, 24 of them
     runs-on: windows-2022
-    timeout-minutes: 150
+    timeout-minutes: 240
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -896,11 +902,11 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          python -u scripts/web/real_live.py ${{ matrix.source }} live-out 8b
+          python -u scripts/web/real_live.py ${{ matrix.source }} live-out 8b ${{ matrix.tables == 'months' && 'months' || '' }}
           if ($LASTEXITCODE -ne 0) { throw "not green" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
-        with: {name: "live-app-${{ matrix.source }}", path: live-out, retention-days: 7}
+        with: {name: "live-app-${{ matrix.source }}-${{ matrix.tables }}", path: live-out, retention-days: 7}
   # the daily update of the published layer: on SQL Server, and about a million rows with 1 % changed
   refresh:
     if: ${{ startsWith(github.ref_name, 'ci/core-refresh-') }}

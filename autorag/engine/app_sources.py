@@ -11,6 +11,7 @@ The tables the answer connector may read come from the published snapshot (`know
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+import functools
 import hashlib
 import threading
 import time
@@ -237,6 +238,17 @@ def _sqlite_path(raw: str, svc: ConfigService, data_root: Path | None,
     return candidate
 
 
+def server_switched_off(cfg: Any) -> bool:
+    """The admin's SQL Server switch is off (either of the two keys it sets)."""
+    return cfg.get("sources.sql_server_enabled") is False or cfg.get("sources.python_tds_enabled") is False
+
+
+def sql_switch_updates(svc: ConfigService, on: bool) -> dict[str, Any]:
+    """What the one SQL Server switch writes: both keys and the matching driver together; off = the shipped driver again."""
+    driver = "python-tds" if on else svc.safety_floor("sources.sql_driver")
+    return {"sources": {"sql_server_enabled": on, "python_tds_enabled": on, "sql_driver": driver}}
+
+
 def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore, egress: EgressGuard,
                      entry: Mapping[str, Any] | None = None, data_root: Path | None = None,
                      protected_roots: Sequence[Path] = ()) -> kb.KnowledgeSource:
@@ -275,9 +287,11 @@ def knowledge_source(cfg: EngineConfig, svc: ConfigService, *, audit: AuditStore
     username = str(entry.get("username") or "")
     credential_id = str(entry.get("credential_id") or sid)
     service_name = str(svc.engine_setting("discovery_report", "keyring_service")) + ":" + credential_id
-    secret = ReadOnlySqlConnector.fetch_vault_secret(  # from the OS vault only; never from the settings file or a command line
-        service_name=service_name, username=username, config_service=svc,
-        audit_store=audit)
+    # From the OS vault only, never from the settings file or a command line, and read again for every connection: nothing
+    # holds it in memory, so after the switch is off there is none to forget.
+    secret = functools.partial(ReadOnlySqlConnector.fetch_vault_secret, service_name=service_name, username=username,
+                               config_service=svc, audit_store=audit)
+    secret()  # fail closed now when the vault has none
 
     def connect_server(allowed: Sequence[str]) -> ReadOnlySqlConnector:
         return ReadOnlySqlConnector.for_sql_server(

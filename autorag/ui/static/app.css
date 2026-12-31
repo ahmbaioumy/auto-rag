@@ -235,6 +235,8 @@ button.linklike:hover { background: none; }
 .core-form > button { margin-top: 1rem; }
 .save-bar { position: sticky; top: 0; z-index: 2; padding: .5rem 0; background: var(--bg); border-bottom: 1px solid var(--line); }
 .chat-more { margin-left: .75rem; }
+.advanced > summary { font-size: 1.125rem; font-weight: 700; }
+.opt[hidden] { display: none; }
 .opt, .opt input, .opt select, .opt textarea { scroll-margin-top: 4.5rem; }
 .layer-table { display: block; margin: 1rem 0; padding: .75rem 1rem; border: 1px solid var(--line);
   border-radius: .75rem; background: var(--surface); }

@@ -400,6 +400,9 @@ def _apply_row_cap(stmt: exp.Expression, max_rows: int, dialect: str) -> exp.Exp
     if not isinstance(stmt, (exp.Select, exp.SetOperation)):
         raise SqlSafetyError(get_message("MSG-SQL-19", query_type=type(stmt).__name__))
 
+    group = stmt.args.get("group")
+    if dialect != "sqlite" and group is not None and not stmt.args.get("order"):
+        stmt = stmt.order_by(*group.expressions)  # a cut list of groups is then the same each time, as from a file
     limit_node = stmt.args.get("limit")
     if limit_node is None:
         return stmt.limit(max_rows)

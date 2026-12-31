@@ -265,7 +265,13 @@ class SourcesViewTests(unittest.TestCase):
         self.assertEqual(html.count("UI-SOURCE-SQL-LOCKED"), 1)
         self.assertNotIn("UI-SOURCE-SQL-LOCAL-ONLY", html)
         self.assertNotIn("sql-source-form", html)
-        self.assertIn('href="/admin/sources?kind=sqlite#connect"', html)
+        self.assertIn('href="/admin/sources?kind=sql_server&amp;allow=1#connect"', html)  # one button: the switch
+        self.assertIn('href="/admin/sources?kind=sqlite#connect"', html)  # and a plain link to a database file
+
+    def test_a_test_that_worked_is_said_outside_the_folded_connection(self) -> None:
+        card = {"id": "a", "name": "A", "dialect": "sqlite", "status_text": "UI-SOURCE-TEST-OK"}
+        html = build_page([card], [], (), {"test_result": "UI-SOURCE-TEST-OK"}, lambda key, **values: key)
+        self.assertIn('<p role="status">UI-SOURCE-TEST-OK</p>', html)
 
     def test_an_open_sql_server_states_what_can_be_connected(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCAL-ONLY"}, lambda key, **values: key,
@@ -734,6 +740,29 @@ class SourcesControllerTests(unittest.TestCase):
         service.save.assert_not_called()
         vault.delete_password.assert_not_called()
 
+    def test_a_full_windows_password_store_is_said_in_plain_words(self) -> None:
+        from autorag.engine.config import ConfigService
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        class Full(OSError):
+            winerror = 8  # what CredWrite answers when the store takes nothing more
+
+        service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": True, "error_code": ""})
+        service.engine_setting.return_value = 1
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: []
+        service.load.return_value = loaded
+        vault.set_password.side_effect = Full("CredWrite")
+        controller = SourcesController(service, vault=vault, probe=probe)
+        values = {"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1", "database": "sales",
+                  "username": "reporter", "password": LONG_WORD}
+        with self.assertRaises(SourceOperationError) as caught:
+            controller.test_and_save(values)
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-PW-STORE-FAILED")
+        self.assertIn("Windows Credential Manager", ConfigService().get_message(caught.exception.message_id))
+        service.save.assert_not_called()
+        vault.delete_password.assert_not_called()
+
     def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
@@ -884,7 +913,8 @@ class SourcesControllerTests(unittest.TestCase):
 
         current = {"sources.sql_connections": [{"id": "sales", "name": "Sales", "dialect": "sql_server",
                                                   "server": "db", "database": "sales", "username": "reader",
-                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"]}
+                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"],
+                   "sources.sql_server_enabled": True, "sources.python_tds_enabled": True}
         service, vault = Mock(), Mock()
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
@@ -977,6 +1007,12 @@ class SourcesAdminRouteTests(unittest.TestCase):
                          admin=self.world.knowledge, sources=self.controller)
         app.state.bound_port = 8000
         self.world.web = app
+
+    def _sql_server_on(self) -> None:
+        """The admin's switch: SQL Server connections are off in a fresh installation."""
+        from autorag.engine.app_sources import sql_switch_updates
+
+        self.world.app.svc.save(sql_switch_updates(self.world.app.svc, True))
 
     def _shown(self, key: str) -> str:
         """The text as the page shows it."""
@@ -1208,6 +1244,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
 
         admin = self.world.signed_in("ada")
         self.world.app.svc.save({"sources": {"sql_connections": []}})  # one database per installation: none yet
+        self._sql_server_on()
         self.controller.vault = Mock()
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                  "server": "127.0.0.1", "database": "sales",
@@ -1222,6 +1259,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         from autorag.tests.test_app8_admin_users import _POST
 
         self.controller.probe = Mock(return_value={"ok": False, "error_code": "CONNECT"})
+        self._sql_server_on()
         admin = self.world.signed_in("ada")
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                      "server": "127.0.0.1", "database": "sales",
