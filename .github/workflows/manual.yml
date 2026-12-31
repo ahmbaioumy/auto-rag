@@ -146,6 +146,10 @@ jobs:
         with: {name: real-start-life, path: manual-output, if-no-files-found: warn}
   old-pages:
     name: Old Confirm-data pages
+    # out of the walk (31 Dec): these three walks set the app up without Build questions and Publish, which no user can do any
+    # more, so the chat stays closed to them. Build questions, names, links and kept columns: /admin/build-review.
+    # Figures' words and opening a column after a Build: /admin/data, walked by real_flow.py.
+    if: ${{ false }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
