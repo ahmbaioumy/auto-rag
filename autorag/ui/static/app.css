@@ -234,3 +234,12 @@ button.linklike:hover { background: none; }
 .layer-column td:first-child { white-space: nowrap; }
 .changes pre { white-space: pre-wrap; }
 
+.admin-review-head { display: flex; gap: .5rem; flex-wrap: wrap; }
+.admin-review-head button, .admin-review li button { min-width: 40px; min-height: 40px; padding: .25rem .5rem; }
+.admin-review li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: .35rem .6rem; align-items: start;
+  padding: .75rem; margin: .75rem 0; border: 1px solid var(--line); border-radius: .75rem; background: var(--surface); }
+.admin-review li > p, .admin-review li > label { grid-column: 1; margin: .15rem 0; }
+.admin-review-own-look { font-weight: 700; }
+.admin-review-save { background: var(--danger); border-color: var(--danger); }
+@media (max-width: 42rem) { .admin-review li { grid-template-columns: minmax(0, 1fr) 40px 40px; } }
+
