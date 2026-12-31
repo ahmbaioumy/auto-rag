@@ -654,7 +654,7 @@ def _readable(layer: Any, where: str) -> str:
     return tree.sql(dialect="sqlite")
 
 
-def days_named(reading: Any, rows: tuple, answer: Any) -> Any:
+def days_named(reading: Any, rows: tuple, answer: Any, service: Any) -> Any:
     """Grouped by day: the days of the period without any row are named, never left out without a word."""
     from autorag.engine import answer_engine as ae
 
@@ -673,6 +673,6 @@ def days_named(reading: Any, rows: tuple, answer: Any) -> Any:
     missing = [day for day in missing if day not in found]
     if not missing:
         return answer
-    most = int(get_engine_setting("generated_measures", "named_days"))
+    most = int(service.engine_setting("generated_measures", "named_days"))
     said = ", ".join(day.isoformat() for day in missing[:most]) + (f" (+{len(missing) - most})" if len(missing) > most else "")
     return ae._noted(answer, ae.AnswerNote("calc_missing_days", (("days", said),), "CALC-NOTE-MISSING-DAYS"))  # noqa: SLF001

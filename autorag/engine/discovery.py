@@ -159,12 +159,13 @@ class ColumnInfo(_SnapModel):
         return _finite(value)
 
 
-def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -> dict[str, str]:
+def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int,
+                     setting: Callable[[str, str], Any] = get_engine_setting) -> dict[str, str]:
     """{column: "a/b"} for every column that in EVERY row read equals a / b or 100 * a / b of two other columns, as far as its
     own decimals go. A whole number counts only as a per cent of two whole numbers (a count is no quotient). Where two of the
     found columns are each other's quotient (a = b * c) neither is named: which one is the result is not proven. Where
     a = b * c holds exactly in every row and c has no more decimals than a, c is what was typed (a price) and a the result."""
-    set_to = lambda key: float(get_engine_setting("generated_measures", key))  # noqa: E731
+    set_to = lambda key: float(setting("generated_measures", key))  # noqa: E731
     tolerance, slack_factor, percent = (set_to(k) for k in ("quotient_tolerance", "quotient_slack", "quotient_percent_whole"))
     values: dict[str, list[float | None]] = {}
     for name in names:
@@ -1307,7 +1308,7 @@ class _Scanner:
             self.spot("profile_failed", schema=t.schema_name, table=t.name, column=numbers[0].name)
             return
         found = quotient_columns([c.name for c in numbers], rows,
-                                 int(self.svc.engine_setting("generated_measures", "quotient_min_rows")))
+                                 int(self.svc.engine_setting("generated_measures", "quotient_min_rows")), self.svc.engine_setting)
         for c in numbers:
             c.quotient_of = found.get(c.name, "")
 

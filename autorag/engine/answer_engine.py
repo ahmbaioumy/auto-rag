@@ -76,6 +76,7 @@ MSG_BREAKDOWN = "MSG-SEM-10"
 MSG_VALUE_NOT_IN_LAYER = "PLAN-SAY-NOT-IN-LAYER"
 MSG_VALUE_AMBIGUOUS = "PLAN-SAY-VALUE-AMBIGUOUS"
 MSG_FILTER_ELSEWHERE = "PLAN-SAY-FILTER-ELSEWHERE"  # {column} {table} {value}: a filter on another table than the counted one
+_TIMED_TYPES = ("datetime", "datetime2", "smalldatetime", "datetimeoffset", "timestamp")  # date columns that hold an hour
 MSG_NO_DATA = "MSG-SEM-15"
 # texts in ui/strings.proposal.yaml (40-44; 32-36 are reserved for the number repairs)
 MSG_OR, MSG_WHOSE_FILTER, MSG_AVERAGE_OF_AVERAGES, MSG_FILLED_IN = "MSG-SEM-41", "MSG-SEM-42", "MSG-SEM-43", "MSG-SEM-44"
@@ -1590,7 +1591,7 @@ class AnswerEngine:
         vs.QUESTION.set(" ".join(value for _, value in prepared.filters))  # the member reader looks the asked values up
         try:
             try:
-                prepared = self._newest_versions(prepared)
+                prepared = self._day_starts(self._newest_versions(prepared))
                 out, call = self._once("", principal_id, period, (), None, False, prepared)
             except Exception as error:
                 self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
@@ -1622,6 +1623,24 @@ class AnswerEngine:
         finally:
             self._tls.catalogue = None
             self._tls.call = None
+
+    def _day_starts(self, prepared: cg.Prepared) -> cg.Prepared:
+        """A day that begins at another hour than midnight (night shifts): the periods of a figure follow it, as days, weeks
+        and weekdays do. Only a date column with a time; a plain date has no hour to move."""
+        hour = int(self._service.engine_setting("generated_measures", "day_start_hour"))
+        if not hour:
+            return prepared
+        catalogue = self.catalogue_now()
+        name = prepared.measures[0].table
+        table = prepared.union or prepared.dated or next((t for t in catalogue.model.tables if t.name == name), None)
+        if table is None or not table.time_column:
+            return prepared
+        place = (table.date_via[1], table.date_via[3]) if table.date_via else (table.name, table.time_column)
+        entry = cg.entries_by_id(catalogue).get(f"{place[0]}.{place[1]}")
+        if entry is None or str(entry.column_type).split("(")[0].strip().casefold() not in _TIMED_TYPES:
+            return prepared
+        moved = replace(table, day_from=f"{'T' if self._connector.dialect == 'tsql' else ' '}{hour:02d}:00:00")
+        return replace(prepared, union=moved) if prepared.union is not None else replace(prepared, dated=moved)
 
     def _newest_versions(self, prepared: cg.Prepared) -> cg.Prepared:
         """Which version is the newest is read now: an update may have brought another one."""

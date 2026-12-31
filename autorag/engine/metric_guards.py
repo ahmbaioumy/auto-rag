@@ -138,6 +138,9 @@ class Table:
     parts: tuple[str, ...] = ()  # other tables that hold rows of this one table (kept in parts)
     keep: tuple[str, ...] = ()  # the columns the calculation reads, when the rows are read through `derived_source`
     gaps: tuple[tuple[str, str, str, str], ...] = ()  # (column made, kind, from, to): times between two dates of one row
+    # " 06:00:00" | "T06:00:00": the admin's hour at which a day begins, for a date column that has a time. A day, week or
+    # month of a period then starts at that hour ("" = at midnight)
+    day_from: str = ""
 
 
 ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
@@ -634,6 +637,16 @@ def _quote_reserved(plan: exp.Expression) -> exp.Expression:
         if not identifier.args.get("quoted") and str(identifier.this).upper() in _RESERVED:
             identifier.set("quoted", True)
     return plan
+
+
+def _within(column: exp.Expression, period: tuple[_dt.date, _dt.date], table: Table) -> list[exp.Expression]:
+    """`column` lies in the half-open period of days."""
+    start, end = (_day(day) for day in period)
+    if table.day_from:
+        start, end = (exp.Literal.string(day.isoformat() + table.day_from) for day in period)
+        if table.day_from.startswith(" "):  # SQLite holds times as text, with a blank or a T: written one way first
+            column = exp.Anonymous(this="datetime", expressions=[column])
+    return [exp.GTE(this=column, expression=start), exp.LT(this=column.copy(), expression=end)]
 
 
 def _day(value: _dt.date) -> exp.Literal:
@@ -1427,8 +1440,7 @@ def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = Fal
     table = world.tables[link.child_table]
     if request.period is not None and table.time_column is not None:
         column = exp.column(table.time_column, table=child)
-        conditions.append(exp.GTE(this=column, expression=_day(request.period[0])))
-        conditions.append(exp.LT(this=column.copy(), expression=_day(request.period[1])))
+        conditions += _within(column, request.period, table)
     for name, predicate in request.row_filters:
         if name == link.child_table:
             own = predicate.copy()
@@ -1535,9 +1547,7 @@ class _Built:
         conditions: list[exp.Expression] = []
         if self.request.period is not None and table.time_column is not None:
             column = exp.column(table.time_column, table=self.world.alias_of(table.name))
-            start, end = self.request.period
-            conditions.append(exp.GTE(this=column, expression=_day(start)))
-            conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
+            conditions += _within(column, self.request.period, table)
         if include_filters:
             for item in self.request.filters:
                 condition = member_filter_predicate(scope.ref(item.dimension), item)

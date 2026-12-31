@@ -21,7 +21,7 @@ jobs:
       matrix:
         files:
           - autorag/tests/test_shapes.py
-          - autorag/tests/test_calculations.py autorag/tests/test_per_row_results.py autorag/tests/test_versions.py
+          - autorag/tests/test_calculations.py autorag/tests/test_per_row_results.py autorag/tests/test_versions.py autorag/tests/test_second_proof.py
           - autorag/tests/test_web_ui.py autorag/tests/test_message_numbers.py autorag/tests/test_ci7_texts.py autorag/tests/test_manual_page.py autorag/tests/test_read_words.py
           - autorag/tests/test_sql_notation.py autorag/tests/test_confirm_way.py autorag/tests/test_per_thing.py autorag/tests/test_compound_proof.py
           - autorag/tests/test_run_catalog.py autorag/tests/test_groupkeys.py autorag/tests/test_notation_proof.py

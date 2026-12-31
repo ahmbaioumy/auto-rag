@@ -1083,7 +1083,7 @@ class ConfirmWay:
     def _figure(self, principal_id: str, key: tuple[str, str], question: str, reading: Reading, sql: str) -> Any:
         e = self.engine
         out, rows = self.figures(reading, principal_id)
-        out = calc.days_named(reading, rows, out)
+        out = calc.days_named(reading, rows, out, e._service)
         self.last[key] = {**self.last.get(key, {}), "form": reading.form, "rows": rows, "sentence": reading.sentence}
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
@@ -1411,7 +1411,11 @@ class ConfirmWay:
         sql, _, after = text[start.start():].split("```")[0].partition(";")
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
-        sql = shapes.marked(sql.strip(), *self._calendar(), today=self.engine._today())  # noqa: SLF001
+        week, hour = self._calendar()
+        today = self.engine._today()  # noqa: SLF001
+        if hour and self.engine._wall().hour < hour:  # noqa: SLF001 - the day that runs now began yesterday
+            today -= _dt.timedelta(days=1)
+        sql = shapes.marked(sql.strip(), week, hour, today=today)
         groups = layer.kept_in_parts()
         formula = calc.take(sql, self._columns_of(layer, sql))
         if formula and self._plain_share(layer, sql, groups):  # a share the plain way already says as part of whole
@@ -1469,7 +1473,7 @@ class ConfirmWay:
     def _calendar(self) -> tuple[int, int]:
         """(first day of the week, 0 = Monday; hour at which a day begins): the admin's settings."""
         week = str(self.engine._config.get("app.week_start")).casefold()  # noqa: SLF001
-        return language.load().weekdays.index(week), int(get_engine_setting("generated_measures", "day_start_hour"))
+        return language.load().weekdays.index(week), int(self.engine._service.engine_setting("generated_measures", "day_start_hour"))  # noqa: SLF001
 
     @staticmethod
     def _columns_of(layer: Layer, sql: str) -> dict[str, Any]:

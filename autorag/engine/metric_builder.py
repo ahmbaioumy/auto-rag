@@ -375,8 +375,7 @@ def _expectations(spec: MetricSpec, model: mg.Model, request: mg.Request) -> dic
         for table in model.tables:
             if table.name in homes and table.time_column:
                 column = exp.column(table.time_column)
-                predicates.append(_plain(exp.GTE(this=column, expression=exp.Literal.string(request.period[0].isoformat()))))
-                predicates.append(_plain(exp.LT(this=column.copy(), expression=exp.Literal.string(request.period[1].isoformat()))))
+                predicates += [_plain(predicate) for predicate in mg._within(column, request.period, table)]  # noqa: SLF001
     for item in request.filters:
         dimension = dimensions.get(item.dimension)
         if dimension is not None:
@@ -608,9 +607,8 @@ def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.dat
     select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(source)
     time_column = known[table].time_column
     if period is not None and time_column is not None:
-        start, end = period
-        column = exp.column(exp.to_identifier(time_column))
-        select = select.where(exp.GTE(this=column, expression=mg._day(start))).where(exp.LT(this=column.copy(), expression=mg._day(end)))
+        for predicate in mg._within(exp.column(exp.to_identifier(time_column)), period, known[table]):  # noqa: SLF001
+            select = select.where(predicate)
     if row_filter is not None:
         select = select.where(row_filter.copy())
     return mg.Decision(True, plan=mg._quote_reserved(select), columns=(mg.VALUE_COLUMN,))
