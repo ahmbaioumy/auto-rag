@@ -1,0 +1,8 @@
+Auto-RAG
+
+1. Copy this whole folder to your PC, for example into your Documents.
+2. Double-click "Start Auto-RAG".
+3. Your browser opens. The first time, a text file with a setup code opens too: type that code on the page.
+4. To close the app, double-click "Stop Auto-RAG".
+
+No administrator rights and no internet are needed.

@@ -1,0 +1,30 @@
+{
+  "settings": {
+    "start_limit_seconds": {"name": "Longest wait for the app to start", "default": 240, "recommended": 240, "range": [30, 1800], "topic": "start"},
+    "stop_limit_seconds": {"name": "Longest wait for the app to stop", "default": 15, "recommended": 15, "range": [5, 300], "topic": "start"},
+    "page_wait_seconds": {"name": "Longest wait for one try of the sign-in page", "default": 2, "recommended": 2, "range": [1, 30], "topic": "start"},
+    "close_window_seconds": {"name": "Time the start window stays open", "default": 3, "recommended": 3, "range": [0, 60], "topic": "start"},
+    "data_record": {"name": "File that remembers the running app", "default": "process.json", "recommended": "process.json", "range": "one file name", "topic": "start"},
+    "checked_record": {"name": "File that remembers the checked package", "default": "package-checked.txt", "recommended": "package-checked.txt", "range": "one file name", "topic": "start"},
+    "log_file": {"name": "Start log file", "default": "app.log", "recommended": "app.log", "range": "one file name", "topic": "start"}
+  },
+  "strings": {
+    "wait": "Auto-RAG: one moment ...",
+    "checking": "First start: checking that every file arrived complete ...",
+    "missing": "Auto-RAG cannot start: this file is missing or incomplete: {file}\nCopy the whole Auto-RAG folder again.",
+    "list_missing": "Auto-RAG cannot start: its file list is missing or damaged. Copy the whole Auto-RAG folder again.",
+    "settings": "Auto-RAG cannot start: the settings file has a mistake: {file} ({kind})",
+    "port": "Auto-RAG cannot start: another program (or a second copy) already uses {url}",
+    "starting": "Starting Auto-RAG, please wait ...",
+    "running": "Auto-RAG is already running.",
+    "failed": "Auto-RAG could not start. The reason is at the end of this file: {file}",
+    "late": "Auto-RAG did not answer in time and was stopped. See: {file}",
+    "ready": "Ready after {seconds} seconds: {url}",
+    "browser": "Auto-RAG is running. Open this address in your browser: {url}",
+    "stopped": "Auto-RAG is stopped.",
+    "not_running": "Auto-RAG is not running.",
+    "stuck": "Auto-RAG could not be stopped. Please restart the computer.",
+    "close": "Press Enter to close this window.",
+    "no_profile": "Auto-RAG cannot start: Windows gave no folder for your own app data."
+  }
+}
