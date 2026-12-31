@@ -195,7 +195,8 @@ class EvidenceTest(unittest.TestCase):
         found = self.entries()
         odd, amount, units = found["billings.wert2"], found["billings.amount"], found["billings.units"]
         self.assertEqual((odd.role, odd.basis, odd.state), (gm.R_AMOUNT, "facts", kl.DOUBTFUL))
-        self.assertIn(gm.OP_SUM, odd.needs_yes)
+        # decimals up to 100 beside a count may be a share: a question, never added by itself
+        self.assertEqual((odd.per_row, odd.needs_yes, odd.automatic.count(gm.OP_SUM)), ("values", (), 0))
         self.assertEqual((amount.basis, amount.state), ("both", kl.DOUBTFUL))
         self.assertIn(gm.OP_SUM, amount.click)
         self.assertIn(gm.OP_SUM, units.needs_yes)

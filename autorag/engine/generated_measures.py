@@ -41,6 +41,8 @@ CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 # a column that is itself a result per row (`per_row_of`): never added up; the admin says what it is a share of ("of:column")
 # or that it is one measured value per row (EACH: then, and only then, a plain average)
 EACH, OF = "each", "of:"
+# offered only where nothing but a count beside it raised the question (`discovery`: beside_count): it is an amount after all
+AMOUNT = "amount"
 P_RESULT = "per_row_result"
 # a column that tells several versions of the same figures apart (`discovery.versions`): never added up over its values. The
 # admin says which one counts ("only:value"), the newest, ask every time - or that these are no versions (VERSIONS_ALL)
@@ -526,7 +528,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
             single = _state_of(plan, info, usable, settings) == "single"
             allowed = _allowed(c.name, settings, number, role, single, column_info.cumulative,
                                _is_rate(c.name, column_info, settings))
-            if per_row_of(c.name, column_info, settings):
+            per_row = per_row_of(c.name, column_info, settings)
+            if confirmed == AMOUNT and per_row in ("", "values"):
+                confirmed, per_row = SUM, ""
+            if per_row:
                 allowed = (AVG, USE, HIDDEN) if confirmed == EACH else (USE, HIDDEN)
                 confirmed = AVG if confirmed == EACH else confirmed
             if confirmed and confirmed not in allowed:
@@ -769,6 +774,8 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
         return tuple(found), ()
     allowed = _allowed(column, settings, number and not date, role, state == "single", info.cumulative,
                        _is_rate(column, info, settings))
+    if confirmed == AMOUNT and result in ("", "values"):
+        confirmed, result = SUM, ""
     if result:  # never added up; a plain average only after "one measured value per row"
         allowed = (AVG, USE, HIDDEN) if confirmed == EACH else (USE, HIDDEN)
         confirmed = AVG if confirmed == EACH else confirmed
@@ -921,7 +928,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
                                  automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state,
-                                 per_row=result if choice != EACH else "",
+                                 per_row=result if choice not in (EACH, AMOUNT) else "",
                                  base=choice[len(OF):] if result and choice.startswith(OF) else "",
                                  versions=found.versions,
                                  counts=choice if found.versions and choice in version_choices(found.versions) else "",
@@ -1202,7 +1209,8 @@ def _proposal(service: ConfigService, settings: Settings, plan: str, table: str,
     result = per_row_of(column, info, settings) if number else ""
     if result:
         each = () if result == "quotient" or _has(column, settings.average_words) else (EACH,)
-        allowed = (*(f"{OF}{b}" for b in bases), *each, USE, HIDDEN)
+        amount = (AMOUNT,) if result == "values" and not info.part_of_one else ()
+        allowed = (*(f"{OF}{b}" for b in bases), *amount, *each, USE, HIDDEN)
         if kind == P_RESULT and stored in (SUM, AVG, LAST):  # an earlier Yes that allowed the wrong figure: asked again
             stored, reason = "", f"{reason} {_text(service, 'MEA-WHY-PER-ROW-AGAIN')}"
     return Proposal(f"{plan}.{column}", plan, column, kind, proposal, certainty, reason, allowed,
@@ -1269,7 +1277,7 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
     """One admin decision as the existing store's record (`answer_model.Confirmation`, kind "measure")."""
     from autorag.engine import answer_model as am  # late: answer_model imports this module
 
-    if choice not in (*CHOICES, EACH, WITHDRAWN, NEWEST, VERSION_ASK, VERSIONS_ALL) and not choice.startswith((OF, ONLY)):
+    if choice not in (*CHOICES, EACH, AMOUNT, WITHDRAWN, NEWEST, VERSION_ASK, VERSIONS_ALL) and not choice.startswith((OF, ONLY)):
         raise ValueError(choice)
     at = (now or _dt.datetime.now(_dt.timezone.utc)).isoformat(timespec="seconds")
     return am.Confirmation(Q_MEASURE, subject, choice, table=table, column=column, name=name.strip(),

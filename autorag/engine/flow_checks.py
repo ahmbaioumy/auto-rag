@@ -26,7 +26,7 @@ class FlowChecks:
     @staticmethod
     def _counts(item: Any) -> bool:
         """A decision that gives a figure to ask for. "use" (smallest and largest only) and "hidden" give none."""
-        return item.get("choice") in (gm.SUM, gm.AVG, gm.LAST)
+        return item.get("choice") in (gm.SUM, gm.AVG, gm.LAST, gm.AMOUNT)
 
     def _confirmed_measures(self, principal: str, data: Any = None) -> list[str]:
         found: list[str] = []

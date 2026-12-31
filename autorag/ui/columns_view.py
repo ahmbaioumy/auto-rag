@@ -62,7 +62,7 @@ def offered(proposal: Any) -> list[str]:
     if proposal.kind == gm.P_VERSION:
         return list(proposal.allowed)
     return [c for c in proposal.allowed if c.startswith(gm.OF)] + [
-        c for c in (gm.SUM, gm.AVG, gm.LAST, gm.EACH, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
+        c for c in (gm.SUM, gm.AVG, gm.LAST, gm.AMOUNT, gm.EACH, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
 
 
 def default_choice(proposal: Any, stored: str) -> str:

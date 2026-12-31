@@ -218,6 +218,13 @@ def test_a_column_to_a_hundred_beside_a_count_is_a_question(clinic):
     _check(app, "SELECT AVG(fill) FROM wards", "SELECT AVG(fill) FROM wards")
 
 
+def test_a_column_beside_a_count_may_be_said_to_be_an_amount(clinic):
+    world, app = clinic
+    assert gm.AMOUNT in _proposal(world, "wards.fill").allowed
+    gm.confirm_one(world.store, world.model(), "wards.fill", gm.AMOUNT, by="admin")
+    _check(app, "SELECT SUM(fill) FROM wards", "SELECT SUM(fill) FROM wards")
+
+
 def test_a_plain_average_says_how_many_rows(clinic):
     _world, app = clinic
     said = _average_notes(app, "SELECT AVG(linen_kilos) FROM wards WHERE ward = 'east'")

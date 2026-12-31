@@ -1220,8 +1220,8 @@ class _Scanner:
                 continue
             column = self._q(v.name)
             try:
-                found = self._run(conn, self._top(most + 1, f"FROM {ref} WHERE {column} IS NOT NULL", f"DISTINCT {column} AS v"))
-                values = [str(row["v"]) for row in found]
+                found = self._run(conn, self._top(most + 2, f"FROM {ref}", f"DISTINCT {column} AS v"))  # empty is no version
+                values = [str(row["v"]) for row in found if row["v"] is not None]
                 if not 2 <= len(values) <= most or not (by_name or all(valued & set(_words(x)) for x in values)):
                     continue
                 if self._repeats(conn, t, v, links, single, ref, rows):
