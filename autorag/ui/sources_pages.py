@@ -27,7 +27,7 @@ from starlette.concurrency import run_in_threadpool
 from autorag.engine import app_sources, answer_model, discovery, knowledge_build as kb
 from autorag.engine.sql_connector import ReadStopped, cancel_running_reads
 from autorag.engine.sql_connector import ReadOnlySqlConnector, SqliteCatalogReader
-from autorag.ui import sources_view
+from autorag.ui import preview_pages, sources_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused, rights_notice
 from autorag.ui.server import _form, _local_time, _post_is_same_origin, _text
 
@@ -437,10 +437,11 @@ class SourcesController:
             return
         keyring.delete_password(service, username)
 
-    def _connector(self, entry: Mapping[str, Any], password: str | None = None) -> ReadOnlySqlConnector:
+    def _connector(self, entry: Mapping[str, Any], password: str | None = None,
+                   allowed_tables: Sequence[str] | None = None) -> ReadOnlySqlConnector:
         if entry.get("dialect") == "sqlite":
             path = self.validate_sqlite_path(str(entry.get("database") or ""))
-            return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=(),
+            return ReadOnlySqlConnector.for_sqlite(path, allowed_tables=list(allowed_tables or ()),
                                                     config_service=self.svc, audit_store=self.audit, egress_guard=self.egress)
         secret = password
         username = str(entry.get("username") or "")
@@ -453,7 +454,8 @@ class SourcesController:
                 secret = keyring.get_password(self._vault_service(credential_id), username)
         return ReadOnlySqlConnector.for_sql_server(
             host=str(entry.get("server") or ""), database=str(entry.get("database") or ""), username=username,
-            password=secret, allowed_tables=list(self.svc.engine_setting("discovery_catalog", "sqlserver_tables")),
+            password=secret, allowed_tables=(list(allowed_tables) if allowed_tables is not None else
+                                         list(self.svc.engine_setting("discovery_catalog", "sqlserver_tables"))),
             port=int(entry["port"]) if entry.get("port") else None, tls_cafile=entry.get("tls_cafile"),
             expected_hostname=entry.get("expected_hostname"), config_service=self.svc, audit_store=self.audit,
             egress_guard=self.egress)
@@ -1400,6 +1402,7 @@ class SourcesController:
 def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | None) -> None:
     if controller is None:
         return
+    preview_pages.register(app, ctx, controller)
 
     async def excel_form_data(request: Request) -> tuple[str, str, dict[str, str], Any] | Response:
         checked = await guard(ctx, request, post=False)

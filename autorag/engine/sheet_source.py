@@ -368,7 +368,7 @@ def _sheet_tables(grid: _Grid, title: str, blocks: Sequence[list[tuple[int, int]
     return found
 
 
-def read_workbook(path: str | Path, *, max_bytes: int, max_unpacked_bytes: int, max_rows: int, max_columns: int,
+def read_workbook(path: str | Path | bytes, *, max_bytes: int, max_unpacked_bytes: int, max_rows: int, max_columns: int,
                   total_words: Sequence[str], choices: Mapping[str, Any] | None = None) -> WorkbookRead:
     """choices: hidden_sheets [names to include], hidden_lines [sheets whose hidden rows and columns are included],
     regions {sheet: ["A1:C9"]}, tables {table name: {header_lines, totals, continues, columns{sheet column: {...}}}}."""

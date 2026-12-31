@@ -87,7 +87,7 @@ def real(tmp_path_factory, vault):
 
     service = BuildReviewService(data, svc=svc)
     columns = {c.resource.id: (p.resource_id, c.resource.name)
-               for p in build_run.load_packages(data, svc) for c in p.payload.columns}
+               for p in build_run.load_packages(data, svc) if p.payload_kind == "TABLE" for c in p.payload.columns}
     pages = []
 
     def show() -> None:

@@ -244,6 +244,10 @@ button.linklike:hover { background: none; }
 .layer-column[hidden] { display: none; }
 .layer-column th, .layer-column td { overflow-wrap: normal; } /* on a phone the table scrolls; words stay whole */
 .layer-column td:first-child { white-space: nowrap; }
+.source-preview .scroll { overflow-x: auto; }
+.source-preview th, .source-preview td { vertical-align: top; white-space: nowrap; overflow-wrap: normal; }
+.source-preview li { margin-bottom: .5rem; }
+.source-preview li form { display: inline; margin-left: .75rem; }
 .changes pre { white-space: pre-wrap; }
 
 

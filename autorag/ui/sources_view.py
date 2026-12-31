@@ -395,13 +395,16 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     else:
         tables_step = ""
     add_link = '<p><a href="/admin/sources?add=1#connect">{}</a></p>'.format(t("UI-SOURCE-ADD")) if connections else ""
+    preview_link = ('<p><a class="button-link secondary" href="/admin/sources/preview">{}</a></p>'.format(
+        t("UI-SOURCE-PREVIEW-OPEN")) if connections or pdf_files or state.get("excel_preview")
+        or (web or {}).get("rows") else "")
     extras = add_link + "".join(pack_forms) + pdf_controls + removal
     web_part = web_section(web, messages, csrf, form_error) if web is not None else ""
     return ('<div class="admin-forms source-workflow"><h1>{}</h1>{}'
-            '<section><h2>{}</h2><p>{}</p>{}</section>{}{}'
+            '<section><h2>{}</h2><p>{}</p>{}</section>{}{}{}'
             '<details class="source-options"><summary>{}</summary>{}</details></div>').format(
         t("UI-SOURCES-PAGE"), str(state.get("notice") or "") + step_messages,
-        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), connection_step, tables_step, web_part,
+        t("UI-SOURCE-STEP-CONNECT"), t("UI-SOURCE-STATUS-CONNECT"), connection_step, tables_step, web_part, preview_link,
         t("UI-SOURCE-EXCEL-MORE-OPTIONS"), extras)
 
 

@@ -12,6 +12,7 @@ import datetime as dt
 import hashlib
 import http.client
 import ipaddress
+import re
 import socket
 import ssl
 import time
@@ -372,6 +373,7 @@ def _page(url: str, status: int, headers: dict[str, str], body: bytes, number: i
                    table_context=tuple(contexts), table_raw=tuple(written)), following
 
 
+_PHONE = re.compile(r"\+?[\d ()/.-]*\d[\d ()/.-]*\d{3}[\d ()/.-]{3,}")
 _PERCENT = ("%", "\u066a")
 
 
@@ -413,7 +415,9 @@ def _table(element: Any, name: str, url: str, choices: Mapping[str, Any],
     lines = 0
     while lines < height - 1 and header_flags[lines]:
         lines += 1
-    lines = max(lines, 1)
+    # no heading marked and the first line is data (an e-mail, a phone number): it is a line, not the names
+    first = [grid.get((0, column), ("",))[0] for column in range(width)]
+    lines = 0 if not lines and any("@" in text or _PHONE.fullmatch(text) for text in first) else max(lines, 1)
     names = []
     for column in range(width):
         parts: list[str] = []

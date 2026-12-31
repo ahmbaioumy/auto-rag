@@ -278,6 +278,7 @@ def test_pdf_ocr_fallback_keeps_native_page_and_marks_scan_evidence(monkeypatch)
 
     monkeypatch.setitem(sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=lambda _raw: Document()))
     monkeypatch.setattr(ocr_reader, "recognize_pdf_page", lambda _page, **_kwargs: (OCRWord("42", 5, 6, 9, 8, 93),))
+    monkeypatch.setattr(doc_ingest.file_private, "pdf_private_pages", lambda *_a, **_k: {})  # made-up bytes: no tables
     sections, unread = doc_ingest._extract_pdf(Path("scan.pdf"), b"made pdf bytes", ConfigService())
     assert not unread
     assert [(section.method, section.text) for section in sections] == [
@@ -325,6 +326,7 @@ def test_pdf_with_only_header_and_footer_text_uses_scan_ocr(monkeypatch):
 
     monkeypatch.setitem(sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=lambda _raw: Document()))
     monkeypatch.setattr(ocr_reader, "recognize_pdf_page", lambda *_args, **_kwargs: (OCRWord("Body", 40, 50, 35, 12, 92),))
+    monkeypatch.setattr(doc_ingest.file_private, "pdf_private_pages", lambda *_a, **_k: {})  # made-up bytes: no tables
     sections, unread = doc_ingest._extract_pdf(Path("header-footer-scan.pdf"), b"made pdf bytes", ConfigService())
     assert not unread
     assert sections[0].method == "ocr" and sections[0].text == "Body"
@@ -400,6 +402,7 @@ def test_unreadable_only_pdf_reports_its_page_instead_of_being_skipped(monkeypat
 
     monkeypatch.setitem(sys.modules, "pypdfium2", SimpleNamespace(PdfDocument=lambda _raw: Document()))
     monkeypatch.setattr(ocr_reader, "recognize_pdf_page", unavailable)
+    monkeypatch.setattr(doc_ingest.file_private, "pdf_private_pages", lambda *_a, **_k: {})  # made-up bytes: no tables
     try:
         doc_ingest._extract_pdf(Path("bad-scan.pdf"), b"synthetic pdf bytes", ConfigService())
     except doc_ingest.DocRefusal as exc:

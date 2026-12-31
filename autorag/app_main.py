@@ -997,6 +997,8 @@ def _fixed_form(out: ae.Answer) -> str:
     reply in the form the engine gives when it has no measure to list. "" when there is none (everything stays as before)."""
     if not out.message_id:
         return ""
+    if out.message_id == "W2-CHAT-TALK":  # talk may list tables, so it is shown once; saved it reads so, with no reason line
+        return get_message("w2.chat.talk_saved")
     text = ae._fieldless_text(out.message_id)  # noqa: SLF001 - the one fixed-text reader
     if not text and out.message_id == ae.MSG_NOTHING_FOUND:
         with contextlib.suppress(Exception):

@@ -72,6 +72,12 @@ env:
     autorag/tests/test_web_source.py
     autorag/tests/test_web_package_adapter.py
     autorag/tests/test_web_proof.py
+    autorag/tests/test_source_preview.py
+    autorag/tests/test_app3_source_lines.py
+    autorag/tests/test_app4_web.py
+    autorag/tests/test_pdf_private.py
+    autorag/tests/test_doc_tables_private.py
+    autorag/tests/test_w2chat3.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -307,6 +313,13 @@ jobs:
       - name: SQL Server Express with certificate
         shell: pwsh
         run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: Source preview on SQL Server
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -u scripts/coredata/preview_sqlserver.py
+          if ($LASTEXITCODE -ne 0) { throw "preview wrong" }
       - name: Load, read back and compare (2,000 and 20,000 calls a month)
         shell: pwsh
         env:

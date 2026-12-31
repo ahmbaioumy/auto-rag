@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import sys
 import tempfile
@@ -4334,7 +4335,8 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
         gated, _cut, idx = self._index(path)
         lines = gated.sections[0].text.splitlines()
         self.assertEqual(lines[1], f"Ann\t{self.token}\t{self.token}\t{self.token}\t120")
-        self.assertEqual(lines[2], "Cy\tx\t120\t350\t4200")  # covered headers Line/Ext/Total are no contact names
+        # every cell of the private Phone column is closed; covered headers Line/Ext/Total are no contact names
+        self.assertEqual(lines[2], "Cy\t—\t120\t350\t4200")
         self.assertNotIn("\t4567", self._stored(idx))
 
     def test_sol_plus_number_with_tabs_in_prose_txt_and_one_sql_value_is_hidden(self) -> None:
@@ -4539,8 +4541,12 @@ class TestFix2rTableRowsAreMaskedRowByRow(unittest.TestCase):
                 for col, (cell, got) in enumerate(zip(row, out)):
                     single = self.policy.mask_text(cell)
                     where = (table_index, row_index, col, row)
+                    # a private column is closed as a whole; a cell the mask hid entirely keeps the mask's mark
+                    closed = row_index and self.policy.name_match(rows[0][col]) and cell and not re.fullmatch(r"\[\w+\]", single)
                     if col in split_hidden:
                         self.assertEqual(got, self.token, where)  # rule 3, exactly the oracle's cells
+                    elif closed:
+                        self.assertEqual(got, "—", where)
                     else:
                         self.assertEqual(got, single, where)  # rule 2: the cell's own matches, nothing else
                     if single != cell:

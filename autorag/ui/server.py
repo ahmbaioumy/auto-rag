@@ -596,6 +596,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
                 "measure": str(measure), "source": str(_answer_value(item, "source", "")),
                 "tables": [str(table) for table in tables], "period": str(_answer_value(item, "period", "")),
                 "filters": str(_answer_value(item, "filters", "")), "read_at": str(_answer_value(item, "read_at", "")),
+                "rows": _answer_value(item, "rows", None), "said": str(_answer_value(item, "said", "")),
             })
     reading_time = _answer_value(answer, "reading_time", "")
     if not reading_time:
@@ -1975,6 +1976,27 @@ def _one_measure(source: Any) -> str:
     return names.pop() if len(names) == 1 else ""
 
 
+def _number_source_shown(config: Any) -> bool:
+    try:
+        return bool(config.engine_setting("answer", "show_number_source"))
+    except (KeyError, ConfigError):
+        return True
+
+
+def _source_place(config: Any, line: Mapping[str, Any]) -> str:
+    """The file or database, then its tables, sheets or pages."""
+    places = []
+    for table in line.get("tables") or ():
+        page = re.fullmatch(r"(?:.*[._ ])?page(\d+)_table\d+", str(table))
+        places.append(_text(config, "UI-SOURCE-PAGE-NO", page=page[1]) if page else str(table))
+    source = str(line.get("source", ""))
+    if not places:
+        return source
+    sheet = str(source).casefold().endswith((".xlsx", ".xlsm"))
+    return _text(config, "UI-SOURCE-IN-SHEET" if sheet else "UI-SOURCE-IN-TABLE",
+                 source=source, table=_unique(places))
+
+
 def _unique(values: Any) -> str:
     return ", ".join(dict.fromkeys(str(value) for value in values if str(value)))
 
@@ -2146,16 +2168,32 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     facts = (("UI-PERIOD", _readable_days(config, period)),
              ("UI-SOURCES", _unique(item.get("source", "") for item in lines) or _unique(other)),
              ("UI-READING-TIME", _local_time(config, read)))
-    pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value)) for key, value in facts if value)
-    card = '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
+    cards = [facts]
+    if lines:  # under the figure: where exactly it came from, from the executed calculation (21.1)
+        cards, seen = [], set()
+        for item in lines:
+            figure = (("UI-SOURCE-FIGURE", str(item.get("measure", ""))),)
+            rows = item.get("rows")
+            own = (("UI-SOURCES", _source_place(config, item)),
+                   ("UI-SOURCE-FILTERS", str(item.get("said") or item.get("filters") or "")
+                    or _text(config, "UI-SOURCE-NO-FILTERS")),
+                   ("UI-PERIOD", _readable_days(config, str(item.get("period", "") or period))),
+                   ("UI-SOURCE-ROWS", "{:,}".format(rows) if isinstance(rows, int) else ""),
+                   ("UI-READING-TIME", _local_time(config, str(item.get("read_at") or read))))
+            if figure + own not in seen:
+                seen.add(figure + own)
+                cards.append(figure + own)
+    card = ""
+    if not lines or _number_source_shown(config):  # off hides only the display; the answer and the audit keep it
+        for found in cards:
+            pairs = "".join('<div><dt>{}</dt><dd>{}</dd></div>'.format(t(key), _escape(value))
+                            for key, value in found if value)
+            card += '<dl class="source-card">{}</dl>'.format(pairs) if pairs else ""
     steps = _readable_days(config, str(_answer_value(answer, "steps", _answer_value(answer, "why", "")) or ""))
     if steps and _answer_value(answer, "row_limited", False):
         card += '<p class="notice">{}</p>'.format(_escape(steps))  # the limit on the user's rows is never folded away
-    details = "".join("<li>{}</li>".format(_escape(_text(config, "UI-SOURCE-LINE",
-        measure=item.get("measure", ""), source=item.get("source", ""), tables=", ".join(item.get("tables", [])),
-        period=_readable_days(config, str(item.get("period", ""))), filters=item.get("filters", ""), read_at=_local_time(config, str(item.get("read_at", "")))))) for item in lines)
     notes = "".join("<li>{}</li>".format(_escape(str(note))) for note in _answer_value(answer, "note_texts", ()) or ())
-    inner = ("<ul>{}</ul>".format(details) if details else "") + ("<p>{}</p>".format(_escape(steps)) if steps else "")
+    inner = "<p>{}</p>".format(_escape(steps)) if steps else ""
     if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
         inner += "<ul>{}</ul>".format(notes)
     exact = "".join("<li>{}</li>".format(_escape(str(item))) for item in _answer_value(answer, "exact_values", ()) or ())
