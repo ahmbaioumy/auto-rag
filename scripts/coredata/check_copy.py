@@ -457,6 +457,9 @@ def types(lab: Lab) -> None:
                       f"({row},{','.join(str(i * row) for i in filled)});")
     sqlcmd(lab.script, "\n".join(script))
     sqlserver_check.give_read(TYPES_DB)
+    # since the join with the SQL Server switch, a computed column whose text the login may not read is left out of the
+    # scan (it could call a function). The login of this check may read it, so the plain computed column is copied.
+    sqlsrv._admin(f"GRANT VIEW DEFINITION TO {sqlsrv.READER}", TYPES_DB)  # noqa: SLF001
     target = lab.root / "copy" / "types.sqlite"
     with lab.guard.socket_guard.intercept_sockets():
         looked = lab.look(TYPES_DB, lambda _t, _c: True)
