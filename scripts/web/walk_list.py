@@ -549,7 +549,7 @@ def shots(page, out: Path, name: str) -> None:
     """One screen as the admin sees it, the table at the top: desktop and phone."""
     for width, height in ((1100, 900), (390, 844)):
         page.set_viewport_size({"width": width, "height": height})
-        page.locator("#admin-review-form table").evaluate("e => e.scrollIntoView()")
+        page.locator("tbody tr[data-tick='1']").first.evaluate("e => e.scrollIntoView()")
         page.screenshot(path=str(out / f"tick-{name}-{width}.png"))
     page.set_viewport_size({"width": 1100, "height": 900})
 

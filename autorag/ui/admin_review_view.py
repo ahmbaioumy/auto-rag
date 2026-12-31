@@ -7,7 +7,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine.admin_review import (COUNTS, LATER, OUT, OWN, SHOWN_KEPT, ReviewDecision, ReviewRow, carried_text,
+from autorag.engine.admin_review import (COUNTS, LATER, OUT, OWN, ReviewDecision, ReviewRow, carried_text,
                                          decision_counts)
 
 _ALWAYS = ("accepted", "refused", "open", "need_own_look")
@@ -40,11 +40,10 @@ def _row(row: ReviewRow, decision: ReviewDecision | None, t: Callable[..., str])
         decision.kind, "cross" if row.proposal is not None else "")
     picked = "" if decision is None else (OUT if decision.kind == "left_out" else LATER if decision.kind == "later"
                                           else decision.value if decision.kind == "corrected" else "")
-    name = '<th scope="row">{}{}{}</th>'.format(
-        _e(row.name),
-        '<span class="ar-note ar-own">{}: {}</span>'.format(_e(t("ADMIN-REVIEW-OWN-LOOK")), _e(row.tick_reason))
-        if row.tick_reason else "",
-        '<span class="ar-note">{}</span>'.format(_e(row.done)) if row.done else "")
+    name = '<th scope="row">{}{}</th>'.format(
+        _e(row.name), '<span class="ar-note">{}</span>'.format(_e(row.done)) if row.done else "")
+    own = '<span class="ar-note ar-own">{}: {}</span>'.format(_e(t("ADMIN-REVIEW-OWN-LOOK")), _e(row.tick_reason)) \
+        if row.tick_reason else ""
 
     fix = "".join(_radio("v:" + ident, cid, label, picked == cid) for cid, label in row.choices)
     if row.unused:
@@ -59,15 +58,13 @@ def _row(row: ReviewRow, decision: ReviewDecision | None, t: Callable[..., str])
             " ar-behind" if row.proposal is not None else "", _e(row.name), fix)
     under = " · ".join(filter(None, ("{}: {}".format(t("ADMIN-REVIEW-OLD"), row.old_value) if row.old_value else "",
                                      row.effect)))
-    value = '<td data-label="{}">{}{}{}</td>'.format(
-        _e(t("ADMIN-REVIEW-SHOWN")),
-        '<div class="ar-line" title="{0}">{0}</div>'.format(_e(row.value)) if row.value else "",
-        '<div class="ar-line ar-note" title="{0}">{0}</div>'.format(_e(under)) if under else "", fix)
+    value = '<td data-label="{}">{}{}{}{}</td>'.format(  # nothing cut off: the tick accepts what can be read
+        _e(t("ADMIN-REVIEW-SHOWN")), '<div>{}</div>'.format(_e(row.value)) if row.value else "",
+        '<div class="ar-note">{}</div>'.format(_e(under)) if under else "", own, fix)
 
-    lines = [row.evidence, under, *row.details] if row.details else []
     fold = ""
-    if lines or row.link or len(row.evidence) > SHOWN_KEPT:
-        inside = "".join("<p>{}</p>".format(_e(line)) for line in (lines or [row.evidence]) if line)
+    if row.details or row.link:
+        inside = "".join("<p>{}</p>".format(_e(line)) for line in row.details)
         if row.link:
             inside += '<p><a href="{}">{}</a></p>'.format(_e(row.link[0]), _e(row.link[1]))
         if row.proposal is not None:  # the way back to open without script
@@ -75,7 +72,7 @@ def _row(row: ReviewRow, decision: ReviewDecision | None, t: Callable[..., str])
                              t("ADMIN-REVIEW-LEAVE-OPEN") + ": " + row.name)
         fold = '<details><summary aria-label="{}: {}">{}</summary>{}</details>'.format(
             _e(t("ADMIN-REVIEW-MORE")), _e(row.name), _e(t("ADMIN-REVIEW-MORE")), inside)
-    evidence = '<td data-label="{}"><div class="ar-evidence"><span class="ar-line">{}</span>{}</div></td>'.format(
+    evidence = '<td data-label="{}"><div class="ar-evidence"><span>{}</span>{}</div></td>'.format(
         _e(t("ADMIN-REVIEW-EVIDENCE")), _e(row.evidence), fold)
 
     icons = ""

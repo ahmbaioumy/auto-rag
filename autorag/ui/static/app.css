@@ -239,14 +239,13 @@ button.linklike:hover { background: none; }
   font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
 .admin-review tbody tr { border-top: 1px solid var(--line); }
 .admin-review thead th:first-child { width: 24%; }
-.admin-review thead th:nth-child(3) { width: 30%; }
+.admin-review thead th:nth-child(3) { width: 24%; }
 .admin-review th.ar-marks { width: 6.2rem; }
 .admin-review .ar-marks { white-space: nowrap; text-align: right; }
-.admin-review .ar-line { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .admin-review .ar-note { display: block; font-size: 1rem; font-weight: 400; }
 .admin-review .ar-own { font-weight: 700; }
 .admin-review .ar-evidence { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
-.admin-review .ar-evidence > .ar-line { flex: 1 1 0; min-width: 0; }
+.admin-review .ar-evidence > span { flex: 1 1 0; min-width: 0; }
 .admin-review .ar-evidence details[open] { flex-basis: 100%; }
 .admin-review details summary { cursor: pointer; font-size: 1rem; }
 .admin-review .ar-i { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
@@ -277,8 +276,8 @@ button.linklike:hover { background: none; }
   .admin-review tbody th, .admin-review tbody td { display: block; grid-column: 1 / -1; }
   .admin-review tbody th { grid-column: 1; grid-row: 1; }
   .admin-review tbody td.ar-marks { grid-column: 2; grid-row: 1; width: auto; }
-  .admin-review .ar-line { white-space: normal; }
-  .admin-review .ar-evidence > .ar-line { flex-basis: 100%; }
+  .admin-review tbody th, .admin-review tbody td { border: 0; }
+  .admin-review .ar-evidence > span { flex-basis: 100%; }
 }
 .metadata-list { font-size: 16px; }
 .metadata-list input[type="file"] { max-width: 100%; }
