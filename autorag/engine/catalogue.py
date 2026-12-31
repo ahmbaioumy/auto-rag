@@ -24,6 +24,7 @@ from sqlglot import exp
 from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
+from autorag.engine import shapes
 from autorag.engine import wording
 from autorag.engine.config import ConfigService, get_message
 
@@ -34,7 +35,7 @@ _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
-                        "of", "words_not_understood", "sure", "from", "to", "low", "things", "having"})
+                        "of", "words_not_understood", "sure", "from", "to", "low", "things", "having", "parts"})
 _DAY_OR_MONTH = re.compile(r"(\d{4})-(\d{2})(?:-(\d{2}))?")
 _FILTER_KEYS = frozenset({"column", "value", "op", "kind", "raw", "said"})
 _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -60,6 +61,7 @@ BAD_FORM, UNKNOWN, OPERATION = "CAT-REFUSE-FORM", "CAT-REFUSE-UNKNOWN", "CAT-REF
 PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
+PER_ROW, PER_ROW_BASE = "CAT-REFUSE-PER-ROW", "CAT-REFUSE-PER-ROW-BASE"
 TOPIC = "CAT-REFUSE-TOPIC"  # {why}: the approved data does not cover what was asked
 CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
@@ -95,6 +97,7 @@ class Plan:
     low: bool = False  # `top` takes the SMALLEST figures
     things: bool = False  # the figure is HOW MANY things of `per` there are (whose first step fits `having`)
     having: tuple[str, str] = ()  # (comparison, number) on the first step of each thing
+    parts: tuple[str, ...] = ()  # the other tables of one table kept in parts: read together as one, never added up
 
     @property
     def second(self) -> str:
@@ -150,14 +153,14 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if not isinstance(per, str) or (per not in ("", NONE) and operation not in (
             (gm.ROWS, gm.DIFFERENT, gm.OP_SUM) if things else _SECOND_STEPS)):
         raise Refused(BAD_FORM)
-    if (things and (per in ("", NONE) or split)) or (having and not (
+    if (things and per in ("", NONE)) or (having and not (
             things and isinstance(having, (list, tuple)) and len(having) == 2 and having[0] in tuple(COMPARISONS)
             and isinstance(having[1], str) and _STORED_NUMBER.fullmatch(having[1]))):
         raise Refused(BAD_FORM)
     plan = Plan(operation, column, tuple(pairs), tuple(dict.fromkeys(split)), number("year"), number("month"), date_column,
                 number("top"),
                 "" if per == NONE else per, tuple(typed), tuple(compare), _range(raw), raw.get("low") is True, things,
-                tuple(having))
+                tuple(having), _tables(raw.get("parts", ())))
     if plan.days and (plan.year or plan.month):
         raise Refused(PERIOD)
     if (plan.month > _MONTHS or (plan.month and not plan.year) or (plan.year and plan.time_split == YEAR)
@@ -169,6 +172,12 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     if (plan.top or plan.low) and not plan.split:
         raise Refused(TOP)
     return plan
+
+
+def _tables(raw: Any) -> tuple[str, ...]:
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(t, str) or not t for t in raw) or len(set(raw)) != len(raw):
+        raise Refused(BAD_FORM)
+    return tuple(raw)
 
 
 def _range(raw: Mapping[str, Any]) -> tuple[_dt.date, _dt.date] | None:
@@ -208,7 +217,8 @@ def parts(first: _dt.date, last: _dt.date, unit: str) -> list[tuple[str, tuple[_
 def _names_a_row(table: str, columns: Sequence[str]) -> bool:
     """Whether these columns together are the NAME of one row: "name", "title", "CompanyName", "ContactName", a table's own
     word with "name", or first and last name. A first name alone, or a name of something else ("ShipName"), is a value."""
-    own = {w.casefold().rstrip("s") for w in gm.words_of(table.split(".")[-1])}
+    own = {form.rstrip("s") for w in gm.words_of(table.split(".")[-1])  # "presses" is also said "press"
+           for form in (w.casefold(), w.casefold().removesuffix("es"))}
     said = [{w.casefold().rstrip("s") for w in gm.words_of(c)} - own for c in columns]
     if len(columns) > 1:
         return all("name" in {w.casefold() for w in gm.words_of(c)} for c in columns)
@@ -270,6 +280,7 @@ class Prepared:
     literal: Mapping[str, tuple[str, bool]] = field(default_factory=dict)  # dimension -> (stored value, as a number)
     compare: Mapping[str, str] = field(default_factory=dict)  # dimension -> comparison, where it is not "="
     dated: mg.Table | None = None  # the table with the date of the row it belongs to
+    union: mg.Table | None = None  # the table with its other parts: its rows are read from all of them
     automatic: bool = False  # usable at once, nobody has confirmed it yet
     scale: int = 0  # decimals of a figure that is stored as a whole number
     unnamed: bool = False  # a group is an id without an approved name: only the number is known
@@ -286,7 +297,7 @@ class Prepared:
     def key(self) -> str:
         return json.dumps([self.operation, self.plan.column, self.shown_filters, self.groups, self.plan.per, self.plan.operation,
                            self.plan.things, self.plan.having,
-                           self.plan.date_column, sorted(self.compare.items())],
+                           self.plan.date_column, sorted(self.compare.items()), self.plan.parts],
                           ensure_ascii=False)
 
     @property
@@ -332,7 +343,8 @@ class Prepared:
         dimensions = (*catalogue.model.dimensions, *self.extra)
         if self.per:
             dimensions = (*dimensions, mg.Dimension(_PER_GROUP, *self.per))
-        tables = tuple(self.dated if self.dated and t.name == self.dated.name else t for t in catalogue.model.tables)
+        own = self.union or self.dated
+        tables = tuple(own if own and t.name == own.name else t for t in catalogue.model.tables)
         model = replace(catalogue.model, tables=tables, measures=(*catalogue.model.measures, *self.measures), dimensions=dimensions)
         return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
 
@@ -450,6 +462,7 @@ def layer(catalogue: Any, allowed: Any, may_read: Any = None) -> list[dict[str, 
 
 def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     """(table, column) of every catalogue entry the plan names ("" = the table itself). A name that is not listed is refused."""
+    catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
     names = [plan.column, *(c for c, _ in plan.filters), *plan.groups, *([plan.date_column] if plan.date_column else [])]
     if plan.per and getattr(known.get(plan.per), "kind", "") == gm.COLUMN:  # things told apart by a column: it is read
@@ -461,12 +474,19 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
             raise Refused(UNKNOWN, name=name)
         if entry.role == gm.R_PERSONAL and not any(ready for _, ready in entry.operations):
             raise Refused(PROTECTED)  # never the name of the column or of its table
-        out += [(entry.table, c) for c, _ in entry.parts] if entry.kind == gm.PRODUCT else [(entry.table, entry.column)]
+        if entry.kind == gm.PRODUCT or shapes.is_gap(name):  # what it is made of
+            out += [(entry.table, c) for c, _ in entry.parts]
+        else:
+            out.append((entry.table, entry.column))
+    if plan.parts:  # the person needs the same right on every part
+        base = known[plan.column].table
+        out += [(part, c) for part in plan.parts for table, c in out if table == base]
     return tuple(dict.fromkeys(out))
 
 
 def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepared:
     """Refuses what the catalogue does not allow, with the true reason. `operation_words`: how the operation is named."""
+    catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
     columns = named_columns(catalogue, plan)
     entry = known[plan.column]
@@ -503,6 +523,11 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
     if plan.per:
         first = plan.operation if plan.things else gm.ROWS if entry.kind == gm.TABLE else gm.OP_SUM
     wanted = first or (gm.OP_SUM if plan.operation == gm.SHARE else plan.operation)
+    if entry.per_row and entry.kind == gm.COLUMN:  # a result per row: never added up, no plain average over several rows
+        asked = {plan.operation, first}
+        if asked & {gm.OP_SUM, gm.SHARE, gm.OP_LAST} or (gm.OP_AVG in asked and not ready.get(gm.OP_AVG)):
+            # NEXT (with the division of sums): with `entry.base` answer the average weighted by it, here
+            raise no(PER_ROW_BASE if entry.base else PER_ROW)
     if entry.changed and entry.kind != gm.TABLE and not ready.get(wanted):  # run-layer L6: the true reason
         raise Refused(OPERATION, operation=said, name=entry.name, reason=CHANGED, date=entry.changed)
 
@@ -585,14 +610,19 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             needed.append((own.table, own.column))
     for table, mine in split_tables.items():  # by a thing's NAME = by its KEY: two "Maria Lopez" are two, never one sum
         key = _naming_key(catalogue, known, table) if _names_a_row(table, mine) else None
-        if key is None or key.column in mine:
-            continue
-        keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
-        keyed.append(len(groups))
-        if key.role != gm.R_PERSONAL:
-            open_keys.append(len(groups))
-        groups = (*groups, keys[-1].id)
-        needed.append((table, key.column))
+        whole = next((k for k in catalogue.model.composites if k.parent_table == table), None)
+        several = [known.get(f"{table}.{p}") for _, p in whole.pairs()] if whole and _names_a_row(table, mine) else []
+        if several and any(e is None for e in several):
+            raise Refused(GROUP, name=known[plan.groups[0]].name)  # equal names could not be told apart
+        for key in several or [key]:  # a key of several columns tells rows apart only as a whole
+            if key is None or key.column in mine:
+                continue
+            keys.append(mg.Dimension(f"gm_key_{len(groups)}", table, key.column, key.column_type))
+            keyed.append(len(groups))
+            if key.role != gm.R_PERSONAL:
+                open_keys.append(len(groups))
+            groups = (*groups, keys[-1].id)
+            needed.append((table, key.column))
     typed = {name: (raw, kind) for name, raw, kind in plan.typed}
     compare = dict(plan.compare)
     asked = dict(plan.filters)
@@ -631,7 +661,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             if found in taken or any(found == k.id for k in keys):
                 found = f"{other.table}_{other.column}".casefold()
             keys.append(mg.Dimension(found, other.table, other.column, other.column_type))
-            needed.append((other.table, other.column))
+            if not shapes.is_gap(name):
+                needed.append((other.table, other.column))
         if is_number:
             literal[found] = (value, True)
         elif name in typed:
@@ -775,8 +806,12 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         measures = tuple(replace(m, additivity="additive") for m in measures)
         plan, operation = replace(plan, per=entry.table), gm.OP_SUM
     columns = tuple(dict.fromkeys((*columns, *needed)))
-    return Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
-                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None, edge=operation if edge else "",
+    world = mg._World(catalogue.model)  # noqa: SLF001
+    shared = over is None and any(world.route(fact, t)[0] in ("down", "none") and world.bridge(fact, t) is not None
+                                  for t in split_tables)  # one row may stand in several groups: never added to a total
+    prepared = Prepared(plan, operation, name, spec, measures, groups, filters, columns, time_column, per=per,
+                    numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None or shared or (plan.things and bool(plan.split)), edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
                     automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)
+    return shapes.derived(catalogue, prepared)

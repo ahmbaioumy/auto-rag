@@ -41,6 +41,19 @@ def choice_key(choice: str, type_key: str, proposal_kind: str = "") -> str:
     return "UI-COLUMNS-CHOICE-" + choice
 
 
+def choice_text(say: Callable[..., str], choice: str, type_key: str, proposal_kind: str = "") -> str:
+    """The words of one choice, escaped; "share of" names its column."""
+    if choice.startswith(gm.OF):
+        return say("UI-COLUMNS-CHOICE-of", column=choice[len(gm.OF):])
+    return say(choice_key(choice, type_key, proposal_kind))
+
+
+def offered(proposal: Any) -> list[str]:
+    """The choices a page shows for one column, "Keep hidden" last."""
+    return [c for c in proposal.allowed if c.startswith(gm.OF)] + [
+        c for c in (gm.SUM, gm.AVG, gm.LAST, gm.EACH, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
+
+
 def default_choice(proposal: Any, stored: str) -> str:
     """What the page preselects: the admin's choice, else a CLEAR proposal; doubtful and personal ones start as "Keep hidden"."""
     if stored:
@@ -140,13 +153,13 @@ def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_g
     proposal, stored = entry["proposal"], entry["choice"]
     kind = value_kind(entry["type"], time_types, group_types)
     ident = "column-{}".format(number)
-    status = (say("UI-COLUMNS-DECIDED", choice=_plain(say, choice_key(stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-NOT-ASKED" if quiet else "UI-COLUMNS-WAITING"))
+    status = (say("UI-COLUMNS-DECIDED", choice=_unescaped(choice_text(say, stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-NOT-ASKED" if quiet else "UI-COLUMNS-WAITING"))
     head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
         escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
         escape(proposal.reason), status)
-    choices = [c for c in (gm.SUM, gm.AVG, gm.LAST, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
+    choices = offered(proposal)
     selected = default_choice(proposal, stored)
-    options = "".join('<option value="{}"{}>{}</option>'.format(c, " selected" if c == selected else "", say(choice_key(c, kind, proposal.kind)))
+    options = "".join('<option value="{}"{}>{}</option>'.format(escape(c), " selected" if c == selected else "", choice_text(say, c, kind, proposal.kind))
                       for c in choices)
     dates = ""
     if proposal.date_columns:
@@ -164,6 +177,12 @@ def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_g
                 ident, head, form_guard, escape(proposal.subject), say("UI-COLUMNS-CHOICE"), options, say("UI-COLUMNS-WORDS"),
                 escape(", ".join(entry["words"])), say("UI-COLUMNS-WORDS-HELP"), say("UI-COLUMNS-NAME"),
                 escape(proposal.name), dates, say("UI-COLUMNS-SAVE"))
+
+
+def _unescaped(text: str) -> str:
+    from html import unescape
+
+    return unescape(text)
 
 
 def _plain(say: Callable[..., str], key: str) -> str:

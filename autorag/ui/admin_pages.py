@@ -285,7 +285,9 @@ def _saved_notice(ctx: AdminContext, request: Request, principal: str) -> str:
                 kind = columns_view.value_kind(entry["type"], *_types(ctx))
                 return '<p class="notice" role="status">{}</p>'.format(_t(
                     ctx, "UI-COLUMNS-SAVED", name=proposal.name,
-                    choice=_text(ctx.config, columns_view.choice_key(entry["choice"], kind, proposal.kind))))
+                    choice=_text(ctx.config, "UI-COLUMNS-CHOICE-of", column=entry["choice"][len(columns_view.gm.OF):])
+                    if entry["choice"].startswith(columns_view.gm.OF)
+                    else _text(ctx.config, columns_view.choice_key(entry["choice"], kind, proposal.kind))))
     return ""
 
 

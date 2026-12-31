@@ -545,11 +545,12 @@ def rows_without_parent(child: str, child_column: str, parent: str, parent_colum
     def column(table: str, name: str) -> exp.Column:
         return exp.column(exp.to_identifier(name), table=table)
 
+    pairs = list(zip(child_column.split(","), parent_column.split(",")))  # a link over several columns: "a,b"
+    on = exp.and_(*(exp.EQ(this=column("c", c), expression=column("p", p)) for c, p in pairs))
     select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(
         exp.alias_(mg._table_node(child), "c", table=True)).join(
-        exp.alias_(mg._table_node(parent), "p", table=True),
-        on=exp.EQ(this=column("c", child_column), expression=column("p", parent_column)), join_type="left"
-    ).where(exp.Is(this=column("p", parent_column), expression=exp.null()))
+        exp.alias_(mg._table_node(parent), "p", table=True), on=on, join_type="left"
+    ).where(exp.Is(this=column("p", pairs[0][1]), expression=exp.null()))
     return mg.Decision(True, plan=mg._quote_reserved(select), columns=(mg.VALUE_COLUMN,))
 
 
@@ -602,7 +603,8 @@ def visible_rows(model: mg.Model, table: str, *, period: tuple[_dt.date, _dt.dat
     known = {t.name: t for t in model.tables}
     if table not in known:
         raise ValueError(table)  # unreachable: the table comes from a certified plan of this model
-    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via else mg._table_node(table)
+    source = mg.dated_source(known[table], table.split(".")[-1]) if known[table].date_via \
+        else mg.derived_source(known[table], table.split(".")[-1]) if known[table].parts or known[table].gaps else mg._table_node(table)
     select = exp.select(exp.alias_(exp.Count(this=exp.Star()), mg.VALUE_COLUMN)).from_(source)
     time_column = known[table].time_column
     if period is not None and time_column is not None:

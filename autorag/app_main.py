@@ -1108,6 +1108,8 @@ class AdminKnowledge:
                 same_kind = decision is not None and (not decision.column_kind or
                                                       decision.column_kind == gm.base_type(column.type_name))
                 choice = decision.choice if same_kind and decision.choice != gm.WITHDRAWN else ""
+                if proposal.kind == gm.P_RESULT:  # an old Yes that no longer holds reads as not decided
+                    choice = proposal.decision
                 entries.append({"proposal": proposal, "type": str(column.type_name or ""),
                                 "words": tuple(decision.words) if decision is not None and choice else (),
                                 "time_column": decision.time_column if decision is not None and choice else "",

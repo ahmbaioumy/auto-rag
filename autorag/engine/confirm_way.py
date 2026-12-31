@@ -19,12 +19,16 @@ from pathlib import Path
 from dataclasses import dataclass, field, replace
 from typing import Any, Mapping, Sequence
 
+import sqlglot
+from sqlglot import exp
+
 from autorag.engine import answer_router as ar
 from autorag.engine import answer_verifier as av
 from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
+from autorag.engine import shapes
 from autorag.engine import metric_builder as mb
 from autorag.engine import question_plan as qp
 from autorag.engine import value_store as vs
@@ -79,6 +83,8 @@ class Layer:
                            not k.orphans and not k.noted)
                       for k in catalogue.model.links
                       if k.accepted and not k.private and k.child_table in self.tables and k.parent_table in self.tables]
+        self.composites = [k for k in catalogue.model.composites
+                           if k.child_table in self.tables and k.parent_table in self.tables]
         words = [stem(w) for w in _TOKEN.findall(question)]
         self.said = set(words) | {a + b for a, b in zip(words, words[1:])}
         self.numbers = set(re.findall(r"\d+(?:\.\d+)?", question))
@@ -196,11 +202,14 @@ class Layer:
 
     def columns(self, table: str) -> list[str]:
         found = [e["id"] for e in self.entries if e["kind"] == gm.COLUMN and e["table"] == table]
+        ends = [(end, column) for k in self.composites for c, p in k.pairs()
+                for end, column in ((k.child_table, c), (k.parent_table, p))]
         for link in self.links:  # also a key the layer hides (few values): joined over, never shown, grouped or counted
-            for end, column in ((link.child, link.column), (link.parent, link.parent_column)):
-                identifier = f"{end}.{column}"
-                if end == table and identifier not in found:
-                    found.append(identifier)
+            ends += [(link.child, link.column), (link.parent, link.parent_column)]
+        for end, column in ends:
+            identifier = f"{end}.{column}"
+            if end == table and identifier not in found:
+                found.append(identifier)
         return found
 
     def relation(self, name: str) -> sql_notation.Relation:
@@ -225,7 +234,8 @@ class Layer:
                     id=identifier, name=entry.column, type=entry.column_type, nullable=entry.nullable,
                     operations=operations, group=bool(shown["group"]), date=entry.role == gm.R_DATE,
                     identity=entry.role == gm.R_ID and not entry.nullable,
-                    entity_key=key.id if key is not None and key.id != identifier else ""))
+                    entity_key=key.id if key is not None and key.id != identifier
+                    and not any(k.parent_table == table for k in self.composites) else ""))
         for entry in self.catalogue.entries:
             if entry.kind == gm.PRODUCT and entry.id in self.shown and len(entry.parts) == 2:
                 columns.append(sql_notation.Column(
@@ -241,7 +251,9 @@ class Layer:
             return self.one(table) if "rows" in shown["operations"] else ""
 
         others = tuple((t, t, grain(t)) for t in self.tables if t != found[0])
-        return sql_notation.Relation(found[0], tuple(columns), grain(found[0]), links, found[0], others)
+        several = tuple((k.child_table, tuple(c for c, _ in k.pairs()), k.parent_table, tuple(p for _, p in k.pairs()))
+                        for k in self.composites)
+        return sql_notation.Relation(found[0], tuple(columns), grain(found[0]), links, found[0], others, several)
 
     def _named(self, columns: list[sql_notation.Column]) -> list[sql_notation.Column]:
         """A key, or a column that points at one, is grouped by the NAME of its thing (the engine keeps equal names
@@ -261,9 +273,10 @@ class Layer:
             found = cg.name_column(self.catalogue, self.raw, entry) if entry is not None and topic is not None else None
             if found is not None and found.id in self.shown:
                 keys[c.id] = found.id
+        pointing = {f"{link.child}.{link.column}" for link in self.links}
         for table, name in said.items():
             key = cg._naming_key(self.catalogue, self.raw, table)  # noqa: SLF001
-            if key is None:
+            if key is None or key.id in pointing:  # a number that points at another thing names that thing, not this row
                 continue
             keys[key.id] = name
             for link in self.links:
@@ -341,6 +354,8 @@ class Layer:
         links = [f'"{called[k.child]}"."{k.column}" = "{called[k.parent]}"."{k.parent_column}"'
                  for k in self.links if k.child in blocks and k.parent in blocks and k.child not in later
                  and k.parent not in later]
+        links += [" AND ".join(f'"{called[k.child_table]}"."{c}" = "{called[k.parent_table]}"."{p}"' for c, p in k.pairs())
+                  for k in self.composites if k.child_table in blocks and k.parent_table in blocks]
         if turned:  # the second reading: the same tables and links in another order
             chosen.reverse()
             links.reverse()
@@ -888,6 +903,42 @@ def _start(form: Mapping[str, Any]) -> str:
     return str(form.get("from") or f"{form['year']:04d}-{form['month'] or 1:02d}")
 
 
+def _per_row(layer: Any, sql: str) -> str:
+    """Why the statement adds up or averages a column that is itself a result per row ("" = it does not): said as it is,
+    the reader of statements only knows "not allowed"."""
+    blocked: dict[tuple[str, str], Any] = {}
+    for table in layer.tables:
+        for identifier in layer.columns(table):
+            entry = layer.raw.get(identifier)
+            if entry is not None and entry.per_row:
+                blocked[(table.split(".")[-1].casefold(), entry.column.casefold())] = entry
+    if not blocked:
+        return ""
+    try:
+        tree = sqlglot.parse_one(sql, read="sqlite")
+    except sqlglot.errors.SqlglotError:
+        return ""
+    tables = {t.name.casefold() for t in tree.find_all(exp.Table)}
+    for total in tree.find_all(exp.Sum, exp.Avg):
+        value = total.this
+        while isinstance(value, (exp.Cast, exp.Paren, exp.Distinct, exp.Case)):
+            if isinstance(value, exp.Case):
+                value = value.args["ifs"][0].args.get("true")
+            elif isinstance(value, exp.Distinct):
+                value = value.expressions[0]
+            else:
+                value = value.this
+        if not isinstance(value, exp.Column):
+            continue
+        for (table, column), entry in blocked.items():
+            if column == value.name.casefold() and table in tables:
+                operation = dict(entry.operations)
+                if isinstance(total, exp.Avg) and operation.get(gm.OP_AVG):
+                    continue
+                return cg.PER_ROW_BASE if entry.base else cg.PER_ROW
+    return ""
+
+
 def differences(one: Mapping[str, Any], two: Mapping[str, Any]) -> tuple[str, str] | None:
     """What the two plans of a comparison are called: their periods, or the one value they differ in. None: they differ in
     more, or in nothing."""
@@ -1294,8 +1345,8 @@ class ConfirmWay:
                               "second_seconds": round(time.monotonic() - began, 2)}
             return got[2][0] if got[0] == "plan" and got[1] == compound.ONE else None
         for _again in range(self._set("confirm_repairs")):
-            if made[0] != "refused":
-                break
+            if made[0] != "refused" or made[1] in (get_message(cg.PER_ROW), get_message(cg.PER_ROW_BASE)):
+                break  # no other statement makes a right figure of a result per row
             again = self._ask(ai, f"{user}\nYOUR STATEMENT: {reply}\nThe program cannot calculate it: {made[1]}\n"
                                   "Write a corrected statement that keeps every condition of the question.",
                               principal_id, system, deadline, grammar)
@@ -1353,7 +1404,9 @@ class ConfirmWay:
         sql, _, after = text[start.start():].split("```")[0].partition(";")
         if re.search(r"\bSELECT\b", after, re.IGNORECASE):  # a second statement would be dropped without a word
             return "refused", get_message("CONFIRM-ONE-STATEMENT"), ""
-        sql = sql.strip()
+        sql = shapes.marked(sql.strip())
+        if why := _per_row(layer, sql):
+            return "refused", get_message(why), ""
         groups = layer.kept_in_parts()
         flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
         taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
@@ -1363,6 +1416,11 @@ class ConfirmWay:
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
+        if taken.kind == compound.PARTS and shapes.needs_together(found[0][0]):
+            made = shapes.one_form([part for part in found if _may_hold(layer, part[0])] or found, layer.table_of)
+            if made is None:
+                return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""
+            return "plan", compound.ONE, [made], ""
         if taken.kind not in (compound.ONE, compound.WITHOUT) and any(form.get("per") for form, _ in found):
             return "refused", get_message("CONFIRM-NOT-OVER-PARTS"), ""  # a thing may stand in two parts
         if taken.kind == compound.COMPARE and differences(found[0][0], found[1][0]) is None:
@@ -1415,6 +1473,8 @@ class ConfirmWay:
 
     def _offer(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], form: dict[str, Any],
                joins: Any, reply: str, confirmed: Mapping[str, Any] | None, read_again: Any = None) -> Any:
+        if shapes.is_shape(form):
+            return shapes.offer(self, layer, question, principal_id, key, form, joins, reply, confirmed)
         found = [r for r in (self._reading(layer, f, joins, confirmed, principal_id) for f in readings(layer, form))
                  if r is not None]
         if not any(r.form == form for r in found):  # the model's own plan is refused: say the true reason, no substitute

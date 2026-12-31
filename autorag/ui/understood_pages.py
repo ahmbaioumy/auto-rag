@@ -27,7 +27,7 @@ from autorag.engine import waiting_count
 from autorag.engine import wording
 from autorag.engine import pdf_library
 from autorag.engine.knowledge_store import StoreRefusedError
-from autorag.ui import understood_view
+from autorag.ui import columns_view, understood_view
 from autorag.ui.admin_pages import AdminContext, _types, done, guard, refused
 from autorag.ui.server import _text
 
@@ -35,7 +35,7 @@ PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
-_CAUSES = ("sums", "links", "dates", "tables", "kind")  # money first
+_CAUSES = ("sums", "share", "links", "dates", "tables", "kind")  # money first
 _NAMED = ("both", "declared", "name")  # what `generated_measures.role_basis` calls a reading the column name carries
 
 
@@ -290,7 +290,13 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
     for e in data["entries"].values():
         if e.kind in (gm.COLUMN, gm.PRODUCT):
             p = data["proposals"].get(e.id)
-            if p is None or e.id in data["protected"] or e.role == gm.R_PERSONAL or e.state in (kl.CONFIRMED, kl.REJECTED):
+            if p is None or e.id in data["protected"] or e.role == gm.R_PERSONAL:
+                continue
+            if p.kind == gm.P_RESULT:  # the one question "what is this share of?"; also after an old Yes to its average
+                if not p.decision:
+                    add("share", e, None, None, choices=columns_view.offered(p))
+                continue
+            if e.state in (kl.CONFIRMED, kl.REJECTED):
                 continue
             adding = next((c for op, c in ((gm.OP_SUM, gm.SUM), (gm.OP_LAST, gm.LAST))
                            if op in (*e.click, *e.needs_yes) and c in p.allowed), "")

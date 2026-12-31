@@ -533,8 +533,10 @@ class LinkTableTest(unittest.TestCase):
                            "SELECT r.room_name, COUNT(DISTINCT l.course_id) FROM course_room l JOIN rooms r USING (room_id) "
                            "GROUP BY 1")
         self.assertIn("CAT-NOTE-OVERLAP", [n.message_id for n in answer.answer_notes])
-        self.assertEqual(self.world.engine(self.auth).calculate(_plan("sum", "courses.fee", split=["rooms.room_name"]),
-                                                               "ann").rows, ())
+        money = self._got(_plan("sum", "courses.fee", split=["rooms.room_name"]),  # each course once in each of its rooms
+                          "SELECT r.room_name, SUM(c.fee) FROM (SELECT DISTINCT course_id, room_id FROM course_room) l "
+                          "JOIN courses c USING (course_id) JOIN rooms r USING (room_id) GROUP BY 1")
+        self.assertIn("CAT-NOTE-OVERLAP", [n.message_id for n in money.answer_notes])
 
 
 def _clinic(path: Path) -> Path:

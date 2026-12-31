@@ -50,6 +50,7 @@ from autorag.engine import metric_guards as mg
 from autorag.engine import policy_gate as pg
 from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
+from autorag.engine import shapes
 from autorag.engine import text_route as tr
 from autorag.engine import value_store as vs
 from autorag.engine import waiting_count
@@ -142,6 +143,7 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
                  "source_changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
                  "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
+    "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
     "filter_elsewhere": MSG_FILTER_ELSEWHERE,
@@ -1434,11 +1436,12 @@ class AnswerEngine:
     def _whole_links(self, catalogue: Catalogue, whole: Sequence[tuple[str, str, str, str]], principal_id: str) -> None:
         for child, child_column, parent, parent_column in whole:
             link = (child, child_column, parent, parent_column)
-            paths = [f"{path}/{column}" for table, column in ((child, child_column), (parent, parent_column))
-                     for path in mb.table_paths((table,), catalogue.source_id)]
+            paths = [f"{path}/{column}" for table, columns in ((child, child_column), (parent, parent_column))
+                     for column in columns.split(",") for path in mb.table_paths((table,), catalogue.source_id)]
             accepted = any(k.accepted and not k.private
-                           and (k.child_table, k.child_column, k.parent_table, k.parent_column) == link
-                           for k in catalogue.model.links)
+                           and (k.child_table, ",".join(c for c, _ in k.pairs()), k.parent_table,
+                                ",".join(p for _, p in k.pairs())) == link
+                           for k in (*catalogue.model.links, *catalogue.model.composites))
             if not accepted or not self._gate.check(principal_id, tuple(paths)).allowed:
                 raise cg.Refused(cg.UNKNOWN, name=child_column)
             decision = mb.rows_without_parent(*link)
@@ -1456,6 +1459,7 @@ class AnswerEngine:
                 catalogue.topic.refuse_private(asked)
             prepared = cg.prepare(catalogue, asked, operation_words=asked.operation)
             self._whole_links(catalogue, whole, principal_id)
+            shapes.proven(self, catalogue, prepared, principal_id)
             if catalogue.topic is not None:
                 catalogue.topic.require(prepared, asked.period())
             self._tls.asked_for, self._tls.made, self._tls.cut = prepared, None, False
@@ -1621,6 +1625,9 @@ class AnswerEngine:
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.unnamed and out.message_id is None:
                 notes = (*out.answer_notes, AnswerNote("only_number", (), "CAT-NOTE-ONLY-NUMBER"))
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
+            if prepared.union is not None and out.message_id is None and (remarks := shapes.remarks(self, prepared, principal_id)):
+                notes = (*out.answer_notes, *(AnswerNote(kind, values, message) for kind, values, message in remarks))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.automatic and out.message_id is None:  # the status goes with the number, also into history
                 notes = (*out.answer_notes, AnswerNote("found_automatically", (("name", prepared.name),), MSG_FOUND_ALONE))

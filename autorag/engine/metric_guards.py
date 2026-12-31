@@ -134,6 +134,9 @@ class Table:
     entity_columns: tuple[str, ...] | None = None  # explicit proof of the stable entity grain for stock-level measures
     # rows without a date of their own: (own link column, parent table, parent key, parent date column); time_column is then ROW_DATE
     date_via: tuple[str, str, str, str] | None = None
+    parts: tuple[str, ...] = ()  # other tables that hold rows of this one table (kept in parts)
+    keep: tuple[str, ...] = ()  # the columns the calculation reads, when the rows are read through `derived_source`
+    gaps: tuple[tuple[str, str, str, str], ...] = ()  # (column made, kind, from, to): times between two dates of one row
 
 
 ROW_DATE = "gm_row_date"  # the column that carries the parent row's date (Table.date_via)
@@ -160,6 +163,23 @@ def dated_source(table: Table, alias: str) -> exp.Expression:
     rows = rows.from_(_table_node(table.name).as_("gm_c")).join(
         _table_node(parent).as_("gm_p"), on=exp.EQ(this=exp.column(column, table="gm_c"), expression=exp.column(key, table="gm_p")),
         join_type="left")
+    return rows.subquery(alias)
+
+
+def derived_source(table: Table, alias: str) -> exp.Expression:
+    """The rows of a table kept in parts, all of them together (UNION ALL: every row once, as the parts hold it)."""
+    rows: exp.Expression | None = None
+    for index, name in enumerate((table.name, *table.parts)):
+        own = f"gm_u{index}"
+        # parts name their columns (their order may differ); a single table hands on every column, as a row rule may need it
+        read = [exp.alias_(exp.column(c, table=own), c) for c in table.keep] if table.parts else [exp.Star()]
+        read += [exp.alias_(exp.Anonymous(this=GAP, expressions=[exp.Literal.string(kind), exp.column(a, table=own),
+                                                                exp.column(b, table=own)]), made)
+                 for made, kind, a, b in table.gaps]
+        read = read or [exp.alias_(exp.Literal.number(1), "gm_one")]
+        one = exp.select(*read).from_(_table_node(name).as_(own))
+        rows = one if rows is None else exp.union(rows, one, distinct=False)
+    assert rows is not None
     return rows.subquery(alias)
 
 
@@ -208,6 +228,10 @@ class Link:
     # count31: found AND proven by the data (no row without its partner, a key that never repeats, the names say the same,
     # one target only): no Yes is needed
     proven: bool = field(default=False, compare=False)
+    more: tuple[tuple[str, str], ...] = ()  # a link over several columns together: the further (child, parent) pairs
+
+    def pairs(self) -> tuple[tuple[str, str], ...]:
+        return ((self.child_column, self.parent_column), *self.more)
 
 
 @dataclass(frozen=True)
@@ -218,6 +242,8 @@ class Model:
     links: tuple[Link, ...]
     time_units: tuple[str, ...] = ()  # finest first
     usual_ways: tuple[tuple[str, str, str], ...] = ()  # (from table, to table, way_key) the admin chose
+    # declared links over several columns. Kept apart: only the planner follows them; whatever reads `links` never sees half
+    composites: tuple[Link, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -306,10 +332,48 @@ class Decision:
         if self.plan is None:
             raise ValueError(self.reason or "refused")
         if str(dialect).lower() in _TSQL_NAMES:
-            return _for_tsql(self.plan).sql(dialect=dialect)
+            return _for_tsql(_gaps(self.plan, tsql=True)).sql(dialect=dialect)
         if str(dialect).lower() == "sqlite":
-            return _count_by_value_index(self.plan).sql(dialect=dialect)
+            return _count_by_value_index(_gaps(self.plan, tsql=False)).sql(dialect=dialect)
         return self.plan.sql(dialect=dialect)
+
+
+GAP = "GM_GAP"  # the time from one date of a row to another, written per database when the query is sent
+GAP_SECONDS = {"second": 1, "minute": 60, "hour": 3600}  # elapsed time; "day" counts calendar days
+
+
+def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
+    """GM_GAP(kind, from, to) as the database calculates it. Empty when one of the two is empty; negative when `to` is first."""
+    def seconds(start: exp.Expression, end: exp.Expression) -> exp.Expression:
+        if tsql:
+            return exp.Anonymous(this="DATEDIFF", expressions=[exp.var("second"), start, end])
+
+        def at(value: exp.Expression) -> exp.Expression:  # whole seconds: a float difference of days is never cut off
+            day = exp.Anonymous(this="julianday", expressions=[value])
+            return exp.cast(exp.Paren(this=exp.Add(this=exp.Mul(this=day, expression=exp.Literal.number(86400)),
+                                                   expression=exp.Literal.number("0.5"))), "BIGINT")
+
+        return exp.Paren(this=exp.Sub(this=at(end), expression=at(start)))
+
+    def convert(node: exp.Expression) -> exp.Expression:
+        if not (isinstance(node, exp.Anonymous) and str(node.this) == GAP):
+            return node
+        kind, start, end = node.expressions[0].this, node.expressions[1].copy(), node.expressions[2].copy()
+        if kind != "day":
+            found = seconds(start, end)
+            size = GAP_SECONDS[kind]
+            return found if size == 1 else exp.Paren(this=exp.Div(this=found, expression=exp.Literal.number(f"{size}.0")))
+        if tsql:
+            return exp.Anonymous(this="DATEDIFF", expressions=[exp.var("day"), start, end])
+
+        def day(value: exp.Expression) -> exp.Expression:
+            return exp.Anonymous(this="julianday", expressions=[exp.Anonymous(this="date", expressions=[value])])
+
+        return exp.cast(exp.Paren(this=exp.Sub(this=day(end), expression=day(start))), "BIGINT")
+
+    if not any(str(node.this) == GAP for node in plan.find_all(exp.Anonymous)):
+        return plan
+    return plan.copy().transform(convert)
 
 
 def _count_by_value_index(plan: exp.Expression) -> exp.Expression:
@@ -578,7 +642,11 @@ class _World:
         # the admin's usual way where two certain ways exist: (from table, to table, key of that stretch); unknown keys count for nothing
         self.usual = tuple(model.usual_ways)
         self.usual_taken: list[tuple[str, str, list[Link]]] = []
-        for link in dict.fromkeys(model.links):  # the same link listed twice is one way, not two
+        # one column of a declared link over several is no way of its own while nobody has confirmed it as one
+        halves = {(k.child_table, child, k.parent_table, parent) for k in model.composites for child, parent in k.pairs()}
+        singles = [k for k in model.links
+                   if k.accepted or (k.child_table, k.child_column, k.parent_table, k.parent_column) not in halves]
+        for link in dict.fromkeys((*singles, *model.composites)):  # the same link listed twice is one way, not two
             self.up.setdefault(link.child_table, []).append(link)
             self.down.setdefault(link.parent_table, []).append(link)
 
@@ -596,6 +664,8 @@ class _World:
         dated = self.tables.get(table)
         if dated is not None and dated.date_via:
             return dated_source(dated, alias)  # type: ignore[return-value]
+        if dated is not None and (dated.parts or dated.keep or dated.gaps):
+            return derived_source(dated, alias)  # type: ignore[return-value]
         return node if alias == table else node.as_(alias)
 
     def column_home(self, name: str) -> tuple[str, str]:
@@ -670,6 +740,19 @@ class _World:
 
         walk(start, [], frozenset({start}), False)
         return found, budget[0] > 0 or len(found) > 1
+
+    def bridge(self, table: str, goal: str) -> tuple[Link, Link] | None:
+        """Many-to-many: the ONE linking table whose rows name a row of `table` and a row of `goal`, as (its link to
+        `table`, its link to `goal`). None: none, or several could be meant. A row of `table` is only asked whether it HAS
+        such a row, or is paired with each different value once: the linking rows never multiply it."""
+        links = [k for k in self.model.links if k.accepted and not k.private and not k.orphans]
+        found = []
+        for name in dict.fromkeys(k.child_table for k in links if k.child_table not in (table, goal)):
+            ours = [k for k in links if k.child_table == name and k.parent_table == table]
+            theirs = [k for k in links if k.child_table == name and k.parent_table == goal]
+            if len(ours) == 1 and len(theirs) == 1:
+                found.append((ours[0], theirs[0]))
+        return found[0] if len(found) == 1 and table != goal else None
 
     def route(self, start: str, goal: str) -> tuple[str, list[Link]]:
         """How a column of `goal` is reached from rows of `start`: same, up (safe, exactly one accepted way), ambiguous (two accepted
@@ -825,6 +908,8 @@ class _Scope:
     def __init__(self, world: _World, table: str, metric: str, *, aliased: dict[str, str] | None = None) -> None:
         self.world, self.table, self.metric = world, table, metric
         self.joins: dict[str, Link] = {}
+        self.members: dict[str, tuple[Link, Link, dict[str, None]]] = {}  # grouped over a linking table: its columns
+        self.has: dict[str, tuple[Link, Link]] = {}  # filtered over a linking table
         self.aliased = aliased  # semi-additive outer query: dimension id -> projected alias
 
     def ref(self, name: str, *, purpose: str = "filter") -> exp.Expression:
@@ -838,6 +923,12 @@ class _Scope:
         if table == self.table:
             return exp.column(column, table=self.world.alias_of(table))
         how, path = self.world.route(self.table, table)
+        if how in ("down", "none") and self.aliased is None and (pair := self.world.bridge(self.table, table)) is not None:
+            if purpose == "group":
+                self.members.setdefault(table, (*pair, {}))[2][column] = None
+            else:
+                self.has[table] = pair
+            return exp.column(column, table=self.world.alias_of(table))
         if how == "up":
             if purpose != "group" and any(link.orphans for link in path):
                 raise self._without_partner(name, table, path)
@@ -894,9 +985,27 @@ class _Scope:
                 this=exp.column(link.parent_column, table=world.alias_of(parent)),
                 expression=exp.column(link.child_column, table=world.alias_of(link.child_table)),
             )
+            for child_column, parent_column in link.more:
+                on = exp.and_(on, exp.EQ(this=exp.column(parent_column, table=world.alias_of(parent)),
+                                         expression=exp.column(child_column, table=world.alias_of(link.child_table))))
             select = select.join(world.source(parent), on=on, join_type="left")
         world.joined.update(dict.fromkeys(self.joins.values()))
+        for goal, (ours, theirs, columns) in self.members.items():  # each pair (row, value) once
+            alias = world.alias_of(goal)
+            pairs = self.linked(ours, theirs, [exp.alias_(exp.column(ours.child_column, table=world.alias_of(ours.child_table)),
+                                                          "gm_of"),
+                                               *(exp.column(c, table=alias) for c in columns)]).distinct()
+            on = exp.EQ(this=exp.column("gm_of", table=alias),
+                        expression=exp.column(ours.parent_column, table=world.alias_of(self.table)))
+            select = select.join(pairs.subquery(alias), on=on)
         return select
+
+    def linked(self, ours: Link, theirs: Link, picked: list[exp.Expression]) -> exp.Select:
+        """The linking table with the table it points at."""
+        world = self.world
+        on = exp.EQ(this=exp.column(theirs.parent_column, table=world.alias_of(theirs.parent_table)),
+                    expression=exp.column(theirs.child_column, table=world.alias_of(theirs.child_table)))
+        return exp.select(*picked).from_(world.source(ours.child_table)).join(world.source(theirs.parent_table), on=on)
 
 
 def _floating(expression: exp.Expression) -> exp.Expression:
@@ -1204,7 +1313,7 @@ def _result_checks(world: _World, request: Request, blocks: list[_Block], ast: A
         if link.parent_key_origin == "measured":
             twice = (
                 exp.select(exp.Literal.number(1)).from_(world.source(link.parent_table))
-                .group_by(exp.column(link.parent_column, table=world.alias_of(link.parent_table)))
+                .group_by(*(exp.column(p, table=world.alias_of(link.parent_table)) for _, p in link.pairs()))
                 .having(exp.GT(this=exp.Count(this=exp.Star()), expression=exp.Literal.number(1)))
             )
             guard = exp.If(this=exp.Exists(this=twice), true=exp.Literal.number(1), false=exp.Literal.number(0))
@@ -1229,8 +1338,18 @@ def _unmatched(world: _World, request: Request, link: Link, *, empty: bool = Fal
         .from_(world.source(link.parent_table))
         .where(exp.Not(this=exp.Is(this=exp.column(link.parent_column, table=world.alias_of(link.parent_table)), expression=exp.Null())))
     )
-    conditions = [exp.Is(this=value.copy(), expression=exp.Null()) if empty
-                  else exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
+    values = [exp.column(c, table=child) for c, _ in link.pairs()]
+    if empty:  # one empty part and the row names no parent
+        conditions = [exp.or_(*(exp.Is(this=v.copy(), expression=exp.Null()) for v in values))]
+        if link.more:
+            conditions = [exp.Paren(this=conditions[0])]
+    elif link.more:
+        named = parents.copy().where(*(exp.EQ(this=exp.column(p, table=world.alias_of(link.parent_table)),
+                                              expression=exp.column(c, table=child)) for c, p in link.pairs()))
+        conditions = [exp.Not(this=exp.Exists(this=named))]
+        conditions += [exp.Not(this=exp.Is(this=v.copy(), expression=exp.Null())) for v in values[1:]]
+    else:
+        conditions = [exp.Not(this=exp.In(this=value.copy(), query=parents.subquery()))]
     table = world.tables[link.child_table]
     if request.period is not None and table.time_column is not None:
         column = exp.column(table.time_column, table=child)
@@ -1347,7 +1466,17 @@ class _Built:
             conditions.append(exp.LT(this=column.copy(), expression=_day(end)))
         if include_filters:
             for item in self.request.filters:
-                conditions.append(member_filter_predicate(scope.ref(item.dimension), item))
+                condition = member_filter_predicate(scope.ref(item.dimension), item)
+                goal = self.world.column_home(item.dimension)[0]
+                if goal in scope.has:  # "has a linked row with this value": the row counts once
+                    ours, theirs = scope.has[goal]
+                    if any(name in (ours.child_table, goal) for name, _ in self.request.row_filters):
+                        raise _refuse(REASON_CANNOT, MSG_CANNOT_PLAN, metric=self.request.metric,
+                                      why=get_message(MSG_WHY_NOT_METRIC))
+                    own = exp.EQ(this=exp.column(ours.child_column, table=self.world.alias_of(ours.child_table)),
+                                 expression=exp.column(ours.parent_column, table=self.world.alias_of(table.name)))
+                    condition = exp.Exists(this=scope.linked(ours, theirs, [exp.Literal.number(1)]).where(own, condition))
+                conditions.append(condition)
         if self.where_ast is not None:
             conditions.append(_Compiler(scope.ref).sql(self.where_ast))
         for name, predicate in self.request.row_filters:

@@ -12,6 +12,7 @@ from sqlglot.dialects.tsql import TSQL
 
 from autorag.engine import catalogue as cg
 from autorag.engine import metric_guards as mg
+from autorag.engine import shapes
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,8 @@ class Relation:
     links: tuple["ApprovedLink", ...] = ()
     table_id: str = ""  # the catalogue's id of the table itself (what a row count names)
     tables: tuple[tuple[str, str, str], ...] = ()  # (relation, table id, row grain) of the other tables the card shows
+    # links over several columns together: (child relation, child columns, parent relation, parent columns)
+    composites: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...]], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -96,6 +99,7 @@ _REASONS: Mapping[str, str] = {
     "empty_link": "The app cannot join over a link with empty or unmatched rows yet.",
     "several_links": "Two connections lead to that table, so the app cannot tell which one is meant.",
     "entity_grouping": "The app groups things with names one by one, not by equal names.",
+    "gap": "A time between two dates is DATEDIFF(day, hour, minute or second, earlier date, later date) of two dates of one row.",
     "exact_time": "This date also holds the time of day: write one day as date >= 'day' AND date < 'the next day'.",
     "tie_order": "The app cannot break ties or order empty figures another way: order by the figure only.",
 }
@@ -265,6 +269,38 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     qualifiers = {qualifier.casefold(): first_table}
     present = [first_table.casefold()]
     edges: list[tuple[Column, Column, ApprovedLink]] = []  # (child column, parent column, link)
+    together: list[tuple[Column, Column, tuple]] = []  # joins over several columns: (child, parent, the link)
+
+    def over_several(node: Any, new_table: str) -> None:
+        """a.x = b.x AND a.y = b.y: exactly the columns of one link over several columns."""
+        found: list[tuple[Column, Column]] = []
+
+        def walk(part: Any) -> None:
+            part = plain(part)
+            if isinstance(part, exp.And):
+                used(part)
+                walk(part.this)
+                walk(part.expression)
+                return
+            if not isinstance(part, exp.EQ):
+                raise _Reject("unsupported_node")
+            used(part)
+            one, two = bind(part.this), bind(part.expression)
+            found.append((one, two))
+
+        walk(node)
+        for link in card.composites:
+            child, columns, parent, keys = link
+            wanted = {(relation_of(child), c.casefold(), relation_of(parent), k.casefold()) for c, k in zip(columns, keys)}
+            for turned in (False, True):
+                pairs = [(b, a) if turned else (a, b) for a, b in found]
+                said = {(_table_of(a), _last(a.id).casefold(), _table_of(b), _last(b.id).casefold()) for a, b in pairs}
+                if said == wanted and new_table.casefold() in (relation_of(child), relation_of(parent)):
+                    ordered = sorted(pairs, key=lambda p: [c.casefold() for c in columns].index(_last(p[0].id).casefold()))
+                    together.append((ordered[0][0], ordered[0][1], (link, ordered)))
+                    return
+        raise _Reject("unsupported_node")
+
     for join in tree.args.get("joins") or ():
         used(join)
         other = join.this
@@ -278,6 +314,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         qualifiers[new_qualifier.casefold()] = new_table
         present.append(new_table.casefold())
         on = join.args.get("on")
+        while isinstance(on, exp.Paren):
+            on = used(on).this
+        if isinstance(on, exp.And):
+            over_several(on, new_table)
+            continue
         if not isinstance(on, exp.EQ) or not isinstance(on.this, exp.Column) or not isinstance(on.expression, exp.Column):
             raise _Reject("unsupported_node")
         used(on)
@@ -295,6 +336,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             raise _Reject("several_links" if found else "unsupported_node")
         edges.append(found[0])
     # every joined row is one row of ONE table (the root): the others hang above it, each reached one way
+    edges += [(child, parent, None) for child, parent, _ in together]
     parents = [_table_of(parent) for _, parent, _ in edges]
     roots = [name for name in present if name not in parents]
     if len(parents) != len(set(parents)) or len(roots) != 1:
@@ -304,10 +346,10 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     def ways(start: str, goal: str, seen: frozenset[str]) -> int:
         """Upward ways over ALL links of the card: the calculation must have no second one to take."""
         total = 0
-        for link in card.links:
-            if relation_of(link.child_relation) != start:
+        over = [(relation_of(c), relation_of(p)) for c, _, p, _ in card.composites]
+        for below, above in [*((relation_of(k.child_relation), relation_of(k.parent_relation)) for k in card.links), *over]:
+            if below != start:
                 continue
-            above = relation_of(link.parent_relation)
             if above == goal:
                 total += 1
             elif above not in seen:
@@ -316,13 +358,15 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
 
     if any(ways(table, name, frozenset({table})) != 1 for name in parents):
         raise _Reject("several_links")
-    if not all(link.complete for _, _, link in edges):
+    if not all(link.complete for _, _, link in edges if link is not None):
         raise _Reject("empty_link")
 
     def place(column: Column) -> tuple[str, str]:
         return column.id.rsplit(".", 1)[0], column.id.rsplit(".", 1)[-1]
 
-    whole = tuple((*place(child), *place(parent)) for child, parent, _ in edges)
+    whole = tuple((*place(child), *place(parent)) for child, parent, link in edges if link is not None)
+    whole += tuple((place(child)[0], ",".join(place(a)[1] for a, _ in pairs), place(parent)[0],
+                    ",".join(place(b)[1] for _, b in pairs)) for child, parent, (_, pairs) in together)
 
     def base_column(column: Column) -> bool:
         return _table_of(column) == table
@@ -359,6 +403,29 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         date_columns[column.id] = column
         return parts, form, column
 
+    def gap(kind: str, start: Column, end: Column) -> Column:
+        """The time between two dates of one row of one table, as a column of the plan."""
+        ends = [_last(column.id) for column in (start, end)]
+        if not (start.date and end.date and start.id != end.id and _table_of(start) == _table_of(end)) \
+                or any(mark in name for name in ends for mark in ".~"):
+            raise _Reject("gap")
+        return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "INTEGER" if kind in ("day", "second")
+                      else "REAL", True, frozenset({"sum", "average", "smallest", "largest"}))
+
+    def written_gap(node: Any) -> Column | None:
+        """DATEDIFF(unit, start, end), written GM_GAP before parsing."""
+        if not isinstance(node, exp.Anonymous) or str(node.this).upper() != mg.GAP:
+            return None
+        arguments = node.expressions
+        if len(arguments) != 3 or not isinstance(arguments[0], exp.Column) or arguments[0].args.get("table") is not None:
+            raise _Reject("gap")
+        used(node)
+        used(arguments[0])
+        kind = used.name(arguments[0].this).casefold()
+        if kind != "day" and kind not in mg.GAP_SECONDS:
+            raise _Reject("gap")
+        return gap(kind, bind(arguments[1]), bind(arguments[2]))
+
     # ---- the figure ----------------------------------------------------------------------------------------------------
     aliases: list[str] = []
     fields: list[Any] = []
@@ -388,6 +455,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     else:
         found_tables = [(table_id, grain) for name, table_id, grain in card.tables if relation_of(name) == table]
         rows_of, row_grain = found_tables[0] if len(found_tables) == 1 else ("", "")
+    once = ""  # the table of a figure that is taken over a linking table
+    far = ""  # "how many different" of something two or more links away: counted as things of the root's rows
     if isinstance(figure, exp.Count):
         argument = plain(figure.this)
         if isinstance(argument, exp.Star):
@@ -401,12 +470,19 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             if not base_column(selected):
                 # the key of a joined table holds, row for row, the value of the root's column that points at it
                 pointing = [child for child, parent, _ in edges if parent.id == selected.id and base_column(child)]
-                if len(pointing) != 1:
-                    raise _Reject("unsupported_shape")
-                selected = pointing[0]
+                if len(pointing) == 1:
+                    selected = pointing[0]
+                else:  # the column that holds it: the key of the table in between that points at it, else itself
+                    between = [child for child, parent, _ in edges if parent.id == selected.id]
+                    selected = between[0] if len(between) == 1 else selected
+                    if cg._names_a_row(selected.id.rsplit(".", 1)[0], [_last(selected.id)]):  # noqa: SLF001
+                        raise _Reject("entity_grouping")  # equal names would be one thing
+                    if not row_grain:
+                        raise _Reject("bad_type")
+                    far = selected.id
             if "different" not in selected.operations:
                 raise _Reject("operation_not_approved")
-            operation, column_id = "different", selected.id
+            operation, column_id = ("rows", rows_of) if far else ("different", selected.id)
         elif isinstance(argument, exp.Column):
             selected = bind(argument)
             if selected.nullable:
@@ -427,9 +503,14 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             if selected is None:
                 raise _Reject("bad_type")
         else:
-            selected = bind(argument)
+            selected = written_gap(argument) or bind(argument)
         if not base_column(selected):
-            raise _Reject("unsupported_shape")  # a figure of a table above the root would be added once per root row
+            # a figure of a table above the root would be added once per root row; only over a linking table, where the
+            # calculation takes every such row once, can it be made
+            if not (all(base_column(child) for child, _, _ in edges)
+                    and any(_table_of(parent) == _table_of(selected) for _, parent, _ in edges)):
+                raise _Reject("unsupported_shape")
+            once = _table_of(selected)
         if not _numeric(selected):
             raise _Reject("bad_type")
         if operation not in selected.operations:
@@ -488,6 +569,18 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
 
     def one_side(left: Any, right: Any, op: str) -> None:
         left, right = plain(left), plain(right)
+        if isinstance(left, exp.Column) and isinstance(right, exp.Column):  # "later than promised": two dates of one row
+            first, second = bind(left), bind(right)
+            kind = "second" if all("time" in c.type.casefold() for c in (first, second)) else "day"
+            filters.append({"column": gap(kind, second, first).id, "value": "0", "op": op})
+            return
+        between = written_gap(left)
+        if between is not None:
+            if not isinstance(right, exp.Literal) or right.is_string or not cg._STORED_NUMBER.fullmatch(str(right.this)):  # noqa: SLF001
+                raise _Reject("unsupported_value")
+            used(right)
+            filters.append({"column": between.id, "value": str(right.this), "op": op})
+            return
         if not isinstance(right, exp.Literal):
             raise _Reject("unsupported_value")
         used(right)
@@ -702,11 +795,23 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     else:
         low = False  # ordering a whole result changes no number
 
+    if once:  # one value of the other side chooses or groups; more, or a condition on the linking rows, can mean other rows
+        def side(identifier: str) -> str:
+            return _last(identifier.rsplit(".", 1)[0]).casefold()
+
+        chosen = [side(item["column"]) for item in filters if side(item["column"]) != once]
+        grouped_by = [side(name) for name in split if name not in ("year", "month") and side(name) != once]
+        others = set(chosen) | set(grouped_by)
+        if table in others or len(others) != 1 or len(chosen) > 1 or chosen and grouped_by \
+                or any(side(name) != once for name in date_columns):
+            raise _Reject("unsupported_shape")
     if len(date_columns) > 1:
         raise _Reject("several_dates")
     used.all_of(tree)
     payload: dict[str, Any] = {"operation": operation, "column": column_id, "filters": filters,
                                "split": list(dict.fromkeys(split)), "year": year, "month": month}
+    if far:
+        payload["per"], payload["things"] = far, True
     if date_columns:
         payload["date"] = next(iter(date_columns))
     if months:
@@ -804,7 +909,7 @@ def _per_thing(tree: exp.Select, card: Relation, max_chars: int) -> tuple[cg.Pla
         flat.set(part, None)
     flat.set("expressions", [figure.copy() if figure is not None else exp.Count(this=exp.Star())])
     plan, whole = _translate(flat.sql(dialect=_Notation), card, max_chars)
-    if plan.split or plan.operation not in ("rows", "different", "sum"):
+    if plan.split or plan.per or plan.operation not in ("rows", "different", "sum"):
         raise _Reject("unsupported_shape")
     outer = _bare(tree.expressions[0])
     form: dict[str, Any] = {"column": plan.column, "split": [], "year": plan.year, "month": plan.month, "per": key.id,
@@ -839,6 +944,53 @@ def _per_thing(tree: exp.Select, card: Relation, max_chars: int) -> tuple[cg.Pla
         raise _Reject("unsupported_shape") from error
 
 
+def _plain_list(tree: exp.Select) -> str:
+    """SELECT ... FROM (SELECT columns FROM ... [WHERE ...]) q as one SELECT: an inner list that only picks and filters rows
+    holds the same rows, so its names are put in place of the outer ones. "" for anything more (the figure-per-thing form,
+    DISTINCT, a limit, a name the list does not hand out)."""
+    source = tree.args["from_"]
+    sub = source.this
+    inner = sub.this
+    if _said_in(tree) - {"expressions", "from_", "where", "group", "order", "limit"} or _said_in(source) - {"this"} \
+            or _said_in(sub) - {"this", "alias"} or not isinstance(inner, exp.Select) \
+            or _said_in(inner) - {"expressions", "from_", "joins", "where"}:
+        return ""
+    handed: dict[str, exp.Expression] = {}
+    for item in inner.expressions:
+        node = item.this if isinstance(item, exp.Alias) else item
+        name = (item.alias if isinstance(item, exp.Alias) else getattr(node, "name", "")).casefold()
+        if not name or name in handed or not isinstance(node, (exp.Column, exp.Mul)) or isinstance(node.this, exp.Star):
+            return ""
+        handed[name] = node
+    outer_alias = sub.alias.casefold()
+    own_names = {item.alias.casefold() for item in tree.expressions if isinstance(item, exp.Alias)}
+    flat = inner.copy()
+    taken = tree.copy()
+    order = taken.args.get("order")
+    ordered_by_own = {id(c) for c in (order.find_all(exp.Column) if order is not None else ()) if c.name.casefold() in own_names}
+    parts = [*taken.expressions, *(taken.args[key] for key in ("where", "group", "order") if taken.args.get(key))]
+    for part in parts:
+        for column in list(part.find_all(exp.Column)):
+            if id(column) in ordered_by_own:
+                continue
+            if column.table and column.table.casefold() != outer_alias or column.name.casefold() not in handed:
+                return ""
+            made = handed[column.name.casefold()].copy()
+            if column is part:
+                parts_at = taken.expressions.index(column)
+                taken.expressions[parts_at].replace(made)
+            else:
+                column.replace(made)
+    flat.set("expressions", [e.copy() for e in taken.expressions])
+    wheres = [w.this.copy() for w in (inner.args.get("where"), taken.args.get("where")) if w is not None]
+    if wheres:
+        flat.set("where", exp.Where(this=exp.and_(*wheres)))
+    for key in ("group", "order", "limit"):
+        if taken.args.get(key) is not None:
+            flat.set(key, taken.args[key].copy())
+    return flat.sql(dialect=_Notation)
+
+
 def _nested(text: str) -> exp.Select | None:
     try:
         tree = parse_ast(text)
@@ -851,7 +1003,11 @@ def _nested(text: str) -> exp.Select | None:
 def translate(text: str, card: Relation, *, max_chars: int) -> Translation:
     """Return an exact catalogue PLAN or a user-displayable refusal; never execute or repair SQL."""
     try:
+        if len(text) <= max_chars:
+            text, max_chars = shapes.marked(text), len(shapes.marked(text))
         nested = _nested(text) if len(text) <= max_chars else None
+        if nested is not None and (flat := _plain_list(nested)):
+            text, max_chars, nested = flat, len(flat), None
         plan, whole = _per_thing(nested, card, max_chars) if nested is not None else _translate(text, card, max_chars)
         return Translation(plan=plan, joins=whole)
     except _Reject as error:

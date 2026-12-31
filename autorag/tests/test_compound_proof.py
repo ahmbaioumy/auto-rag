@@ -128,7 +128,8 @@ def test_a_table_kept_in_parts_is_put_together_as_the_database_would(bakery):
     path, _engine, _user, rng = bakery
     both = "(SELECT * FROM north_bakes UNION ALL SELECT * FROM south_bakes)"
     for _ in range(ROUNDS):
-        figure = rng.choice(("COUNT(*)", "SUM(b.loaves)", "MIN(b.loaves)", "MAX(b.loaves)", "AVG(b.loaves)"))
+        figure = rng.choice(("COUNT(*)", "SUM(b.loaves)", "MIN(b.loaves)", "MAX(b.loaves)", "AVG(b.loaves)",
+                             "COUNT(DISTINCT b.kind)"))
         condition = _condition(rng)
         grouped = rng.random() < 0.4
         column = "b.kind, " if grouped else ""
@@ -153,7 +154,6 @@ def test_an_id_is_shown_with_its_name(bakery):
 
 @pytest.mark.parametrize("statement", [
     "SELECT COUNT(*) FROM north_bakes b UNION ALL SELECT SUM(b.loaves) FROM north_bakes b",
-    "SELECT COUNT(DISTINCT b.kind) FROM bakes b",
     "SELECT COUNT(*) FROM north_bakes b WHERE b.kind = 'rye' UNION ALL SELECT COUNT(*) FROM north_bakes b "
     "WHERE b.loaves > 3",
     "SELECT COUNT(CASE WHEN b.kind = 'rye' OR b.kind = 'oat' THEN 1 END) / COUNT(*) FROM north_bakes b",
