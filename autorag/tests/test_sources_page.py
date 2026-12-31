@@ -257,7 +257,7 @@ class SourcesViewTests(unittest.TestCase):
         self.assertEqual(html.count("UI-SOURCE-SQL-LOCKED"), 1)
         self.assertNotIn("UI-SOURCE-SQL-LOCAL-ONLY", html)
         self.assertNotIn("sql-source-form", html)
-        self.assertIn('href="/admin/sources?kind=sqlite#connect"', html)
+        self.assertIn('href="/admin/sources?kind=sql_server&amp;allow=1#connect"', html)  # one button: the switch
 
     def test_an_open_sql_server_states_what_can_be_connected(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCAL-ONLY"}, lambda key, **values: key,

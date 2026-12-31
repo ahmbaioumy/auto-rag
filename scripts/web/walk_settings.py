@@ -226,6 +226,7 @@ def main(out_arg: str) -> int:
                 pages.look("chat-search-open")
             # an error inside a closed list: open, in view, nothing lost
             page.goto(f"{url}{BASE}/group/chat")
+            page.locator("main details.advanced > summary").click()
             group = page.locator("main details.chat-more:has(input[type=number])").first
             field = group.locator("input[type=number]").first.get_attribute("name")
             group.locator("summary").first.click()
@@ -269,6 +270,7 @@ def main(out_arg: str) -> int:
             pages.look("search", keys)
             # change and save
             page.goto(url + BASE + "/group/checks")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             page.fill("input[name='v:generated_measures.person_value_share']", "5")
             pages.press(pages.button("CORE-SAVE"))
             pages.look("share-confirm", keys)
@@ -280,12 +282,14 @@ def main(out_arg: str) -> int:
             pages.check("share-percent", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
                         "five percent is stored as the original fraction")
             page.goto(url + BASE + "/group/checks")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             page.fill("input[name='v:generated_measures.person_value_share']", "101")
             pages.press(pages.button("CORE-SAVE"))
             pages.look("share-refused", keys)
             pages.check("share-refused", abs(saved("generated_measures", "person_value_share") - 0.05) < 1e-12,
                         "a percentage outside the allowed range is refused")
             page.goto(url + BASE + "/group/reading")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             page.fill("input[name='v:build.read_columns']", "99")
             pages.press(pages.button("CORE-SAVE"))
             pages.look("refused", keys)
@@ -295,6 +299,7 @@ def main(out_arg: str) -> int:
             pages.press(pages.button("CORE-SAVE"))
             pages.look("saved", keys)
             page.goto(url + BASE + "/group/checks")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             page.fill("input[name='v:generated_measures.min_persons_in_group']", "7")
             pages.press(pages.button("CORE-SAVE"))
             pages.look("second-yes", keys)
@@ -319,7 +324,7 @@ def main(out_arg: str) -> int:
             pages.check("start-again", kept, "the saved values are still there")
             # a second yes for a setting inside a closed list leads back to it
             page.goto(url + BASE + "/group/checks")
-            page.locator("main details.more > summary").click()
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             page.fill("input[name='v:generated_measures.person_distinct_share']", "33")
             pages.press(pages.button("CORE-SAVE"))
             pages.press(pages.button("CORE-CONFIRM"))

@@ -18,6 +18,12 @@ web:
     recommended: [answer.live_source, answer.confirm_at_once, answer.question_plan_thinking, answer.confirm_model_seconds, answer.confirm_choices, answer.dialog_friendly_replies]
     topic: "Chat settings"
     help: "The settings an administrator looks for first. All others are under Advanced."
+  group_main_settings:
+    name: "Which settings of the other groups stay on top"
+    default: [build_route.new_build]
+    recommended: [build_route.new_build]
+    topic: "Chat settings"
+    help: "Settings an administrator looks for first in their group. The others on top are the first of the list."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
   csv_max_bytes: 65536

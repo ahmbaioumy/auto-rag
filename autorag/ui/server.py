@@ -1291,7 +1291,10 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
         # "#answer" must stay truly empty on a new chat: the hint after it is shown by CSS only then
         working = t("UI-WORKING")
         setting = getattr(config_service, "engine_setting", None)
-        live = setting is not None and setting("answer", "live_source") == "on"
+        try:
+            live = setting is not None and setting("answer", "live_source") == "on"
+        except (KeyError, ConfigError):  # a configuration without this section reads nothing live
+            live = False
         if live and not ai_leads():  # a live query can take long: Stop ends it in the database
             working = ('{}<form class="without-ai" method="post" action="/ai/without" hx-post="/ai/without" hx-swap="none">{}'
                        '<button type="submit" class="secondary stop-action">{}</button></form>').format(
