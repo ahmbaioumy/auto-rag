@@ -10,6 +10,7 @@ from typing import Any, Mapping
 
 from autorag.engine import generated_measures as gm
 from autorag.engine.discovery import Snapshot, TableInfo
+from autorag.engine.person_evidence import PERSON_TABLE
 from autorag.engine.canonical_copy import CopyTable, Counts
 from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import CopyColumn
@@ -196,13 +197,16 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             if info.sensitive_from:
                 state = f"{state}: same column name as {info.sensitive_from}"
             judged = bool(info.sensitive) and bool(info.sensitive_from or info.sensitive_reason not in UNJUDGED_REASONS)
-            if info.person and not judged:  # what the Build judged about persons closes the column, as a sensitive one
-                state = f"{PERSON_MARK}: {info.person}"
-            closed = info.sensitive or bool(info.person)
+            # what the Build judged about persons closes the column, as a sensitive one. Not the guess "a column of a table of
+            # persons" alone: on a list of a few lines it closed the date of the lines, and by the same name in every month
+            person = info.person if info.person != PERSON_TABLE else ""
+            if person and not judged:
+                state = f"{PERSON_MARK}: {person}"
+            closed = info.sensitive or bool(person)
             if (table.schema_name, table.name, info.name) in opened_columns or \
                     closed and column_key(info.name) in opened_names:
                 privacy, comment = "public", f"opened by the administrator (was: {state if closed else 'not judged'})"
-            elif judged or info.person:
+            elif judged or person:
                 privacy, comment = "private", state
             elif info.checked and not info.unreadable and not info.sensitive:
                 privacy = "public"
