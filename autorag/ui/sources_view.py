@@ -120,6 +120,8 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     running = state.get("state") == "running"
     reason = str(state.get("reason") or "")
     failure = '<p role="alert">{}</p>'.format(t(reason, **(state.get("reason_values") or {}))) if reason and reason != state.get("step_text") else ""
+    if reason.startswith("UI-UPDATE-QUESTION"):  # the Build asked what the daily update asks
+        failure += '<p><a href="/admin/update">{}</a></p>'.format(t("UI-UPDATE-WAITING-LINK"))
     if running:
         action = '<form method="post" action="/admin/sources/stop">{}<button class="source-primary">{}</button></form>'.format(
             csrf, t("UI-SOURCE-BUILD-STOP"))
@@ -132,8 +134,11 @@ def build_section(state: Mapping[str, Any], messages: Callable[..., str], csrf_t
     elif has_source:
         asked = "questions" in state or state.get("reason") == "UI-SOURCE-BUILD-CHANGED"
         button_class = "secondary" if has_generation or asked else "source-primary"
-        action = '<form method="post" action="/admin/sources/build">{}<button class="{}">{}</button></form>'.format(
-            csrf, button_class, t("UI-SOURCE-BUILD-START"))
+        retained = int(state.get("retained_rows") or 0)
+        drop = ('<p>{}</p><label><input type="checkbox" name="drop_history" value="1">{}</label>'.format(
+            t("UI-SOURCE-BUILD-KEPT-ROWS", count=retained), t("UI-SOURCE-BUILD-DROP-KEPT")) if retained else "")
+        action = '<form method="post" action="/admin/sources/build">{}{}<button class="{}">{}</button></form>'.format(
+            csrf, drop, button_class, t("UI-SOURCE-BUILD-START"))
     else:
         action = '<p>{} <a href="/admin/sources">{}</a></p>'.format(
             t("UI-SOURCE-BUILD-NEEDS-CONNECTION"), t("UI-SOURCE-STEP-CONNECT"))

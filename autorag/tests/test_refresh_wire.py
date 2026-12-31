@@ -7,7 +7,9 @@
 3. Time and memory for about CORE_REFRESH_ROWS rows with 1 % changed, on a second topic."""
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -32,6 +34,8 @@ from autorag.engine import knowledge_layer as kl
 from autorag.engine import topic_answers
 from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
+from autorag.engine.build_contract import Choice, ChoiceEffect, DecimalValue, Question, QuestionScope
+from autorag.engine.source_package import Evidence, Locator
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.config import ConfigService
@@ -172,6 +176,64 @@ def test_cleaned_up_at_the_source_is_kept_and_stays_kept(tmp_path):
     assert chain.update({"s": rows[20:] + [row(100)]}) == ["main.s"]
     assert rows_in(chain.base) == rows + [row(100)]
     assert chain.update({"s": rows[20:] + [row(100)]}) == []
+
+
+def manual_build(chain, fresh: Path, **choice) -> int:
+    """`keep_published_rows` over the copies of `chain`, laid out as a data folder."""
+    root = chain.folder / "manual_root"
+    root.mkdir(exist_ok=True)
+    shutil.copyfile(chain.base, root / rw.BASE)
+    rw._write_json(root / rw.BASE_INFO, chain.info)  # noqa: SLF001
+    rw._write_json(root / rw.STATE, chain.state)  # noqa: SLF001
+    return rw.keep_published_rows(root, fresh, (), chain.svc, **choice)
+
+
+def test_a_table_left_out_of_a_manual_build_keeps_its_kept_rows_until_confirmed(tmp_path):
+    rows = [row(n) for n in range(100)]
+    chain = Vanished(tmp_path, settings_with(tmp_path), {"s": rows, "t": rows}, info_of("s", "t"))
+    chain.update({"s": rows[20:], "t": rows}, answer=rw.KEPT)
+    fresh = made_copy(tmp_path / "without-s.sqlite", {"t": rows})
+    with pytest.raises(rw.UpdateStopped) as stopped:
+        manual_build(chain, fresh)
+    assert stopped.value.key == "UI-SOURCE-BUILD-KEPT-TABLE"
+
+
+def test_manual_build_carries_rows_already_kept_by_the_update(tmp_path):
+    rows = [row(n) for n in range(100)]
+    chain = Vanished(tmp_path, settings_with(tmp_path), {"s": rows}, info_of("s"))
+    chain.update({"s": rows[20:]}, answer=rw.KEPT)
+    fresh = made_copy(tmp_path / "manual.sqlite", {"s": rows[20:] + [row(100)]})
+    assert manual_build(chain, fresh) == 20
+    assert rows_in(fresh) == rows + [row(100)]
+    assert len(rw_only(fresh)) == 20
+
+
+def test_manual_build_drops_kept_rows_only_when_drop_is_confirmed(tmp_path):
+    rows = [row(n) for n in range(100)]
+    chain = Vanished(tmp_path, settings_with(tmp_path), {"s": rows}, info_of("s"))
+    chain.update({"s": rows[20:]}, answer=rw.KEPT)
+    fresh = made_copy(tmp_path / "manual-drop.sqlite", {"s": rows[20:]})
+    assert manual_build(chain, fresh, drop_kept=True) == 0
+    assert rows_in(fresh) == rows[20:]
+    assert rw_only(fresh) == []
+
+
+def test_document_question_carries_across_a_new_month_only_when_document_and_values_match():
+    def question(subjects, document_text="Same approved wording"):
+        evidence = Evidence(content_id="document-passage", content_hash=hashlib.sha256(document_text.encode()).hexdigest(),
+                            locator=Locator(uri="guide.pdf", page=1, sheet=None, region=None, row=None, column=None,
+                                            start=None, end=None, selector=None), quote=document_text)
+        return Question(id="q:unit:document", kind="unit", proposal_hash="a" * 64, subject_ids=tuple(subjects),
+                        scope=QuestionScope(subject_ids=tuple(subjects), period_start=None, period_end=None),
+                        choices=(Choice(id="same", label="Same", consequence="Same", effect=ChoiceEffect(
+                            kind="set_unit", target_ids=tuple(subjects), values=(DecimalValue(kind="decimal", value="1"),))),),
+                        evidence=(evidence,), dependencies=(), wording="What does the document mean?", state="open")
+
+    old = question(("column-old",))
+    new_month = question(("column-old", "column-new"))
+    changed_document = question(("column-old", "column-new"), document_text="Changed approved wording")
+    assert rw._meaning(old) == rw._meaning(new_month, {"column-new"})
+    assert rw._meaning(old) != rw._meaning(changed_document, {"column-new"})
 
 
 def test_a_delivery_that_vanished_and_a_table_that_is_missing(tmp_path):
@@ -603,7 +665,8 @@ def test_only_the_next_month_of_a_series_is_taken_over_without_asking():
     def table(ident: str, name: str, *columns: str):
         payload = SimpleNamespace(table=SimpleNamespace(name=name), columns=[
             SimpleNamespace(resource=SimpleNamespace(id=c)) for c in columns])
-        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload)
+        return SimpleNamespace(payload_kind="TABLE", source_id="s", resource_id=ident, payload=payload,
+                               extraction_name="discovery_snapshot")
 
     old = [table("t1", "sale_2024_01", "a"), table("t2", "sale_2024_02", "b")]
     new = [table("t2", "sale_2024_02", "b", "extra"), table("t3", "sale_2024_03", "c"), table("t4", "refunds", "d")]
@@ -618,7 +681,12 @@ SHOP = "(line_id INTEGER PRIMARY KEY, sale_id INTEGER, sale_date TEXT, amount IN
 
 
 @pytest.mark.skipif(SQL_SERVER, reason="the SQLite topic")
-def test_ten_updates_of_a_second_topic(tmp_path):
+@pytest.mark.parametrize("own_key_only", [False, True], ids=["sale-number", "own-key-only"])
+def test_ten_updates_of_a_second_topic(tmp_path, own_key_only):
+    """`own_key_only`: the tables' only record number is their own key, different in every month table."""
+    number = "line_id" if own_key_only else "sale_id"  # what one sale is told apart by
+    columns = "sale_date,amount" if own_key_only else "sale_id,sale_date,amount"
+    layout = "(line_id INTEGER PRIMARY KEY, sale_date TEXT, amount INTEGER)" if own_key_only else SHOP
     case = unittest.TestCase()
     path, data = tmp_path / "shop.sqlite", tmp_path / "data"
 
@@ -627,14 +695,18 @@ def test_ten_updates_of_a_second_topic(tmp_path):
             for statement in statements:
                 db.execute(statement)
 
+    def copy_of(source: str, add: int, where: str) -> str:
+        """The rows of `where` once more, as new sales."""
+        return f"INSERT INTO {source} ({number},sale_date,amount) SELECT {number}+{add},sale_date,amount FROM {source} {where}"
+
     with closing(sqlite3.connect(path)) as db, db:
         for month in range(1, 13):
-            db.execute(f"CREATE TABLE sale_2024_{month:02d} {SHOP}")
-            db.executemany(f"INSERT INTO sale_2024_{month:02d} (sale_id,sale_date,amount) VALUES (?,?,?)",
+            db.execute(f"CREATE TABLE sale_2024_{month:02d} {layout}")
+            db.executemany(f"INSERT INTO sale_2024_{month:02d} ({number},sale_date,amount) VALUES (?,?,?)",
                            ((month * 100_000 + i, f"2024-{month:02d}-{i % 27 + 1:02d}", i % 90) for i in range(200)))
-        # some sales are written twice by the till: one sale, counted once
-        db.execute("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id,sale_date,amount FROM sale_2024_12 "
-                   "WHERE sale_id%40=7")
+        if not own_key_only:  # some sales are written twice by the till: one sale, counted once
+            db.execute("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id,sale_date,amount FROM sale_2024_12 "
+                       "WHERE sale_id%40=7")
     svc = ConfigService.for_settings_file(tmp_path / "settings.yaml")
     egress = EgressGuard.from_config(svc.load(), config_service=svc, audit_db_path=tmp_path / "egress.sqlite",
                                      last_block_path=tmp_path / "block.json")
@@ -660,12 +732,16 @@ def test_ten_updates_of_a_second_topic(tmp_path):
                            (dt.date(2025, 1, 1), dt.date(2025, 2, 1)))
     kept = {year: [0, 0], late: [0, 0], january: [0, 0]}
 
+    named: list = []
+
     def published_figures(period) -> list[int]:
         source, shown = served[-1]
         engine, _entry, _admin = app_main.build_source_components(
             source, store=store, config=shown.load(), config_service=shown, pack={}, egress=egress, audit=audit,
             gate=af.make_gate(shown, AuthPolicySource(auth)), auth=auth)
-        table = build_run.approve(data, svc)[2].table_name
+        with contextlib.suppress(build_run.RunError):  # after a stopped or asking update the work files are ahead
+            named[:] = [build_run.approve(data, svc)[2].table_name]
+        table = named[0]
         got = []
         for operation, column in ((gm.ROWS, table), (gm.OP_SUM, f"{table}.amount")):
             plan = {"operation": operation, "column": column, "from": period[0].isoformat(),
@@ -690,8 +766,9 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     def independent_figures(period) -> list[int]:
         with closing(sqlite3.connect(path)) as db:
             names = [r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE name LIKE 'sale%'")]
-            parts = " UNION ALL ".join(f"SELECT sale_id,sale_date,amount FROM {name}" for name in names)
-            return list(db.execute(f"SELECT COUNT(*),COALESCE(SUM(amount),0) FROM (SELECT DISTINCT sale_id,sale_date,amount "
+            parts = " UNION ALL ".join(f"SELECT {columns} FROM {name}" for name in names)
+            once = "" if own_key_only else "DISTINCT "
+            return list(db.execute(f"SELECT COUNT(*),COALESCE(SUM(amount),0) FROM (SELECT {once}{columns} "
                                    f"FROM ({parts})) WHERE sale_date>=? AND sale_date<?",
                                    (period[0].isoformat(), period[1].isoformat())).fetchone())
 
@@ -726,11 +803,10 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     generation = store.active_generation()
     made = update()  # 1
     assert (made.result, made.built, made.calls) == ("unchanged", False, 0) and store.active_generation() == generation
-    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+1000,sale_date,amount FROM sale_2024_12 "
-        "WHERE sale_id%10=0")  # 2
+    run(copy_of("sale_2024_12", 1000, f"WHERE {number}%10=0"))  # 2
     settled()
     check("new rows")
-    run("UPDATE sale_2024_11 SET amount=amount+7 WHERE sale_id%50=1")  # 3
+    run(f"UPDATE sale_2024_11 SET amount=amount+7 WHERE {number}%50=1")  # 3
     settled()
     check("corrections")
     run("CREATE TABLE again AS SELECT * FROM sale_2024_11", "DELETE FROM sale_2024_11",  # 4: the same delivery again
@@ -741,18 +817,17 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     before = shown_now()
     made = update(lost=True)  # 5
     assert (made.result, made.key) == ("failed", "UI-UPDATE-SOURCE-FAILED") and shown_now() == before, made
-    run("INSERT INTO sale_2024_12 (sale_id,sale_date,amount) SELECT sale_id+2000,sale_date,amount FROM sale_2024_12 "
-        "WHERE sale_id%25=0")  # 6
+    run(copy_of("sale_2024_12", 2000, f"WHERE {number}%25=0"))  # 6
     asked_to_stop: list = []
     made = update(cancelled=lambda: asked_to_stop.append(1) or len(asked_to_stop) > 4)
     assert made.result == "stopped" and shown_now() == before, made
     settled()
     check("after the stop")
-    run("DELETE FROM sale_2024_10 WHERE sale_id%25=0")  # 7: 4 % gone
+    run(f"DELETE FROM sale_2024_10 WHERE {number}%25=0")  # 7: 4 % gone
     settled()
     check("4 % gone")
     before = shown_now()
-    run("DELETE FROM sale_2024_10 WHERE sale_id%25=1")  # 8: and again: asked
+    run(f"DELETE FROM sale_2024_10 WHERE {number}%25=1")  # 8: and again: asked
     made = update()
     assert (made.result, made.key) == ("question", "UI-UPDATE-QUESTION-ROWS") and shown_now() == before, made
     assert rw.answer_missing(data, rw.KEPT)
@@ -768,8 +843,8 @@ def test_ten_updates_of_a_second_topic(tmp_path):
     assert rw.answer_missing(data, rw.DELETED)
     settled()
     check("a month deleted")
-    run(f"CREATE TABLE sale_2025_01 {SHOP}",  # 10: a new month with a new column
-        "INSERT INTO sale_2025_01 (sale_id,sale_date,amount) SELECT DISTINCT sale_id+5000000,"
+    run(f"CREATE TABLE sale_2025_01 {layout}",  # 10: a new month with a new column
+        f"INSERT INTO sale_2025_01 ({number},sale_date,amount) SELECT DISTINCT {number}+5000000,"
         "'2025-01'||substr(sale_date,8),amount FROM sale_2024_12",
         "ALTER TABLE sale_2025_01 ADD COLUMN shop_note TEXT")
     settled()

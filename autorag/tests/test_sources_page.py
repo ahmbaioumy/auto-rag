@@ -142,6 +142,14 @@ class SourcesViewTests(unittest.TestCase):
         self.assertNotIn('action="/admin/sources/storage-consent"', html)
         self.assertNotIn('action="/admin/sources/build"', html)
 
+    def test_manual_build_shows_kept_row_count_and_requires_an_explicit_drop_choice(self) -> None:
+        html = build_section({"local_storage_consent": True, "retained_rows": 7},
+                             lambda key, **values: key if not values else key + str(values), has_source=True,
+                             has_generation=True)
+        self.assertIn("UI-SOURCE-BUILD-KEPT-ROWS{&#x27;count&#x27;: 7}", html)
+        self.assertIn('name="drop_history" value="1"', html)
+        self.assertEqual(html.count('<button class='), 1)
+
     def test_table_preview_is_read_only_and_page_choice_count_is_visible(self) -> None:
         html = build_page([{"id": "sales", "name": "Sales", "dialect": "sqlite"}],
                           [{"name": "orders", "columns": 4}], ("orders",), {},

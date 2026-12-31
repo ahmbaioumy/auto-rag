@@ -488,7 +488,7 @@ class AppUpdateService:
             tables_read=tuple(dict.fromkeys(made.tables_read)), tables_changed=tuple(dict.fromkeys(made.tables_changed)),
             failure_kind="stopped" if made.result == "stopped" else
             {"UI-UPDATE-SOURCE-FAILED": "database_unreachable", "UI-UPDATE-DISK": "disk_full"}.get(made.key, "unknown")
-            if failed else "",
+            if failed else ("waiting_for_answer" if made.result in ("question", "waiting") else ""),
             retryable=made.key == "UI-UPDATE-SOURCE-FAILED")
 
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:

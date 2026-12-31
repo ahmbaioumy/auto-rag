@@ -86,6 +86,12 @@ class OneList(unittest.TestCase):
                                     ("build_route", "journal_file", "../x.sqlite"), ("build", "unknown", 1)):
             self.assertFalse(core_options.value_allowed(section, key, value), (section, key, value))
 
+    def test_per_table_missing_row_rules_are_checked_before_they_are_saved(self):
+        self.assertTrue(core_options.value_allowed("update", "missing_rows_by_table",
+                                                   {"main.orders": {"mode": "retain_history", "keeps_days": 45}}))
+        self.assertFalse(core_options.value_allowed("update", "missing_rows_by_table",
+                                                    {"main.orders": {"mode": "discard_everything"}}))
+
     def test_the_build_reads_the_saved_instruction(self):
         instructions = Instructions(prompt_loader=lambda key: "saved: " + key)
         self.assertEqual(instructions.get("read_table"), "saved: build_read_table_prompt")

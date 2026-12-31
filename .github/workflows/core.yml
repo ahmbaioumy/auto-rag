@@ -845,7 +845,7 @@ jobs:
             $files = Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | ForEach-Object { $_.Path }
             python -m pytest -q -rs -p no:cacheprovider -k "not walk2_workflow" $files
           } elseif ("${{ matrix.mode }}" -eq "sqlite") {
-            python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_refresh_wire.py autorag/tests/test_core_settings_pages.py autorag/tests/test_engine_static_names.py autorag/tests/test_build_publish.py autorag/tests/test_build_layer.py autorag/tests/test_web_ui.py autorag/tests/test_admin_update_page.py autorag/tests/test_app_update_integration.py autorag/tests/test_build_private.py
+            python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_refresh_wire.py autorag/tests/test_core_settings_pages.py autorag/tests/test_engine_static_names.py autorag/tests/test_build_publish.py autorag/tests/test_build_layer.py autorag/tests/test_web_ui.py autorag/tests/test_admin_update_page.py autorag/tests/test_app_update_integration.py autorag/tests/test_build_private.py autorag/tests/test_sources_page.py autorag/tests/test_build_texts.py
           } elseif ("${{ matrix.mode }}" -eq "million") {
             python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_refresh_wire.py -k one_percent
           } else {
