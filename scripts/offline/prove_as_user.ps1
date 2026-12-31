@@ -2,6 +2,7 @@
 # It starts the copied folder with its own start file, hands the setup code to the browser side and waits until that is done.
 # Same method as scripts/coredata/ocr_as_user.ps1.
 param([Parameter(Mandatory = $true)][string]$Package, [Parameter(Mandatory = $true)][string]$Out)
+# <Out>\data\packs holds the measure names of the invented database, as every walk of the app installs them.
 
 $ErrorActionPreference = 'Continue'
 $python = Join-Path $Package 'app\autorag_staging\python\python.exe'
@@ -32,6 +33,14 @@ $env:AUTORAG_QUIET = '1'
 $started = $LASTEXITCODE
 "PROOF start file exit=$started"
 $data = Join-Path $env:LOCALAPPDATA 'AutoRAG'
+if ($started -eq 0) {
+    # The first start wrote the settings file. Name the measure pack of the invented database in it and start again.
+    & cmd.exe /d /c "`"$(Join-Path $Package 'Stop Auto-RAG.cmd')`""
+    & $python -I -B -c "import sys,yaml,pathlib; p=pathlib.Path(sys.argv[1]); s=yaml.safe_load(p.read_text(encoding='utf-8')) or {}; s.setdefault('knowledge',{}).update(domain_packs_folder=sys.argv[2], active_domain_pack=sys.argv[3]); p.write_text(yaml.safe_dump(s,sort_keys=False,allow_unicode=True),encoding='utf-8')" (Join-Path $data 'settings.yaml') (Join-Path $Out 'data\packs') 'depot_pack'
+    & cmd.exe /d /c "`"$(Join-Path $Package 'Start Auto-RAG.cmd')`""
+    $started = $LASTEXITCODE
+    "PROOF second start exit=$started"
+}
 if ($started -ne 0) {
     Get-Content (Join-Path $data 'app.log') -Tail 80 -ErrorAction SilentlyContinue
     Set-Ready 12

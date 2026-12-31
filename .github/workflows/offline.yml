@@ -123,6 +123,8 @@ jobs:
           python -c "import socket; socket.create_connection(('1.1.1.1', 443), 10)"
           if ($LASTEXITCODE -ne 0) { throw "the control call of this machine itself failed: the block proves nothing" }
           "PROOF control: the same call from this machine's own account succeeds"
+          python -c "import sys,pathlib; sys.path.insert(0,'kit/scripts/web'); import real_start as rs; rs.make_pack(pathlib.Path('out/data/packs')/rs.PACK_ID)"
+          if ($LASTEXITCODE -ne 0) { throw "measure pack not written" }
           icacls $env:GITHUB_WORKSPACE /grant "${userName}:(OI)(CI)RX" /T /C /Q | Out-Null
           icacls $out /grant "${userName}:(OI)(CI)M" /T /C /Q | Out-Null
           $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$env:GITHUB_WORKSPACE\kit\scripts\offline\prove_as_user.ps1",

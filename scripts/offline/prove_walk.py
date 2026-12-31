@@ -29,6 +29,12 @@ def ok(condition: object, step: str, detail: str = "") -> None:
         raise RuntimeError("proof step failed: " + step)
 
 
+def meant(values: list[str]) -> list[int]:
+    """The offered readings that say what the person asked: shipped units, in that month."""
+    return [n for n, v in enumerate(values)
+            if "units of shipment" in v and "March 2025" in v and not v.startswith("No")]
+
+
 def only_local(package: Path) -> None:
     """The running programs of the package: whose they are and where they listen."""
     import psutil
@@ -130,6 +136,14 @@ def main(package_arg: str, out_arg: str, data_arg: str) -> int:
             page.fill("#known-number", str(expected))
             page.fill("#known-unit", "count")
             w2.click(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])")
+            # an app that is not sure of its reading asks which one is meant (as scripts/web/real_flow.py answers it)
+            offered = page.locator("input[name=reading_question]")
+            if offered.count():
+                values = [offered.nth(n).get_attribute("value") or "" for n in range(offered.count())]
+                print("OWN NUMBER asked which reading: " + " | ".join(values)[:900], flush=True)
+                if meant(values):
+                    offered.nth(meant(values)[0]).check()
+                    w2.click(page, "form[action='/admin/setup/own-number'] button")
             text = page.locator("main").inner_text()
             ok(rs.text("UI-FLOW-NUMBER-SAME") in text and rs.shows(text, expected), "known figure agrees", " ".join(text.split()))
 
@@ -177,9 +191,12 @@ def main(package_arg: str, out_arg: str, data_arg: str) -> int:
                 time.sleep(15)
             ok(waiting not in said, "the model is ready for questions", said)
             offered = article.locator(".choices button")
-            if offered.count():
+            if offered.count():  # asked back: the person takes the reading they meant, never just the first
+                values = offered.all_inner_texts()
+                print("QUESTION asked which reading: " + " | ".join(values)[:900], flush=True)
+                ok(meant(values), "the reading the person meant is offered", article.inner_text())
                 before = user.locator("#answer article").count()
-                offered.first.click()
+                offered.nth(meant(values)[0]).click()
                 user.wait_for_function("n => document.querySelectorAll('#answer article').length > n", arg=before,
                                        timeout=120000)
                 article = user.locator("#answer article").last
