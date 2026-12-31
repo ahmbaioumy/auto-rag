@@ -1,0 +1,1445 @@
+{
+  "schema_version": 1,
+  "notes": "Independent invented corpus. SQL is the final one-line text the code sends to the database, with concatenation, constants, and simple helpers resolved as far as the code allows; whitespace is normalized to single spaces. Unknown runtime pieces are named {h1}, {h2}, ... and defined in holes. Kinds of holes: cell_address, function, loop_variable, user_input. completely_known is true only when no hole remains. dead_code means the SQL is present in the file but cannot execute (commented out, after Exit Sub, or otherwise unreachable). tables is the union of tables named by active and dead SQL. cells_read lists worksheet cells or ranges the macro reads (including named ranges and query-result cells read back). files_written lists literal paths or patterns with the runtime part named. Emails are sent, not merely displayed.",
+  "macros": {
+    "m01": {
+      "file": "m01.bas",
+      "title": "Daily inbound summary by queue",
+      "primary_kind": "recorded",
+      "features": ["recorded_macro", "querytable", "formula_written", "xlsx_export", "dead_sql", "hardcoded_password"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.CallLog", "dbo.CallSummary"],
+      "files_written": ["C:\\CCReports\\m01_daily_inbound.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": ["PWD=Kestrel#47"],
+      "sql": [
+        {
+          "id": "m01_s1",
+          "sql": "SELECT QueueName, COUNT(*) AS Offered, SUM(CASE WHEN Abandoned=1 THEN 1 ELSE 0 END) AS Abandoned FROM dbo.CallLog WHERE CallDate = '2026-11-03' AND QueueName IN ('Billing','Support') GROUP BY QueueName",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "Active QueryTable CommandText; refreshed once."
+        },
+        {
+          "id": "m01_s2",
+          "sql": "SELECT QueueName, Calls FROM dbo.CallSummary WHERE CallDate = '2025-01-01'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query above SaveAs; never sent."
+        }
+      ]
+    },
+    "m02": {
+      "file": "m02.bas",
+      "title": "Daily abandon rate between two input dates",
+      "primary_kind": "old_goto",
+      "features": ["old_goto", "on_error_resume_next", "email", "csv_export", "dead_code", "comment_german", "hardcoded_password"],
+      "cells_read": ["'Abandon'!B2", "'Abandon'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.vw_CallDetail", "dbo.CallDetail_Archive"],
+      "files_written": ["C:\\CCReports\\abandon_<B2 without dashes>_<B3 without dashes>.csv"],
+      "emails": [
+        {
+          "to": ["wfm@kestrelcc.example"],
+          "subject": "Abandon report <B2> to <B3>",
+          "attachments": ["C:\\CCReports\\abandon_<B2 without dashes>_<B3 without dashes>.csv"]
+        }
+      ],
+      "hardcoded_secrets": ["Password=Abandon!31"],
+      "sql": [
+        {
+          "id": "m02_s1",
+          "sql": "SELECT CONVERT(date, CallStart) AS CallDay, COUNT(*) AS Offered, SUM(CASE WHEN Abandoned=1 THEN 1 ELSE 0 END) AS Abandoned FROM dbo.vw_CallDetail WHERE CallStart >= '{h1}' AND CallStart < DATEADD(day,1,'{h2}') AND SiteCode = 'NORTH' GROUP BY CONVERT(date, CallStart) ORDER BY CallDay",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Abandon'!B2", "description": "Start date text shown in the cell, inserted raw between single quotes."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Abandon'!B3", "description": "End date text shown in the cell, inserted raw between single quotes."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; result written from row 6."
+        },
+        {
+          "id": "m02_s2",
+          "sql": "SELECT CallDay, Calls, Abandoned FROM dbo.CallDetail_Archive WHERE CallDay >= '2025-01-01'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "After Exit Sub in the same procedure; unreachable."
+        }
+      ]
+    },
+    "m03": {
+      "file": "m03.bas",
+      "title": "Agent AHT and wrap time by team",
+      "primary_kind": "line_concat",
+      "features": ["line_continuation", "constants_top", "named_range", "email", "csv_export", "dead_sql"],
+      "cells_read": ["'AHT'!B1"],
+      "named_ranges_read": ["rptDate"],
+      "tables": ["dbo.AgentInterval", "dbo.Agent", "dbo.AgentAhtDaily"],
+      "files_written": ["C:\\CCReports\\aht_by_team.csv"],
+      "emails": [
+        {
+          "to": ["teamleaders@kestrelcc.example"],
+          "subject": "AHT by team <B1 as yyyy-mm-dd>",
+          "attachments": ["C:\\CCReports\\aht_by_team.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m03_s1",
+          "sql": "SELECT a.TeamCode, a.AgentCode, a.DisplayName, COUNT(*) AS Calls, CAST(SUM(f.TalkSeconds + f.HoldSeconds + f.WrapSeconds) * 1.0 / NULLIF(COUNT(*), 0) AS decimal(8,1)) AS AhtSec, CAST(SUM(f.WrapSeconds) * 1.0 / NULLIF(COUNT(*), 0) AS decimal(8,1)) AS WrapSec FROM dbo.AgentInterval f INNER JOIN dbo.Agent a ON a.AgentID = f.AgentID WHERE f.IntervalDate = '{h1}' AND f.QueueGroup = 'CONSUMER' AND f.CallsHandled > 0 GROUP BY a.TeamCode, a.AgentCode, a.DisplayName ORDER BY a.TeamCode, AhtSec DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'AHT'!B1 (named range rptDate)", "description": "Report date read from the named range and formatted yyyy-mm-dd before insertion."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from A4."
+        },
+        {
+          "id": "m03_s2",
+          "sql": "SELECT TeamCode, AgentCode, AVG(AhtSeconds) AS Aht FROM dbo.AgentAhtDaily WHERE AhtDate = '2024-12-31' GROUP BY TeamCode, AgentCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query at end of AgentAhtByTeam."
+        }
+      ]
+    },
+    "m04": {
+      "file": "m04.bas",
+      "title": "First contact resolution by team and agent",
+      "primary_kind": "sql_builder_functions",
+      "features": ["sql_builder_function", "dead_sql", "xlsx_export"],
+      "cells_read": ["'FCR'!B2", "'FCR'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.InteractionFact", "dbo.AgentDim", "dbo.CaseLog"],
+      "files_written": ["C:\\CCReports\\fcr_by_agent.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m04_s1",
+          "sql": "SELECT a.TeamCode, a.AgentCode, COUNT(*) AS Cases, SUM(CASE WHEN f.ResolvedFirstContact = 1 THEN 1 ELSE 0 END) AS Resolved, CAST(100.0 * SUM(CASE WHEN f.ResolvedFirstContact = 1 THEN 1 ELSE 0 END) / NULLIF(COUNT(*),0) AS decimal(5,2)) AS FcrPct FROM dbo.InteractionFact f INNER JOIN dbo.AgentDim a ON a.AgentID = f.AgentID WHERE f.ContactType = 'CALL' {h1} ORDER BY a.TeamCode, a.AgentCode",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "function", "ref": "BuildWhere(Range(\"B2\"), Range(\"B3\"))", "description": "Function returns an AND clause with the team from B2 (quotes doubled) and the date from B3 formatted yyyy-mm-dd."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "BuildSelect() & BuildWhere(...) & ORDER BY, then ADODB.Connection.Execute."
+        },
+        {
+          "id": "m04_s2",
+          "sql": "SELECT AgentCode, SUM(Resolved) / COUNT(*) FROM dbo.CaseLog WHERE Team = 'BILLING' GROUP BY AgentCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old inline query in RunFcrReport."
+        }
+      ]
+    },
+    "m05": {
+      "file": "m05.bas",
+      "title": "Monthly call volume rollup for one year",
+      "primary_kind": "loops",
+      "features": ["loop_months", "dead_sql", "xlsx_export", "hardcoded_password"],
+      "cells_read": ["'Monthly'!B1", "'Monthly'!B5:B<lastRow> (summary formulas read back; B5:B16 when all 12 months return rows)"],
+      "named_ranges_read": [],
+      "tables": ["dbo.CallLog", "dbo.CallLog_2019"],
+      "files_written": ["C:\\CCReports\\monthly_call_volume.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": ["Password=Volume#26"],
+      "sql": [
+        {
+          "id": "m05_s1",
+          "sql": "SELECT CONVERT(date, DATEADD(month, {h1}, '{h2}-01-01')) AS MonthStart, COUNT(*) AS Calls, SUM(DurationSec) AS TalkSeconds, CAST(AVG(DurationSec) AS decimal(8,1)) AS AvgSeconds FROM dbo.CallLog WHERE CallStart >= DATEADD(month, {h1}, '{h2}-01-01') AND CallStart < DATEADD(month, {h3}, '{h2}-01-01') AND QueueGroup = 'Consumer' GROUP BY CONVERT(date, DATEADD(month, {h1}, '{h2}-01-01'))",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "loop_variable", "ref": "m - 1", "description": "Month offset, loop m = 1..12 so values are 0..11; appears in SELECT, WHERE lower bound, and GROUP BY."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Monthly'!B1", "description": "Four-digit report year inserted as text before -01-01."},
+            {"placeholder": "{h3}", "kind": "loop_variable", "ref": "m", "description": "Exclusive upper month offset, loop m = 1..12."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Executed once per loop iteration, 12 times total; each row set written to the Monthly sheet."
+        },
+        {
+          "id": "m05_s2",
+          "sql": "SELECT DATEPART(month, CallStart) AS Mth, COUNT(*) FROM dbo.CallLog_2019 GROUP BY DATEPART(month, CallStart)",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out 2019 extract after the loop."
+        }
+      ]
+    },
+    "m06": {
+      "file": "m06.bas",
+      "title": "UserForm adherence extract by date and team",
+      "primary_kind": "form_class",
+      "features": ["form_code", "user_input", "pdf_export", "email", "dead_sql", "comment_german"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Adherence", "dbo.Agents", "dbo.AdherenceDaily"],
+      "files_written": ["C:\\CCReports\\Adherence_<cboTeam.Text>.pdf"],
+      "emails": [
+        {
+          "to": ["team.leaders@kestrelcc.example"],
+          "subject": "Adherence <cboTeam.Text>",
+          "attachments": ["C:\\CCReports\\Adherence_<cboTeam.Text>.pdf"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m06_s1",
+          "sql": "SELECT a.AgentCode, a.DisplayName, SUM(s.ScheduledMin) AS ScheduledMin, SUM(s.AdherentMin) AS AdherentMin FROM dbo.Adherence s JOIN dbo.Agents a ON a.AgentID = s.AgentID WHERE s.BusinessDate BETWEEN '{h1}' AND '{h2}' AND a.TeamCode = '{h3}' GROUP BY a.AgentCode, a.DisplayName ORDER BY a.DisplayName",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "user_input", "ref": "Me.txtStart.Text", "description": "Start date typed in the form text box, trimmed and single quotes doubled."},
+            {"placeholder": "{h2}", "kind": "user_input", "ref": "Me.txtEnd.Text", "description": "End date typed in the form text box, trimmed and single quotes doubled."},
+            {"placeholder": "{h3}", "kind": "user_input", "ref": "Me.cboTeam.Text", "description": "Team selected in the combo box (BILLING, SUPPORT, or RETENTION), single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute from cmdRun_Click; rows shown in lstResult."
+        },
+        {
+          "id": "m06_s2",
+          "sql": "SELECT AgentCode, AdherentPct FROM dbo.AdherenceDaily WHERE BusinessDate = '2025-06-30'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old button SQL (German comment) at end of cmdRun_Click."
+        }
+      ]
+    },
+    "m07": {
+      "file": "m07.bas",
+      "title": "Top 10 QA agents with ADO parameters",
+      "primary_kind": "ado_params",
+      "features": ["ado_parameters", "csv_export"],
+      "cells_read": ["'QA'!B2", "'QA'!B3", "'QA'!B4"],
+      "named_ranges_read": [],
+      "tables": ["dbo.QAScore", "dbo.Agents"],
+      "files_written": ["C:\\CCReports\\qa_top_agents.csv"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m07_s1",
+          "sql": "SELECT TOP 10 q.AgentCode, a.DisplayName, AVG(q.Score) AS AvgScore, COUNT(*) AS Audits FROM dbo.QAScore q INNER JOIN dbo.Agents a ON a.AgentID = q.AgentID WHERE q.ReviewDate >= ? AND q.ReviewDate < DATEADD(day,1,?) AND q.Score >= ? GROUP BY q.AgentCode, a.DisplayName ORDER BY AvgScore DESC",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "ADODB.Command.Execute with three positional parameters supplied from cells.",
+          "parameters": [
+            {"position": 1, "name": "fromDate", "type": "adDate", "value_source": "'QA'!B2"},
+            {"position": 2, "name": "toDate", "type": "adDate", "value_source": "'QA'!B3"},
+            {"position": 3, "name": "minScore", "type": "adInteger", "value_source": "'QA'!B4"}
+          ]
+        }
+      ]
+    },
+    "m08": {
+      "file": "m08.bas",
+      "title": "Dialler campaign results for today",
+      "primary_kind": "querytables",
+      "features": ["querytable", "named_range", "email", "xlsx_export", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'Dialler'!B2"],
+      "named_ranges_read": ["campaignId"],
+      "tables": ["dbo.DiallerAttempts", "dbo.Campaign", "dbo.DiallerAttempts_2025"],
+      "files_written": ["C:\\CCReports\\dialler_today.xlsx"],
+      "emails": [
+        {
+          "to": ["dialler.ops@kestrelcc.example"],
+          "subject": "Dialler results <B2 campaign id>",
+          "attachments": ["C:\\CCReports\\dialler_today.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": ["PWD=Dialler!88"],
+      "sql": [
+        {
+          "id": "m08_s1",
+          "sql": "SELECT d.AgentCode, COUNT(*) AS Attempts, SUM(CASE WHEN d.Outcome = 'CONNECT' THEN 1 ELSE 0 END) AS Connects, SUM(CASE WHEN d.Outcome = 'SALE' THEN 1 ELSE 0 END) AS Sales FROM dbo.DiallerAttempts d INNER JOIN dbo.Campaign c ON c.CampaignID = d.CampaignID WHERE d.CampaignID = {h1} AND d.AttemptDate = CAST(GETDATE() AS date) GROUP BY d.AgentCode ORDER BY Sales DESC, Connects DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Dialler'!B2 (named range campaignId)", "description": "Campaign id read from the named range, converted with CLng, and inserted unquoted as a number."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Active QueryTable Sql argument, refreshed into A6; GETDATE() is part of the SQL text."
+        },
+        {
+          "id": "m08_s2",
+          "sql": "SELECT AgentCode, COUNT(*) FROM dbo.DiallerAttempts_2025 WHERE CampaignID = 114 GROUP BY AgentCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old 2025 campaign query."
+        }
+      ]
+    },
+    "m09": {
+      "file": "m09.bas",
+      "title": "Hold time by hour with constants at top",
+      "primary_kind": "constants_top",
+      "features": ["constants_top", "unused_procedure", "dead_sql", "csv_export"],
+      "cells_read": ["'HoldTime'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.QueueEvents", "dbo.QueueEvents_Old"],
+      "files_written": ["C:\\CCReports\\hold_by_hour.csv"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m09_s1",
+          "sql": "SELECT DATEPART(hour, QueueEnter) AS HourNo, COUNT(*) AS Calls, AVG(HoldSeconds) AS AvgHold, MAX(HoldSeconds) AS MaxHold FROM dbo.QueueEvents WHERE QueueEnter >= '{h1}' AND QueueEnter < DATEADD(day,1,'{h1}') AND EventType IN ('HOLD','ABANDON') GROUP BY DATEPART(hour, QueueEnter) ORDER BY HourNo",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'HoldTime'!B2", "description": "Report date read from the cell and formatted yyyy-mm-dd; appears twice."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Active ADODB.Connection.Execute; constants SCHEMA and EVENT_FILTER are resolved into the text."
+        },
+        {
+          "id": "m09_s2",
+          "sql": "SELECT SiteCode, AVG(HoldSeconds) AS AvgHold FROM dbo.QueueEvents_Old WHERE QueueEnter >= '2024-01-01' GROUP BY SiteCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Assigned to sql inside LegacyHoldSummary_NotUsed; the execute line is commented out and the procedure is never called."
+        }
+      ]
+    },
+    "m10": {
+      "file": "m10.bas",
+      "title": "Monthly shrinkage by reason, one sheet per month",
+      "primary_kind": "loops",
+      "features": ["loop_sheets", "constants_top", "email", "xlsx_export", "dead_sql"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Shinkage", "dbo.ShinkageDaily"],
+      "files_written": ["C:\\CCReports\\shrinkage_monthly.xlsx"],
+      "emails": [
+        {
+          "to": ["resource.planning@kestrelcc.example"],
+          "subject": "Monthly shrinkage workbook",
+          "attachments": ["C:\\CCReports\\shrinkage_monthly.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m10_s1",
+          "sql": "SELECT ReasonCode, SUM(Minutes) AS LostMin FROM dbo.Shinkage WHERE BusinessMonth = '{h1}-01' AND SiteID = 'DUB' GROUP BY ReasonCode ORDER BY LostMin DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "loop_variable", "ref": "ws.Name", "description": "Worksheet name matching pattern 2026-?? (for example 2026-01), substituted for {M} in BASE_SQL before -01 is appended; one execution per matching sheet."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute inside For Each ws loop, once per sheet named like 2026-??."
+        },
+        {
+          "id": "m10_s2",
+          "sql": "SELECT ReasonCode, SUM(Minutes) FROM dbo.ShinkageDaily WHERE BusinessDate = '2025-11-30' GROUP BY ReasonCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old daily query before SaveAs."
+        }
+      ]
+    },
+    "m11": {
+      "file": "m11.bas",
+      "title": "CSAT detractor callbacks sent to quality",
+      "primary_kind": "email_export",
+      "features": ["email", "csv_export", "comment_arabic", "dead_sql"],
+      "cells_read": ["'CSAT'!B2", "'CSAT'!B4"],
+      "named_ranges_read": [],
+      "tables": ["dbo.CSATResponses", "dbo.CSATResponses_2024"],
+      "files_written": ["C:\\CCReports\\csat_detractors.csv"],
+      "emails": [
+        {
+          "to": ["quality@kestrelcc.example"],
+          "subject": "CSAT detractors <B2 as yyyy-mm-dd>",
+          "attachments": ["C:\\CCReports\\csat_detractors.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m11_s1",
+          "sql": "SELECT ResponseID, AgentCode, Score, Comment FROM dbo.CSATResponses WHERE ResponseDate >= '{h1}' AND Score <= {h2} AND QueueName = 'Technical Support' ORDER BY Score, ResponseDate",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'CSAT'!B2", "description": "Report date read from the cell and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'CSAT'!B4", "description": "Maximum detractor score read from the cell, converted with CLng, inserted unquoted."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 8."
+        },
+        {
+          "id": "m11_s2",
+          "sql": "SELECT ResponseID, Score FROM dbo.CSATResponses_2024 WHERE Score <= 3",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query under the Arabic warning comment."
+        }
+      ]
+    },
+    "m12": {
+      "file": "m12.bas",
+      "title": "Call transfers by team and reason",
+      "primary_kind": "old_goto",
+      "features": ["old_goto", "on_error_resume_next", "comment_german", "hardcoded_password", "email", "csv_export", "dead_code"],
+      "cells_read": ["'Transfers'!B2", "'Transfers'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.CallTransfer", "dbo.TransferReason", "dbo.TransferStaging"],
+      "files_written": ["C:\\CCReports\\transfers_<B3 team>_<B2 yyyymmdd>.csv"],
+      "emails": [
+        {
+          "to": ["ops.leads@kestrelcc.example"],
+          "subject": "Transfers <B3 team> <B2 yyyy-mm-dd>",
+          "attachments": ["C:\\CCReports\\transfers_<B3 team>_<B2 yyyymmdd>.csv"]
+        }
+      ],
+      "hardcoded_secrets": ["Password=Transfer#12"],
+      "sql": [
+        {
+          "id": "m12_s1",
+          "sql": "SELECT t.TeamCode, r.ReasonText, COUNT(*) AS Transfers FROM dbo.CallTransfer t INNER JOIN dbo.TransferReason r ON r.ReasonID = t.ReasonID WHERE t.TransferTime >= '{h1}' AND t.TransferTime < DATEADD(day,1,'{h1}') AND t.TeamCode = '{h2}' GROUP BY t.TeamCode, r.ReasonText HAVING COUNT(*) >= 5 ORDER BY Transfers DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Transfers'!B2", "description": "Report date read from the cell, formatted yyyy-mm-dd; appears twice."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Transfers'!B3", "description": "Team code read from the cell; single quotes are doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute after the GoTo/On Error setup."
+        },
+        {
+          "id": "m12_s2",
+          "sql": "DELETE FROM dbo.TransferStaging WHERE TeamCode = 'OLD'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "After Exit Sub in the Ende label block; unreachable DELETE."
+        }
+      ]
+    },
+    "m13": {
+      "file": "m13.bas",
+      "title": "Forecast versus actual with variance formulas",
+      "primary_kind": "formulas",
+      "features": ["formula_written", "comment_german", "dead_sql", "xlsx_export"],
+      "cells_read": ["'Forecast'!B1"],
+      "named_ranges_read": [],
+      "tables": ["dbo.ForecastActual", "dbo.ForecastDaily"],
+      "files_written": ["C:\\CCReports\\forecast_vs_actual.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m13_s1",
+          "sql": "SELECT IntervalStart, ForecastCalls, ActualCalls FROM dbo.ForecastActual WHERE BusinessDate = '{h1}' AND QueueID = 7 ORDER BY IntervalStart",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Forecast'!B1", "description": "Business date read from the cell and formatted yyyy-mm-dd."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 5 before formulas are filled into D:F."
+        },
+        {
+          "id": "m13_s2",
+          "sql": "SELECT BusinessDate, ForecastCalls, ActualCalls FROM dbo.ForecastDaily WHERE QueueID = 7",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query in a German note."
+        }
+      ]
+    },
+    "m14": {
+      "file": "m14.bas",
+      "title": "Late attendance with ADO parameters",
+      "primary_kind": "ado_params",
+      "features": ["ado_parameters", "pdf_export"],
+      "cells_read": ["'Attendance'!B2", "'Attendance'!B3", "'Attendance'!B4"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Shifts", "dbo.Agents", "dbo.ClockEvents"],
+      "files_written": ["C:\\CCReports\\late_attendance.pdf"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m14_s1",
+          "sql": "SELECT a.AgentCode, a.DisplayName, s.ShiftCode, s.ShiftStart, c.ClockIn FROM dbo.Shifts s INNER JOIN dbo.Agents a ON a.AgentID = s.AgentID LEFT JOIN dbo.ClockEvents c ON c.AgentID = a.AgentID AND c.ClockDate = s.ShiftDate WHERE s.ShiftDate = ? AND a.TeamCode = ? AND DATEDIFF(minute, s.ShiftStart, c.ClockIn) > ? ORDER BY a.DisplayName",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "ADODB.Command.Execute with three positional parameters supplied from cells.",
+          "parameters": [
+            {"position": 1, "name": "shiftDate", "type": "adDate", "value_source": "'Attendance'!B2"},
+            {"position": 2, "name": "teamCode", "type": "adVarWChar(12)", "value_source": "'Attendance'!B3"},
+            {"position": 3, "name": "graceMin", "type": "adInteger", "value_source": "'Attendance'!B4"}
+          ]
+        }
+      ]
+    },
+    "m15": {
+      "file": "m15.bas",
+      "title": "Recording sample list on a UserForm",
+      "primary_kind": "form_class",
+      "features": ["form_code", "user_input", "dead_sql"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Calls", "dbo.AgentDim"],
+      "files_written": [],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m15_s1",
+          "sql": "SELECT TOP 25 c.CallID, c.AgentCode, c.CallStart, c.RecordingURL FROM dbo.Calls c INNER JOIN dbo.AgentDim a ON a.AgentCode = c.AgentCode WHERE c.CallDate = '{h1}' AND a.SiteCode = '{h2}' AND c.Recorded = 1 ORDER BY NEWID()",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "user_input", "ref": "Me.txtDate.Text", "description": "Date typed in the form; trimmed and single quotes doubled."},
+            {"placeholder": "{h2}", "kind": "user_input", "ref": "Me.cboSite.Text", "description": "Site selected in the combo box (DUB, COR, LIM); single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute from cmdSample_Click; results go to lstCalls."
+        },
+        {
+          "id": "m15_s2",
+          "sql": "SELECT TOP 10 CallID, AgentCode FROM dbo.Calls WHERE Recorded = 1 ORDER BY CallStart DESC",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old sampler at end of cmdSample_Click."
+        }
+      ]
+    },
+    "m16": {
+      "file": "m16.bas",
+      "title": "IVR first-menu visits with zero presses",
+      "primary_kind": "line_concat",
+      "features": ["line_continuation", "cte_sql", "email", "csv_export", "dead_sql"],
+      "cells_read": ["'IVR'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.IvrTrace", "dbo.IvrMenu"],
+      "files_written": ["C:\\CCReports\\ivr_paths.csv"],
+      "emails": [
+        {
+          "to": ["ivr.team@kestrelcc.example"],
+          "subject": "IVR paths <B2 as yyyy-mm-dd>",
+          "attachments": ["C:\\CCReports\\ivr_paths.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m16_s1",
+          "sql": "WITH FirstMenu AS ( SELECT t.CallID, MIN(t.SequenceNo) AS FirstSeq FROM dbo.IvrTrace t WHERE t.EventTime >= '{h1}' AND t.EventTime < DATEADD(day,1,'{h1}') GROUP BY t.CallID ) SELECT m.MenuCode, m.MenuText, COUNT(*) AS Visits, SUM(CASE WHEN t.PressedKey = '0' THEN 1 ELSE 0 END) AS ZeroPresses FROM FirstMenu fm INNER JOIN dbo.IvrTrace t ON t.CallID = fm.CallID AND t.SequenceNo = fm.FirstSeq INNER JOIN dbo.IvrMenu m ON m.MenuID = t.MenuID WHERE t.PressedKey IS NOT NULL GROUP BY m.MenuCode, m.MenuText ORDER BY Visits DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'IVR'!B2", "description": "Report date read from the cell, formatted yyyy-mm-dd; appears in both CTE bounds."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7."
+        },
+        {
+          "id": "m16_s2",
+          "sql": "SELECT MenuID, COUNT(*) FROM dbo.IvrTrace WHERE EventTime >= '2025-09-01' GROUP BY MenuID",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old flat query before SendIvrMail."
+        }
+      ]
+    },
+    "m17": {
+      "file": "m17.bas",
+      "title": "Outbound campaign conversion for a named-range window",
+      "primary_kind": "querytables",
+      "features": ["querytable", "named_range", "csv_export", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'Outbound'!B2", "'Outbound'!B3"],
+      "named_ranges_read": ["campaignStart", "campaignEnd"],
+      "tables": ["dbo.DialAttempts"],
+      "files_written": ["C:\\CCReports\\outbound_conversion.csv"],
+      "emails": [],
+      "hardcoded_secrets": ["PWD=Outbound%44"],
+      "sql": [
+        {
+          "id": "m17_s1",
+          "sql": "SELECT d.CampaignCode, COUNT(*) AS Dials, SUM(CASE WHEN d.Outcome = 'SALE' THEN 1 ELSE 0 END) AS Sales, CAST(100.0 * SUM(CASE WHEN d.Outcome = 'SALE' THEN 1 ELSE 0 END) / NULLIF(COUNT(*),0) AS decimal(5,2)) AS ConvPct FROM dbo.DialAttempts d WHERE d.DialTime >= '{h1}' AND d.DialTime < DATEADD(day,1,'{h2}') AND d.CampaignCode LIKE 'OUT%' GROUP BY d.CampaignCode ORDER BY ConvPct DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Outbound'!B2 (named range campaignStart)", "description": "Window start date read through the named range and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Outbound'!B3 (named range campaignEnd)", "description": "Window end date read through the named range and formatted yyyy-mm-dd; exclusive upper bound via DATEADD."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Active QueryTable Sql argument, refreshed into A6."
+        },
+        {
+          "id": "m17_s2",
+          "sql": "SELECT CampaignCode, COUNT(*) FROM dbo.DialAttempts WHERE DialTime >= '2025-10-01' GROUP BY CampaignCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old fixed-window query."
+        }
+      ]
+    },
+    "m18": {
+      "file": "m18.bas",
+      "title": "Complaints by category with optional department filter",
+      "primary_kind": "sql_builder_functions",
+      "features": ["sql_builder_function", "formula_written", "email", "xlsx_export", "dead_sql"],
+      "cells_read": ["'Complaints'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Complaints", "dbo.ComplaintsRegional"],
+      "files_written": ["C:\\CCReports\\complaints_by_category.xlsx"],
+      "emails": [
+        {
+          "to": ["complaints@kestrelcc.example"],
+          "subject": "Complaints by category",
+          "attachments": ["C:\\CCReports\\complaints_by_category.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m18_s1",
+          "sql": "SELECT Category, COUNT(*) AS Complaints, AVG(DaysToResolve) AS AvgDays FROM dbo.Complaints WHERE ReceivedDate >= DATEADD(month,-3,GETDATE()) {h1} GROUP BY Category HAVING COUNT(*) > 2 ORDER BY Complaints DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "function", "ref": "ComplaintFilter(CStr(Range(\"B2\").Value))", "description": "Function returns an empty string when B2 is empty, otherwise \"AND Department = '...'\" with B2 quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute on the concatenated SELECT; rows written from row 7."
+        },
+        {
+          "id": "m18_s2",
+          "sql": "SELECT Category, COUNT(*) FROM dbo.ComplaintsRegional WHERE RegionCode = 'MID' GROUP BY Category",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out regional-pilot query before SaveAs."
+        }
+      ]
+    },
+    "m19": {
+      "file": "m19.bas",
+      "title": "Recorded open shift swaps report for November 2026",
+      "primary_kind": "recorded",
+      "features": ["recorded_macro", "querytable", "xlsx_export", "dead_sql", "hardcoded_password"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.ShiftSwaps"],
+      "files_written": ["C:\\CCReports\\shift_swaps_nov2026.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": ["PWD=Shift!Swap9"],
+      "sql": [
+        {
+          "id": "m19_s1",
+          "sql": "SELECT s.SwapID, s.RequesterCode, s.PartnerCode, s.ShiftDate, s.Status, s.RequestedOn FROM dbo.ShiftSwaps s WHERE s.ShiftDate BETWEEN '2026-11-01' AND '2026-11-30' AND s.Status IN ('OPEN','PENDING') ORDER BY s.ShiftDate, s.RequesterCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "Active QueryTable CommandText Array; refreshed into A4."
+        },
+        {
+          "id": "m19_s2",
+          "sql": "SELECT SwapID, Status FROM dbo.ShiftSwaps WHERE ShiftDate >= '2026-11-01' AND Status IN ('OPEN','PENDING','CANCELLED')",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out earlier November query."
+        }
+      ]
+    },
+    "m20": {
+      "file": "m20.bas",
+      "title": "Hourly agent occupancy extract for a heatmap",
+      "primary_kind": "loops",
+      "features": ["loop_hours", "email", "csv_export", "dead_sql"],
+      "cells_read": ["'Occupancy'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.AgentStateHistory"],
+      "files_written": ["C:\\CCReports\\occupancy_by_hour.csv"],
+      "emails": [
+        {
+          "to": ["wfm@kestrelcc.example"],
+          "subject": "Occupancy source <B2 as yyyy-mm-dd>",
+          "attachments": ["C:\\CCReports\\occupancy_by_hour.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m20_s1",
+          "sql": "SELECT AgentCode, SUM(CASE WHEN State='TALK' THEN Seconds ELSE 0 END) AS TalkSec, SUM(CASE WHEN State='READY' THEN Seconds ELSE 0 END) AS ReadySec, SUM(Seconds) AS LoggedSec FROM dbo.AgentStateHistory WHERE BusinessDate = '{h1}' AND DATEPART(hour, StateStart) = {h2} GROUP BY AgentCode",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Occupancy'!B2", "description": "Business date read from the cell and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "loop_variable", "ref": "h", "description": "Hour loop h = 8 To 20 inclusive; inserted unquoted; 13 executions."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute once per hour, 13 times total; rows appended from row 6."
+        },
+        {
+          "id": "m20_s2",
+          "sql": "SELECT AgentCode, SUM(Seconds) FROM dbo.AgentStateHistory WHERE BusinessDate = '2025-01-01' GROUP BY AgentCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old all-day summary."
+        }
+      ]
+    },
+    "m21": {
+      "file": "m21.bas",
+      "title": "Inventory reorder list for one warehouse",
+      "primary_kind": "line_concat",
+      "features": ["line_continuation", "email", "xlsx_export", "dead_sql"],
+      "cells_read": ["'Reorder'!B2", "'Reorder'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Products", "dbo.Inventory"],
+      "files_written": ["C:\\SupplyReports\\reorder_list.xlsx"],
+      "emails": [
+        {
+          "to": ["purchasing@harbourline.example"],
+          "subject": "Reorder list <B2 warehouse>",
+          "attachments": ["C:\\SupplyReports\\reorder_list.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m21_s1",
+          "sql": "SELECT p.Sku, p.Description, SUM(i.OnHand) AS OnHand, p.ReorderPoint FROM dbo.Products p INNER JOIN dbo.Inventory i ON i.Sku = p.Sku WHERE i.WarehouseCode = '{h1}' AND i.OnHand < p.ReorderPoint + {h2} GROUP BY p.Sku, p.Description, p.ReorderPoint ORDER BY OnHand",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Reorder'!B2", "description": "Warehouse code read from the cell; single quotes doubled."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Reorder'!B3", "description": "Extra buffer quantity read from the cell, converted with CLng, inserted unquoted."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7. ToOrder is computed in VBA, not SQL."
+        },
+        {
+          "id": "m21_s2",
+          "sql": "SELECT WarehouseCode, COUNT(*) FROM dbo.Inventory WHERE OnHand < 5 GROUP BY WarehouseCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old warehouse-level query."
+        }
+      ]
+    },
+    "m22": {
+      "file": "m22.bas",
+      "title": "Mandatory training overdue list from a UserForm",
+      "primary_kind": "form_class",
+      "features": ["form_code", "user_input", "pdf_export", "email", "dead_sql"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Employees", "dbo.TrainingRecords", "dbo.Courses", "dbo.TrainingMatrix"],
+      "files_written": ["C:\\HRReports\\mandatory_training_<cboDepartment.Text>.pdf"],
+      "emails": [
+        {
+          "to": ["training@harbourline.example"],
+          "subject": "Mandatory training overdue <cboDepartment.Text>",
+          "attachments": ["C:\\HRReports\\mandatory_training_<cboDepartment.Text>.pdf"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m22_s1",
+          "sql": "SELECT e.EmployeeID, e.FullName, c.CourseCode, MAX(t.CompletedOn) AS LastCompleted FROM dbo.Employees e LEFT JOIN dbo.TrainingRecords t ON t.EmployeeID = e.EmployeeID LEFT JOIN dbo.Courses c ON c.CourseID = t.CourseID WHERE e.Department = '{h1}' AND e.Active = 1 AND (t.CompletedOn IS NULL OR t.CompletedOn < DATEADD(year,-1,'{h2}-12-31')) GROUP BY e.EmployeeID, e.FullName, c.CourseCode ORDER BY e.FullName, c.CourseCode",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "user_input", "ref": "Me.cboDepartment.Text", "description": "Department selected in the combo box; quotes doubled."},
+            {"placeholder": "{h2}", "kind": "user_input", "ref": "Me.txtYear.Text", "description": "Four-digit year typed in the text box; quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute from cmdList_Click; results go to lstOverdue."
+        },
+        {
+          "id": "m22_s2",
+          "sql": "SELECT EmployeeID, CourseCode FROM dbo.TrainingMatrix WHERE Department = 'OPS'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old matrix query before PDF export."
+        }
+      ]
+    },
+    "m23": {
+      "file": "m23.bas",
+      "title": "Fleet fuel efficiency mailer for a depot window",
+      "primary_kind": "email_export",
+      "features": ["email", "xlsx_export", "named_range", "formula_written", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'Fuel'!B2", "'Fuel'!B3", "'Fuel'!B4"],
+      "named_ranges_read": ["depotCode"],
+      "tables": ["dbo.FuelLog", "dbo.Vehicles", "dbo.FuelCardImport"],
+      "files_written": ["C:\\FleetReports\\fuel_efficiency.xlsx"],
+      "emails": [
+        {
+          "to": ["transport@harbourline.example"],
+          "subject": "Fuel efficiency <B4 depot> <B2 yyyy-mm-dd> to <B3 yyyy-mm-dd>",
+          "attachments": ["C:\\FleetReports\\fuel_efficiency.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": ["Password=Fuel$2026"],
+      "sql": [
+        {
+          "id": "m23_s1",
+          "sql": "SELECT v.VehicleID, v.Registration, SUM(f.Litres) AS Litres, SUM(f.DistanceKm) AS Km, CAST(SUM(f.Litres) * 100.0 / NULLIF(SUM(f.DistanceKm),0) AS decimal(6,2)) AS LPer100Km FROM dbo.FuelLog f INNER JOIN dbo.Vehicles v ON v.VehicleID = f.VehicleID WHERE f.FillDate >= '{h1}' AND f.FillDate <= '{h2}' AND v.DepotCode = '{h3}' GROUP BY v.VehicleID, v.Registration ORDER BY LPer100Km DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Fuel'!B2", "description": "Window start date read from the cell and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Fuel'!B3", "description": "Window end date read from the cell and formatted yyyy-mm-dd; inclusive upper bound."},
+            {"placeholder": "{h3}", "kind": "cell_address", "ref": "'Fuel'!B4 (named range depotCode)", "description": "Depot code read through the named range; single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7; Flag formula written in column F."
+        },
+        {
+          "id": "m23_s2",
+          "sql": "SELECT CardNo, Litres FROM dbo.FuelCardImport WHERE FillDate >= '2024-01-01'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old fuel-card extract."
+        }
+      ]
+    },
+    "m24": {
+      "file": "m24.bas",
+      "title": "Overdue invoices aging with constants and a dead legacy report",
+      "primary_kind": "constants_top",
+      "features": ["constants_top", "named_range", "csv_export", "email", "unused_procedure", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'Aging'!B2"],
+      "named_ranges_read": ["AsOfDate"],
+      "tables": ["dbo.Invoices", "dbo.Customers", "dbo.InvoiceAgingOld"],
+      "files_written": ["C:\\FinanceReports\\overdue_invoices.csv"],
+      "emails": [
+        {
+          "to": ["credit.control@harbourline.example"],
+          "subject": "Overdue invoices <B2 AsOfDate as yyyy-mm-dd>",
+          "attachments": ["C:\\FinanceReports\\overdue_invoices.csv"]
+        }
+      ],
+      "hardcoded_secrets": ["Password=Fin#Ledger9"],
+      "sql": [
+        {
+          "id": "m24_s1",
+          "sql": "SELECT c.CustomerCode, c.CustomerName, i.InvoiceNo, i.InvoiceDate, i.AmountDue, i.DueDate, DATEDIFF(day, i.DueDate, '{h1}') AS DaysOverdue FROM dbo.Invoices i JOIN dbo.Customers c ON c.CustomerID = i.CustomerID WHERE i.AmountDue - i.AmountPaid > 0.005 AND i.DueDate < '{h1}' AND i.Currency = 'EUR' ORDER BY DaysOverdue DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Aging'!B2 (named range AsOfDate)", "description": "As-of date read through the named range and formatted yyyy-mm-dd; substituted for {D} twice."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute after Replace(BASE_SQL, \"{D}\", asOf); rows written from row 7."
+        },
+        {
+          "id": "m24_s2",
+          "sql": "SELECT CustomerCode, SUM(AmountDue) AS Due FROM dbo.InvoiceAgingOld WHERE AgingDate = '2024-12-31' GROUP BY CustomerCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Assigned to sql in OldAgingReport_Unused, which is never called and has no Execute."
+        }
+      ]
+    },
+    "m25": {
+      "file": "m25.bas",
+      "title": "Parcel exceptions for six months, one CSV per month",
+      "primary_kind": "loops",
+      "features": ["loop_months", "csv_export", "dead_sql"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.ParcelScans"],
+      "files_written": [
+        "C:\\OpsExports\\parcel_2025-07.csv",
+        "C:\\OpsExports\\parcel_2025-08.csv",
+        "C:\\OpsExports\\parcel_2025-09.csv",
+        "C:\\OpsExports\\parcel_2025-10.csv",
+        "C:\\OpsExports\\parcel_2025-11.csv",
+        "C:\\OpsExports\\parcel_2025-12.csv"
+      ],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m25_s1",
+          "sql": "SELECT CarrierCode, COUNT(*) AS Parcels, SUM(CASE WHEN ExceptionFlag = 1 THEN 1 ELSE 0 END) AS Exceptions FROM dbo.ParcelScans WHERE ScanDate >= DATEADD(month, {h1}, '2025-07-01') AND ScanDate < DATEADD(month, {h2}, '2025-07-01') AND ServiceLevel = 'NEXT_DAY' GROUP BY CarrierCode ORDER BY Exceptions DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "loop_variable", "ref": "m - 1", "description": "Lower month offset for loop m = 1..6, values 0..5."},
+            {"placeholder": "{h2}", "kind": "loop_variable", "ref": "m", "description": "Exclusive upper month offset for loop m = 1..6, values 1..6."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute six times; rows accumulate on the active sheet, which is copied to a CSV after each month."
+        },
+        {
+          "id": "m25_s2",
+          "sql": "SELECT CarrierCode, COUNT(*) FROM dbo.ParcelScans WHERE ScanDate >= '2025-01-01' AND ScanDate < '2025-02-01' GROUP BY CarrierCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old single-month query after the loop."
+        }
+      ]
+    },
+    "m26": {
+      "file": "m26.bas",
+      "title": "Grant spend by programme and payment year, parameterised",
+      "primary_kind": "ado_params",
+      "features": ["ado_parameters", "xlsx_export"],
+      "cells_read": ["'Grants'!B2", "'Grants'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.GrantApplications", "dbo.GrantPayments"],
+      "files_written": ["C:\\FinanceReports\\grant_spend.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m26_s1",
+          "sql": "SELECT a.ApplicationRef, a.GranteeName, SUM(p.PaidAmount) AS PaidTotal, a.AwardAmount FROM dbo.GrantApplications a INNER JOIN dbo.GrantPayments p ON p.ApplicationRef = a.ApplicationRef WHERE a.ProgrammeCode = ? AND YEAR(p.PaymentDate) = ? GROUP BY a.ApplicationRef, a.GranteeName, a.AwardAmount HAVING SUM(p.PaidAmount) > 0 ORDER BY PaidTotal DESC",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "ADODB.Command.Execute with two positional parameters supplied from cells.",
+          "parameters": [
+            {"position": 1, "name": "programme", "type": "adVarWChar(10)", "value_source": "'Grants'!B2"},
+            {"position": 2, "name": "payYear", "type": "adInteger", "value_source": "'Grants'!B3"}
+          ]
+        }
+      ]
+    },
+    "m27": {
+      "file": "m27.bas",
+      "title": "Clinic missed appointments by day",
+      "primary_kind": "querytables",
+      "features": ["querytable", "named_range", "email", "csv_export", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'DNA'!B2", "'DNA'!B3"],
+      "named_ranges_read": ["clinicCode"],
+      "tables": ["dbo.Appointments"],
+      "files_written": ["C:\\ClinicReports\\missed_appointments.csv"],
+      "emails": [
+        {
+          "to": ["clinic.ops@valehealth.example"],
+          "subject": "Missed appointments <B3 clinic> <B2 yyyy-mm-dd>",
+          "attachments": ["C:\\ClinicReports\\missed_appointments.csv"]
+        }
+      ],
+      "hardcoded_secrets": ["PWD=Clinic$19"],
+      "sql": [
+        {
+          "id": "m27_s1",
+          "sql": "SELECT ClinicCode, COUNT(*) AS Booked, SUM(CASE WHEN Status = 'DNA' THEN 1 ELSE 0 END) AS Missed, CAST(100.0 * SUM(CASE WHEN Status = 'DNA' THEN 1 ELSE 0 END) / NULLIF(COUNT(*),0) AS decimal(5,2)) AS DnaPct FROM dbo.Appointments WHERE AppointmentDate = '{h1}' AND ClinicCode = '{h2}' GROUP BY ClinicCode",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'DNA'!B2", "description": "Report date read directly from the cell and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'DNA'!B3 (named range clinicCode)", "description": "Clinic code read through the named range; single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Active QueryTable Sql argument, refreshed into A6."
+        },
+        {
+          "id": "m27_s2",
+          "sql": "SELECT AppointmentDate, COUNT(*) FROM dbo.Appointments WHERE Status = 'DNA' GROUP BY AppointmentDate",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query without clinic filter."
+        }
+      ]
+    },
+    "m28": {
+      "file": "m28.bas",
+      "title": "Membership renewals due in N days",
+      "primary_kind": "old_goto",
+      "features": ["old_goto", "on_error_resume_next", "comment_german", "email", "csv_export", "dead_code"],
+      "cells_read": ["'Renewals'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Members", "dbo.MembersOld"],
+      "files_written": ["C:\\MembershipReports\\renewals_due.csv"],
+      "emails": [
+        {
+          "to": ["renewals@harbourline.example"],
+          "subject": "Members renewing within <B2 days> days",
+          "attachments": ["C:\\MembershipReports\\renewals_due.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m28_s1",
+          "sql": "SELECT m.MemberNo, m.FullName, m.MembershipType, m.ExpiryDate FROM dbo.Members m WHERE m.ExpiryDate BETWEEN CAST(GETDATE() AS date) AND DATEADD(day, {h1}, CAST(GETDATE() AS date)) AND m.Status = 'ACTIVE' AND m.AutoRenew = 0 ORDER BY m.ExpiryDate",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Renewals'!B2", "description": "Number of days ahead read from the cell, converted with CLng, inserted unquoted."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute after the GoTo/On Error setup."
+        },
+        {
+          "id": "m28_s2",
+          "sql": "SELECT MemberNo FROM dbo.MembersOld WHERE Year(ExpiryDate) = 2024",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "After Exit Sub in the Fertig block, labelled as old Access code; unreachable."
+        }
+      ]
+    },
+    "m29": {
+      "file": "m29.bas",
+      "title": "Billable hours by consultant with a period-filter function",
+      "primary_kind": "sql_builder_functions",
+      "features": ["sql_builder_function", "email", "csv_export", "dead_sql"],
+      "cells_read": ["'Timesheets'!B2", "'Timesheets'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.TimeSheets", "dbo.Consultants"],
+      "files_written": ["C:\\ProjectReports\\billable_by_consultant.csv"],
+      "emails": [
+        {
+          "to": ["pmo@harbourline.example"],
+          "subject": "Billable hours by consultant",
+          "attachments": ["C:\\ProjectReports\\billable_by_consultant.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m29_s1",
+          "sql": "SELECT c.ConsultantCode, c.Grade, SUM(ts.Hours) AS Hours, SUM(ts.BillableHours) AS BillableHours FROM dbo.TimeSheets ts INNER JOIN dbo.Consultants c ON c.ConsultantID = ts.ConsultantID WHERE ts.Approved = 1 {h1} GROUP BY c.ConsultantCode, c.Grade ORDER BY BillableHours DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "function", "ref": "BuildPeriodFilter(Range(\"B2\"), Range(\"B3\"))", "description": "Function returns \"AND ts.WorkDate BETWEEN 'start' AND 'end'\" using both cells formatted yyyy-mm-dd."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute on concatenated SQL; rows written from row 7."
+        },
+        {
+          "id": "m29_s2",
+          "sql": "SELECT ConsultantID, SUM(BillableHours) FROM dbo.TimeSheets WHERE WorkDate >= '2025-07-01' AND WorkDate < '2025-10-01' GROUP BY ConsultantID",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old fixed-period query before SaveAs."
+        }
+      ]
+    },
+    "m30": {
+      "file": "m30.bas",
+      "title": "School attendance by year group using constants",
+      "primary_kind": "constants_top",
+      "features": ["constants_top", "email", "xlsx_export", "unused_procedure", "dead_sql"],
+      "cells_read": ["'Attendance'!B2", "'Attendance'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.AttendanceMarks", "dbo.AttendanceArchive"],
+      "files_written": ["C:\\SchoolReports\\attendance_by_year.xlsx"],
+      "emails": [
+        {
+          "to": ["attendance@stmarys.example"],
+          "subject": "Attendance <B2 yyyy-mm-dd> to <B3 yyyy-mm-dd>",
+          "attachments": ["C:\\SchoolReports\\attendance_by_year.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m30_s1",
+          "sql": "SELECT YearGroup, COUNT(*) AS Pupils, SUM(CASE WHEN Present = 0 THEN 1 ELSE 0 END) AS Absences FROM dbo.AttendanceMarks WHERE MarkDate >= '{h1}' AND MarkDate < '{h2}' AND SchoolCode = 'STMARYS' GROUP BY YearGroup ORDER BY YearGroup",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Attendance'!B2", "description": "Start date read from the cell and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Attendance'!B3", "description": "Exclusive end date read from the cell and formatted yyyy-mm-dd."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; MARKS_TABLE and SCHOOL_CODE constants resolved into the SQL."
+        },
+        {
+          "id": "m30_s2",
+          "sql": "SELECT FormCode, COUNT(*) AS Lates FROM dbo.AttendanceArchive WHERE AcademicYear = '2023/24' GROUP BY FormCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Returned by OldAttendanceSql, which is never called and is not executed anywhere."
+        }
+      ]
+    },
+    "m31": {
+      "file": "m31.bas",
+      "title": "Rent arrears above a threshold, parameterised",
+      "primary_kind": "ado_params",
+      "features": ["ado_parameters", "email", "csv_export"],
+      "cells_read": ["'Arrears'!B2", "'Arrears'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Tenancies", "dbo.RentBalances"],
+      "files_written": ["C:\\HousingReports\\rent_arrears.csv"],
+      "emails": [
+        {
+          "to": ["income.team@harbourline.example"],
+          "subject": "Rent arrears <B2 as yyyy-mm-dd>",
+          "attachments": ["C:\\HousingReports\\rent_arrears.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m31_s1",
+          "sql": "SELECT t.TenancyRef, t.TenantName, SUM(b.Balance) AS Arrears FROM dbo.Tenancies t INNER JOIN dbo.RentBalances b ON b.TenancyRef = t.TenancyRef WHERE b.AsOfDate = ? AND b.Balance > ? AND t.Status = 'ACTIVE' GROUP BY t.TenancyRef, t.TenantName ORDER BY Arrears DESC",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "ADODB.Command.Execute with two positional parameters supplied from cells.",
+          "parameters": [
+            {"position": 1, "name": "asOf", "type": "adDate", "value_source": "'Arrears'!B2"},
+            {"position": 2, "name": "threshold", "type": "adCurrency", "value_source": "'Arrears'!B3"}
+          ]
+        }
+      ]
+    },
+    "m32": {
+      "file": "m32.bas",
+      "title": "Hotel room nights and revenue by month",
+      "primary_kind": "loops",
+      "features": ["loop_months", "xlsx_export", "dead_sql"],
+      "cells_read": ["'Monthly'!B1"],
+      "named_ranges_read": [],
+      "tables": ["dbo.RoomStays"],
+      "files_written": ["C:\\HotelReports\\roomnights_by_month.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m32_s1",
+          "sql": "SELECT r.RoomType, COUNT(*) AS RoomNights, SUM(r.Revenue) AS Revenue FROM dbo.RoomStays r WHERE r.StayDate >= DATEADD(month, {h1}, '{h2}-01-01') AND r.StayDate < DATEADD(month, {h3}, '{h2}-01-01') GROUP BY r.RoomType ORDER BY r.RoomType",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "loop_variable", "ref": "m - 1", "description": "Lower month offset, loop m = 1..12 so values are 0..11."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Monthly'!B1", "description": "Report year inserted as text before -01-01."},
+            {"placeholder": "{h3}", "kind": "loop_variable", "ref": "m", "description": "Exclusive upper month offset, loop m = 1..12 values 1..12."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute once per month, 12 times total; rows appended from row 6."
+        },
+        {
+          "id": "m32_s2",
+          "sql": "SELECT RoomType, COUNT(*) FROM dbo.RoomStays WHERE YEAR(StayDate) = 2024 GROUP BY RoomType",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old annual query before SaveAs."
+        }
+      ]
+    },
+    "m33": {
+      "file": "m33.bas",
+      "title": "Overdue library items with an optional branch prompt",
+      "primary_kind": "sql_builder_functions",
+      "features": ["sql_builder_function", "user_input", "email", "csv_export", "dead_sql", "comment_german"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Loans", "dbo.Branches"],
+      "files_written": ["C:\\LibraryReports\\overdue_items.csv"],
+      "emails": [
+        {
+          "to": ["library.ops@harbourline.example"],
+          "subject": "Overdue library items",
+          "attachments": ["C:\\LibraryReports\\overdue_items.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m33_s1",
+          "sql": "SELECT l.ItemBarcode, l.Title, l.DueDate, DATEDIFF(day, l.DueDate, GETDATE()) AS DaysLate, b.BranchName FROM dbo.Loans l INNER JOIN dbo.Branches b ON b.BranchCode = l.BranchCode WHERE l.ReturnedOn IS NULL AND l.DueDate < GETDATE() {h1} ORDER BY DaysLate DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "function", "ref": "BranchClause(InputBox(\"Branch code (blank for all)\", \"Library\"))", "description": "Function receives the user's InputBox answer. It returns an empty string for blank, otherwise \"AND l.BranchCode = '...'\" with quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute on concatenated SQL; rows written from row 5 on the active sheet."
+        },
+        {
+          "id": "m33_s2",
+          "sql": "SELECT ItemBarcode, DueDate FROM dbo.Loans WHERE BranchCode = 'CENTRAL' AND ReturnedOn IS NULL",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old hard-coded branch query above the German comment."
+        }
+      ]
+    },
+    "m34": {
+      "file": "m34.bas",
+      "title": "Energy meter anomalies above a multiple of each meter average",
+      "primary_kind": "querytables",
+      "features": ["querytable", "named_range", "email", "csv_export", "dead_sql", "hardcoded_password"],
+      "cells_read": ["'Meters'!B2", "'Meters'!B4"],
+      "named_ranges_read": ["periodStart"],
+      "tables": ["dbo.MeterReadings"],
+      "files_written": ["C:\\EnergyReports\\meter_anomalies.csv"],
+      "emails": [
+        {
+          "to": ["energy.analysts@harbourline.example"],
+          "subject": "Meter anomalies from <B2 yyyy-mm-dd>",
+          "attachments": ["C:\\EnergyReports\\meter_anomalies.csv"]
+        }
+      ],
+      "hardcoded_secrets": ["PWD=Meter%Leap7"],
+      "sql": [
+        {
+          "id": "m34_s1",
+          "sql": "SELECT m.MeterId, m.SiteCode, m.ReadingDate, m.Kwh FROM dbo.MeterReadings m WHERE m.ReadingDate >= '{h1}' AND m.Kwh > (SELECT AVG(Kwh) * {h2} FROM dbo.MeterReadings WHERE MeterId = m.MeterId) ORDER BY m.Kwh DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Meters'!B2 (named range periodStart)", "description": "Start date read through the named range and formatted yyyy-mm-dd."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Meters'!B4", "description": "Multiplier read from the cell as Double, converted to text with comma replaced by dot, inserted unquoted."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "Active QueryTable Sql argument, refreshed into A6."
+        },
+        {
+          "id": "m34_s2",
+          "sql": "SELECT MeterId, ReadingDate, Kwh FROM dbo.MeterReadings WHERE Kwh > 5000",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old fixed-threshold query."
+        }
+      ]
+    },
+    "m35": {
+      "file": "m35.bas",
+      "title": "Sales commission calculation with VLOOKUP formulas",
+      "primary_kind": "formulas",
+      "features": ["formula_written", "email", "xlsx_export", "dead_sql"],
+      "cells_read": ["'Commission'!B2", "'Commission'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Sales", "dbo.CommissionRate"],
+      "files_written": ["C:\\SalesReports\\commission_calc.xlsx"],
+      "emails": [
+        {
+          "to": ["sales.comp@harbourline.example"],
+          "subject": "Commission <B2 period> <B3 region>",
+          "attachments": ["C:\\SalesReports\\commission_calc.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m35_s1",
+          "sql": "SELECT s.SalesRepCode, s.RepName, SUM(s.InvoiceTotal) AS SalesTotal, SUM(s.Margin) AS MarginTotal FROM dbo.Sales s WHERE s.PeriodCode = '{h1}' AND s.RegionCode = '{h2}' GROUP BY s.SalesRepCode, s.RepName ORDER BY SalesTotal DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Commission'!B2", "description": "Period code read from the cell; single quotes doubled."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Commission'!B3", "description": "Region code read from the cell; single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7 before formulas are filled into E:H (E uses worksheet named range CommissionRates)."
+        },
+        {
+          "id": "m35_s2",
+          "sql": "SELECT s.SalesRepCode, SUM(s.InvoiceTotal * r.Rate) FROM dbo.Sales s JOIN dbo.CommissionRate r ON r.RepCode = s.SalesRepCode GROUP BY s.SalesRepCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out retired query that joined commission rates in SQL."
+        }
+      ]
+    },
+    "m36": {
+      "file": "m36.bas",
+      "title": "Unplanned line downtime from a UserForm",
+      "primary_kind": "form_class",
+      "features": ["form_code", "user_input", "pdf_export", "email", "dead_sql"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Downtime"],
+      "files_written": ["C:\\PlantReports\\downtime_<cboLine.Text>.pdf"],
+      "emails": [
+        {
+          "to": ["plant.manager@harbourline.example"],
+          "subject": "Downtime <cboLine.Text>",
+          "attachments": ["C:\\PlantReports\\downtime_<cboLine.Text>.pdf"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m36_s1",
+          "sql": "SELECT d.LineCode, d.ReasonCode, SUM(d.Minutes) AS DownMin FROM dbo.Downtime d WHERE d.WeekStart = '{h1}' AND d.LineCode = '{h2}' AND d.Planned = 0 GROUP BY d.LineCode, d.ReasonCode ORDER BY DownMin DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "user_input", "ref": "Me.txtWeek.Text", "description": "Week-start date typed in the text box; trimmed, quotes doubled, checked only for length 10."},
+            {"placeholder": "{h2}", "kind": "user_input", "ref": "Me.cboLine.Text", "description": "Production line selected in the combo box (LINE-A, LINE-B, LINE-C); quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute from cmdShow_Click; results go to lstDowntime; total minutes computed in VBA."
+        },
+        {
+          "id": "m36_s2",
+          "sql": "SELECT LineCode, SUM(Minutes) FROM dbo.Downtime WHERE WeekStart = '2025-10-06' GROUP BY LineCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query that included planned maintenance."
+        }
+      ]
+    },
+    "m37": {
+      "file": "m37.bas",
+      "title": "Recorded open motor claims by adjuster",
+      "primary_kind": "recorded",
+      "features": ["recorded_macro", "querytable", "xlsx_export", "dead_sql", "hardcoded_password"],
+      "cells_read": [],
+      "named_ranges_read": [],
+      "tables": ["dbo.Claims"],
+      "files_written": ["C:\\ClaimsReports\\open_motor_claims.xlsx"],
+      "emails": [],
+      "hardcoded_secrets": ["PWD=Claims*77"],
+      "sql": [
+        {
+          "id": "m37_s1",
+          "sql": "SELECT AdjusterCode, COUNT(*) AS OpenClaims, SUM(ReserveAmount) AS TotalReserve FROM dbo.Claims WHERE ClaimStatus IN ('OPEN','REVIEW') AND ProductLine = 'MOTOR' GROUP BY AdjusterCode ORDER BY TotalReserve DESC",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": false,
+          "execution": "Active QueryTable CommandText Array; refreshed into A5."
+        },
+        {
+          "id": "m37_s2",
+          "sql": "SELECT AdjusterCode, COUNT(*) FROM dbo.Claims WHERE ProductLine = 'MOTOR' GROUP BY AdjusterCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old all-claims query including settled items."
+        }
+      ]
+    },
+    "m38": {
+      "file": "m38.bas",
+      "title": "Course enrolment and fill rate by campus",
+      "primary_kind": "line_concat",
+      "features": ["line_continuation", "named_range", "email", "csv_export", "dead_sql"],
+      "cells_read": ["'Enrolment'!B2", "'Enrolment'!B3"],
+      "named_ranges_read": ["campusCode"],
+      "tables": ["dbo.Courses", "dbo.Enrolments"],
+      "files_written": ["C:\\EducationReports\\enrolment_by_campus.csv"],
+      "emails": [
+        {
+          "to": ["registrar@harbourline.example"],
+          "subject": "Enrolment <B2 term> <B3 campus>",
+          "attachments": ["C:\\EducationReports\\enrolment_by_campus.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m38_s1",
+          "sql": "SELECT c.CourseCode, c.CourseName, COUNT(e.StudentID) AS Enrolled, c.Capacity FROM dbo.Courses c LEFT JOIN dbo.Enrolments e ON e.CourseID = c.CourseID AND e.TermCode = '{h1}' WHERE c.CampusCode = '{h2}' GROUP BY c.CourseCode, c.CourseName, c.Capacity ORDER BY Enrolled DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Enrolment'!B2", "description": "Term code read from the cell; single quotes doubled. The term condition is in the LEFT JOIN ON clause."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Enrolment'!B3 (named range campusCode)", "description": "Campus code read through the named range; single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7."
+        },
+        {
+          "id": "m38_s2",
+          "sql": "SELECT CourseCode, COUNT(*) FROM dbo.Enrolments WHERE TermCode = '2025-T1' GROUP BY CourseCode",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query without the course/campus join."
+        }
+      ]
+    },
+    "m39": {
+      "file": "m39.bas",
+      "title": "Utility outage minutes for a month, mailed as a workbook",
+      "primary_kind": "email_export",
+      "features": ["email", "xlsx_export", "dead_sql"],
+      "cells_read": ["'Outages'!B2"],
+      "named_ranges_read": [],
+      "tables": ["dbo.Outages", "dbo.Substations"],
+      "files_written": ["C:\\UtilityReports\\outage_minutes.xlsx"],
+      "emails": [
+        {
+          "to": ["grid.performance@harbourline.example"],
+          "subject": "Outage minutes from <B2 as yyyy-mm-dd>",
+          "attachments": ["C:\\UtilityReports\\outage_minutes.xlsx"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m39_s1",
+          "sql": "SELECT s.SubstationCode, COUNT(*) AS Outages, SUM(o.DurationMin) AS CustomerMinutes FROM dbo.Outages o INNER JOIN dbo.Substations s ON s.SubstationID = o.SubstationID WHERE o.StartTime >= '{h1}' AND o.StartTime < DATEADD(month,1,'{h1}') AND o.CauseCode <> 'PLANNED' GROUP BY s.SubstationCode ORDER BY CustomerMinutes DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Outages'!B2", "description": "Month-start date read from the cell and formatted yyyy-mm-dd; appears in lower and upper bounds."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute; rows written from row 7."
+        },
+        {
+          "id": "m39_s2",
+          "sql": "SELECT SubstationID, SUM(DurationMin) FROM dbo.Outages WHERE StartTime >= '2025-01-01' GROUP BY SubstationID",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "Commented-out old query that still included planned maintenance."
+        }
+      ]
+    },
+    "m40": {
+      "file": "m40.bas",
+      "title": "Retail shrinkage by store, region and period",
+      "primary_kind": "old_goto",
+      "features": ["old_goto", "on_error_resume_next", "comment_german", "email", "csv_export", "dead_code"],
+      "cells_read": ["'Shrink'!B2", "'Shrink'!B3"],
+      "named_ranges_read": [],
+      "tables": ["dbo.StockShrink", "dbo.Stores"],
+      "files_written": ["C:\\RetailReports\\shrink_by_store.csv"],
+      "emails": [
+        {
+          "to": ["loss.prevention@harbourline.example"],
+          "subject": "Shrink <B2 period> <B3 region>",
+          "attachments": ["C:\\RetailReports\\shrink_by_store.csv"]
+        }
+      ],
+      "hardcoded_secrets": [],
+      "sql": [
+        {
+          "id": "m40_s1",
+          "sql": "SELECT st.StoreCode, st.StoreName, SUM(sh.Value) AS ShrinkValue FROM dbo.StockShrink sh INNER JOIN dbo.Stores st ON st.StoreCode = sh.StoreCode WHERE sh.PeriodCode = '{h1}' AND st.RegionCode = '{h2}' GROUP BY st.StoreCode, st.StoreName ORDER BY ShrinkValue DESC",
+          "holes": [
+            {"placeholder": "{h1}", "kind": "cell_address", "ref": "'Shrink'!B2", "description": "Period code read from the cell; single quotes doubled."},
+            {"placeholder": "{h2}", "kind": "cell_address", "ref": "'Shrink'!B3", "description": "Region code read from the cell; single quotes doubled."}
+          ],
+          "completely_known": false,
+          "dead_code": false,
+          "execution": "ADODB.Connection.Execute after the GoTo/On Error setup; rows written from row 6."
+        },
+        {
+          "id": "m40_s2",
+          "sql": "UPDATE dbo.StockShrink SET Reviewed = 1 WHERE PeriodCode = '2024-12'",
+          "holes": [],
+          "completely_known": true,
+          "dead_code": true,
+          "execution": "After Exit Sub in the Ende block under a German do-not-enable comment; unreachable UPDATE."
+        }
+      ]
+    }
+  }
+}

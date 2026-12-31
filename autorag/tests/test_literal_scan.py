@@ -29,7 +29,17 @@ _ALLOWED_RFC1918_CIDRS = frozenset({"10.0.0.0", "172.16.0.0", "192.168.0.0"})
 # Small numbers and byte/bit constants permitted ONLY in safe non-operational contexts
 # (arithmetic, indexing/slicing, range() bounds, bit ops, len()/protocol comparisons).
 _ALLOWED_SMALL_INTS: frozenset[int] = frozenset({0, 1, -1, 2, 100})
+# 100.0 converts pack percentage tolerances to fractions; 1e-12 is the documented
+# floating point allowance used only when checking an exact equation.
 _ALLOWED_SMALL_FLOATS: frozenset[float] = frozenset({0.0})
+_FILE_SCOPED_FLOAT_CONSTANTS: dict[tuple[str, str], tuple[float, str]] = {
+    ("binding_proof.py", "_PERCENT"): (100.0, "pack percentages are converted to fractions"),
+    ("binding_proof.py", "_EXACT_EQUATION_ALLOWANCE"): (1e-12, "floating point allowance for an exact equation"),
+    ("test_loop_control.py", "_CATALOGUE_FIND_LIMIT_SEC"): (1.0, "S0 find catalogue performance ceiling"),
+}
+_FILE_SCOPED_INT_CONSTANTS: dict[tuple[str, str], tuple[int, str]] = {
+    ("test_loop_control.py", "_CATALOGUE_PERF_COUNT"): (200, "S0 performance regression uses a two-hundred-entry catalogue"),
+}
 _ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
     {
         3,
@@ -73,6 +83,15 @@ _STATUS_DICT_TEXT_KEYS = frozenset(
 
 # Non-user-facing technical strings (regexes, internal audit/log tags) with 1-line reasons.
 _ALLOWED_TECHNICAL_STRINGS: dict[str, str] = {
+    " THEN 1 ELSE 0 END) AS type_": "SQL aggregate classifier expression; generated inside guarded metadata query",
+    ") IN ('integer', 'real')": "SQLite typeof predicate for numeric value classification",
+    ") IS NOT NULL": "SQL non-null predicate for aggregate value classification",
+    ") NOT LIKE '0[0-9]%' AND TRY_CONVERT(nvarchar(max), ": "SQL Server canonical numeric text check; prevents stripping leading zeroes from codes",
+    ") NOT LIKE '-0[0-9]%' AND TRY_CONVERT(nvarchar(max), ": "SQL Server signed canonical numeric text check; preserves coded identifiers",
+    ") IS NOT NULL AND ": "SQL classifier conversion predicate fragment",
+    ", 23) IS NOT NULL AND ": "SQL Server ISO-8601 date conversion predicate fragment",
+    " LIKE '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]%' AND (LEN(": "SQL Server date shape guard; accepts ISO date with optional time",
+    " LIKE '____-__-__T%') AND date(": "SQLite ISO date shape guard; rejects digit-only year and code values",
     "injected trust, not user-store evidence": "Internal audit metadata tag for C3 test-only trust injection",
     "Before/after sha256 thumbprint snapshot via ssl.enum_certificates('ROOT') and ssl.enum_certificates('CA')": "Internal audit evidence method description in company_api_tls",
     "ms polling; measured gaps reported per run (bounded_detect_and_kill; not kernel-level prevention)": "Internal machine-readable residual risk suffix in egress_guard",
@@ -273,6 +292,34 @@ def _is_allowed_numeric_in_context(val: int | float, node: ast.AST, parents: dic
     return False
 
 
+def _is_file_scoped_float(path: Path, node: ast.Constant, parents: dict[int, ast.AST]) -> bool:
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is node:
+        targets = [parent.target]
+    else:
+        return False
+    return any(isinstance(target, ast.Name)
+               and _FILE_SCOPED_FLOAT_CONSTANTS.get((path.name, target.id), (None, ""))[0] == node.value
+               for target in targets)
+
+
+def _is_file_scoped_int(path: Path, node: ast.Constant, parents: dict[int, ast.AST]) -> bool:
+    if type(node.value) is not int:
+        return False
+    parent = parents.get(id(node))
+    if isinstance(parent, ast.Assign) and parent.value is node:
+        targets = parent.targets
+    elif isinstance(parent, ast.AnnAssign) and parent.value is node:
+        targets = [parent.target]
+    else:
+        return False
+    return any(isinstance(target, ast.Name)
+               and _FILE_SCOPED_INT_CONSTANTS.get((path.name, target.id), (None, ""))[0] == node.value
+               for target in targets)
+
+
 def _numeric_context_kind(node: ast.AST, parents: dict[int, ast.AST]) -> str:
     parent = parents.get(id(node))
     if isinstance(parent, ast.keyword) and parent.value is node:
@@ -347,6 +394,50 @@ def _is_catalogue_key_arg(node: ast.AST, parents: dict[int, ast.AST]) -> bool:
     return bool(parent.args) and parent.args[0] is node
 
 
+# The files of the Build: a value that is no setting of the admin stands here with its reason (core2-period step 5).
+# (file, pattern of the finding, reason). Anything not listed is a finding.
+_NUM = r"Unapproved numeric literal (?:{})$"
+_CODE = r"""strings\.en\.yaml: '(?:[a-z0-9]+(?:_[a-z0-9]+)+|cancelled|MODEL_INCOMPLETE)'$"""
+_CODE_REASON = "internal code of an error or state, compared by the program; screens take their words from the strings files"
+_BUILD_REASONS: tuple[tuple[str, str, str], ...] = tuple(
+    (name, _CODE, _CODE_REASON) for name in (
+        "build_checks.py", "build_connect.py", "build_contract.py", "build_decide.py", "build_journal.py", "build_layer.py",
+        "build_model_lease.py", "build_prompts.py", "build_read.py", "build_run.py", "build_runner.py")
+) + (
+    ("build_periods.py", _NUM.format("-?(?:2|3|4|5|6|7|12|13|31|2000)"),
+     "the calendar itself: days of a week, months of a year, quarter and half year, century of a two-digit year"),
+    ("build_findings.py", _NUM.format("7"), "place of the month part in a written date"),
+    ("build_findings.py", _NUM.format("2"), "a readable word has at least two letters"),
+    ("build_findings.py", _NUM.format(r"0\.5|1000"),
+     "bound of a proof, not a choice of the admin: share of a list a code column uses, rows looked at for examples"),
+    ("build_connect.py", _NUM.format(r"-2|1\.0|2"), "arithmetic: last but one, one divided by a factor, two lists make a series"),
+    ("build_connect.py", _NUM.format("1000"), "bound of work: codes of one column looked at"),
+    ("build_contract.py", _NUM.format("1|4|8|160|240"), "bounds of the reply format of the AI, part of the contract"),
+    ("build_copies.py", _NUM.format("2000000|3"), "bound of memory: longest list compared; lines shown as examples"),
+    ("build_checks.py", _NUM.format("200"), "digits of exact decimal arithmetic"),
+    ("build_decide.py", _NUM.format("9|18|60"), "digits and decimal places of exact decimal arithmetic and of the column type"),
+    ("build_facts.py", _NUM.format(r"500|1\.0"), "bound of work: numbers sampled per column; the share 1 means all"),
+    ("build_journal.py", _NUM.format("5|7"), "place of a field in a row of the journal"),
+    ("build_layer.py", _NUM.format("0"), "no second try inside one call; the runner repeats"),
+    ("build_prompts.py", _NUM.format("80|120"), "length bound of a field in the reply format of the AI"),
+    ("build_questions.py", _NUM.format("9|12"), "digits a factor is rounded to; how many names one question lists"),
+    ("build_read.py", _NUM.format("4"), "shortest word from which the Arabic article is taken off"),
+    ("build_review_service.py", _NUM.format("-2|100"), "writing of a number on the screen: cut '.0', no decimals from 100 on"),
+    ("build_run.py", _NUM.format(r"1\.0"), "the factor one: nothing is converted"),
+    ("build_runner.py", _NUM.format(r"1\.0|3600(?:\.0)?"), "factor one; seconds of an hour and the most one line of a list holds"),
+    ("build_sources.py", _NUM.format("60|84"), "length of a page title used as a list name; letter T of a column type"),
+    ("build_texts.py", _NUM.format(r"0\.5|60|240|3600"), "square root, seconds of a minute and an hour, length of a quoted place"),
+    ("build_texts.py", r"strings\.en\.yaml: .*(?:\\\\b|january february)", "pattern or month words that read a sentence of a document"),
+    ("build_review_service.py", r"strings\.en\.yaml: '\(\.\*\?\) from ", "pattern that reads a stored sentence"),
+    ("build_periods.py", r"strings\.en\.yaml: .*\(\?", "pattern that reads a period in a name"),
+)
+
+
+def _has_reason(path: Path, violation: "LiteralViolation") -> bool:
+    return path.parent.name == "engine" and any(
+        path.name == name and re.search(pattern, violation.detail) for name, pattern, _why in _BUILD_REASONS)
+
+
 def scan_python_file(path: Path) -> list[LiteralViolation]:
     """Default-deny AST scan for operational numeric literals, user-facing strings, prompts, URLs, and IPs."""
     source = path.read_text(encoding="utf-8")
@@ -386,7 +477,9 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
             and not isinstance(node.value, bool)
         ):
             val = node.value
-            if not _is_allowed_numeric_in_context(val, node, parents):
+            if (not _is_allowed_numeric_in_context(val, node, parents)
+                    and not _is_file_scoped_float(path, node, parents)
+                    and not _is_file_scoped_int(path, node, parents)):
                 violations.append(
                     LiteralViolation(
                         file=rel,
@@ -477,7 +570,7 @@ def scan_python_file(path: Path) -> list[LiteralViolation]:
                     )
                 )
 
-    return violations
+    return [v for v in violations if not _has_reason(path, v)]
 
 
 def scan_engine_directory(engine_dir: Path = _ENGINE_DIR) -> list[LiteralViolation]:
@@ -488,6 +581,22 @@ def scan_engine_directory(engine_dir: Path = _ENGINE_DIR) -> list[LiteralViolati
 
 
 class TestLiteralScan(unittest.TestCase):
+    def test_binding_proof_float_constants_are_allowed_only_by_named_file_scope(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            allowed = Path(tmp) / "binding_proof.py"
+            denied = Path(tmp) / "other.py"
+            source = "_PERCENT = 100.0\n_EXACT_EQUATION_ALLOWANCE = 1e-12\n"
+            allowed.write_text(source, encoding="utf-8")
+            denied.write_text(source, encoding="utf-8")
+            self.assertFalse([v for v in scan_python_file(allowed) if v.kind.startswith("operational_")])
+            self.assertEqual(len([v for v in scan_python_file(denied) if v.kind.startswith("operational_")]), 2)
+
+    def test_loop_retry_limit_literal_has_no_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            candidate = Path(tmp) / "answer_loop.py"
+            candidate.write_text("_LOOP_RETRY_LIMIT = 1\n", encoding="utf-8")
+            self.assertTrue([v for v in scan_python_file(candidate) if v.kind.startswith("operational_")])
+
     def test_negative_self_test_catches_planted_literals(self) -> None:
         planted_code = (
             '"""Module docstring."""\n'
