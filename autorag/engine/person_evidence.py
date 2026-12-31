@@ -169,6 +169,25 @@ def _read_like_names(values: Sequence[str], rules: _Rules) -> bool:
     return bool(different) and len(named) >= rules.share * len(different)
 
 
+def _names_by_content(column: str, table: str, values: Sequence[str], rules: _Rules, settings: Any) -> bool:
+    """Full names of persons that only the values tell (the column is called anything): several different values, nearly all
+    two or three words each begun with a capital, no word common to many of them ("Night Shift", "City Hospital"). A column
+    called after a thing, a place or a group, or the table's own name column, holds no persons."""
+    from autorag.engine import table_judgment as tj  # late: it imports generated_measures
+
+    different = sorted(set(values))
+    if len(different) < rules.repeat or tj._own_name(table, column, settings) or gm._name_parts(column) & (  # noqa: SLF001
+            settings.thing_words | settings.lookup_words | settings.person_thing_words | settings.person_group_words
+            | settings.person_open_words):
+        return False
+    words = [v.replace(",", " ").split() for v in different]
+    named = [w for w in words if 2 <= len(w) <= 3 and all(_name_word(x) and not x.isupper() for x in w)]
+    if len(named) < rules.share * len(different):
+        return False
+    top = Counter(w.casefold() for split in words for w in set(split)).most_common(1)[0][1]
+    return top < 2 or top < rules.shared * len(different)
+
+
 def _number(text: str) -> bool:
     try:
         float(text.replace(",", "."))
@@ -540,6 +559,8 @@ def judge(tables: Sequence[Any], values: Mapping[tuple[str, str, str], Sequence[
             # a few names, each in many rows (who did it), are persons all the same: closed until the admin opens them
             if not why and text and key not in keys and _says_who(c.name, rules, settings) and _read_like_names(said, rules):
                 why, c.cleared, c.crowd = FULL_NAME if any(len(v.split()) > 1 for v in said) else NAME_LIKE, False, False
+            elif not why and text and shared and key not in keys and _names_by_content(c.name, t.name, said, rules, settings):
+                why, c.cleared, c.crowd = FULL_NAME, False, False
             # count31: a group of many persons that only its place beside the names closed: groups and filters of totals only
             if (why in ("", PERSON_TABLE) and text and shared and key not in keys and not found & {MAIL, PHONE, FREE_TEXT}
                     and _group_column(c.name, settings, rules)

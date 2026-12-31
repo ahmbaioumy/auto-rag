@@ -171,6 +171,15 @@ class SqlFacts:
                                               f"GROUP BY {','.join(c[i] for i in names)})")
         return None if found is None else int(found[0][0])
 
+    def different(self, table_id, column_ids) -> tuple[int, int] | None:
+        """(lines of the table, different combinations of these columns in them)."""
+        _path, _source, columns = self.locate(table_id)
+        if not column_ids or any(i not in columns or not self.countable(i) for i in column_ids):
+            return None
+        found = self._ask(table_id, lambda c: "SELECT COALESCE(SUM(n),0), COUNT(*) FROM (SELECT COUNT(*) AS n "
+                                              f"FROM {{table}} GROUP BY {','.join(c[i] for i in column_ids)})")
+        return None if found is None else (int(found[0][0]), int(found[0][1]))
+
     def repeats(self, table_id, column_id, ignore):
         _path, _source, columns = self.locate(table_id)
         if not self.countable(column_id) or column_id not in columns:

@@ -165,6 +165,7 @@ class BuildReviewService:
                         None)
         return {"used": sum(role != "left" for _t, _n, role, _w in rows), "of": len(rows),
                 "explains": [name for _t, name, role, _w in rows if role == "explains"],
+                "notes": [{"name": name, "note": why} for _t, name, role, why in rows if role != "left" and why],
                 "left": [{"name": name, "reason": why, "at": asked(table)}
                          for table, name, role, why in rows if role == "left"]}
 
@@ -538,8 +539,11 @@ class BuildReviewService:
             return "stale" if str(exc) == "build_changed" else "failed"
         return "saved"
 
-    def publish(self, principal: str) -> str:
-        """The admin's Publish button: from now on the chat answers from what was prepared."""
+    def publish(self, principal: str, without: bool = True) -> str:
+        """The admin's Publish button: from now on the chat answers from what was prepared. `without` False: a table that
+        is not used was not knowingly left out on the page, so nothing is published."""
+        if not without and any(role == "left" for _t, _n, role, _w in build_run.used_tables(self.root, self.svc)):
+            return "invalid"
         journal = self.journal()
         if journal is None or journal.ready() is None or self.publisher is None or self.running():
             return "stale"

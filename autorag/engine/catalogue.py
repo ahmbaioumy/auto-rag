@@ -490,10 +490,26 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     return tuple(dict.fromkeys(out))
 
 
+def _by_currency(known: Mapping[str, Any], plan: Plan) -> Plan:
+    """Amounts of different currencies are never added, compared or ranked together: one currency is named (a filter), or
+    the figure is said for each currency (the currency is added to the groups); anything else is refused."""
+    entry = known.get(plan.column)
+    currency = getattr(entry, "currency", "")
+    if not currency or plan.operation in (gm.ROWS, gm.DIFFERENT):
+        return plan
+    exact = dict(plan.compare)
+    if any(c == currency and exact.get(c, "=") == "=" for c, _ in plan.filters):
+        return plan
+    if plan.per or plan.top or plan.things or plan.operation == gm.SHARE:
+        raise Refused(OPERATION, operation=plan.operation, name=entry.name, reason=NOT_ALLOWED)
+    return plan if currency in plan.split else replace(plan, split=(*plan.split, currency))
+
+
 def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepared:
     """Refuses what the catalogue does not allow, with the true reason. `operation_words`: how the operation is named."""
     catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
+    plan = _by_currency(known, plan)
     columns = named_columns(catalogue, plan)
     entry = known[plan.column]
     ready = dict(entry.operations)

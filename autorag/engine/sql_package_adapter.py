@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Mapping
 
+from autorag.engine import generated_measures as gm
 from autorag.engine.discovery import Snapshot, TableInfo
 from autorag.engine.canonical_copy import CopyTable, Counts
 from autorag.engine.config import ConfigService
@@ -30,6 +31,8 @@ class CatalogColumn:
     native_key: str | None = None
     native_type_name: str | None = None
 
+
+PERSON_MARK = "about a person"  # the start of the reason of a column closed by what the Build judged about persons
 
 def _kind(name: str) -> str:
     value = name.casefold()
@@ -192,10 +195,14 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             state = info.sensitive_reason or "sensitive column"
             if info.sensitive_from:
                 state = f"{state}: same column name as {info.sensitive_from}"
+            judged = bool(info.sensitive) and bool(info.sensitive_from or info.sensitive_reason not in UNJUDGED_REASONS)
+            if info.person and not judged:  # what the Build judged about persons closes the column, as a sensitive one
+                state = f"{PERSON_MARK}: {info.person}"
+            closed = info.sensitive or bool(info.person)
             if (table.schema_name, table.name, info.name) in opened_columns or \
-                    info.sensitive and column_key(info.name) in opened_names:
-                privacy, comment = "public", f"opened by the administrator (was: {state if info.sensitive else 'not judged'})"
-            elif info.sensitive and (info.sensitive_from or info.sensitive_reason not in UNJUDGED_REASONS):
+                    closed and column_key(info.name) in opened_names:
+                privacy, comment = "public", f"opened by the administrator (was: {state if closed else 'not judged'})"
+            elif judged or info.person:
                 privacy, comment = "private", state
             elif info.checked and not info.unreadable and not info.sensitive:
                 privacy = "public"
@@ -311,7 +318,16 @@ def _same_name(packages: list[Envelope]) -> tuple[tuple[str, ...], ...]:
         for column in package.payload.columns:
             found.setdefault(column_key(column.resource.name), []).append(column)
     return tuple(tuple(column.resource.id for column in columns) for columns in found.values()
-                 if not any(str(column.comment or "").startswith("opened by the administrator") for column in columns))
+                 if not any(str(column.comment or "").startswith("opened by the administrator") for column in columns)
+                 and not _only_about_a_person(columns))
+
+
+def _only_about_a_person(columns: list[Column]) -> bool:
+    """A column of one word ("name") closed only for what it holds in its own table says nothing about the column of the
+    same word elsewhere: the name of a product is not the name of a person."""
+    private = [column for column in columns if column.privacy == "private"]
+    return bool(private) and len(gm.words_of(private[0].resource.name)) == 1 and all(
+        str(column.comment or "").startswith(PERSON_MARK) for column in private)
 
 
 def apply_mapped_privacy(packages: tuple[Envelope, ...], same_meaning: tuple[tuple[str, ...], ...]) -> tuple[Envelope, ...]:
