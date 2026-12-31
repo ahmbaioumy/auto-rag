@@ -295,3 +295,9 @@ def test_running_total_and_rolling_average(farm, gates):
            "WITH d AS (SELECT date(entered_at) AS day, SUM(people) AS s FROM entries GROUP BY 1) "
            "SELECT a.day, AVG(b.s) FROM d a JOIN d b ON b.day BETWEEN date(a.day, '-2 days') AND a.day "
            "GROUP BY a.day HAVING COUNT(*) = 3")
+
+
+def test_a_number_column_is_not_a_condition(bakery):
+    got, why, _ = _ran(bakery, "SELECT SUM(CASE WHEN sold THEN 1 ELSE 0 END) * 100.0 / SUM(CASE WHEN baked THEN 1 ELSE 0 END) "
+                               "FROM bakes")
+    assert got is None, (got, why)

@@ -1417,7 +1417,8 @@ class ConfirmWay:
             today -= _dt.timedelta(days=1)
         sql = shapes.marked(sql.strip(), week, hour, today=today)
         groups = layer.kept_in_parts()
-        formula = calc.take(sql, self._columns_of(layer, sql))
+        flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
+        formula = calc.take(sql, self._columns_of(layer, sql), frozenset(f.casefold() for f in flags))
         if formula and self._plain_share(layer, sql, groups):  # a share the plain way already says as part of whole
             formula = None
         if formula and formula.refused:
@@ -1429,7 +1430,6 @@ class ConfirmWay:
             return made_calc
         if why := _per_row(layer, sql):
             return "refused", get_message(why), ""
-        flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
         taken = compound.take(sql, {name: [t.split(".")[-1] for t in members] for name, members in groups.items()}, flags)
         found = []
         for statement in taken.statements:

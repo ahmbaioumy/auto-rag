@@ -457,7 +457,21 @@ def _divides(tree: tuple) -> bool:
     return tree[0] not in ("leaf", "num") and (tree[0] == "/" or _divides(tree[1]) or _divides(tree[2]))
 
 
-def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
+def _bare_number(tree: exp.Expression, columns: Mapping[str, Any], flags: frozenset) -> bool:
+    """"CASE WHEN booked THEN": a column that is no yes/no stands where a condition belongs. Read as "not 0" it would
+    count something nobody asked for."""
+    for case in tree.find_all(exp.If):
+        said = [case.this]
+        while said:
+            node = said.pop()
+            if isinstance(node, (exp.And, exp.Or, exp.Not, exp.Paren)):
+                said += [side for side in (node.this, node.args.get("expression")) if side is not None]
+            elif isinstance(node, exp.Column) and node.name.casefold() in columns and node.name.casefold() not in flags:
+                return True
+    return False
+
+
+def take(sql: str, columns: Mapping[str, Any], flags: frozenset = frozenset()) -> Formula | None:
     """`columns`: lower-case name -> the card's column (name, nullable, per_row, base). None: a plain statement, or a form
     this can not calculate (the plain reader then says so)."""
     tree = compound._parse(sql)  # noqa: SLF001
@@ -474,6 +488,8 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
     if len(figures) != 1:
         return None
     figure = _unwrapped(figures[0])
+    if _bare_number(tree, columns, flags):
+        return Formula(("num", Decimal(0)), (), refused="CALC-NOT-THIS")
     if _mape_of(figure):
         return _mape(tree, figure, columns)
     window, figure = _window(tree, figure, columns)
