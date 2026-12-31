@@ -33,7 +33,7 @@ from autorag.engine.egress_guard import EgressBlockedError
 _LOG = logging.getLogger("autorag.dialog_way")
 QUERY, ASK_USER = "plan", "ask_user"
 _OPTIONAL = ("split", "year", "month", "top", "per")  # only these may be left out of a plan
-_NOTHING = "MSG-SEM-31"  # the code way found no figure: its reply is of the kind "text", not a refusal
+MSG_NOTHING_FOUND = "MSG-SEM-31"  # the code way found no figure: its reply is of the kind "text", not a refusal
 _LATE = "DIALOG-SAY-LATE"
 _NUMBER = re.compile(r"\d+")
 _YEAR = re.compile(r"(?<!\d)(?:19|20)\d\d(?!\d)")
@@ -191,7 +191,7 @@ class DialogWay:
                 way._pending.pop(key, None)  # noqa: SLF001
                 return today, "code"
             # A complete code card wins; one that leaves a word out without saying so goes to the one-call reading.
-            if today.choices and (today.message_id not in (plan_way.ASK, _NOTHING) or
+            if today.choices and (today.message_id not in (plan_way.ASK, MSG_NOTHING_FOUND) or
                                   self._complete(today, question, principal_id, key)):
                 return today, "code"
             if profile["reads_first"] == "code" and self._complete(today, question, principal_id, key):
@@ -270,7 +270,7 @@ class DialogWay:
             return e._worded(Answer(ar.REFUSAL, message_id="PLAN-SAY-CHANGED",  # noqa: SLF001
                                     message=get_message("PLAN-SAY-CHANGED")))
         if state is None and str(self._set("dialog_friendly_replies")) == "on" and today is not None \
-                and (today.kind == ar.REFUSAL or today.message_id in (plan_way.ASK, _NOTHING)) \
+                and (today.kind == ar.REFUSAL or today.message_id in (plan_way.ASK, MSG_NOTHING_FOUND)) \
                 and (not today.choices or not self._complete(today, question, principal_id, key)):
             trace = getattr(e._tls, "bench_trace", None)  # noqa: SLF001
             if isinstance(trace, list):
