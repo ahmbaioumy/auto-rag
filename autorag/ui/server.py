@@ -569,7 +569,7 @@ def _reading_html(config: Any, plain: str, full: str) -> str:
     """The plain line, under it small how the question was read; without a plain line the full text alone."""
     if not plain:
         return _escape(full)
-    return '<span class="plain">{}</span><small class="how-read">{}</small>'.format(
+    return '<span class="plain">{}</span>\n<small class="how-read">{}</small>'.format(
         _escape(plain), _escape(_text(config, "CONFIRM-HOW", sentence=full)))
 
 

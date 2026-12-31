@@ -326,8 +326,9 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                      '<button class="source-primary">{}</button></form><p><a href="/admin/sources">{}</a></p>').format(
                 t("UI-SOURCE-SQL-ALLOW-CONFIRM"), csrf, t("UI-SOURCE-SQL-ALLOW-YES"), t("UI-SOURCE-SQL-ALLOW-NO"))
         else:  # the one button; only the full administrator reaches this page
-            below = '<p><a class="button-link source-primary" href="/admin/sources?kind=sql_server&amp;allow=1#connect">{}</a></p>'.format(
-                t("UI-SOURCE-SQL-SWITCH-LINK"))
+            below = ('<p><a class="button-link source-primary" href="/admin/sources?kind=sql_server&amp;allow=1#connect">{}</a></p>'
+                     '<p><a href="/admin/sources?kind=sqlite#connect">{}</a></p>').format(
+                t("UI-SOURCE-SQL-SWITCH-LINK"), t("UI-SOURCE-KIND-SQLITE"))  # the other way stays one plain link
         connect = "<p>{}</p>{}".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")), below)
     elif kind == "sqlite":
         connect = sqlite_form

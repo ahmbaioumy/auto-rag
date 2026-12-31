@@ -247,7 +247,7 @@ def _layout(group: str) -> tuple[list[Rule], list[tuple[str, list[Rule]]], list[
     regular = [rule for rule in rules if not rule.rare]
     rare = [rule for rule in rules if rule.rare]
     web = shared_yaml(_SETTINGS)["web"]
-    count = int(web["chat_open_settings"]["default"])
+    count = int(web["chat_open_settings" if group == "chat" else "group_open_settings"]["default"])
     if group != "chat":
         regular.sort(key=lambda rule: rule.dotted not in web["group_main_settings"]["default"])  # these first, else as listed
         rest = regular[count:]

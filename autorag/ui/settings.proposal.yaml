@@ -18,6 +18,13 @@ web:
     recommended: [answer.live_source, answer.confirm_at_once, answer.question_plan_thinking, answer.confirm_model_seconds, answer.confirm_choices, answer.dialog_friendly_replies]
     topic: "Chat settings"
     help: "The settings an administrator looks for first. All others are under Advanced."
+  group_open_settings:
+    name: "Settings of the other groups shown at the start"
+    default: 6
+    recommended: 6
+    range: [1, 8]
+    topic: "Chat settings"
+    help: "How many settings of a group are on top of its page; the rest stay under Advanced."
   group_main_settings:
     name: "Which settings of the other groups stay on top"
     default: [build_route.new_build]
