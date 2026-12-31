@@ -468,6 +468,9 @@ class Base(rl.Live):
         self.ok(f"{label}: the new figure is right", "right" in (entry["at_once"], entry["after"]),
                 f"at once {entry['at_once']}, after {entry['after']}: {entry.get('said_after') or entry['said']}")
 
+    def update_now(self, name: str, limit: float = 900.0) -> list[str]:
+        return super().update_now(name, limit)  # reading 150,000 rows of an SQL Server takes more than two minutes
+
     def waiting(self, row: list[str]) -> bool:
         return bool(row) and row[0] == rs.text("UI-ADMIN-UPDATE-WAITING-ANSWER")
 

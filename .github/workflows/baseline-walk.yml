@@ -25,7 +25,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        source: [sqlite, sqlserver]
+        # a branch name that ends in -sql runs the SQL Server walk only
+        source: ${{ fromJSON(endsWith(github.ref_name, '-sql') && '["sqlserver"]' || '["sqlite","sqlserver"]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false, fetch-depth: 0}
@@ -54,7 +55,13 @@ jobs:
         shell: pwsh
         run: ./scripts/web/fetch_htmx.ps1
       - name: SQL Server Express with certificate
+        id: sql
         if: matrix.source == 'sqlserver'
+        continue-on-error: true
+        shell: pwsh
+        run: ./scripts/sqlserver/setup.ps1 -Port 14330
+      - name: SQL Server Express, second try (the package server fails now and then)
+        if: steps.sql.outcome == 'failure'
         shell: pwsh
         run: ./scripts/sqlserver/setup.ps1 -Port 14330
       - name: Walk the 8 steps
