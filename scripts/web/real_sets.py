@@ -15,6 +15,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import re
 import shutil
 import sqlite3
 import statistics
@@ -68,6 +69,21 @@ def question_set(name: str, sqlite_dir: Path, work: Path) -> tuple[list[dict], l
 
 class Sets(rf.Flow):
     most_questions = 400
+    company = None  # a module of scripts/fields: the walk then answers identity and "state" questions as is true of its data
+
+    def own_pick(self, page, title: str) -> str | None:
+        if self.company is None:
+            return None
+        said = page.locator("main article").first.inner_text()
+        named = [t for t in self.company_tables if re.search(rf"\b{t}\b", said)]
+        column = re.match(r'Can "([^"]+)" tell', title)
+        if column and page.locator("button[name=choice][value=no]").count():
+            true_key = bool(named) and all(self.company.KEYS.get(t) == column[1] for t in named)
+            print(f"IDENTITY {column[1]} in {named}: {'yes' if true_key else 'no'}", flush=True)
+            return f"button[name=choice][value={'yes' if true_key else 'no'}]"
+        if page.locator("button[name=choice][value=snapshot]").count() and named and set(named) <= set(self.company.STATES):
+            return "button[name=choice][value=snapshot]"
+        return None
 
     def __init__(self, out: Path, size: str, files: list[Path]) -> None:
         super().__init__(out, size)
@@ -211,10 +227,14 @@ def _keep_log(out: Path) -> None:
 def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
     from playwright.sync_api import sync_playwright
 
+    from scripts.fields import sets as fields
+
     work = out / "work"
     work.mkdir(parents=True, exist_ok=True)
     rows, files = question_set(name, sqlite_dir, work)
     flow = Sets(out, size, files)
+    if name in fields.COMPANIES:
+        flow.company, flow.company_tables = fields.company(name), list(fields.generate(name))
     try:
         flow.install()
         with sync_playwright() as pw:
@@ -227,7 +247,7 @@ def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
         flow.run.write()
         _keep_log(out)  # also when the layer could not be made: the reason is in it
     red = [s["step"] for s in flow.run.steps if not s["works"]]
-    if name in ("cc_a", "cc_b", "telecom", "food", "fintech", "market"):  # that check names a column of the walk's own database
+    if name in fields.COMPANIES:  # that check names a column of the walk's own database
         red = [step for step in red if step != "the personal column is listed as private"]
     print("SETUP RED " + json.dumps(red), flush=True)
     if not flow.published:

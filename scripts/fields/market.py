@@ -7,6 +7,8 @@ import datetime as dt
 from .base import days, group, listed, no, pct, person, q, top, total
 
 NAME, FIELD, SEED = "market", "supermarket", 4606
+KEYS = {"stores": "store_id", "products": "sku", "receipts": "receipt_no"}  # the column that is one line's own number, as the company's admin knows it
+STATES = ("stock_snapshot",)  # lines read on one day, never added over days
 CONFIRMED = {
     "sales": "sum of net_amount of receipt lines (returns are kept apart); daily_totals TOTAL rows are sums",
     "margin": "net_amount - qty x unit_cost",

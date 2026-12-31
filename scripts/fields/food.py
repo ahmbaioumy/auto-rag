@@ -5,6 +5,8 @@ from __future__ import annotations
 from .base import days, group, listed, no, pct, q, top, total
 
 NAME, FIELD, SEED = "food", "food and beverage", 4404
+KEYS = {"outlets": "outlet_id", "menu_items": "item_id", "tickets": "ticket_no", "deliveries": "ticket_no"}  # the column that is one line's own number, as the company's admin knows it
+STATES = ()  # lines read on one day, never added over days
 CONFIRMED = {
     "sales": "sum of total_amount of tickets with status Paid",
     "average check": "sales / paid tickets",

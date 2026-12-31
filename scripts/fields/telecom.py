@@ -4,6 +4,8 @@ from __future__ import annotations
 from .base import days, group, listed, no, pct, person, q, top, total
 
 NAME, FIELD, SEED = "telecom", "telecom", 4303
+KEYS = {"plans": "plan_code", "subscribers": "cust_id", "invoices": "invoice_no", "tickets": "ticket_no"}  # the column that is one line's own number, as the company's admin knows it
+STATES = ()  # lines read on one day, never added over days
 CONFIRMED = {
     "active subscribers": "joined on or before the day and not left by it",
     "ARPU": "billed amount of a month / customers billed in that month",

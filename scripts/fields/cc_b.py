@@ -5,6 +5,8 @@ from __future__ import annotations
 from .base import days, group, listed, no, person, pct, q, top, total
 
 NAME, FIELD, SEED = "cc_b", "contact centre", 4202
+KEYS = {"services": "svc_code", "handlers": "handler_no", "feedback": "fb_no"}  # the column that is one line's own number, as the company's admin knows it
+STATES = ()  # lines read on one day, never added over days
 CONFIRMED = {
     "calls": "a call is one call_ref; a transfer adds a leg, not a call",
     "offered": "distinct call_ref",

@@ -7,6 +7,8 @@ import datetime as dt
 from .base import days, group, listed, no, pct, person, q, top, total
 
 NAME, FIELD, SEED = "fintech", "fintech", 4505
+KEYS = {"wallets": "wallet_id", "agents": "agent_id", "transactions": "txn_id", "disputes": "dispute_id"}  # the column that is one line's own number, as the company's admin knows it
+STATES = ("balance_snapshots",)  # lines read on one day, never added over days
 CONFIRMED = {
     "payment volume": "sum of amount_cents of type Payment with status OK, shown in money (cents / 100)",
     "approval rate": "OK payments / all payment attempts, each try counted",
