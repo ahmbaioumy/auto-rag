@@ -14,6 +14,7 @@ web:
     help: "The first few common chat choices are open; the rest stay grouped until needed."
   # admin pages (admin_pages.py): a larger body for the rights boxes and the CSV text; CSV limits of csv_import
   max_admin_body_bytes: 131072
+  max_review_body_bytes: 1048576
   csv_max_bytes: 65536
   csv_max_rows: 500
   # Confirm data page: how many questions of one kind stand open before the rest is folded.
@@ -1856,8 +1857,8 @@ metadata_exchange:
     topic: "Metadata exchange"
   items_per_metadata_list_page:
     name: "Items per descriptions list page"
-    default: 100
-    recommended: 100
+    default: 150
+    recommended: 150
     range: [1, 1000]
     topic: "Metadata exchange"
   review_database_filename:
@@ -1871,10 +1872,4 @@ metadata_exchange:
     default: 5.0
     recommended: 5.0
     range: [0.1, 120]
-    topic: "Metadata exchange"
-  metadata_bulk_review_scope:
-    name: "Bulk review covers"
-    default: all_pages
-    recommended: all_pages
-    range: [current_page, all_pages]
     topic: "Metadata exchange"

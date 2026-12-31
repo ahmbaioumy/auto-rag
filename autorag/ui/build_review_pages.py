@@ -10,6 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import admin_review as ar
 from autorag.ui import build_review_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
 from autorag.ui.server import _text
@@ -45,8 +46,73 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         _admin, token, service = checked
         wanted = request.query_params.get("at", "")
+        if not wanted:
+            found = await run_in_threadpool(service.rows, say)
+            if found is not None:
+                return show_rows(request, token, found)
         data = await run_in_threadpool(service.page, int(wanted) if wanted.isdecimal() else None)
         return shown(request, token, build_review_view.page(data, say, request.cookies.get("csrf", "")))
+
+    def show_rows(request: Request, token: str, found: dict[str, Any], *, wanted: int = 1, staged: Any = None,
+                  changed: Any = (), notes: Any = (), status: int = 200) -> Response:
+        size = int(ctx.config.engine_setting("metadata_exchange", "items_per_metadata_list_page"))
+        rows = found["rows"]
+        pages = max(1, (len(rows) + size - 1) // size)
+        number = min(max(wanted, 1), pages)
+        data = {**found, "shown_ids": [r.item_id for r in rows[(number - 1) * size:number * size]], "page": number,
+                "pages": pages, "staged": staged or {}, "changed": changed, "notes": notes}
+        response = ctx.page(build_review_view.rows_page(data, say, request.cookies.get("csrf", "")), status)
+        ctx.keep_session(response, token)
+        return response
+
+    @app.post(PATH + "/rows")
+    async def rows_answer(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True, limit_key="max_review_body_bytes")
+        if isinstance(checked, Response):
+            return checked
+        admin, token, form = checked
+        service = getattr(app.state, "build_review", None)
+        if service is None:
+            return refused(ctx, request, token, "BUILD-REVIEW-NOT-READY", 503)
+        found = await run_in_threadpool(service.rows, say)
+        if found is None:  # another admin or an update got there first: nothing of this page is saved
+            return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
+        rows = found["rows"]
+        page_number = int(form["page"]) if form.get("page", "").isdecimal() else 1
+        wanted = int(form["go"]) if form.get("go", "").isdecimal() else page_number
+        try:
+            state = ar.read_form(form, rows)
+        except (ValueError, TypeError):
+            return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
+        staged, head = state.staged, form.get("head", "")
+        if head in ("accept", "cross"):
+            staged = ar.apply_head(rows, state.shown_ids, head, staged)
+        elif head == "undo":
+            staged = ar.undo_head(staged, state.shown_ids)
+        if state.changed:
+            return show_rows(request, token, found, wanted=page_number, staged=staged, changed=state.changed,
+                             status=409)
+        if "save" not in form:
+            return show_rows(request, token, found, wanted=wanted, staged=staged)
+        proposals = {row.item_id: row.proposal for row in rows}
+        choices = {}
+        for item_id, decision in staged.items():
+            if decision.kind == "accepted":
+                choices[item_id] = proposals[item_id]
+            elif decision.kind == "corrected":
+                choices[item_id] = decision.value
+            elif decision.kind == "later":
+                choices[item_id] = "dont_know"
+        if not choices:  # "not correct" alone saves nothing: the question stays open
+            return show_rows(request, token, found, wanted=page_number, staged=staged,
+                             notes=(say("ADMIN-REVIEW-NOTHING"),))
+        result = await run_in_threadpool(service.save_rows, admin, choices)
+        if result == "stale":
+            return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
+        if result != "saved":
+            return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
+        ctx.auth.audit_admin_action(admin, "build_review_rows", str(len(choices)))
+        return done(ctx, token, PATH)
 
     @app.get(PATH + "/private")
     async def private_page(request: Request) -> Response:

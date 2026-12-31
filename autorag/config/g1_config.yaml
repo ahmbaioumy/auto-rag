@@ -3273,7 +3273,6 @@ metadata_exchange:
   largest_description_list_rows: 2000
   largest_description_text_characters: 20000
   regional_csv_delimiter: ";"
-  items_per_metadata_list_page: 100
-  metadata_bulk_review_scope: all_pages
+  items_per_metadata_list_page: 150
   review_database_filename: "metadata-review.sqlite"
   busy_timeout_seconds: 5.0  # how long a save of the list waits for another writer

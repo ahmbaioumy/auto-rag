@@ -1,28 +1,68 @@
 "use strict";
-document.addEventListener("click", (event) => {
-  const button = event.target.closest("button[name='head_action'], button[name='undo_head']");
-  if (!button) return;
+// The review list without a reload: the head icons mark the rows on the screen, only Save (or another page) sends.
+(() => {
   const form = document.getElementById("admin-review-form");
   if (!form) return;
-  if (button.name === "undo_head") {
-    form.querySelectorAll("li[data-review-id]").forEach((item) => {
-      const input = form.querySelector(`input[name='staged:${CSS.escape(item.dataset.reviewId)}'][data-origin='head']`);
-      if (input) input.remove();
+  const rows = () => form.querySelectorAll("tbody tr[data-row]");
+  const mark = (row) => row.querySelector(".ar-marks input[type=radio]:checked");
+  const head = (row) => row.querySelector("input[type=hidden][name^='h:']");
+  const picked = (row) => row.querySelector("input[name^='v:']:checked")
+    || [...row.querySelectorAll("input[name^='t:']")].find((field) => field.value.trim());
+  const remember = () => form.querySelectorAll("input[type=radio]").forEach((r) => { r.dataset.was = r.checked ? "1" : ""; });
+
+  function recount() {
+    const save = form.querySelector("[data-save]");
+    const counts = {};
+    const names = ["accepted", "corrected", "refused", "left_out", "later", "open", "need_own_look"];
+    const attr = (kind, name) => save.getAttribute(`data-${kind}-${name.replaceAll("_", "-")}`);
+    names.forEach((name) => { counts[name] = Number(attr("other", name)); });
+    rows().forEach((row) => {
+      const chosen = mark(row);
+      const choice = picked(row);
+      if (chosen && chosen.value === "accept") counts.accepted += 1;
+      else if (choice) counts[choice.value === "__out" ? "left_out" : choice.value === "__later" ? "later" : "corrected"] += 1;
+      else if (chosen) counts.refused += 1;
+      else if (row.dataset.done !== "1") counts[row.querySelector(".ar-own") ? "need_own_look" : "open"] += 1;
     });
-    return;
+    const always = ["accepted", "refused", "open", "need_own_look"];
+    save.textContent = `${save.dataset.save}: ` + names.filter((n) => counts[n] || always.includes(n))
+      .map((n) => `${attr("word", n)} ${counts[n]}`).join(", ");
   }
-  form.querySelectorAll("li[data-review-id]").forEach((item) => {
-    const rowId = item.dataset.reviewId;
-    if (form.querySelector(`input[name='staged:${CSS.escape(rowId)}'][data-origin='hand']`)) return;
-    if (button.value === "accept" && (item.dataset.mayTickFromHead !== "true" || item.querySelector(".admin-review-no-proposal"))) return;
-    if (button.value === "cross" && item.dataset.mayCrossFromHead !== "true") return;
-    const priorHead = form.querySelector(`input[name='staged:${CSS.escape(rowId)}'][data-origin='head']`);
-    if (priorHead) priorHead.remove();
-    const hidden = document.createElement("input");
-    hidden.type = "hidden";
-    hidden.name = `staged:${rowId}`;
-    hidden.value = button.value === "accept" ? "accepted:" : "open:";
-    hidden.dataset.origin = "head";
-    form.append(hidden);
+
+  function headAction(action) {
+    rows().forEach((row) => {
+      const chosen = mark(row);
+      const byHead = chosen && head(row).value === chosen.value;
+      if (action === "undo") {
+        if (byHead) { chosen.checked = false; head(row).value = ""; }
+        return;
+      }
+      if ((chosen && !byHead) || picked(row) || row.dataset[action === "accept" ? "tick" : "cross"] !== "1") return;
+      const radio = row.querySelector(`.ar-marks input[value="${action}"]`);
+      radio.checked = true;
+      head(row).value = action;
+    });
+    remember();
+    recount();
+  }
+
+  form.addEventListener("click", (event) => {
+    const button = event.target.closest("button[name=head]");
+    if (button) {
+      event.preventDefault();
+      headAction(button.value);
+      return;
+    }
+    const radio = event.target;
+    if (!radio.matches("input[type=radio]")) return;
+    if (radio.dataset.was === "1") radio.checked = false;  // a second click takes the choice back
+    const row = radio.closest("tr");
+    if (row) head(row).value = "";
+    remember();
+    recount();
   });
-});
+  form.addEventListener("input", recount);
+  window.addEventListener("pageshow", () => { remember(); recount(); });
+  remember();
+  recount();
+})();

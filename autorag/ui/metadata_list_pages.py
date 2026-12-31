@@ -11,6 +11,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import admin_review as ar
 from autorag.engine.metadata_compare import TAKABLE
 from autorag.engine.metadata_exchange import (MetadataExchangeError, csv_delimiter_from_settings, limits_from_settings,
                                               read_file, reason_text, write_csv, write_xlsx)
@@ -62,8 +63,55 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         ctx.keep_session(response, token)
         return response
 
+    def review_rows() -> tuple[Any, Any, list[ar.ReviewRow], dict[int, str]]:
+        """(entries as they are now, the comparison, one review row per file row, what was chosen for each)."""
+        current, comparison, chosen = service().review(entries())
+        uploaded = service().pending_upload_rows()
+        by_id = {entry.item_id: entry for entry in current}
+        order = {"changed": 1, "unchanged": 2, "empty": 3}
+        rows = []
+        for row in sorted(comparison.rows, key=lambda r: (order.get(r.group, 0), r.row_number)):
+            if row.group == "empty":
+                continue
+            entry = by_id.get(row.item_id)
+            values = uploaded[row.row_number - 1].values
+            private = entry is not None and entry.private
+            takable = row.group in TAKABLE and bool(row.changes) and row.item_id is not None
+            own = entry is not None and row.group != "double" and entry.description.approved
+            reason = reason_text(row.reason) if row.reason else (
+                say("METADATA-EXCHANGE-EXCEL-COERCION") if row.group == "changed_by_excel" else "")
+            new, old, effect = [], [], []
+            for change in row.changes:
+                label = "" if change.field == "description" else say("METADATA-LIST-FIELD-" + change.field.upper()) + ": "
+                new.append(label + str(change.new or say("METADATA-LIST-NOTHING")))
+                if change.old:
+                    old.append(label + str(change.old))
+                if change.field in ("unit", "code_meanings", "other_names"):
+                    effect.append(say("METADATA-LIST-EFFECT-" + change.field.upper()))
+            if any(change.replaces_own_text for change in row.changes):
+                effect.insert(0, say("METADATA-LIST-REPLACES-OWN"))
+            new_example = next((c.new for c in row.changes if c.field == "example"), None)
+            example = "" if private else new_example or (entry.example.value if entry else values.get("example", ""))
+            item = entry.item.value if entry else values.get("item", "")
+            place = entry.place if entry else values.get("place", "")
+            details = [reason] if reason else []
+            if private:
+                details.append(say("METADATA-EXCHANGE-PRIVATE-EXAMPLE-OMITTED"))
+            done = chosen.get(row.row_number, "")
+            rows.append(ar.ReviewRow(
+                item_id=str(row.row_number), name=f"{item} {say('METADATA-LIST-WHERE', place=place)}" if place else item,
+                value="; ".join(new) or (entry.description.value if entry else values.get("description", "")) or "",
+                old_value="; ".join(old), effect=" ".join(effect) or ("" if row.changes else say("METADATA-LIST-NO-CHANGE")),
+                evidence=str(example or ""), proposal="take" if takable else None,
+                tick_reason=(reason or say("METADATA-LIST-CHECK-THIS")) if takable and not row.tick_all_eligible
+                else (reason if row.group not in TAKABLE and row.group != "unchanged" else ""),
+                source_revision=row.comparison_hash[:16], former_answer_revision=done, details=tuple(details),
+                text_label=say("ADMIN-REVIEW-OWN-TEXT") if takable else "", unused=takable or own, later=takable,
+                done=say("METADATA-LIST-CHOSEN-" + done.upper()) if done else ""))
+        return current, comparison, rows, chosen
+
     def show(request: Request, token: str, *, wanted: int = 1, notes: Any = (), replace: bool = False,
-             status: int = 200) -> Response:
+             status: int = 200, staged: Any = None, changed: Any = ()) -> Response:
         review, current = service(), entries()
         csrf = request.cookies.get("csrf", "")
         names = sorted({entry.source for entry in current})
@@ -73,45 +121,16 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return body(request, token, view.upload_page(data, csrf, say, notes=notes), status)
         if replace or not review.has_pending_upload():
             return body(request, token, view.upload_page(data, csrf, say, notes=notes), status)
-        current, comparison, chosen = review.review(current)
-        uploaded = review.pending_upload_rows()
-        by_id = {entry.item_id: entry for entry in current}
-        order = {"changed": 1, "unchanged": 2, "empty": 3}
-        ordered = sorted(comparison.rows, key=lambda row: (order.get(row.group, 0), row.row_number))
+        _current, comparison, rows, _chosen = review_rows()
         size = int(setting("items_per_metadata_list_page"))
-        pages = max(1, (len(ordered) + size - 1) // size)
+        pages = max(1, (len(rows) + size - 1) // size)
         number = min(max(wanted, 1), pages)
-        shown = ordered[(number - 1) * size:number * size]
         counts = dict.fromkeys(("changed", "unchanged", "to_check", "not_found", "empty"), 0)
         for row in comparison.rows:
             counts[{"changed": "changed", "unchanged": "unchanged", "empty": "empty",
                     "unknown": "not_found"}.get(row.group, "to_check")] += 1
-        rows = []
-        for row in shown:
-            if row.group == "empty":
-                continue
-            entry = by_id.get(row.item_id)
-            values = uploaded[row.row_number - 1].values
-            private = entry is not None and entry.private
-            new_example = next((c.new for c in row.changes if c.field == "example"), None)
-            reason = reason_text(row.reason) if row.reason else (
-                say("METADATA-EXCHANGE-EXCEL-COERCION") if row.group == "changed_by_excel" else None)
-            rows.append({
-                "row_number": row.row_number, "comparison_hash": row.comparison_hash, "group": row.group,
-                "item": entry.item.value if entry else values.get("item", ""),
-                "place": entry.place if entry else values.get("place", ""),
-                "description": entry.description.value if entry else values.get("description", ""),
-                "example": "" if private else new_example or (entry.example.value if entry else values.get("example", "")),
-                "private": private, "reason": reason, "chosen": chosen.get(row.row_number),
-                "takable": row.group in TAKABLE and bool(row.changes) and row.item_id is not None,
-                "own": entry is not None and row.group != "double" and entry.description.approved,
-                "changes": [{"field": c.field, "old": c.old, "new": c.new, "replaces_own_text": c.replaces_own_text}
-                            for c in row.changes]})
-        scope = setting("metadata_bulk_review_scope")
-        eligible = sum(1 for row in (ordered if scope == "all_pages" else shown)
-                       if row.tick_all_eligible and row.changes and row.row_number not in chosen)
-        data.update(rows=rows, counts=counts, page=number, pages=pages, eligible_count=eligible,
-                    comparison_hash=comparison.comparison_hash, bulk_scope=scope)
+        data.update(rows=rows, shown_ids=[r.item_id for r in rows[(number - 1) * size:number * size]], counts=counts,
+                    page=number, pages=pages, staged=staged or {}, changed=changed)
         return body(request, token, view.review_page(data, csrf, say, notes=notes), status)
 
     @app.get(PATH)
@@ -196,37 +215,58 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     @app.post(PATH + "/decide")
     async def decide(request: Request) -> Response:
-        checked = await guard(ctx, request, post=True)
+        checked = await guard(ctx, request, post=True, limit_key="max_review_body_bytes")
         if isinstance(checked, Response):
             return checked
         admin, token, form = checked
         review = service()
         if review is None:
             return refused(ctx, request, token, "BUILD-REVIEW-NOT-READY", 503)
+        if not review.has_pending_upload():
+            return show(request, token, notes=(("alert", say("METADATA-LIST-STALE")),), status=409)
+        current, comparison, rows, chosen = await run_in_threadpool(review_rows)
         page_number = _number(form.get("page", ""), 1)
-        stale = (("alert", say("METADATA-LIST-STALE")),)
-        current = entries()
-        _now, comparison, chosen = await run_in_threadpool(review.review, current)
-        choices: dict[int, tuple[str, str]] = {}
-        for key, value in form.items():
-            number = _number(key[4:], None) if key.startswith("row:") else None
-            if number is not None:
-                choices[number] = (value, form.get(f"hash:{number}", ""))
-        bulk = form.get("bulk")
-        if bulk:
-            if form.get("comparison_hash") != comparison.comparison_hash or bulk not in ("take", "keep"):
-                return show(request, token, wanted=page_number, notes=stale, status=409)
-            everywhere = setting("metadata_bulk_review_scope") == "all_pages"
-            for row in comparison.rows:  # a row's own tick or X always counts before the one for all
-                if (row.tick_all_eligible and row.changes and row.row_number not in chosen
-                        and row.row_number not in choices and (everywhere or f"hash:{row.row_number}" in form)):
-                    choices[row.row_number] = (bulk, row.comparison_hash)
-        if not choices:
-            return show(request, token, wanted=page_number, notes=(("alert", say("METADATA-LIST-NOTHING-CHOSEN")),))
+        wanted = _number(form.get("go", ""), page_number)
         try:
-            saved = await run_in_threadpool(review.submit, choices, current, actor_id=admin)
+            state = ar.read_form(form, rows)
+        except (ValueError, TypeError):
+            return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
+        staged = state.staged
+        head = form.get("head", "")
+        if head in ("accept", "cross"):
+            staged = ar.apply_head(rows, state.shown_ids, head, staged)
+        elif head == "undo":
+            staged = ar.undo_head(staged, state.shown_ids)
+        if state.changed:  # nothing is saved; the other choices stay on the screen
+            return show(request, token, wanted=page_number, staged=staged, changed=state.changed, status=409)
+        if "save" not in form:
+            return show(request, token, wanted=wanted, staged=staged)
+        comparison_of = {str(row.row_number): row.comparison_hash for row in comparison.rows}
+        item_of = {str(row.row_number): row.item_id for row in comparison.rows}
+        choices: dict[int, tuple[str, ...]] = {}
+        for item_id, decision in staged.items():
+            seen = comparison_of[item_id]
+            if decision.kind == "accepted":
+                choices[int(item_id)] = ("take", seen)
+            elif decision.kind == "corrected":
+                choices[int(item_id)] = ("own", seen, decision.value[len(ar.OWN):])
+            elif decision.kind == "left_out":
+                entry = next((e for e in current if e.item_id == item_of[item_id]), None)
+                choices[int(item_id)] = ("clear" if entry is not None and entry.description.approved else "keep", seen)
+            elif decision.kind == "refused" and decision.origin == "hand":
+                choices[int(item_id)] = ("keep", seen)  # X keeps the old value; the head's X leaves the row open
+        if not choices:
+            return show(request, token, wanted=page_number, staged=staged,
+                        notes=(("alert", say("ADMIN-REVIEW-NOTHING")),))
+        limit = int(setting("largest_description_text_characters"))
+        if any(len(choice[2]) > limit for choice in choices.values() if len(choice) > 2):
+            return refused(ctx, request, token, "UI-REQUEST-TOO-LARGE", 413)
+        try:
+            saved = await run_in_threadpool(lambda: review.submit(
+                choices, current, actor_id=admin, former={n: chosen.get(n, "") for n in choices}))
         except ValueError:
-            return show(request, token, wanted=page_number, notes=stale, status=409)
+            return show(request, token, wanted=page_number, staged=staged,
+                        notes=(("alert", say("METADATA-LIST-STALE")),), status=409)
         ctx.auth.audit_admin_action(admin, "metadata_list_decide", str(saved))
         asked = ""
         apply = getattr(app.state, "metadata_apply", None)

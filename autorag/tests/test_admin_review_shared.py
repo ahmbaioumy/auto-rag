@@ -1,102 +1,109 @@
+"""POINT-24: the shared review list - the contract and its page."""
 from __future__ import annotations
 
 import unittest
 from pathlib import Path
 
-from autorag.engine.admin_review import (
-    ReviewRow, ReviewDecision, apply_head, undo_head, decision_counts,
-    changed_rows, validate_submitted,
-)
+from autorag.engine.admin_review import (OUT, OWN, ReviewDecision, ReviewRow, apply_head, carried_text, decision_counts,
+                                         read_form, undo_head)
+from autorag.engine.loop_string_values import load
 from autorag.ui.admin_review_view import render_review
 
 
-def row(item_id: str, *, needs_own_look: bool = False, proposal: str | None = "new") -> ReviewRow:
-    return ReviewRow(item_id=item_id, kind="text", shown_value=proposal or "", old_value="old",
-                     evidence="evidence", effect="effect", choices=(), dependency="ready",
-                     may_tick_from_head=not needs_own_look and proposal is not None,
-                     tick_reason="needs own look" if needs_own_look else "",
-                     may_cross_from_head=True, cross_reason="", source_revision="s1",
-                     proposal_revision="p1", former_answer_revision="a1", proposal=proposal)
+def t(key, **values):
+    return load()[key].format(**values)
 
 
-class AdminReviewSharedTests(unittest.TestCase):
-    def test_header_does_not_stage_an_unshown_row(self):
-        rows = (row("shown"), row("other-page"))
-        staged = apply_head(rows, {"shown"}, "accept")
-        self.assertEqual(set(staged), {"shown"})
+def row(item_id: str, **change) -> ReviewRow:
+    return ReviewRow(**{"item_id": item_id, "name": "name " + item_id, "value": "new " + item_id, "proposal": "take",
+                        "proposal_revision": "p1", "choices": (("b", "Other"),), "unused": True, "later": True,
+                        **change})
 
-    def test_head_only_shown_rows_skips_own_look_and_hand_choice_wins(self):
-        rows = (row("a"), row("b", needs_own_look=True), row("c"))
-        staged = apply_head(rows, {"a", "b", "c"}, "accept", {"c": ReviewDecision("kept_old")})
-        self.assertEqual(staged["a"].kind, "accepted")
-        self.assertNotIn("b", staged)
-        self.assertEqual(staged["c"].kind, "kept_old")
-        self.assertEqual(decision_counts(rows, staged)["need_own_look"], 1)
 
-    def test_later_head_action_replaces_prior_head_but_not_hand_choice(self):
+def form(*rows, **marks):
+    made = {}
+    for one in rows:
+        made.update({"r:" + one.item_id: one.revision, "w:" + one.item_id: one.value, "h:" + one.item_id: ""})
+    made.update({key.replace("_", ":", 1): value for key, value in marks.items()})
+    return made
+
+
+def page(rows, shown, staged, **more):
+    return render_review(rows, shown, staged, action="/x", csrf="tok", t=t, **more)
+
+
+class SharedList(unittest.TestCase):
+    def test_the_head_marks_only_shown_rows_skips_own_look_and_a_hand_choice_wins(self):
+        rows = (row("a"), row("b", tick_reason="rows differ"), row("c"), row("d"))
+        hand = {"c": ReviewDecision("corrected", "b", "hand", rows[2].revision)}
+        staged = apply_head(rows, ["a", "b", "c"], "accept", hand)
+        self.assertEqual({k: v.kind for k, v in staged.items()}, {"a": "accepted", "c": "corrected"})
+        self.assertEqual(decision_counts(rows, staged), {"accepted": 1, "corrected": 1, "refused": 0, "left_out": 0,
+                                                         "later": 0, "open": 1, "need_own_look": 1})
+        self.assertEqual(list(undo_head(staged, ["a", "c"])), ["c"])
+
+    def test_a_cross_is_its_own_state_and_not_open(self):
         rows = (row("a"), row("b"))
-        staged = apply_head(rows, {"a", "b"}, "accept")
-        staged["b"] = ReviewDecision("kept_old", "old", "s1", "p1", "a1")
-        result = apply_head(rows, {"a", "b"}, "cross", staged)
-        self.assertEqual(result["a"].kind, "open")
-        self.assertEqual(result["b"].kind, "kept_old")
+        staged = read_form(form(*rows, d_a="cross"), rows).staged
+        self.assertEqual(staged["a"].kind, "refused")
+        counts = decision_counts(rows, staged)
+        self.assertEqual((counts["refused"], counts["open"]), (1, 1))
+        self.assertIn("not correct 1, open 1", page(rows, ["a", "b"], staged))
 
-    def test_undo_and_cross_remains_open_without_correction(self):
-        target = ReviewRow(**{**row("a").__dict__, "choices": ("one", "two")})
-        staged = apply_head((target,), {"a"}, "cross")
-        self.assertEqual(staged["a"].kind, "open")
-        html = render_review((target,), {"a"}, staged, 1, "Save", "Tick shown", "Cross shown",
-                             lambda key: "I do not know yet" if key == "ADMIN-REVIEW-UNKNOWN" else key)
-        self.assertIn("I do not know yet", html)
-        self.assertIn('name="choice:a"', html)
-        self.assertEqual(undo_head(staged, {"a"}), {})
+    def test_behind_the_cross_a_choice_do_not_use_later_or_own_text(self):
+        rows = (row("a"), row("b"), row("c", text_label="Own"), row("d"))
+        staged = read_form(form(*rows, d_a="cross", v_a="b", d_b="cross", v_b=OUT, d_c="cross", t_c=" mine ",
+                                d_d="cross", v_d="__later"), rows).staged
+        self.assertEqual([(staged[k].kind, staged[k].value) for k in "abcd"],
+                         [("corrected", "b"), ("left_out", ""), ("corrected", OWN + "mine"), ("later", "")])
+        self.assertEqual(read_form(form(rows[2], t_c="  "), rows).staged, {})  # an empty correction stays open
 
-    def test_no_proposal_cannot_tick(self):
-        target = row("a", proposal=None)
-        self.assertEqual(apply_head((target,), {"a"}, "accept"), {})
-        html = render_review((target,), {"a"}, {}, 1, "Save", "Tick shown", "Cross shown",
-                             lambda key: "No supported proposal" if key == "ADMIN-REVIEW-NO-PROPOSAL" else key)
-        self.assertNotIn('name="row_action:a" value="accept"', html)
-        self.assertIn("No supported proposal", html)
-
-    def test_forged_id_and_hidden_page_ids_are_rejected(self):
-        target = row("a")
+    def test_no_proposal_no_tick(self):
+        rows = (row("a", proposal=None),)
+        self.assertEqual(apply_head(rows, ["a"], "accept"), {})
+        html = page(rows, ["a"], {})
+        self.assertNotIn('name="d:a"', html)
+        self.assertNotIn('name="head"', html)
+        self.assertIn('name="v:a"', html)
         with self.assertRaises(ValueError):
-            validate_submitted((target,), {"a", "forged"}, {"a": ReviewDecision("accepted")})
+            read_form(form(*rows, d_a="accept"), rows)
 
-    def test_server_rejects_head_tick_for_own_look_row(self):
-        target = row("a", needs_own_look=True)
-        decision = ReviewDecision("accepted", "new", "s1", "p1", "a1", "head")
-        with self.assertRaises(ValueError):
-            validate_submitted((target,), {"a"}, {"a": decision})
+    def test_forged_requests(self):
+        rows = (row("a", tick_reason="look"), row("b"))
+        for forged in ({"d_a": "accept", "h_a": "accept"}, {"v_b": "nonsense"}, {"d_b": "cross", "t_b": "text"}):
+            with self.assertRaises(ValueError, msg=forged):
+                read_form(form(*rows, **forged), rows)
+        state = read_form(form(row("never-shown"), d_never="x"), rows)
+        self.assertEqual((state.staged, len(state.changed)), ({}, 1))
 
-    def test_changed_revision_prevents_any_save(self):
-        target = row("a")
-        with self.assertRaises(ValueError):
-            validate_submitted((target,), {"a"}, {"a": ReviewDecision("accepted", source_revision="s2")})
+    def test_a_row_changed_meanwhile_is_dropped_and_named_the_others_stay(self):
+        before = (row("a"), row("b"))
+        sent = form(*before, d_a="accept", d_b="accept")
+        state = read_form(sent, (row("a", proposal_revision="p2", value="other"), before[1]))
+        self.assertEqual(list(state.staged), ["b"])
+        self.assertEqual(state.changed, (("name a", "new a", "other"),))
 
-    def test_revision_comparison_names_changed_rows(self):
-        self.assertEqual(changed_rows((row("a"),), {"a": ("s2", "p1", "a1")}), ("a",))
+    def test_choices_of_other_pages_travel_with_origin_and_revision(self):
+        rows = (row("a"), row("b"))
+        first = apply_head(rows, ["a"], "accept")
+        second = read_form({**form(rows[1], d_b="cross"), "staged": carried_text(first, ["b"])}, rows)
+        self.assertEqual((second.staged["a"].kind, second.staged["a"].origin, second.staged["a"].revision),
+                         ("accepted", "head", rows[0].revision))
+        html = page(rows, ["b"], second.staged, page=2, pages=2)
+        self.assertNotIn('name="r:a"', html)
+        self.assertIn("accepted", html)
+        self.assertIn("correct 1, not correct 1, open 0", html)
 
-    def test_choices_stay_staged_when_rendering_a_later_page(self):
-        staged = {"a": ReviewDecision("corrected", "fixed", "s1", "p1", "a1")}
-        html = render_review((row("a"), row("b")), {"b"}, staged, 2, "Save", "Tick shown", "Cross shown")
-        self.assertIn('name="staged:a" value="corrected:fixed"', html)
-        self.assertNotIn('data-review-id="a"', html)
-        self.assertIn('data-review-id="b"', html)
-
-    def test_view_keeps_closed_value_out_and_has_accessible_40px_controls(self):
-        target = row("a")
-        target.closed_column_value = "PRIVATE-CLOSED"
-        html = render_review((target,), {"a"}, {}, 0, "Save", "Tick shown", "Cross shown",
-                             lambda key: key)
+    def test_page_escaped_nothing_ticked_one_red_button_icons_named(self):
+        rows = (row("a", name="<script>x", evidence="<b>"),)
+        html = page(rows, ["a"], {})
+        self.assertNotIn("<script>x", html)
+        self.assertNotIn(" checked", html)
+        self.assertEqual(html.count("<button") - html.count('class="secondary'), 1)
+        for word in ("Correct: &lt;script&gt;x", "Not correct: all rows shown"):
+            self.assertIn(word, html)
         css = (Path(__file__).parents[1] / "ui" / "static" / "app.css").read_text(encoding="utf-8")
         self.assertIn("min-height: 40px", css)
-        self.assertIn('aria-label="Tick shown"', html)
-        self.assertIn('aria-label="Cross shown"', html)
-        self.assertNotIn("PRIVATE-CLOSED", html)
-        self.assertLess(html.index('aria-label="Tick shown"'), html.index('aria-label="Cross shown"'))
-        self.assertLess(html.index('aria-label="Cross shown"'), html.index("Save"))
 
 
 if __name__ == "__main__":

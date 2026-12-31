@@ -13,7 +13,7 @@ from autorag.engine.metadata_contract import MetadataEntry, MetadataField
 from autorag.engine.metadata_exchange import ImportedRow, _message
 
 CHOSEN_FIELDS = ("description", "example", "unit", "code_meanings", "other_names")
-ACTIONS = ("take", "keep", "clear")
+ACTIONS = ("take", "keep", "clear", "own")
 
 
 class MetadataReviewService:
@@ -105,8 +105,10 @@ class MetadataReviewService:
             chosen = dict(db.execute("SELECT row_number,action FROM history WHERE upload_id=? ORDER BY id", (found[0],)))
         return current, compare_rows(found[1], current), chosen
 
-    def submit(self, choices: Mapping[int, tuple[str, str]], entries: Sequence[MetadataEntry], *, actor_id: str) -> int:
-        """row number -> (take | keep | clear, the hash the admin saw). All or nothing; returns the rows taken."""
+    def submit(self, choices: Mapping[int, tuple[str, ...]], entries: Sequence[MetadataEntry], *, actor_id: str,
+               former: Mapping[int, str] | None = None) -> int:
+        """row number -> (take | keep | clear | own, the hash the admin saw, the own text). `former`: what had been
+        chosen for each row when it was shown. All or nothing; returns the rows taken."""
         with self._connect() as db:
             found = self._upload(db)
             if found is None:
@@ -116,13 +118,18 @@ class MetadataReviewService:
             by_id = {e.item_id: e for e in current}
             compared = {row.row_number: row for row in compare_rows(found[1], current).rows}
             taken = 0
-            for number, (action, seen) in sorted(choices.items()):
+            for number, (action, seen, *typed) in sorted(choices.items()):
                 if action not in ACTIONS:
                     raise ValueError(_message("stale_comparison"))
                 if db.execute("SELECT 1 FROM history WHERE upload_id=? AND row_number=? AND row_hash=? AND action=? AND"
                               " id=(SELECT MAX(id) FROM history WHERE upload_id=? AND row_number=?)",
                               (upload_id, number, seen, action, upload_id, number)).fetchone():
                     continue  # the same click again
+                if former is not None:
+                    last = db.execute("SELECT action FROM history WHERE upload_id=? AND row_number=? ORDER BY id DESC LIMIT 1",
+                                      (upload_id, number)).fetchone()
+                    if (last[0] if last else "") != former.get(number, ""):
+                        raise ValueError(_message("stale_comparison"))  # another admin chose meanwhile
                 row = compared.get(number)
                 if row is None or row.comparison_hash != seen or row.item_id is None or row.group == "double":
                     raise ValueError(_message("stale_comparison"))
@@ -131,6 +138,14 @@ class MetadataReviewService:
                     written = [(name, getattr(entry, name).value, None) for name in CHOSEN_FIELDS
                                if getattr(entry, name).approved]
                     db.execute("DELETE FROM chosen WHERE item_id=?", (entry.item_id,))
+                elif action == "own":
+                    text = typed[0].strip() if typed else ""
+                    if not text:
+                        raise ValueError(_message("stale_comparison"))
+                    written = [("description", entry.description.value, text)]
+                    db.execute("INSERT OR REPLACE INTO chosen VALUES (?,?,?,?)",
+                               (entry.item_id, "description", text, entry.content_revision))
+                    taken += 1
                 else:
                     if row.group not in TAKABLE:
                         raise ValueError(_message("stale_comparison"))

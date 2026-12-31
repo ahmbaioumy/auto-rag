@@ -1,4 +1,5 @@
 """The pages of the description list: nothing preselected, escaped, one red button, the upload read without a package."""
+from autorag.engine.admin_review import ReviewRow
 from autorag.engine.loop_string_values import load
 from autorag.ui.metadata_list_pages import _parts
 from autorag.ui.metadata_list_view import review_page, upload_page
@@ -8,16 +9,17 @@ def t(key, **values):
     return load()[key].format(**values)
 
 
-ROW = {"row_number": 1, "comparison_hash": "a" * 64, "group": "changed", "item": "<b>", "place": "calls",
-       "takable": True, "own": True, "example": "001",
-       "changes": [{"field": "unit", "old": None, "new": "<script>", "replaces_own_text": False}]}
+ROW = ReviewRow(item_id="1", name="<b> in calls", value="<script>", effect="Kept as the unit of this column.",
+                evidence="001", proposal="take", unused=True, later=True, source_revision="a" * 16)
 
 
 def test_review_page_is_escaped_unticked_and_has_one_red_button():
-    html = review_page({"rows": [ROW], "counts": {"changed": 1}, "eligible_count": 1, "sources": (None,)}, "tok", t)
-    assert "<script>" not in html and "<b>" not in html and " checked" not in html
-    assert html.count('value="take"') == 2 and html.count('value="keep"') == 2 and html.count('value="clear"') == 1
-    assert html.count("<button") - html.count('class="secondary"') == 1
+    html = review_page({"rows": [ROW], "shown_ids": ["1"], "counts": {"changed": 1}, "sources": (None,)}, "tok", t)
+    assert "<script>" not in html.replace('<script src="/static/admin-review.js" defer></script>', "")
+    assert "<b>" not in html and " checked" not in html
+    assert html.count('value="accept"') == 2 and html.count('value="cross"') == 2  # the row and the head
+    main = html.split("<details><summary>" + t("METADATA-LIST-ANOTHER"))[0]
+    assert main.count("<button") - main.count('class="secondary') == 1
     assert t("METADATA-LIST-EFFECT-UNIT") in html
 
 

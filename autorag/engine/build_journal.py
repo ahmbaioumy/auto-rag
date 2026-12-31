@@ -98,8 +98,27 @@ class BuildJournal:
                       clicks: int = 0) -> str:
         """One transaction. `replace`: another answer than the one that holds suspends it and every answer that was given
         on top of it (questions that depend on this one). The same answer again changes nothing and is not counted."""
-        chosen = None if selected is None else json.dumps(tuple(selected))
         with self._connect() as db:
+            return self._submit(db, question_id, proposal_hash, actor_id, verbatim, choice_id, selected, confirmed_hash,
+                                replace, clicks)
+
+    def submit_answers(self, answers: Iterable[tuple[str, str, str, str, str]], actor_id: str) -> None:
+        """Several answers of one page: (question id, proposal hash, the answer id that held when it was shown, verbatim,
+        choice id). One transaction: when another answer holds meanwhile, nothing at all is saved."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            clicks = 1
+            for question_id, proposal_hash, former, verbatim, choice_id in answers:
+                held = db.execute("SELECT answer_id FROM answers WHERE question_id=? AND suspended=0 ORDER BY rowid DESC"
+                                  " LIMIT 1", (question_id,)).fetchone()
+                if (held[0] if held else "") != former:
+                    raise ValueError("answered_meanwhile")
+                self._submit(db, question_id, proposal_hash, actor_id, verbatim, choice_id, None, None, True, clicks)
+                clicks = 0
+
+    def _submit(self, db, question_id, proposal_hash, actor_id, verbatim, choice_id, selected, confirmed_hash, replace,
+                clicks) -> str:
+            chosen = None if selected is None else json.dumps(tuple(selected))
             question = db.execute("SELECT proposal_hash,state FROM questions WHERE question_id=?", (question_id,)).fetchone()
             if question is None or question[0] != proposal_hash or question[1] == "superseded":
                 raise ValueError("stale_or_unknown_question")

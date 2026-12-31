@@ -8,7 +8,6 @@ settings:
   metadata_exchange.largest_description_text_characters: ["Longest text in one cell of the list", "A longer text in one cell is refused with a message.", "Longer descriptions are taken.", "Long descriptions must be shortened."]
   metadata_exchange.regional_csv_delimiter: ["Sign between the fields of a CSV list", "Use the sign your spreadsheet program expects when it opens a CSV file.", "A comma, as in English settings.", "Another sign, as in many regional settings."]
   metadata_exchange.items_per_metadata_list_page: ["Rows on one page of the list", "How many rows of an uploaded list are shown at once.", "Fewer pages, each one longer.", "More pages, each one shorter."]
-  metadata_exchange.metadata_bulk_review_scope: ["What the button for all rows covers", "The rows that the choice for all rows applies to.", "Only the rows of the page you see.", "The rows of every page."]
   web_read.enabled: ["Read web pages", "A Build reads the web addresses added on the Sources page.", "The added pages are read at the next Build.", "No connection to any page is tried."]
   web_read.allow_internet: ["Allow addresses on the internet", "Addresses outside your company network may be read.", "Pages on the internet can be added and read.", "Only addresses of the company network or this computer are read."]
   web_read.max_page_bytes: ["Largest web page that is read", "A larger page is named on the Sources page and not read.", "Larger pages are read and take longer.", "More pages are left out as too large."]

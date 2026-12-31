@@ -75,7 +75,8 @@ def field(ctx: AdminContext, name: str, label: str, kind: str = "text", autocomp
         ident, _t(ctx, label), ident, _escape(name), kind, autocomplete)
 
 
-async def guard(ctx: AdminContext, request: Request, post: bool) -> tuple[str, str, dict[str, str]] | Response:
+async def guard(ctx: AdminContext, request: Request, post: bool,
+                limit_key: str = "") -> tuple[str, str, dict[str, str]] | Response:
     """(admin, token, form) or the refusal: another computer 403; not signed in -> sign-in page; POST: too large 413, wrong
     origin or CSRF 403; not an administrator 403."""
     if not ctx.this_computer(request):
@@ -86,7 +87,7 @@ async def guard(ctx: AdminContext, request: Request, post: bool) -> tuple[str, s
         return RedirectResponse("/login", status_code=303)
     data: dict[str, str] = {}
     if post:
-        found = await _request_form(request, ctx.config, _LIMIT_KEY)
+        found = await _request_form(request, ctx.config, limit_key or _LIMIT_KEY)
         if found is None:
             return _error_response(ctx.config, request, "UI-REQUEST-TOO-LARGE", 413)
         if not _post_is_same_origin(request, found, ctx.sessions):

@@ -223,8 +223,6 @@ shown:
   metadata_exchange.items_per_metadata_list_page:
     min: 1
     max: 1000
-  metadata_exchange.metadata_bulk_review_scope:
-    choices: [current_page, all_pages]
 left_out:
   - reason: "Said per table; the page for it comes later, until then the question on the update page covers it."
     settings:
