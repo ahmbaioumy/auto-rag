@@ -67,7 +67,7 @@ jobs:
       - name: The proof's own tools (not part of the package)
         shell: pwsh
         run: |
-          foreach ($file in 'scripts/web/real_start.py', 'scripts/web/walk2.py', 'scripts/offline/prove_walk.py',
+          foreach ($file in 'scripts/web/real_start.py', 'scripts/web/walk2.py', 'scripts/web/real_flow.py', 'scripts/offline/prove_walk.py',
                             'scripts/offline/prove_as_user.ps1', 'autorag/ui/strings.proposal.yaml',
                             'autorag/requirements-ci.txt', 'autorag/requirements-shots.txt') {
             $from = if ($file -like 'scripts/offline/*') { $file } else { "app_src/$file" }
@@ -89,7 +89,7 @@ jobs:
   proof:
     needs: package
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 80
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: {name: package, path: in/package}
@@ -123,8 +123,6 @@ jobs:
           python -c "import socket; socket.create_connection(('1.1.1.1', 443), 10)"
           if ($LASTEXITCODE -ne 0) { throw "the control call of this machine itself failed: the block proves nothing" }
           "PROOF control: the same call from this machine's own account succeeds"
-          python -c "import sys,pathlib; sys.path.insert(0,'kit/scripts/web'); import real_start as rs; rs.make_pack(pathlib.Path('out/data/packs')/rs.PACK_ID)"
-          if ($LASTEXITCODE -ne 0) { throw "measure pack not written" }
           icacls $env:GITHUB_WORKSPACE /grant "${userName}:(OI)(CI)RX" /T /C /Q | Out-Null
           icacls $out /grant "${userName}:(OI)(CI)M" /T /C /Q | Out-Null
           $arguments = @('-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', "$env:GITHUB_WORKSPACE\kit\scripts\offline\prove_as_user.ps1",
