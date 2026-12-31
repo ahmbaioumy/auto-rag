@@ -180,6 +180,16 @@ class SqlFacts:
                                               f"FROM {{table}} GROUP BY {','.join(c[i] for i in column_ids)})")
         return None if found is None else (int(found[0][0]), int(found[0][1]))
 
+    def numbered_within(self, table_id, column_id, number_id) -> bool:
+        """Whether `number_id` counts the lines of each value of `column_id` 1, 2, 3 and so on."""
+        _path, _source, columns = self.locate(table_id)
+        if column_id not in columns or number_id not in columns or not self.countable(column_id):
+            return False
+        found = self._ask(table_id, lambda c: (
+            f"SELECT COUNT(*) FROM (SELECT 1 FROM {{table}} GROUP BY {c[column_id]} HAVING MIN({c[number_id]}) IS NOT 1 "
+            f"OR MAX({c[number_id]}) IS NOT COUNT(*) OR COUNT(DISTINCT {c[number_id]}) IS NOT COUNT(*))"))
+        return found is not None and int(found[0][0]) == 0
+
     def repeats(self, table_id, column_id, ignore):
         _path, _source, columns = self.locate(table_id)
         if not self.countable(column_id) or column_id not in columns:

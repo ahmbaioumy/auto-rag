@@ -465,10 +465,10 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
                                                                and all(countable(i) for i in c.ids()))]
         if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
             record = found
-        if not record and repeat == "collapse_equal_same_identity":  # equal lines are one: the whole line is its number
+        if not record and not daily and repeat == "collapse_equal_same_identity":  # equal lines are one: the whole line is its number
             record = [c for c in columns if set(member_ids) <= set(c.members)
                       and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
-        if not record:  # no number is declared: the columns that tell the lines apart, together
+        if not record and not daily:  # no number is declared: the columns that tell the lines apart, together
             record = _line_key(columns, member_ids, facts)
     # no number and no such columns: the lines are counted as they are, one each (the admin said one line is one event)
     as_they_are = not record and row_kind == "event" and (identity_question is None or refused) and repeat == "keep_all"

@@ -613,17 +613,16 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
 
 
 def _parts_of_one(canonical, facts, walker) -> bool:
-    """Whether a small whole number beside the column tells its repeated lines apart in every list (a leg of a call, a
+    """Whether a whole number beside the column counts its repeated lines 1, 2, 3 in every list (a leg of a call, a
     line of an order): then the column names the call or the order, not the line."""
-    different = getattr(facts, "different", None)
-    if different is None:
+    numbered = getattr(facts, "numbered_within", None)
+    if numbered is None:
         return False
     for table_id, column in canonical.members.items():
         package = walker.by_id[table_id].package
         others = [x for x in package.payload.columns if x.type.kind == "int"
                   and x.resource.id != column.resource.id]
-        found = [different(table_id, [column.resource.id, other.resource.id]) for other in others]
-        if not any(f is not None and f[0] == f[1] for f in found):
+        if not any(numbered(table_id, column.resource.id, other.resource.id) for other in others):
             return False
     return True
 
