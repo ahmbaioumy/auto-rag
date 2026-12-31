@@ -70,6 +70,9 @@ env:
     autorag/tests/test_web_source.py
     autorag/tests/test_web_package_adapter.py
     autorag/tests/test_web_proof.py
+    autorag/tests/test_shown_units.py
+    autorag/tests/test_metadata_review.py
+    autorag/tests/test_metadata_build.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py

@@ -120,6 +120,7 @@ Select “New conversation” to start again. Select “Sign out” when you fin
 ## Glossary
 
 - Description list: a file of item names and descriptions that an administrator reviews before a new Build and Publish uses the confirmed text.
+- Unit: seconds, minutes, AED, kg, pieces and the like. A unit you confirmed in the description list stands beside the number after the next Build and Publish; seconds from one minute up also as h:mm:ss. Without a confirmed unit the number stands alone. The app never guesses a unit.
 - AI model: the part of the app that can help read a question.
 - AI profile: how much the app asks of the AI model, chosen to fit this PC.
 - Token: a piece of a word; the length of what an AI reads or writes is counted in tokens.
