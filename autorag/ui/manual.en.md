@@ -117,9 +117,9 @@ What you say Yes to is saved for you only. The next time you are asked again wit
 
 ### Read live or from the knowledge layer
 
-Under each figure the app says where it comes from: “Read live from the source at 14:32” or “From the knowledge layer of 30 Dec 07:00”.
+Under each figure the app says where it comes from: read live from the source, with the time of reading (for example 14:32), or from the knowledge layer, with the day and time of that copy (for example 30 Dec 07:00).
 
-An administrator decides this with one switch: Settings, chat, “Read every figure live from the source”. It asks for a second yes, and the page shows who changed it last. It works from the next question; no restart and no new Build.
+An administrator decides this with one switch: Settings, chat, then the switch Read every figure live from the source. It asks for a second yes, and the page shows who changed it last. It works from the next question; no restart and no new Build.
 
 - Only an SQL Server database can be read live. For files and documents the knowledge layer is used, and the answer says so.
 - If the source cannot be reached or is too slow, you get a message and no number. The app never shows the older copy in its place.
