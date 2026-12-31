@@ -269,17 +269,30 @@ def row_of(page, item: str):
     return page.locator("main tbody tr").filter(has=page.locator("th", has_text=item)).first
 
 
+def head(page, value: str) -> None:
+    page.locator(f"button[name=head][value={value}]").click()
+
+
 def counts(page) -> str:
     return " | ".join(page.locator("ul.metadata-counts li").all_inner_texts()) or page.locator("main").inner_text()[:600]
 
 
 def save(pages: Pages) -> None:
-    pages.press(pages.page.get_by_role("button", name=rs.text("METADATA-LIST-SAVE"), exact=True))
+    pages.press(pages.page.locator("#admin-review-form button[name=save]"))
 
 
 def answer_rest(pages: Pages, data_root: Path) -> int:
     page, clicks = pages.page, 0
     for _ in range(60):
+        if page.locator(wb.ROWS_FORM).count():
+            def choose(ident, title, text, values):
+                if "Call_date" in text and "no" in values:  # a date with a time names no job: a person says no
+                    return "no"
+                return next((v for v in ("yes", "right", "event", "leave", "separate") if v in values),
+                            next(v for v in values if v != "dont_know"))
+            clicks += wb.answer_rows(page, choose) + 1
+            pages.press(page.locator(f"{wb.ROWS_FORM} button[name=save]"))
+            continue
         if not page.locator("input[name=question_id]").count():
             break
         if page.locator("input[name^='include:']").count():
@@ -411,7 +424,7 @@ def small_topic(pages: Pages, url: str, work: Path, out: Path, topic: str, data_
     fill(csv, again, {})
     upload(pages, url, again)
     print("CSV ROUND TRIP " + counts(page), flush=True)
-    changed = page.locator("main tbody tr[data-group=changed]").count()
+    changed = page.locator("main tbody tr[data-tick='1']").count()
     if changed:
         pages.finding("csv", f"{changed} untouched rows count as changed after the spreadsheet saved the CSV")
     pages.look("csv-untouched", own=False)
@@ -419,7 +432,7 @@ def small_topic(pages: Pages, url: str, work: Path, out: Path, topic: str, data_
     fill(xlsx, filled, edits_of(t))
     upload(pages, url, filled)
     print("FILLED " + counts(page), flush=True)
-    if page.locator("main input[type=radio]:checked").count():
+    if page.locator("main tbody input[type=radio]:checked").count():
         pages.finding("list", "something is ticked before the admin did it")
     pages.look("list-filled")
     app.stop()  # a restart between upload and choice
@@ -429,15 +442,17 @@ def small_topic(pages: Pages, url: str, work: Path, out: Path, topic: str, data_
     if not page.locator("main tbody tr").count():
         pages.finding("restart", "the upload is gone after a restart")
     save(pages)
-    if rs.text("METADATA-LIST-NOTHING-CHOSEN") not in page.locator("main").inner_text():
+    if rs.text("ADMIN-REVIEW-NOTHING") not in page.locator("main").inner_text():
         pages.finding("save", "Save with nothing ticked does not say so")
-    for item in t["x"]:
-        row_of(page, item).locator("input[value=keep]").check()
     contradicting = row_of(page, "note")
-    if contradicting.get_attribute("data-group") != "contradicting":
-        pages.finding("contradiction", "a unit on a text column is not marked")
-    contradicting.locator("input[value=take]").check()
-    page.check("input[name=bulk][value=take]")
+    if contradicting.get_attribute("data-tick") != "0" or not contradicting.locator(".ar-own").count():
+        pages.finding("contradiction", "a unit on a text column is not marked for an own look")
+    head(page, "accept")
+    if contradicting.locator("input[value=accept]").is_checked():
+        pages.finding("contradiction", "the head tick ticked a row that needs an own look")
+    contradicting.locator("input[value=accept]").check()
+    for item in t["x"]:
+        row_of(page, item).locator("input[value=cross]").check()
     pages.look("list-chosen")
     save(pages)
     pages.look("list-saved")
@@ -490,15 +505,252 @@ def big(pages: Pages, url: str, out: Path, data_root: Path) -> None:
     began = time.monotonic()
     upload(pages, url, filled)
     print(f"UPLOAD SECONDS {time.monotonic() - began:.0f} " + counts(page), flush=True)
-    page.check("input[name=bulk][value=take]")
+    head(page, "accept")  # one page of the list; the whole file is measured by the topic "ticks"
     began = time.monotonic()
     save(pages)
     print(f"SAVE SECONDS {time.monotonic() - began:.0f} "
           + " ".join(page.locator("main").inner_text().split())[:300], flush=True)
     after = open_questions(data_root)
     print(f"QUESTIONS AFTER {len(after)}", flush=True)
-    print(f"CLICKS without: {len(before)} questions; with the list: 5 (download, choose file, upload, take all, save)"
+    print(f"CLICKS without: {len(before)} questions; with the list: 5 (download, choose file, upload, head tick, save) per page"
           f" + {len(after)} questions", flush=True)
+
+
+# ---------------------------------------------------------------- the tick / X list (POINT-24)
+def saved_rows(data_root: Path) -> int:
+    with contextlib.closing(sqlite3.connect(data_root / "metadata-review.sqlite")) as db:
+        return db.execute("SELECT COUNT(DISTINCT upload_id || '/' || row_number) FROM history").fetchone()[0]
+
+
+def described(book_path: Path, target: Path, word: str) -> Path:
+    from openpyxl import load_workbook
+
+    book = load_workbook(book_path)
+    sheet = book.active
+    headings = [c.value for c in sheet[1]]
+    for line in sheet.iter_rows(min_row=2):
+        name = line[headings.index("item")].value
+        line[headings.index("description")].value = f"{word} {name}"
+        if name == "made_on":
+            line[headings.index("unit")].value = "minutes"  # a unit on a date: the admin's own look is needed
+    book.save(target)
+    return target
+
+
+def text_of(page) -> str:
+    return " ".join(page.locator("main").inner_text().split())
+
+
+def marked(page, value: str) -> int:
+    return page.locator(f"tbody .ar-marks input[value={value}]:checked").count()
+
+
+def shots(page, out: Path, name: str) -> None:
+    """One screen as the admin sees it, the table at the top: desktop and phone."""
+    for width, height in ((1100, 900), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.locator("#admin-review-form table").evaluate("e => e.scrollIntoView()")
+        page.screenshot(path=str(out / f"tick-{name}-{width}.png"))
+    page.set_viewport_size({"width": 1100, "height": 900})
+
+
+def go_page(pages: Pages, number: int) -> None:
+    pages.press(pages.page.locator(f".ar-pages button[value='{number}']").first)
+
+
+def ticks(pages: Pages, url: str, out: Path, data_root: Path, browser, password: str) -> None:
+    page = pages.page
+    page.set_viewport_size({"width": 1100, "height": 900})
+    first = download(pages, url, out, "xlsx")
+    upload(pages, url, described(first, out / "one.xlsx", "what is meant by"))
+    total = page.locator("tbody tr[data-row]").count()
+    numbers = page.locator(".ar-pages").first.locator("button").count() or 1
+    print(f"ROWS ON A PAGE {total}, PAGES {numbers}", flush=True)
+    if marked(page, "accept") or marked(page, "cross"):
+        pages.finding("list", "something is ticked before the admin did it")
+    page.locator("#admin-review-form table").evaluate("e => e.scrollIntoView()")
+    heights = page.eval_on_selector_all("tbody tr[data-row]", "els => els.map(e => e.getBoundingClientRect().height)")
+    seen = page.eval_on_selector_all("tbody tr[data-row]", "els => els.filter(e => e.getBoundingClientRect().bottom <= 900).length")
+    head_height = page.eval_on_selector("thead tr", "e => e.getBoundingClientRect().height")
+    print(f"ROWS ON ONE SCREEN 1100x900: {seen}; row heights {sorted(set(round(h) for h in heights))}; head {head_height:.0f}",
+          flush=True)
+    if seen < 10:
+        pages.finding("rows", f"only {seen} rows on one screen at 1100 x 900")
+    sizes = page.eval_on_selector_all("tbody tr:first-child .ar-i", "els => els.map(e => e.getBoundingClientRect())")
+    if len(sizes) != 2 or min(min(b["width"], b["height"]) for b in sizes) < 40 or abs(sizes[0]["y"] - sizes[1]["y"]) > 2:
+        pages.finding("icons", f"the two icons of a row: {sizes}")
+    shots(page, out, "1-before")
+    pages.look("before")
+    page.evaluate("window.__same_page = true")
+    head(page, "accept")
+    if not page.evaluate("window.__same_page === true"):
+        pages.finding("script", "the head tick reloaded the page")
+    own = page.locator("tbody tr[data-tick='0']").count()
+    print(f"HEAD TICK: {marked(page, 'accept')} ticked, {own} skipped; Save says: "
+          + page.locator("button[name=save]").inner_text(), flush=True)
+    if marked(page, "accept") != total - own:
+        pages.finding("head", "the head tick did not mark exactly the rows without an own look")
+    shots(page, out, "2-after-head-tick")
+    row = page.locator("tbody tr[data-tick='1']").first
+    row.locator(".ar-cross input").check()
+    if not row.locator(".ar-fix").is_visible():
+        pages.finding("cross", "the X does not open the choices")
+    shots(page, out, "3-after-x")
+    head(page, "undo")
+    if marked(page, "accept") or marked(page, "cross") != 1:
+        pages.finding("undo", "Undo did not take back the head marks only")
+    own_row = page.locator("tbody tr:has(.ar-own)").first
+    if own_row.count():
+        own_row.evaluate("e => e.scrollIntoView()")
+        for width, height in ((1100, 900), (390, 844)):
+            page.set_viewport_size({"width": width, "height": height})
+            own_row.evaluate("e => e.scrollIntoView()")
+            page.screenshot(path=str(out / f"tick-4-own-look-{width}.png"))
+        page.set_viewport_size({"width": 1100, "height": 900})
+    else:
+        pages.finding("own", "no row needs an own look")
+
+    page.goto(url + LIST)  # keyboard: the space bar ticks, the arrow goes to the X, the space bar takes it back
+    radio = page.locator("tbody tr[data-tick='1'] .ar-accept input").first
+    radio.focus()
+    page.keyboard.press("Space")
+    ticked = radio.is_checked()
+    page.keyboard.press("ArrowRight")
+    crossed = marked(page, "cross")
+    page.keyboard.press("Space")
+    print(f"KEYBOARD tick {ticked}, arrow to X {crossed == 1}, space takes back {marked(page, 'cross') == 0}", flush=True)
+    if not ticked or crossed != 1 or marked(page, "cross"):
+        pages.finding("keyboard", "tick, X or taking back does not work by keyboard")
+
+    # ---- clicks and seconds, 1,500 rows: one by one (not saved), then with the head tick (saved)
+    page.goto(url + LIST)
+    began, clicks = time.monotonic(), 0
+    for number in range(1, numbers + 1):
+        if number > 1:
+            go_page(pages, number)
+            clicks += 1
+        boxes = page.locator("tbody tr[data-tick='1'] .ar-accept input")
+        for index in range(boxes.count()):
+            boxes.nth(index).check()
+            clicks += 1
+    print(f"MEASURED one by one: {clicks + 1} clicks (with Save), {time.monotonic() - began:.0f} s without the Save; "
+          + page.locator("button[name=save]").inner_text(), flush=True)
+    page.goto(url + LIST)
+    began, clicks = time.monotonic(), 0
+    for number in range(1, numbers + 1):
+        if number > 1:
+            go_page(pages, number)
+            clicks += 1
+        head(page, "accept")
+        clicks += 1
+    print("BEFORE SAVE " + page.locator("button[name=save]").inner_text(), flush=True)
+    save(pages)
+    clicks += 1
+    print(f"MEASURED head tick: {clicks} clicks, {time.monotonic() - began:.0f} s with the Save; rows saved "
+          f"{saved_rows(data_root)}; {text_of(page)[:200]}", flush=True)
+    if clicks > 25:
+        pages.finding("clicks", f"{clicks} clicks for the ordinary case")
+
+    # ---- safe saving
+    upload(pages, url, described(first, out / "two.xlsx", "second meaning of"))
+    context = browser.new_context(viewport={"width": 1100, "height": 900})
+    other = context.new_page()
+    rs.sign_in_on(other, url, "walk_admin", password)
+    other.goto(url + LIST)
+    page.goto(url + LIST)
+    other.locator("tbody tr[data-row] .ar-accept input").nth(0).check()
+    other.locator("tbody tr[data-row] .ar-accept input").nth(1).check()
+    page.locator("tbody tr[data-row] .ar-cross input").nth(0).check()
+    save(pages)
+    before = saved_rows(data_root)
+    rs.press(other, "#admin-review-form button[name=save]")
+    said = text_of(other)
+    print(f"TWO SESSIONS: saved before {before}, after {saved_rows(data_root)}; {said[:300]}", flush=True)
+    if saved_rows(data_root) != before or rs.text("ADMIN-REVIEW-CHANGED")[:30] not in said or marked(other, "accept") != 1:
+        pages.finding("two", "the second save was not refused, or its other choice is gone")
+    other.screenshot(path=str(out / "tick-5-changed-meanwhile.png"))
+
+    page.goto(url + LIST)  # back button: the page from before the save must not save again
+    page.locator("tbody tr[data-row] .ar-cross input").nth(3).check()
+    save(pages)
+    before = saved_rows(data_root)
+    page.go_back()
+    page.wait_for_load_state("load")
+    if page.locator("#admin-review-form button[name=save]").count():
+        save(pages)
+    if saved_rows(data_root) != before:
+        pages.finding("back", "the back button saved again")
+    print(f"BACK BUTTON: saved before {before}, after {saved_rows(data_root)}", flush=True)
+
+    other.goto(url + LIST)  # an update (a new file) between showing and saving
+    other.locator("tbody tr[data-row] .ar-accept input").nth(5).check()
+    upload(pages, url, described(first, out / "three.xlsx", "third meaning of"))
+    before = saved_rows(data_root)
+    rs.press(other, "#admin-review-form button[name=save]")
+    print(f"UPDATE BETWEEN: saved {saved_rows(data_root) - before}; {text_of(other)[:200]}", flush=True)
+    if saved_rows(data_root) != before:
+        pages.finding("update", "a choice on an outdated page was saved")
+
+    for name, script, allowed in (
+            ("unknown row", "f => f.insertAdjacentHTML('beforeend', '<input name=r:99999 value=x><input name=d:99999 value=accept>')", False),
+            ("own look by the head", "f => { const r = f.querySelector('tr[data-tick=\"0\"]'); const i = r.dataset.row; "
+             "f.insertAdjacentHTML('beforeend', `<input name=d:${i} value=accept>`); f.querySelector(`[name=\"h:${i}\"]`).value = 'accept'; }", False)):
+        page.goto(url + LIST)
+        if not page.locator("tbody tr[data-tick='0']").count() and name != "unknown row":
+            continue
+        page.locator("#admin-review-form").evaluate(script)
+        before = saved_rows(data_root)
+        with page.expect_response(lambda r: r.url.endswith("/decide")) as reply:
+            page.locator("#admin-review-form button[name=save]").click()
+        page.wait_for_load_state("load")
+        print(f"FORGED {name}: status {reply.value.status}, saved {saved_rows(data_root) - before}", flush=True)
+        if saved_rows(data_root) != before or reply.value.status not in (400, 409):
+            pages.finding("forged", f"{name} was not refused")
+    context.close()
+
+    for name, options in (("no script", {"viewport": {"width": 1100, "height": 900}, "java_script_enabled": False}),
+                          ("phone", {"viewport": {"width": 390, "height": 844}, "has_touch": True})):
+        context = browser.new_context(**options)
+        own = context.new_page()
+        rs.sign_in_on(own, url, "walk_admin", password)
+        own.goto(url + LIST)
+        rows = own.locator("tbody tr[data-tick='1']")
+        if name == "no script":
+            rs.press(own, "button[name=head][value=accept]")
+            here = marked(own, "accept")
+            rows.nth(0).locator(".ar-cross input").check()
+            opened = rows.nth(0).locator(".ar-fix").is_visible()
+            rs.press(own, ".ar-pages button[value='2']")
+            rs.press(own, "button[name=head][value=accept]")
+            there = marked(own, "accept")
+            rs.press(own, ".ar-pages button[value='1']")
+            kept = (marked(own, "accept"), marked(own, "cross"))
+        else:
+            rows.nth(0).locator(".ar-accept").tap()
+            rows.nth(1).locator(".ar-cross").tap()
+            here, opened = marked(own, "accept"), rows.nth(1).locator(".ar-fix").is_visible()
+            there, kept = 0, (marked(own, "accept"), marked(own, "cross"))
+            own.screenshot(path=str(out / "tick-6-phone-choices.png"))
+            if own.evaluate("document.documentElement.scrollWidth > document.documentElement.clientWidth + 1"):
+                pages.finding("phone", "the page is wider than the phone")
+        before = saved_rows(data_root)
+        rs.press(own, "#admin-review-form button[name=save]")
+        saved = saved_rows(data_root) - before
+        print(f"{name.upper()}: marked {here}, page 2 {there}, back on page 1 {kept}, X opens {opened}, saved {saved}; "
+              f"{text_of(own)[:150]}", flush=True)
+        if not here or not opened or saved < here:
+            pages.finding(name, "ticking and saving does not work")
+        context.close()
+
+    page.goto(url + wb.PATH)
+    for width, height in ((1100, 900), (390, 844)):
+        page.set_viewport_size({"width": width, "height": height})
+        page.screenshot(path=str(out / f"tick-7-questions-{width}.png"), full_page=True)
+    page.set_viewport_size({"width": 1100, "height": 900})
+    began = time.monotonic()
+    clicks = answer_rest(pages, data_root)
+    print(f"MEASURED Build questions of the 10 tables: {clicks} clicks with Finish and Publish, "
+          f"{time.monotonic() - began:.0f} s", flush=True)
 
 
 def main(topic: str, out_arg: str) -> int:
@@ -515,14 +767,14 @@ def main(topic: str, out_arg: str) -> int:
     app = pages = None
     try:
         (work / "data").mkdir()
-        data = {"sql": workshop, "plain": workshop, "excel": library, "big": wide}[topic](work / "data")
+        data = {"sql": workshop, "plain": workshop, "excel": library, "big": wide, "ticks": wide}[topic](work / "data")
         rs.make_pack(work / "packs" / rs.PACK_ID)
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
         root = app_main.app_root(svc)
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
-        model = "" if topic == "big" else stage_model(work)
+        model = "" if topic in ("big", "ticks") else stage_model(work)
         app = rs.App(work / "server.log", url, command=(str(Path(__file__).resolve()), "serve"))
         app.start()
         with sync_playwright() as pw:
@@ -539,7 +791,7 @@ def main(topic: str, out_arg: str) -> int:
             page.fill("#confirm", password)
             pages.press(page.locator("form[action='/first-run'] button[type=submit]"))
             rs.sign_in_on(page, url, "walk_admin", password)
-            connect(pages, url, topic, data)
+            connect(pages, url, "big" if topic == "ticks" else topic, data)
             build(pages, url)
             data_root = next(root.rglob("build_journal.sqlite")).parent
             if topic == "plain":  # the same data without the list: what the chat does by itself
@@ -549,6 +801,8 @@ def main(topic: str, out_arg: str) -> int:
                 chat(pages, url, model, TOPICS["sql"])
             elif topic == "big":
                 big(pages, url, out, data_root)
+            elif topic == "ticks":
+                ticks(pages, url, out, data_root, browser, password)
             else:
                 small_topic(pages, url, work, out, topic, data_root, app, password, model)
             browser.close()
@@ -575,6 +829,6 @@ def main(topic: str, out_arg: str) -> int:
 if __name__ == "__main__":
     if sys.argv[1:] == ["serve"]:
         raise SystemExit(serve())
-    if len(sys.argv) != 3 or sys.argv[1] not in ("sql", "plain", "excel", "big"):
-        raise SystemExit("usage: walk_list.py sql|plain|excel|big output-folder | serve")
+    if len(sys.argv) != 3 or sys.argv[1] not in ("sql", "plain", "excel", "big", "ticks"):
+        raise SystemExit("usage: walk_list.py sql|plain|excel|big|ticks output-folder | serve")
     raise SystemExit(main(sys.argv[1], sys.argv[2]))

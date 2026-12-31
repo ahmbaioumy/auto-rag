@@ -37,7 +37,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Named tests of the list and of what it touches
         shell: pwsh
-        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_metadata_exchange.py autorag/tests/test_metadata_review.py autorag/tests/test_metadata_list_pages.py autorag/tests/test_metadata_build.py autorag/tests/test_build_publish.py autorag/tests/test_build_private.py autorag/tests/test_build_review_pages.py autorag/tests/test_build_review_service.py autorag/tests/test_config.py autorag/tests/test_core_purity.py autorag/tests/test_literal_scan.py
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_admin_review_shared.py autorag/tests/test_metadata_exchange.py autorag/tests/test_metadata_review.py autorag/tests/test_metadata_list_pages.py autorag/tests/test_metadata_build.py autorag/tests/test_build_publish.py autorag/tests/test_build_private.py autorag/tests/test_build_review_pages.py autorag/tests/test_build_review_service.py autorag/tests/test_config.py autorag/tests/test_core_purity.py autorag/tests/test_literal_scan.py
 
   walk:
     runs-on: windows-latest
@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        topic: [sql, plain, excel, big]
+        topic: [sql, plain, excel, big, ticks]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
