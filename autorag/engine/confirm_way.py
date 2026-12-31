@@ -1317,7 +1317,9 @@ class ConfirmWay:
         from autorag.engine.answer_engine import Answer, _Call
 
         e = self.engine
-        instead = getattr(e._tls, "instead", None) if message_id == "CONFIRM-UNSUPPORTED" else None  # noqa: SLF001
+        # no usable reply, or out of time: the app's own reading of the words is offered as it would be without the AI
+        where = {"CONFIRM-UNSUPPORTED": "instead", "CONFIRM-AI-EMPTY": "silent", "CONFIRM-AI-LATE": "silent"}.get(message_id)
+        instead = getattr(e._tls, where, None) if where else None  # noqa: SLF001
         got = instead() if instead is not None else None
         if got is not None:
             return got

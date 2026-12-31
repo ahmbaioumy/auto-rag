@@ -509,7 +509,11 @@ class AiRunner:
             return reply["parsed"]
         except EgressBlockedError:
             raise
-        except Exception:  # late, busy, a broken form, a model that died: no model reading
+        except Exception as error:  # late, busy, a broken form, a model that died: no model reading
+            # why a reply came and went: the kind of fault and the sizes only, never a word of the question or the reply
+            written = [(r.get("timings") or {}).get("predicted_n") for r in trace]
+            logging.getLogger(__name__).warning("ai_no_reply fault=%s pieces_written=%s pieces_allowed=%s seconds=%.1f",
+                                                type(error).__name__, written, max_tokens, time.monotonic() - began)
             if answering and token.is_cancelled():
                 self._stopped_why(token)  # leaving the page or signing out ends the question (AiStopped)
             return None

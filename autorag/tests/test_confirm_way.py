@@ -378,3 +378,16 @@ def test_two_conditions_nobody_said_do_not_put_the_bare_total_first(shop):
     out, _last, _model = _ask(shop, "How many jobs are there?",
                               "SELECT COUNT(*) FROM jobs WHERE state = 'Finished' AND YEAR(opened) = 2019", "guessed")
     assert get_message("CONFIRM-ASSUMED", what="") in _offered(out)[0], _offered(out)
+
+
+def test_no_reply_of_the_ai_leaves_the_apps_own_reading_and_a_refusal_only_without_one(shop):
+    engine = shop[1]
+    engine._tls.silent = lambda: "own reading"  # noqa: SLF001
+    try:
+        for reason in ("CONFIRM-AI-EMPTY", "CONFIRM-AI-LATE"):
+            assert engine._confirm_way._refuse("admin-person", reason) == "own reading"  # noqa: SLF001
+        assert engine._confirm_way._refuse("admin-person", "CONFIRM-MISSING").message_id == "CONFIRM-MISSING"  # noqa: SLF001
+        engine._tls.silent = lambda: None  # noqa: SLF001
+        assert engine._confirm_way._refuse("admin-person", "CONFIRM-AI-EMPTY").message_id == "CONFIRM-AI-EMPTY"  # noqa: SLF001
+    finally:
+        engine._tls.silent = None  # noqa: SLF001

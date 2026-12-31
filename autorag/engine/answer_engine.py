@@ -1112,10 +1112,13 @@ class AnswerEngine:
             after = self._tls.code_after
             if after:  # where the AI's statement cannot be calculated, the app's own reading may still be offered
                 self._tls.instead = lambda: self._offer_reading(question, principal_id, conversation_id, after)
+            if reader is not None:  # the AI says nothing: the app's own reading, without asking the AI a second time
+                self._tls.silent = lambda: self._offer_reading(question, principal_id, conversation_id, after or "",
+                                                               silent=True)
             try:
                 shown = self._confirm_answer(question, principal_id, conversation_id, reader)
             finally:
-                self._tls.instead = None
+                self._tls.instead = self._tls.silent = None
             if shown is not None:
                 return shown
         last = self._plan_way.take_confirmed(principal_id, conversation_id)
@@ -1231,10 +1234,18 @@ class AnswerEngine:
             self._confirm_way.answered_without(key, question)
         return out
 
-    def _offer_reading(self, question: str, principal_id: str, conversation_id: str, after: str) -> Answer | None:
-        """The app's own reading of the question as buttons; never a figure without a click."""
+    def _offer_reading(self, question: str, principal_id: str, conversation_id: str, after: str,
+                       silent: bool = False) -> Answer | None:
+        """The app's own reading of the question as buttons; never a figure without a click. `silent`: the AI gave nothing
+        for this question, so it is not asked again."""
         self._tls.catalogue = None
-        reading = self._plan_way.offer(question, principal_id, conversation_id, after)
+        planner = getattr(self._tls, "planner", None)
+        if silent:
+            self._tls.planner = None
+        try:
+            reading = self._plan_way.offer(question, principal_id, conversation_id, after)
+        finally:
+            self._tls.planner = planner
         if reading is None or not reading.choices:
             return None
         self._confirm_way.forget(principal_id, conversation_id)
