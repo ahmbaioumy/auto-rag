@@ -16,6 +16,17 @@ foreach ($target in '1.1.1.1', 'github.com', 'pypi.org') {
     "PROOF call outside from this user to ${target}: exit=$LASTEXITCODE (not 0 = blocked)"
     if ($LASTEXITCODE -eq 0) { Set-Ready 11 }
 }
+# Start-Process -Credential hands over the caller's environment: give this user the one of their own sign-in, and a
+# PATH with nothing but Windows (none of the build machine's programs may help the package).
+$own = [Environment]::GetFolderPath('UserProfile')
+$env:USERPROFILE = $own
+$env:LOCALAPPDATA = Join-Path $own 'AppData\Local'
+$env:APPDATA = Join-Path $own 'AppData\Roaming'
+$env:TEMP = $env:TMP = Join-Path $env:LOCALAPPDATA 'Temp'
+$env:USERNAME = $me.Name.Split('\')[-1]
+$env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\Wbem"
+New-Item -ItemType Directory -Force $env:TEMP, $env:APPDATA | Out-Null
+"PROOF own folders: profile=$own"
 $env:AUTORAG_QUIET = '1'
 & cmd.exe /d /c "`"$(Join-Path $Package 'Start Auto-RAG.cmd')`""
 $started = $LASTEXITCODE
