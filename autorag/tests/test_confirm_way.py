@@ -421,3 +421,33 @@ def test_a_named_list_the_layer_does_not_hold_gets_its_true_reason_and_no_figure
         assert out.message_id != "CONFIRM-LIST-UNUSED" and not out.choices, out
     finally:
         engine.catalogue_now = now
+
+
+def test_the_whole_name_of_another_column_is_said_to_be_left_out(shop):
+    # "returned units by zone" read as shipped units, and "by zone" left out: nothing said so and one click showed a total
+    _path, engine, user = shop
+    way = engine._confirm_way  # noqa: SLF001
+    engine._tls.catalogue = None  # noqa: SLF001
+    catalogue = engine.catalogue_now()
+    listing = way.way._listing(catalogue, user)  # noqa: SLF001
+
+    def left(question: str) -> set[str]:
+        layer = confirm_way.Layer(catalogue, listing, question)
+        layer.raw["fittings.returned_hours"] = dataclasses.replace(layer.raw["fittings.pieces"], column="returned_hours")
+        layer.shown["fittings.returned_hours"] = {**layer.shown["fittings.pieces"], "name": "returned hours"}
+        form = {"operation": "sum", "column": "jobs.hours", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+        return {what for _name, _kind, what in confirm_way.unused(layer, form)}
+
+    assert "fittings.returned_hours" in left("What is total returned hours?")
+    assert not left("What are the total hours?")
+
+
+def test_a_group_word_of_four_letters_is_said_to_be_left_out(shop):
+    # "by town" read without the split: the column "town" is named, four letters as written
+    _path, engine, user = shop
+    way = engine._confirm_way  # noqa: SLF001
+    engine._tls.catalogue = None  # noqa: SLF001
+    catalogue = engine.catalogue_now()
+    layer = confirm_way.Layer(catalogue, way.way._listing(catalogue, user), "What are the total hours by town?")  # noqa: SLF001
+    form = {"operation": "sum", "column": "jobs.hours", "filters": [], "split": [], "year": 0, "month": 0, "top": 0}
+    assert any(what == "workshops.town" for _name, _kind, what in confirm_way.unused(layer, form))

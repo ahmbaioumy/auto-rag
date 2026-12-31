@@ -667,14 +667,25 @@ def unused(layer: Layer, form: Mapping[str, Any]) -> list[tuple[str, str, Any]]:
     reachable = set(used)
     for table in used:
         reachable |= {k.parent for k in layer.parents(table)}
-    holders = collections.Counter(w for i in layer.shown if i in layer.raw and layer.raw[i].kind == gm.COLUMN
-                                  for w in set(layer.own_words(i)))
+    columns = [i for i, s in layer.shown.items() if s["kind"] == gm.COLUMN and i in layer.raw
+               and layer.raw[i].kind == gm.COLUMN]
+    # a column that a lookup copies into several tables ("zone label") is one name, not several
+    holders = collections.Counter(w for w, _name in {(w, i.split(".", 1)[-1]) for i in columns for w in layer.own_words(i)})
+    # the whole name of another column is said ("returned units"), of any table, and the plan reads something else
+    for identifier in columns:
+        parts = set(name_stems(layer.raw[identifier].column))
+        if identifier not in named and len(parts) > 1 and parts <= layer.said and not parts <= taken \
+                and not parts & spoken_values:
+            found.append((str(layer.shown[identifier]["name"]), "column", identifier))
+            taken |= parts
     tables = {w for t in layer.tables for w in name_stems(t)}
+    # four letters of the word as it is written: the stem of "zone" is shorter than the word
+    long = {stem(w) for w in _TOKEN.findall(layer.question) if len(w) >= 4}
     for identifier, shown in layer.shown.items():
         if shown["kind"] != gm.COLUMN or shown["table"] not in reachable or identifier in named:
             continue
         for word in layer.own_words(identifier):
-            if len(word) >= 4 and word in layer.said and holders[word] <= 2 and word not in taken | tables | spoken_values \
+            if (len(word) >= 4 or word in long) and word in layer.said and holders[word] <= 2 and word not in taken | tables | spoken_values \
                     and not part_of_used(word):
                 found.append((str(shown["name"]), "column", identifier))
                 taken.add(word)
