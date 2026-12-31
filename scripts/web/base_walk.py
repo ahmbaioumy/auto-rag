@@ -223,6 +223,7 @@ class Base(rl.Live):
                     if ident in seen:
                         raise RuntimeError(f"the same question came again: {title[:150]}")
                     seen.append(ident)
+                    self.results["admin_questions"] += 1
                     picked = self.decide(title, title + " " + text, [(v, v) for v in values])
                     self.transcript.append(f"Q{len(seen)} (row) {title}\n{text}\nchoices {values} -> {picked}")
                     return picked
