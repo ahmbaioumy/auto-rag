@@ -229,8 +229,15 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
               "tables": sorted(config.get("sources.selected_tables") or ())}
     if after_copy is None:  # the administrator's own Build asks about them; a daily update holds them back and goes on
         inputs["held_columns"] = sorted(build_run.held_columns(data_root))
+    from autorag.engine.metadata_inventory import build_inventory
+    from autorag.engine.metadata_review import MetadataReviewService
+    metadata_path = data_root / str(svc.engine_setting("metadata_exchange", "review_database_filename"))
+    review = MetadataReviewService(metadata_path,
+                                   busy_timeout_seconds=svc.engine_setting("metadata_exchange", "busy_timeout_seconds"))
+    metadata_entries = tuple(entry for entry in review.confirmed_entries(build_inventory(packages))
+                             if not entry.private)
     outcome, stats = build_run.execute(data_root, svc, packages, model, tokens, run_id=project, stopped=stopped,
-                                       inputs=inputs, scan_cells=scan_cells)
+                                       inputs=inputs, scan_cells=scan_cells, metadata_entries=metadata_entries)
     journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))
     journal.note_copy("copied", "build")
     return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(ocr_reviews), read)

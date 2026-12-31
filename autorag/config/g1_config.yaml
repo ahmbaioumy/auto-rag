@@ -3420,3 +3420,15 @@ chat_history:
   max_turns: 500
   retention_days: 365
   feedback_admin_visible: false
+
+# Description-list exchange and persistent admin review choices.
+metadata_exchange:
+  largest_file_for_descriptions_mb: 20
+  largest_unpacked_description_file_mb: 80
+  largest_description_list_rows: 2000
+  largest_description_text_characters: 20000
+  regional_csv_delimiter: ";"
+  items_per_metadata_list_page: 100
+  metadata_bulk_review_scope: all_pages
+  review_database_filename: "metadata-review.sqlite"
+  busy_timeout_seconds: 5.0  # how long a save of the list waits for another writer

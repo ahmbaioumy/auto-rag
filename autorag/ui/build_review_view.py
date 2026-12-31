@@ -104,6 +104,7 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             body += _form("publish", guard, _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
         body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
+    body += '<p>{}</p>'.format(_link("/admin/metadata-list", _say(t, "METADATA-LIST-TITLE")))
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
 
 

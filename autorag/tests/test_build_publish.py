@@ -3,6 +3,7 @@ questions through the engine the app builds for the chat. The model is scripted;
 from __future__ import annotations
 
 import os
+import json
 import shutil
 import sqlite3
 from pathlib import Path
@@ -29,6 +30,9 @@ from autorag.engine.build_prompts import Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.build_runner import ModelFailure, Stats, build_chain
+from autorag.engine.metadata_exchange import ExchangeLimits, read_file
+from autorag.engine.metadata_inventory import build_inventory
+from autorag.engine.metadata_review import MetadataReviewService
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
@@ -279,6 +283,29 @@ def test_a_unit_changed_in_an_old_month_is_asked_again_and_the_layer_goes_on(bui
         (q.kind, q.wording) for q in asked]
     assert any("September 2025" in q.wording for q in asked)
     assert published._answer(built["engine"], "wait_2025") == before  # noqa: SLF001 - nothing was published
+
+
+def test_metadata_choice_keeps_the_old_published_answer_running(built):
+    before = published._answer(built["engine"], "calls_complete")  # noqa: SLF001
+    current = build_inventory(built["made"].packages)
+    entry = next(item for item in current if not item.private)
+    rows = read_file(("item,description,example,item_id\n" +
+                      f"{entry.item.value},admin reviewed description,,{entry.item_id}\n").encode(),
+                     ".csv", ExchangeLimits(100000, 100000, 10, 1000), delimiter=",", encoding="utf-8")
+    review = MetadataReviewService(built["data"] / built["svc"].engine_setting(
+        "metadata_exchange", "review_database_filename"),
+        busy_timeout_seconds=built["svc"].engine_setting("metadata_exchange", "busy_timeout_seconds"))
+    review.stage_upload(rows, current, actor_id="admin-a")
+    row = review.review(current)[1].rows[0]
+    assert review.submit({1: ("take", row.comparison_hash)}, current, actor_id="admin-b") == 1
+    new_data = Path(shutil.copytree(built["data"], built["data"].parent / "again_with_list"))
+    sources = [layer_publish.reading(name, lambda path=path: path, built["svc"], None, None)
+               for name, path in built["databases"].items()]
+    build(sources, svc=built["svc"], data=new_data)
+    run_file = build_run.file_of(new_data, built["svc"], "run_file")
+    saved_entries = json.loads(run_file.read_text(encoding="utf-8"))["metadata_entries"]
+    assert any(item["description"]["value"] == "admin reviewed description" for item in saved_entries)
+    assert published._answer(built["engine"], "calls_complete") == before  # noqa: SLF001 - Publish was not replaced
 
 
 def test_publishing_again_keeps_what_the_admin_confirmed_and_one_answer_reads_one_publication(built):

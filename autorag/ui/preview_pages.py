@@ -71,7 +71,7 @@ def render_grid(table: Mapping[str, Any], t: Say) -> str:
         cells = []
         for column, value in zip(columns, row):
             if column.get("covered"):
-                cells.append("<td><em>{}</em></td>".format(t("UI-SOURCE-PREVIEW-HIDDEN")))
+                cells.append("<td><em>{}</em></td>".format(t("UI-SOURCE-PREVIEW-CELL")))
             elif isinstance(value, Mapping):  # a cell the reader could not use
                 cells.append("<td><em>{}</em></td>".format(why(t, value.get("broken"))))
             else:

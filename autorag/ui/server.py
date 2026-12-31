@@ -669,6 +669,58 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
             running=lambda: sources.state().get("state") == "running")
     app.state.build_review = build_review
     app.state.rule_pages = rule_pages
+    app.state.metadata_review = None
+    app.state.metadata_inventory = lambda: ()
+    if getattr(sources, "data_root", None) is not None:
+        from autorag.engine import build_run
+        from autorag.engine.build_contract import Claim
+        from autorag.engine.build_journal import BuildJournal
+        from autorag.engine.metadata_inventory import build_inventory
+        from autorag.engine.metadata_review import MetadataReviewService
+        review_path = sources.data_root / str(config_service.engine_setting("metadata_exchange", "review_database_filename"))
+        app.state.metadata_review = MetadataReviewService(
+            review_path, busy_timeout_seconds=config_service.engine_setting("metadata_exchange", "busy_timeout_seconds"))
+
+        def metadata_entries():
+            """The items as the sources and the AI's proposals give them now, without the admin's own words."""
+            packages = build_run.load_packages(sources.data_root, config_service)
+            proposals = {}
+            run_path = build_run.file_of(sources.data_root, config_service, "run_file")
+            if run_path.is_file():
+                run_data = json.loads(run_path.read_text(encoding="utf-8"))
+                journal = BuildJournal(build_run.file_of(sources.data_root, config_service, "journal_file"))
+                field_names = {"meaning": "description", "unit": "unit", "code": "code_meanings", "alias": "other_names"}
+                for payload in journal.claims(run_data["run_id"]):
+                    claim = Claim.model_validate_json(payload)
+                    field_name = field_names.get(claim.field)
+                    if claim.validation == "supported" and claim.value is not None and field_name:
+                        value = claim.value.value
+                        proposals.setdefault(claim.subject_ids[0], {})[field_name] = (
+                            value if isinstance(value, str) else "\n".join(str(v) for v in value))
+            return build_inventory(packages, proposals=proposals)
+
+        def apply_metadata(entries, actor):
+            """The questions of the finished Build again, with the admin's words. None: there is no Build to ask."""
+            if sources.state().get("state") == "running" or \
+                    not build_run.file_of(sources.data_root, config_service, "run_file").is_file():
+                return None
+            from autorag.engine.build_layer import AppBuildModel
+            from autorag.engine.model_adapter import CancelToken
+
+            reader = getattr(model_service, "answering_adapter", None)
+            adapter = reader() if callable(reader) else None
+            model = AppBuildModel(adapter, CancelToken()) if adapter is not None else build_run._Silent()
+            characters = int(config_service.engine_setting("w2.ai", "chars_per_token_estimate"))
+
+            def tokenizer(text):
+                counted = adapter.count_tokens(text) if adapter is not None else None
+                return range(counted if counted is not None else (len(text) + characters - 1) // characters)
+
+            build_run.apply_descriptions(sources.data_root, config_service, entries, model, tokenizer, actor=actor)
+            return int(build_review.overview().get("left", 0))
+
+        app.state.metadata_inventory = metadata_entries
+        app.state.metadata_apply = apply_metadata
     if sources is not None:
         sources.publish_state = publish_state
     limit = getattr(answers, "max_records", None)  # B7: one common limit for history turns and release records
@@ -1805,6 +1857,8 @@ def create_app(config_service: Any, auth_store: Any, sessions: Any, answers: Ans
     build_review_pages.register(app, admin_context)
     from autorag.ui import rule_pages_pages
     rule_pages_pages.register(app, admin_context)  # off (404) until the setting is on
+    from autorag.ui import metadata_list_pages
+    metadata_list_pages.register(app, admin_context)
     return app
 
 

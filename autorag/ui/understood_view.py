@@ -84,6 +84,7 @@ def page(data: Mapping[str, Any] | None, t: Callable[..., str], csrf: str, *, op
     out.append(view.pairs())
     out.append(view.cards())
     out.append(view.documents())
+    out.append('<p><a href="/admin/metadata-list">{}</a></p>'.format(say("METADATA-LIST-TITLE")))
     out.append('<p><a href="/admin/data">{}</a></p><details id="help"{}><summary>{}</summary><p>{}</p></details>'.format(
         say("UI-UNDERSTOOD-OTHER"), " open" if open_id == "help" else "", say("UI-UNDERSTOOD-HELP-LINK"),
         say("UI-UNDERSTOOD-HELP")))

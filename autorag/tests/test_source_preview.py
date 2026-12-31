@@ -206,7 +206,7 @@ class SourcePreviewTests(unittest.TestCase):
                   "rows": [["<script>", None]], "row_count": {"about": True}}
         page = render_table(result, say, 16)
         self.assertIn("&lt;script&gt;", page)
-        for part in ("UI-SOURCE-PREVIEW-ROWS-UNKNOWN", "UI-SOURCE-PREVIEW-HIDDEN", "UI-SOURCE-PREVIEW-COVERED"):
+        for part in ("UI-SOURCE-PREVIEW-ROWS-UNKNOWN", "UI-SOURCE-PREVIEW-CELL", "UI-SOURCE-PREVIEW-COVERED"):
             self.assertIn(part, page)
 
     def test_password_and_damaged_files_are_told_apart(self):
