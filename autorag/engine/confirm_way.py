@@ -1420,6 +1420,8 @@ class ConfirmWay:
         formula = calc.take(sql, self._columns_of(layer, sql))
         if formula and self._plain_share(layer, sql, groups):  # a share the plain way already says as part of whole
             formula = None
+        if formula and formula.refused:
+            return "refused", get_message(formula.refused), ""
         if formula:
             made_calc = self._read_calc(layer, formula, groups)
             if made_calc[0] == "plan" and (why := self._which_version(layer, [f for f, _ in _pairs(made_calc)])):

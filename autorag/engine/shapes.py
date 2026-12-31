@@ -42,7 +42,9 @@ def one_form(parts: Sequence[tuple[Mapping[str, Any], Any]], table_of: Callable[
 
 # ---- the time between two dates of one row ------------------------------------------------------------------------------------
 
-PAIRS = ("absgap", "paired")  # of two numbers of one row: |a - b|; b where a is filled (the base of that difference)
+# of two numbers of one row: |a - b|; b where a is filled (the base of that difference); for the mean absolute percentage error
+# (a = actual, b = plan): |a - b| / |a|, 1 where that exists, 1 where it can not because the actual is 0
+PAIRS = ("absgap", "paired", "ape", "apen", "apez")
 MADE = ("times", "filled", *PAIRS)  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
 PIECES = ("dayof", "weekof", "monthof", "weekday", "hourof", "halfhour", "quarter")  # one piece of one date, to group or keep by
 VALUE = "valueof"  # a number column as its own groups: how many rows hold each value (median, percentile)
@@ -50,7 +52,7 @@ _PIECE_WORDS = {"DATE_OF": "dayof", "WEEK_OF": "weekof", "MONTH_OF": "monthof", 
                 "HALF_HOUR_OF": "halfhour", "QUARTER_HOUR_OF": "quarter"}
 _PIECE = re.compile(r"\b(" + "|".join(_PIECE_WORDS) + r")\s*\(\s*([^()]+?)\s*\)", re.IGNORECASE)
 _AGO = re.compile(r"\b(TODAY|YESTERDAY|DAYS_AGO|WEEK_START|WEEK_END)\b(?:\s*\(\s*(\d{0,4})\s*\))?", re.IGNORECASE)
-_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|(?:valueof|dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
+_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|apen|apez|ape|(?:valueof|dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 # "today less n days" as other databases write it: the same as DAYS_AGO(n), computed by code
 _INTERVAL = re.compile(r"\bCURRENT_DATE\s*-\s*INTERVAL\s*(?:'(\d{1,4})\s*DAYS?'|'?(\d{1,4})'?\s+DAYS?\b)", re.IGNORECASE)
 # "the last n days" written without its end: the n whole days before today, as the notation teaches

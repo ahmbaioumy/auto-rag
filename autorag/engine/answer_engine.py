@@ -145,7 +145,7 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
                  "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
     "calc_no_base": "CALC-NOTE-NO-BASE", "calc_missing_days": "CALC-NOTE-MISSING-DAYS",
-    "calc_window": "CALC-NOTE-WINDOW", "calc_empty": "CALC-NOTE-EMPTY",
+    "calc_window": "CALC-NOTE-WINDOW", "calc_empty": "CALC-NOTE-EMPTY", "calc_mape": "CALC-NOTE-MAPE",
     "version_said": "VERSION-NOTE-USED", "version_only": "VERSION-NOTE-ONLY", "version_newest": "VERSION-NOTE-NEWEST",
     "average_rows": "AVG-NOTE-ROWS", "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",

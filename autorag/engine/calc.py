@@ -28,6 +28,39 @@ _ARITHMETIC = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
 _AGGREGATES = (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)
 
 
+def _mape_of(node: exp.Expression) -> tuple[exp.Expression, exp.Expression] | None:
+    """(actual, plan) of MAPE(actual, plan)."""
+    if isinstance(node, exp.Anonymous) and str(node.this).upper() == "MAPE" and len(node.expressions) == 2:
+        return node.expressions[0], node.expressions[1]
+    return None
+
+
+def mape_confirmed(table: str, actual: str, plan: str) -> bool:
+    """The administrator has named this percentage error: "table: actual / plan" in the settings."""
+    wanted = f"{table.split('.')[-1]}:{actual}/{plan}".casefold()
+    said = get_engine_setting("generated_measures", "mape_figures") or ()
+    return any("".join(str(one).split()).casefold() == wanted for one in said)
+
+
+def _mape(tree: exp.Select, figure: exp.Expression, columns: Mapping[str, Any]) -> Formula | None:
+    """The mean, over the rows that have both figures and an actual that is not 0, of |actual - plan| / |actual|."""
+    ends = [_unwrapped(end) for end in _mape_of(figure)]
+    reader = _Reader(tree, columns)
+    found = [reader.column(end) for end in ends]
+    if any(column is None or column.per_row for column in found) or found[0].name == found[1].name \
+            or found[0].id.rsplit(".", 1)[0] != found[1].id.rsplit(".", 1)[0] or tree.args.get("limit") is not None:
+        return None
+    table, actual, plan = found[0].id.rsplit(".", 1)[0], found[0].id.rsplit(".", 1)[1], found[1].id.rsplit(".", 1)[1]
+    if not mape_confirmed(table, actual, plan):
+        return Formula(("num", Decimal(0)), (), refused="CALC-MAPE-NOT-CONFIRMED")
+    try:
+        total, rows, zeros = (reader.leaf(exp.Sum(this=_derived(kind, *ends))) for kind in ("ape", "apen", "apez"))
+    except _Not:
+        return None
+    return Formula(("*", ("num", Decimal(100)), ("/", total, rows)), tuple(reader.leaves), True, 0, False,
+                   (), mape=(found[0].name, found[1].name), left_out=zeros[1])
+
+
 def _rank_of(node: exp.Expression) -> tuple[exp.Expression, Decimal] | None:
     """(column, per cent) of MEDIAN(column) or PERCENTILE(column, per cent); None for anything else."""
     if isinstance(node, exp.Median):
@@ -64,6 +97,9 @@ class Formula:
     low: bool = False
     empties: tuple[str, ...] = ()  # columns added up that may hold empty values
     window: int | None = None  # over periods in order: 0 = the running total, n = the average of the last n periods
+    refused: str = ""  # a message id: the statement is understood and may not be calculated
+    mape: tuple[str, str] = ()  # (actual, plan) columns of a mean absolute percentage error
+    left_out: int | None = None  # the leaf that counts the rows left out of it (actual = 0); not part of the figure
 
 
 def _unwrapped(node: exp.Expression) -> exp.Expression:
@@ -433,10 +469,13 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
     elif isinstance(tree.args["from_"].this, exp.Subquery) or len(list(tree.find_all(exp.Select))) != 1:
         return None
     figures = [f for f in tree.expressions
-               if f.find(*_AGGREGATES, exp.Median) is not None or any(_rank_of(n) for n in f.find_all(exp.Anonymous))]
+               if f.find(*_AGGREGATES, exp.Median) is not None
+               or any(_rank_of(n) or _mape_of(n) for n in f.find_all(exp.Anonymous))]
     if len(figures) != 1:
         return None
     figure = _unwrapped(figures[0])
+    if _mape_of(figure):
+        return _mape(tree, figure, columns)
     window, figure = _window(tree, figure, columns)
     reader = _Reader(tree, columns)
     plain = isinstance(figure, _AGGREGATES)
@@ -598,6 +637,8 @@ def value_of(tree: tuple, values: list[dict], labels: tuple, leaves: tuple[Leaf,
 
 def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
     """(the answer, its rows): every part through the guarded calculation, then the arithmetic."""
+    from dataclasses import replace
+
     from autorag.engine import answer_engine as ae
 
     e, formula = way.engine, reading.formula
@@ -646,6 +687,7 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
         rows, short = windowed(rows, formula.window, shapes.piece_of(split[0]))
     if not rows:
         return way._refuse(principal_id, "CALC-NO-BASE"), ()  # noqa: SLF001
+    zeros = int(sum(values[formula.left_out].values(), Decimal(0))) if formula.left_out is not None else 0
     rows = ae.cg_top(rows, formula.top, lambda row: row[1], formula.low)
     settings = av.VerifierSettings.from_config(e._config)  # noqa: SLF001
     whole = all(value == value.to_integral_value() for _, value in rows)
@@ -655,6 +697,11 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
         shown = ae._noted(shown, ae.AnswerNote("calc_no_base", (("groups", "; ".join(without)),), "CALC-NOTE-NO-BASE"))  # noqa: SLF001
     if short:
         note = ae.AnswerNote("calc_window", (("count", short), ("size", formula.window)), "CALC-NOTE-WINDOW")
+        shown = ae._noted(shown, note)  # noqa: SLF001
+    if formula.mape:  # what is said about the three sums behind it is not said about the figure
+        kept = tuple(n for n in shown.answer_notes if n.message_id not in (ae.MSG_INPUT_EMPTY, ae.MSG_UNDATED_PART, "MEA-DEF-NOTE"))
+        shown = replace(shown, answer_notes=kept, note_texts=ae.note_sentences(kept))
+        note = ae.AnswerNote("calc_mape", (("count", zeros), ("actual", formula.mape[0])), "CALC-NOTE-MAPE")
         shown = ae._noted(shown, note)  # noqa: SLF001
     if formula.empties:
         note = ae.AnswerNote("calc_empty", (("columns", ", ".join(formula.empties)),), "CALC-NOTE-EMPTY")
@@ -737,13 +784,20 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
             said.append(qp.plan_words(first, shapes.said_entries(layer.entries, first)))
     if not forms:
         return way._refuse(principal_id, "CALC-NOTHING")  # noqa: SLF001
+    named = {w for name in formula.mape for w in gm.words_of(name.casefold())} | {name.casefold() for name in formula.mape}
     for word, what in sorted(lost[0].intersection(*lost[1:]), key=str):
+        if set(str(word).casefold().split()) <= named:  # a word of the two columns the percentage error is made of
+            continue
         marks.append(get_message("CONFIRM-M-UNUSED", word=word))
     made_of = words(formula.tree, said)
+    if formula.mape:  # said as what it is, never as its three sums
+        rest = {**_without_gaps(forms[0]), "operation": gm.ROWS, "column": layer.table_of(_without_gaps(forms[0])["column"])}
+        made_of = get_message("CALC-MAPE", actual=formula.mape[0], plan=formula.mape[1],
+                              rows=qp.plan_words(rest, shapes.said_entries(layer.entries, rest)))
     sentence = get_message("CALC-SAY", formula=made_of) if formula.window is None else \
         get_message("CALC-RUNNING", formula=made_of) if not formula.window else \
         get_message("CALC-ROLLING", formula=made_of, size=formula.window)
-    if formula.percent:
+    if formula.percent and not formula.mape:
         sentence += " " + get_message("CALC-PERCENT")
     if formula.top:
         sentence += ", " + get_message("PLAN-SAY-BOTTOM" if formula.low else "PLAN-SAY-TOP", top=formula.top)
@@ -775,7 +829,7 @@ def _without_gaps(form: Mapping[str, Any]) -> dict[str, Any]:
     found = shapes._GAP.fullmatch(str(form["column"]))  # noqa: SLF001
     if not found or found["kind"] not in shapes.MADE:
         return dict(form)
-    column = found["start" if found["kind"] in ("times", "absgap") else "end"]
+    column = found["start" if found["kind"] in ("times", "absgap", "ape", "apen", "apez") else "end"]
     return {**form, "column": f"{found['table']}.{column}"}
 
 

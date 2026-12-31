@@ -369,6 +369,15 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
             return exp.Paren(this=exp.Mul(this=start, expression=end))
         if kind == "absgap":
             return exp.Abs(this=exp.Sub(this=start, expression=end))
+        if kind in ("ape", "apen", "apez"):  # start = actual, end = plan; only rows that have both
+            both = exp.and_(*(exp.Not(this=exp.Is(this=side.copy(), expression=exp.Null())) for side in (start, end)))
+            zero = exp.EQ(this=start.copy(), expression=exp.Literal.number(0))
+            has = exp.and_(both, exp.Not(this=zero) if kind != "apez" else zero)
+            made = exp.Literal.number(1)
+            if kind == "ape":
+                gap = exp.Abs(this=exp.Sub(this=start.copy(), expression=end.copy()))
+                made = exp.Div(this=exp.Mul(this=gap, expression=exp.Literal.number("1.0")), expression=exp.Abs(this=start))
+            return exp.Case(ifs=[exp.If(this=has, true=made)], default=exp.Literal.number(0))
         if kind in ("filled", "paired"):
             return exp.Case(ifs=[exp.If(this=exp.Not(this=exp.Is(this=start, expression=exp.Null())), true=end)])
         if kind != "day":

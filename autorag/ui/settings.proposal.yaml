@@ -1067,6 +1067,12 @@ generated_measures:
     recommended: 0
     range: [0, 23]
     topic: "Measures"
+  mape_figures:
+    name: "Percentage errors (MAPE) that may be calculated"
+    default: []
+    recommended: []
+    range: words
+    topic: "Measures"
   named_days:
     name: "Days without rows that are named in an answer"
     default: 10

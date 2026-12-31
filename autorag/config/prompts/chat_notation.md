@@ -26,7 +26,8 @@ THE STATEMENT
 - By day, week, weekday, hour or part of an hour: GROUP BY DATE_OF(c), WEEK_OF(c), WEEKDAY(c), HOUR_OF(c),
   HALF_HOUR_OF(c), QUARTER_HOUR_OF(c) or MONTH_OF(c) and select it; keep one weekday with WEEKDAY(c) = 'Monday'.
 - Plan against actual: SUM(actual) - SUM(plan); in percent (SUM(actual) - SUM(plan)) * 100.0 / SUM(plan); the weighted
-  error (WAPE) SUM(ABS(actual - plan)) * 100.0 / SUM(actual); bias SUM(plan - actual) * 100.0 / SUM(actual). Plan and
+  error (WAPE) SUM(ABS(actual - plan)) * 100.0 / SUM(actual); only when asked by the name "MAPE" (mean absolute
+  percentage error): MAPE(actual, plan), two columns of one table; bias SUM(plan - actual) * 100.0 / SUM(actual). Plan and
   actual in two tables: (SELECT SUM(a) FROM t1 WHERE ...) - (SELECT SUM(p) FROM t2 WHERE ...).
 - Running total (cumulative, "adding up", "so far", "to date" period after period): RUNNING_TOTAL(SUM(c)). Moving or
   rolling average over the last n periods: ROLLING_AVG(SUM(c), n). Both work with COUNT(*) too; select the period and
