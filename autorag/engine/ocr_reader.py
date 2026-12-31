@@ -66,6 +66,8 @@ class OCRUnavailable(RuntimeError):
 
 
 _PROCESS_LOCK = threading.Lock()
+_WHITE = 255  # paper colour of a grey picture
+_SINGLE_LINE_MODE = 7  # the program's page layout mode "the picture is one line of text"
 _NUMBER_RE = re.compile(r"(?<!\d)[+-]?\d(?:[\d,.]*\d)?%?")
 _RTL_RE = re.compile(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufefc]")
 # A letter that looks like a digit inside or beside digits: "9O3", "l2", "5I".
@@ -669,8 +671,9 @@ def cut_reading(image, word: OCRWord, *, svc, percent: int, border: int,
                        min(image.height, word.top + word.height + margin))).convert("L")
     part = part.resize((max(1, part.width * percent // 100), max(1, part.height * percent // 100)),
                        Image.Resampling.BICUBIC)
-    part = ImageOps.expand(part, border=border, fill=255)
-    return "".join(item.text for item in read_once(part, svc=svc, page_mode=7, stop=stop)).replace(" ", "")
+    part = ImageOps.expand(part, border=border, fill=_WHITE)
+    return "".join(item.text for item in read_once(part, svc=svc, page_mode=_SINGLE_LINE_MODE,
+                                                   stop=stop)).replace(" ", "")
 
 
 def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:

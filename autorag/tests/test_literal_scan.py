@@ -39,6 +39,7 @@ _FILE_SCOPED_FLOAT_CONSTANTS: dict[tuple[str, str], tuple[float, str]] = {
 }
 _FILE_SCOPED_INT_CONSTANTS: dict[tuple[str, str], tuple[int, str]] = {
     ("test_loop_control.py", "_CATALOGUE_PERF_COUNT"): (200, "S0 performance regression uses a two-hundred-entry catalogue"),
+    ("ocr_reader.py", "_SINGLE_LINE_MODE"): (7, "the OCR program's own number for the layout mode 'one line of text'"),
 }
 _ALLOWED_BYTE_BIT_CONSTANTS: frozenset[int] = frozenset(
     {
