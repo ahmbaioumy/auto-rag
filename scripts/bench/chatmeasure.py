@@ -70,11 +70,16 @@ def fits(rows: Any, key: list[tuple[Any, ...]]) -> bool:
     return bool(found) and N.rows_match([""] * len(found[0]), found, key)
 
 
+def scaled(key: list[tuple[Any, ...]], by: float) -> list[tuple[Any, ...]]:
+    return [(*r[:-1], r[-1] * by) for r in key]
+
+
 class Asked:
     """One engine with the switch on; `ask` is one question as the person has it."""
 
     def __init__(self, engine: Any, user: str, ai: Any, switched: frozenset[str] = frozenset()) -> None:
         self.engine, self.user, self.ai = engine, user, ai
+        self.share = False  # the figure may be said as a per cent or as a part of one
         way = engine._confirm_way  # noqa: SLF001
         way.on = lambda: True
         way._on = lambda choice: choice.removeprefix("confirm_") in switched
@@ -86,6 +91,9 @@ class Asked:
                 return real(question, principal, **more)
 
             ai.plan_form = watched
+
+    def fits(self, rows: Any, key: list[tuple[Any, ...]]) -> bool:
+        return fits(rows, key) or (self.share and fits(rows, scaled(key, 0.01)))
 
     def ask(self, sentence: str, conversation: str, kind: str, key: list[tuple[Any, ...]]) -> dict[str, Any]:
         engine, way, user = self.engine, self.engine._confirm_way, self.user  # noqa: SLF001
@@ -114,7 +122,7 @@ class Asked:
                 got, rows = way.figures(reading, user)
                 if got.message_id:
                     return "refused"
-                return "right" if kind == "answer" and fits(rows, key) else "wrong"
+                return "right" if kind == "answer" and self.fits(rows, key) else "wrong"
 
             found = {label: judged_button(shown[label]) for label in labels if label in shown}
             right = next((label for label, got in found.items() if got == "right"), None)
@@ -138,7 +146,7 @@ class Asked:
             if rows is None:
                 record["outcome"] = "other_way_number"
             else:
-                record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"
+                record["outcome"] = "right_at_once" if kind == "answer" and self.fits(rows, key) else "wrong"
         return record
 
     def verdict(self, sentence: str) -> str:
@@ -229,7 +237,7 @@ def every_question(args: argparse.Namespace) -> list[str]:
 def run(args: argparse.Namespace) -> int:
     args.out.mkdir(parents=True, exist_ok=True)
     A.STEP_SECONDS = 300  # a turn is up to two model calls on a slow machine; its seconds are reported as they are
-    out_file = args.out / f"chatmeasure-{args.set}-{args.way}.json"
+    out_file = args.out / f"chatmeasure-{args.set}{getattr(args, 'database', '')}-{args.way}.json"
     switched = frozenset({"without": (), "examples": ("examples",), "grammar": ("grammar",),
                           "both": ("examples", "grammar")}[args.way])
     records: list[dict[str, Any]] = []
@@ -248,6 +256,11 @@ def run(args: argparse.Namespace) -> int:
             names, rows = ("repairs",), data
             args.sqlite_dir = args.out.resolve() / "work"
             made_up(args.sqlite_dir)
+        elif args.set == "shapes":
+            import shape_sets
+
+            args.sqlite_dir = args.out.resolve() / "work"
+            names, rows = (args.database,), [r for r in shape_sets.make(args.sqlite_dir) if r["database"] == args.database]
         else:
             data = json.loads(args.sentences.read_text(encoding="utf-8"))
             names = A.SETS[args.set]
@@ -264,6 +277,13 @@ def run(args: argparse.Namespace) -> int:
                 databases[name] = database
                 database.prepare(ai)
                 other = A.confirmed_copy(database, ai)
+                if args.set == "shapes" and shape_sets.VERSIONS[name]:  # the admin's answer to "which one counts?"
+                    from autorag.engine import generated_measures as gm
+
+                    for subject in shape_sets.VERSIONS[name]:
+                        gm.confirm_one(other.bench.w.store, other.bench.w.model(), subject, gm.NEWEST, by="admin")
+                    other.bench.reload()
+                    other.prepare(ai)
                 databases[f"{name}*"] = other
                 asked[name] = Asked(other.engine, other.bench.user, ai, switched)
         by_id = {r["id"]: r for r in rows}
@@ -288,12 +308,13 @@ def run(args: argparse.Namespace) -> int:
                     raise RuntimeError(f"doubtful key: {doubt}")
                 if args.set != "topic" and kind == "answer":
                     key = with_ties(databases[name].path, str(row.get("sql") or row.get("expected")), key)
+                one.share = bool(row.get("share"))
                 record = A.limited(one.ask, row["sentence"], root(row), kind, key)
                 record.update(kind=kind, key=[list(k) for k in key[:12]])
             except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
                 traceback.print_exc()
                 record = {"outcome": "fault", "fault": f"{type(error).__name__}: {error}"[:300]}
-            record.update(id=row["id"], database=name, sentence=row["sentence"])
+            record.update(id=row["id"], database=name, sentence=row["sentence"], shape=row.get("shape", ""))
             records.append(record)
             save()
             print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
@@ -302,6 +323,12 @@ def run(args: argparse.Namespace) -> int:
             if "grammar" in switched and len(records) == 3 \
                     and all(r.get("message_id") == "CONFIRM-AI-EMPTY" for r in records):
                 raise RuntimeError("three empty replies with the grammar: the server does not take it")
+        for shape in dict.fromkeys(r["shape"] for r in records if r.get("shape")):
+            found = [r for r in records if r.get("shape") == shape]
+            firsts = collections.Counter(first_of(r) if "outcome" in r else "refused" for r in found)
+            print(f"SHAPE {shape} {len(found)}: first button right {firsts['right']}, wrong {firsts['wrong']}, refused "
+                  f"{firsts['refused']}; right button offered beside it "
+                  f"{sum(r['outcome'] == 'right_click' and first_of(r) != 'right' for r in found)}")
         for kind in ("answer", "refuse", "ask"):
             found = [r for r in records if r.get("kind") == kind]
             if found:
@@ -342,7 +369,8 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure the chat with confirmation")
-    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic"], required=True)
+    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic", "shapes"], required=True)
+    parser.add_argument("--database", default="", help="with --set shapes: gym or yard")
     parser.add_argument("--sqlite-dir", type=Path, required=True)
     parser.add_argument("--sentences", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
