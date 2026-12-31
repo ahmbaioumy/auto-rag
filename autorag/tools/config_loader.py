@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import io
@@ -21,9 +22,27 @@ _YAML_CACHE: dict[Path, tuple[tuple[str], Any]] = {}  # plain YAML documents
 _LOCK = threading.Lock()
 
 
+_READING = threading.local()  # `seen`: what this thread has read during the running `one_reading`
+
+
+@contextlib.contextmanager
+def one_reading():
+    """For one long calculation over one state of the settings and texts (a model build): each file is read once inside it,
+    not at every one of the tens of thousands of lookups. Also used as a decorator. A change is seen by the next reading."""
+    outer = getattr(_READING, "seen", None)
+    _READING.seen = {} if outer is None else outer
+    try:
+        yield
+    finally:
+        _READING.seen = outer
+
+
 def _parsed_once(cache: dict[Path, tuple[tuple[str], Any]], path: Path, build: Callable[[str], Any]) -> Any:
     """Read the file every time; run `build` on its text only when the bytes differ from the last time. A failed build stores
     nothing. The result is the stored object itself: read it, never change it, hand out `own_copy` of it."""
+    seen = getattr(_READING, "seen", None)
+    if seen is not None and (id(cache), path) in seen:
+        return seen[id(cache), path]
     with path.open("rb") as handle:  # opened here, so a failing read of a store file (`Path.read_bytes`) cannot reach the texts
         data = handle.read()
     stamp = (hashlib.sha256(data).hexdigest(),)
@@ -32,6 +51,8 @@ def _parsed_once(cache: dict[Path, tuple[tuple[str], Any]], path: Path, build: C
         if cached is None or cached[0] != stamp:
             text = io.TextIOWrapper(io.BytesIO(data), encoding="utf-8").read()  # decoded exactly as `Path.read_text` does
             cached = cache[path] = (stamp, build(text))
+    if seen is not None:
+        seen[id(cache), path] = cached[1]
     return cached[1]
 
 

@@ -23,6 +23,7 @@ from autorag.engine import wording
 from autorag.engine.config import ConfigService
 from autorag.engine.join_evidence import DENSE_OVERLAP, NOT_ASKED, REJECTED, JoinEdge, JoinEvidence, found_needs_confirmation, relation_id
 from autorag.engine.join_evidence import name_score as link_name_score
+from autorag.tools.config_loader import one_reading
 
 if TYPE_CHECKING:
     from autorag.engine.binding_proof import ProofResult
@@ -320,6 +321,7 @@ def _contradicted(proof: ProofResult | None, current: Collection[str], chosen: M
     return out
 
 
+@one_reading()
 def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                        pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
                        hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
