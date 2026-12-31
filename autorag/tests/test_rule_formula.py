@@ -226,18 +226,16 @@ def test_count_and_counta_have_distinct_column_semantics():
     assert by_formula["count of Code"].measure.form.parts[0].operation == "count_values"
 
 
-def test_empty_formula_text_is_a_value_for_counta_and_not_an_empty_cell_for_criteria():
+def test_empty_formula_text_is_refused_for_counta_and_not_an_empty_cell_for_criteria():
     content = _book([["Code", "Amount"], ["x", 10], [None, None], ["y", 4]],
                     {"A3": '=""', "C2": "=COUNTA(A2:A4)", "C3": '=COUNTIF(A2:A4,"<>x")'})
     outcomes = [formula_rule(content, unit) for unit in _units(content, "market.xlsx")
                 if unit.name in ("C2", "C3")]
-    assert all(item.state == "understood" for item in outcomes)
-    counta = next(item for item in outcomes if item.output_place[1] == "C2")
-    countif = next(item for item in outcomes if item.output_place[1] == "C3")
-    assert counta.measure.form.parts[0].operation == "count_values"
+    counta = next(item for item in outcomes if item.state == "not_understood")
+    countif = next(item for item in outcomes if item.state == "understood")
+    assert "blanks" in counta.reason  # Excel counts the cell that only looks empty, the app's copy does not
     assert countif.measure.form.combine.expression["op"] == "-"
     assert [part.filters[0]["op"] for part in countif.measure.form.parts[1:]] == ["="]
-    assert _calculated(counta, 3) == {(): 3}
 
 
 def test_sum_and_average_refuse_mixed_text_and_number_columns():
@@ -537,8 +535,9 @@ def test_nothing_behind_a_call_is_dropped_and_a_following_figure_is_part_of_it()
                     {"D2": "=SUM(B2:B3)*2", "D3": "=SUM(B2:B3)+5", "D4": '=SUMIF(A2:A3,"x",B2:B3)/1000',
                      "D5": "=SUM(B2:B3) - MAX(B2:B3)"})
     units = {unit.name: unit for unit in _units(content, "sample.xlsx")}
-    for place in ("D2", "D3", "D4"):
-        assert formula_rule(content, units[place]).state == "not_understood"
+    for place, sign, number in (("D2", "*", "2"), ("D3", "+", "5"), ("D4", "/", "1000")):
+        expression = formula_rule(content, units[place]).measure.form.combine.expression
+        assert expression["op"] == sign and expression["right"] == {"const": number}
     assert formula_rule(content, units["D5"]).measure.form.combine.expression["op"] == "-"
 
 

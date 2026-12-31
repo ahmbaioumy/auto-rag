@@ -192,6 +192,26 @@ def _formula_units(bundle: Any, files: Mapping[str, bytes]) -> tuple[dict[str, l
     return formulas, replace(bundle, units=type(bundle.units)(units))
 
 
+def _groups(maps: Any, packages: Any) -> list[Any]:
+    """The groups a rule is bound against: one for each map, and one holding every table no map holds (published as it
+    is, e.g. a list without a date), each of its columns under its own name."""
+    groups = [one.map.group for one in maps]
+    held = {member.table_id for group in groups for member in group.members if member.state == "approved"}
+    plain = [p for p in packages if p.payload_kind == "TABLE" and p.payload.table.id not in held]
+    if not plain:
+        return groups
+    yes = SimpleNamespace(state="approved")
+    columns = [c.resource for p in plain for c in p.payload.columns]
+    groups.append(SimpleNamespace(
+        id="as-they-are", revision=1, content_hash="", decision=yes, dependencies=(),
+        members=[SimpleNamespace(table_id=p.payload.table.id, state="approved") for p in plain],
+        mappings=[SimpleNamespace(table_id=p.payload.table.id, source_column_id=c.resource.id,
+                                  canonical_column_id=c.resource.id, decision=yes)
+                  for p in plain for c in p.payload.columns],
+        columns=[SimpleNamespace(id=c.id, name=c.name, aliases=(), decision=yes) for c in columns]))
+    return groups
+
+
 def _bound_formula(rule: Any, bound: Any, say: Callable[..., str]) -> Any:
     """The rule's measure on the table the binder found; else why there is none."""
     measure = copy.deepcopy(rule.measure)
@@ -332,7 +352,8 @@ class ReportRules:
             return None
         files = self.files()
         shut = self._closed(principal, packages)
-        mark = (tuple(m.map.hash for m in maps), tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()),
+        mark = (tuple(m.map.hash for m in maps), tuple((p.package_id, p.content_fingerprint) for p in packages),
+                tuple((n, hashlib.sha256(c).hexdigest()) for n, c in files.items()),
                 tuple(sorted(shut)))
         if self._seen[0] == mark:
             return self._seen[1]
@@ -342,8 +363,8 @@ class ReportRules:
         formulas, to_bind = _formula_units(bundle, files)
         formula_rules_of: dict[tuple[str, str], Any] = {}
         others: list = []
-        for one in maps:  # a rule belongs to the group that holds its table
-            binding = bind_rule(to_bind, one.map.group, packages)
+        for group in _groups(maps, packages):  # a rule belongs to the group that holds its table
+            binding = bind_rule(to_bind, group, packages)
             questions = chain.hole_questions(binding)
             cells = {(q["source"], q["name"]): q["value"] for q in questions if q["value"] is not None}
             measures, others = chain.measures(to_bind, binding, cells, catalog)
