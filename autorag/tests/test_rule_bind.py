@@ -247,6 +247,44 @@ class RuleBindInventedTopics(unittest.TestCase):
                            group, (package,))
         self.assertEqual(result.units[0].state, "bound")
 
+    def test_formula_with_a_column_subset_binds_by_sheet_and_exact_heading(self):
+        group, package = _binding_facts()
+        package.payload.columns = package.payload.columns + (
+            SimpleNamespace(resource=SimpleNamespace(id="source-kind", name="ChargeKind"), privacy="public"),)
+        group.mappings = group.mappings + (
+            SimpleNamespace(table_id="table-depot", source_column_id="source-kind", canonical_column_id="canonical-kind",
+                            decision=SimpleNamespace(state="approved")),)
+        group.columns = group.columns + (
+            SimpleNamespace(id="canonical-kind", name="ChargeKind", aliases=(),
+                            decision=SimpleNamespace(state="approved")),)
+        unit = make_unit(id="formula-subset", kind="formula", module="Depot.xlsx", name="C2",
+                         locator="Depot.xlsx:Charges!C2", evidence="=SUM(A2:A10)",
+                         metadata=(("input_ranges", json.dumps((("Charges", "A2:A10", ("ChargeAmount",)),))),))
+        result = bind_rule(SimpleNamespace(bundle_id="depot-book", report_revision="r1", dependencies=(), units=(unit,)),
+                           group, (package,))
+        self.assertEqual(result.units[0].state, "bound")
+
+    def test_formula_binding_ignores_scalar_criterion_cells_when_data_ranges_are_present(self):
+        group, package = _binding_facts()
+        unit = make_unit(id="formula-criteria", kind="formula", module="Depot.xlsx", name="D2:D4",
+                         locator="Depot.xlsx:Charges!D2:D4", evidence="=SUMIF(A2:A10,C2,A2:A10)",
+                         metadata=(("input_ranges", json.dumps((
+                             ("Charges", "A2:A10", ("ChargeAmount",)),
+                             ("Charges", "C2", ("Group",)),
+                         ))),))
+        result = bind_rule(SimpleNamespace(bundle_id="depot-book", report_revision="r1", dependencies=(), units=(unit,)),
+                           group, (package,))
+        self.assertEqual(result.units[0].state, "bound")
+
+    def test_formula_wrong_heading_never_binds_by_column_position(self):
+        group, package = _binding_facts()
+        unit = make_unit(id="formula-wrong-heading", kind="formula", module="Depot.xlsx", name="C2",
+                         locator="Depot.xlsx:Charges!C2", evidence="=SUM(A2:A10)",
+                         metadata=(("input_ranges", json.dumps((("Charges", "A2:A10", ("ChargeCost",)),))),))
+        result = bind_rule(SimpleNamespace(bundle_id="depot-book", report_revision="r1", dependencies=(), units=(unit,)),
+                           group, (package,))
+        self.assertEqual(result.units[0].state, "needs_answer")
+
     def test_complete_exact_name_binding_and_explicit_missing_names(self):
         group, package = _binding_facts()
         exact = make_unit(id="exact", kind="query", module="Depot.bas", name="LoadCharges",

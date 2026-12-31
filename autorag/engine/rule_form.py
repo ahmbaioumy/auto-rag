@@ -51,6 +51,7 @@ class Combine:
     on_zero: str = "error"  # a zero divisor: error, or empty (NULLIF)
     when_null: str = ""  # "0": an empty result is shown as zero
     round: int | None = None
+    expression: Any = None  # workbook arithmetic over already checked aggregate parts
 
 
 @dataclass

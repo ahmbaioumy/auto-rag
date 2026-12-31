@@ -156,3 +156,18 @@ def test_saved_sql_is_read_and_a_column_that_looks_like_people_asks_why_and_open
 def test_the_shown_lines_hold_no_secret_and_no_written_value_of_a_closed_column():
     shown = report_rules._lines("pwd='abc123x'\nWHERE AgentName='Jane Doe' AND Queue='Billing'\nAND Queue='Sales'", ["agentname"])
     assert "abc123x" not in shown and "Jane Doe" not in shown and "Queue='Sales'" in shown
+
+
+def test_the_shown_lines_hold_no_comment_and_no_written_name_of_a_person():
+    evidence = ("Sub Load()  ' ask Petra Lindqvist first\n"
+                "    ' Petra Lindqvist wrote this _\n"
+                "       and Petra Lindqvist kept it\n"
+                "    Rem Petra Lindqvist\n"
+                '    MsgBox "Send it to Petra Lindqvist"\n'
+                '    sql = "SELECT Region FROM Sales WHERE Owner=\'Petra Lindqvist\' -- Petra Lindqvist"\n'
+                '    sql = "SELECT COUNT(*) FROM Sales GROUP BY Region"\n'
+                "End Sub")
+    shown = report_rules._lines(evidence, [], "procedure")
+    assert "Petra" not in shown and "Lindqvist" not in shown
+    assert "SELECT COUNT(*) FROM Sales GROUP BY Region" in shown
+    assert "Petra" not in report_rules._lines("SELECT 1 /* Petra Lindqvist */ -- Petra Lindqvist", [], "query")
