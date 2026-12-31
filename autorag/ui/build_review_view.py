@@ -83,11 +83,11 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
         body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
     body += _left_out(data, t)
     if screen == "question":
-        body += _question(data, t, guard)
+        body += _question(data, t, guard) + _kept(data, t, guard)
     elif screen == "finish":
         body += '<p>{}</p>{}'.format(_say(t, "BUILD-REVIEW-ALL-ANSWERED"),
                                      _form("finish", guard, _button(_say(t, "BUILD-REVIEW-FINISH"), True)))
-        body += _answered(data, t)
+        body += _answered(data, t) + _kept(data, t, guard)
     else:
         blocked = "".join("<li>{}</li>".format(_e(reason)) for reason in data.get("blocked", ()))
         if not data.get("published"):
@@ -226,6 +226,8 @@ def _scan_row(cell: Mapping[str, Any], sent: Mapping[str, str] | None, t: Callab
     said = []
     if not found:
         said.append(_say(t, "BUILD-REVIEW-SCAN-NOTHING"))
+    elif not cell["agree"] and len(found) == 1:
+        said.append(_say(t, "BUILD-REVIEW-SCAN-ONE-READING"))
     elif not cell["agree"]:
         said.append(_say(t, "BUILD-REVIEW-SCAN-DIFFER"))
     else:
@@ -272,7 +274,7 @@ def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: 
         _say(t, "BUILD-REVIEW-SCAN-PROOFS"), proofs) if proofs else "")
     if item.get("seen"):
         identity += _hidden("seen", item["seen"])
-    left = ('<p class="notice" role="alert">{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-OPEN", count=item["open"]))
+    left = ('<p class="notice" role="alert">{}</p>'.format(_say(t, "BUILD-REVIEW-SCAN-OPEN" + ("-ONE" if item["open"] == 1 else ""), count=item["open"]))
             if item.get("open") else "")
     # one form. The disabled button first: Enter in a field does nothing
     inner = (identity + '<button type="submit" class="secondary" disabled hidden></button>' + tick_list.head(t) + table +
@@ -295,6 +297,27 @@ def _left_out(data: Mapping[str, Any], t: Callable[..., str]) -> str:
     rows = "".join("<li>{}</li>".format(_say(t, "BUILD-REVIEW-SCAN-MIXED", column=c["column"], table=c["table"]))
                    for c in data.get("mixed", ()))
     return '<section class="notice"><ul>{}</ul></section>'.format(rows) if rows else ""
+
+
+def _kept(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
+    """Values decided in an earlier Build and not asked again: each can be opened and changed."""
+    rows = []
+    for cell in data.get("kept", ()):
+        place = t("BUILD-REVIEW-SCAN-PLACE", page=cell.get("page", ""), column=cell["column"], row=cell["row"],
+                  name=cell.get("row_name", ""))
+        pictures = "".join('<img src="{}" alt="{}">'.format(_e(c), _say(t, "BUILD-REVIEW-SCAN-PICTURE"))
+                           for c in cell.get("crops", ()) if str(c).startswith(_PICTURE))
+        inner = "".join(_hidden(name, str(cell[name])) for name in ("table_id", "column_id", "row")) + \
+            _hidden("old", cell["held"])
+        inner += '<input name="value" type="text" value="{}" aria-label="{}" dir="auto">'.format(
+            _e(cell["held"]), _e(place))
+        rows.append('<li><p>{}</p><figure>{}</figure>{}</li>'.format(
+            _e(place), pictures, _form("kept", guard, inner + _button(_say(t, "BUILD-REVIEW-SCAN-KEPT-CHANGE"), False))))
+    if not rows:
+        return ""
+    return '<details class="scan-review"><summary>{}</summary><p>{}</p><ul>{}</ul></details>'.format(
+        _say(t, "BUILD-REVIEW-SCAN-KEPT-HEADING", count=len(rows)), _say(t, "BUILD-REVIEW-SCAN-KEPT-HOW"),
+        "".join(rows))
 
 
 def _question(data: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
@@ -377,7 +400,7 @@ def confirm(found: Mapping[str, Any], sent: Mapping[str, str], t: Callable[..., 
     changes = found.get("changes")
     body = '<h1>{}</h1><article class="card"><h2>{}</h2>{}<p><strong>{}</strong></p>'.format(
         _say(t, "BUILD-REVIEW-CONFIRM-HEADING"), title, fold,
-        _say(t, "BUILD-REVIEW-SCAN-CHANGES", count=len(changes)) if changes is not None else _e(found["choice"]))
+        _say(t, "BUILD-REVIEW-SCAN-CHANGES" + ("-ONE" if len(changes) == 1 else ""), count=len(changes)) if changes is not None else _e(found["choice"]))
     keys = {"factor": "BUILD-REVIEW-OWN-FACTOR", "day": "BUILD-REVIEW-OWN-DAY", "words": "BUILD-REVIEW-OWN-WORDS"}
     if changes is None:
         body += "".join("<p>{}: {}</p>".format(_say(t, keys[k]) if k in keys else _e(k), _e(v))

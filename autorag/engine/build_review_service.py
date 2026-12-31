@@ -142,6 +142,8 @@ class BuildReviewService:
                                 "answer": next((c.label for c in q.choices if c.id == answers.get(q.id)), "")}
                                for n, q in enumerate(questions) if states[q.id] in ("answered", "deferred")]}
         ready = journal.ready()
+        if ready is None:  # kept values can be changed until the Build is finished
+            common["kept"] = [c for c in build_run.load_scans(self.root, self.svc) if "held" in c]
         if ready is not None:
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
                     "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
@@ -433,6 +435,23 @@ class BuildReviewService:
         except ValueError:
             return "stale", {}
         return "saved", {}
+
+    def change_kept(self, table_id: str, column_id: str, row: str, old: str, value: str) -> str:
+        """Another value for one that was decided in an earlier Build; "" = the value is not used."""
+        journal = self.journal()
+        if journal is None or journal.ready() is not None or self.running():
+            return "stale"
+        cells = build_run.load_scans(self.root, self.svc)
+        cell = next((c for c in cells if "held" in c and (c["table_id"], c["column_id"], str(c["row"])) ==
+                     (table_id, column_id, row)), None)
+        if cell is None:
+            return "stale"
+        if cell["held"] != old:
+            return "elsewhere"
+        cell["held"] = value.strip()
+        build_run.file_of(self.root, self.svc, "scan_file").write_text(json.dumps(cells, ensure_ascii=False),
+                                                                      encoding="utf-8")
+        return "saved"
 
     def _facts(self) -> CopyFacts:
         return CopyFacts(build_run.file_of(self.root, self.svc, "copy_file"),

@@ -13,9 +13,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont  # noqa: E402
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps  # noqa: E402
 
-from autorag.engine import ocr_reader  # noqa: E402
+from autorag.engine import ocr_reader, scan_answers  # noqa: E402
 from autorag.engine.config import ConfigService  # noqa: E402
 from scripts.coredata.ocr_compare import shaped  # noqa: E402
 
@@ -234,8 +234,125 @@ def clicks_of(found: list, size: int) -> tuple[int, dict]:
                    "of_them_typed": sum(typed for _h, _c, typed in found)}
 
 
+CUTS = (150, 250)  # one number cut out of the page and read once more, at these sizes (percent)
+
+
+def places_of(image, words, truth, limit: float, *, svc) -> list[dict]:
+    """Every doubtful printed number of a page: what each reading saw, what is printed, and the cut-out read again."""
+    places: dict[object, list] = {}
+    for word in words:
+        if not (ocr_reader._is_unsure(word, limit) and ocr_reader._NUMBER_RE.search(word.text)):
+            continue
+        here = next((index for index, (_text, (left, top, r, bottom)) in enumerate(truth)
+                     if min(r, word.left + word.width) - max(left, word.left) > 0
+                     and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3), None)
+        places.setdefault(id(word) if here is None else (here,), []).append(word)
+    result = []
+    for place, found in places.items():
+        found = sorted(found, key=lambda word: word.left)
+        readings = ["" if all(word.unsure == "one_reading_only" for word in found)
+                    else "".join(word.text for word in found).replace(" ", "")]
+        for i in range(max(len(word.other_texts) for word in found)):
+            readings.append("".join(word.other_texts[i] if i < len(word.other_texts) else word.text
+                                    for word in found).replace(" ", ""))
+        height = max(word.height for word in found)
+        box = (max(0, min(w.left for w in found) - height // 4), max(0, min(w.top for w in found) - height // 4),
+               min(image.width, max(w.left + w.width for w in found) + height // 4),
+               min(image.height, max(w.top + w.height for w in found) + height // 4))
+        cuts = []
+        for percent in CUTS:
+            part = image.crop(box)
+            part = part.resize((max(1, part.width * percent // 100), max(1, part.height * percent // 100)),
+                               Image.Resampling.BICUBIC)
+            part = ImageOps.expand(part.convert("L"), border=30, fill=255)
+            cuts.append("".join(w.text for w in ocr_reader.read_once(part, svc=svc, page_mode=7)).replace(" ", ""))
+        result.append({"readings": readings, "cuts": cuts,
+                       "truth": truth[place[0]][0].replace(" ", "") if isinstance(place, tuple) else "",
+                       "why": sorted({word.unsure or "low_confidence" for word in found}),
+                       "confidence": min(word.confidence for word in found)})
+    return result
+
+
+def agreement(readings: list[str]) -> tuple[str, str]:
+    """(the class of one place, the value two or more readings agree on)."""
+    seen = [text for text in readings if ocr_reader._NUMBER_RE.search(text)]
+    groups: list[list[str]] = []
+    for text in seen:
+        same = next((group for group in groups if ocr_reader.same_reading(group[0], text)), None)
+        groups.append([text]) if same is None else same.append(text)
+    if len(seen) < 2:
+        return ("one_reading" if seen else "no_reading"), ""
+    best = max(groups, key=len)
+    if len(best) < 2:
+        return "all_differ", ""
+    if len(best) == len(readings):
+        return "all_agree", best[0]
+    return ("two_against_one" if len(seen) == len(readings) else "two_one_sees_nothing"), best[0]
+
+
+def classes(places: list[dict], part: str) -> None:
+    table: dict[tuple, list] = {}
+    for place in places:
+        name, value = agreement(place["readings"])
+        look = int(any(why in scan_answers._LOOK for why in place["why"]))
+        first = "-" if not value else "with_first" if place["readings"][0] and ocr_reader.same_reading(
+            place["readings"][0], value) else "others_only"
+        table.setdefault((name, look, first), []).append((place, value))
+    for (name, look, first), found in sorted(table.items()):
+        right = lambda place, text: bool(text and place["truth"]) and ocr_reader.same_reading(place["truth"], text)
+        line = f"CLASS [{part}] {name} look={look} {first}: n={len(found)}"
+        if found[0][1]:
+            line += f" agreed_right={sum(right(place, value) for place, value in found)}"
+        for i, percent in enumerate(CUTS):
+            if found[0][1]:
+                same = [(p, v) for p, v in found if p["cuts"][i] and ocr_reader.same_reading(p["cuts"][i], v)]
+                line += f" cut{percent}_confirms={len(same)} of_them_right={sum(right(p, v) for p, v in same)}"
+            else:
+                line += f" cut{percent}_right={sum(right(p, p['cuts'][i]) for p, _v in found)}"
+        print(line, flush=True)
+        for place, value in [(p, v) for p, v in found if v and not right(p, v)][:8]:
+            print(f"CLASSWRONG [{part}] {name} look={look}: printed {place['truth']!r} readings {place['readings']} "
+                  f"cuts {place['cuts']} why {place['why']}")
+
+
+def measure_classes(output: Path, part: str) -> None:
+    """One part of the measured pages ("clean", "medium", "bad" or "dense"), read and judged as the app does it."""
+    svc = ConfigService()
+    settings = ocr_reader.judge_settings(svc)
+    mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    percent_first = int(svc.engine_setting("sources_admin", "ocr_first_reading_percent"))
+    slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    further = ocr_reader.parse_readings(str(svc.engine_setting("sources_admin", "ocr_extra_readings")))
+    if part == "dense":
+        pages = [(index, None) for index in range(13000, 13005)]
+    else:
+        kind, first_page, count = next(q for q in QUALITIES if q[0].startswith(part))
+        pages = [(index, kind) for index in range(first_page, first_page + count)]
+    places, numbers, wrong_sure = [], 0, 0
+    started = time.perf_counter()
+    for index, kind in pages:
+        image, truth = dense_page(index) if kind is None else page(index, kind)
+        numbers += len(truth)
+        image, angle = ocr_reader.straightened(image, slant)
+        truth = turn(truth, angle) if angle and kind else truth
+        first = ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)
+        others = [ocr_reader.read_scaled(image, svc=svc, percent=size, page_mode=m) for size, m in further]
+        judged = ocr_reader.mark_ink_beside(image, ocr_reader.judge_words(first, others, **settings), reach=reach)
+        wrong_sure += len(score(judged, truth, settings["minimum_confidence"])[0])
+        places += [{**place, "page": index} for place in
+                   places_of(image, judged, truth, settings["minimum_confidence"], svc=svc)]
+    print(f"CLASSES [{part}] pages={len(pages)} numbers={numbers} doubtful={len(places)} wrong_sure={wrong_sure} "
+          f"seconds_per_page={(time.perf_counter() - started) / len(pages):.1f}")
+    classes(places, part)
+    output.mkdir(exist_ok=True)
+    (output / f"ocr_places_{part}.json").write_text(json.dumps(places, ensure_ascii=False), encoding="utf-8")
+
+
 def run() -> None:
     output = Path(sys.argv[1])
+    if sys.argv[2:3] == ["classes"]:
+        return measure_classes(output, sys.argv[3])
     if sys.argv[2:] == ["dump"]:
         output.mkdir(exist_ok=True)
         return dump(output)

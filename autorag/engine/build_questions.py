@@ -131,11 +131,11 @@ def _scan_pages(build: _Builder, cells: Sequence[Mapping[str, Any]]) -> None:
                 cell["table_id"], cell["column_id"], str(cell["row"]), cell["read"], cell["column"])) for cell in chunk)
             again = "\n" + _t("BUILD-M-SCAN-AGAIN") if any(cell.get("weak") for cell in chunk) else ""
             if kept.get(file):
-                again += "\n" + _t("BUILD-M-SCAN-KEPT", count=kept[file])
+                again += "\n" + _t("BUILD-M-SCAN-KEPT" + ("-ONE" if kept[file] == 1 else ""), count=kept[file])
             # the picture is part of what is asked: the same reading over another picture is a new question
             build.add("scan", (file, str(part), *(f"{c['page']}:{c['column_id']}:{c['row']}:{c['read']}" + (
                 ":" + hashlib.sha256("".join(c["crops"]).encode()).hexdigest()[:16] if c.get("crops") else "") for c in chunk)),
-                      _t("BUILD-Q-SCAN", file=file, count=len(chunk), part=part, parts=len(chunks)) + again,
+                      _t("BUILD-Q-SCAN" + ("-ONE" if len(chunk) == 1 else ""), file=file, count=len(chunk), part=part, parts=len(chunks)) + again,
                       build.span(columns, []),
                       (("right", "BUILD-A-SCAN-RIGHT", _t("BUILD-C-SCAN-RIGHT"), "set_scan_values", columns, values),),
                       other=(columns, values))

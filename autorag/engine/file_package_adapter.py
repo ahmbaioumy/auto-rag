@@ -358,14 +358,15 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
         tables.append(package)
         typed_rows.append((package.resource_id, table))
         columns = {column.resource.native_key: column for column in package.payload.columns}
+        mixed = {position for position, found in enumerate(table.columns, start=1) if found.reason == "mixed_values"}
         for position, found in enumerate(table.columns, start=1):
             column = columns.get(str(position))  # a column with a hidden name is not in the package and not named
-            if column is not None and found.reason == "mixed_values":
+            if column is not None and position in mixed:
                 cells.append({"mixed": True, "file": path.name, "table": table.name, "column": column.resource.name})
         for ordinal, row in enumerate(scanned.rows, start=1):
             for position, cell in enumerate(row.cells, start=1):
                 column = columns.get(str(position))
-                if cell.unsure and column is not None and column.privacy == "public":
+                if cell.unsure and position not in mixed and column is not None and column.privacy == "public":
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
                                   "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),

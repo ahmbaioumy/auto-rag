@@ -99,6 +99,12 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         return service.answer(admin, form["question_id"], form["proposal_hash"], form["choice"], fields,
                               "confirmed" in form, form.get("confirmation_hash"), form.get("seen"))
 
+    def kept(service: Any, admin: str, form: dict[str, str]) -> str:
+        names = ("table_id", "column_id", "row", "old", "value")
+        if set(form) != {"csrf_token", *names}:
+            return "invalid"
+        return service.change_kept(*(form[name] for name in names))
+
     def batch(service: Any, admin: str, form: dict[str, str]) -> str:
         kept = [k[len("include:"):] for k in form if k.startswith("include:")]
         if set(form) - {"csrf_token", "question_id", "proposal_hash"} - {"include:" + k for k in kept}:
@@ -124,7 +130,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     for route, action_name, operation in (
             ("answer", "build_review_answer", answer), ("batch", "build_review_batch", batch),
-            ("private", "build_review_private", private),
+            ("private", "build_review_private", private), ("kept", "build_review_kept", kept),
             ("finish", "build_review_finish", plain(lambda service, admin: service.finish(admin))),
             ("publish", "build_review_publish", plain(lambda service, admin: service.publish(admin))),
             ("retry", "build_review_retry", plain(lambda service, admin: service.build_again(admin, False))),

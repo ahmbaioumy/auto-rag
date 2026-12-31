@@ -202,6 +202,16 @@ def test_scan_review_has_one_row_a_value_with_tick_and_x_and_an_empty_field_wher
     assert "BUILD-REVIEW-SCAN-PROOF" in html and "'total': '12'" in unescape(html) and "'parts': '5, 7'" in unescape(html)
 
 
+def test_one_reading_is_said_as_one_and_one_value_in_the_singular():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    one = {"key": "cell:0", "row": "7", "column": "Revenue", "read": "18", "readings": ["18"], "agree": False,
+           "shown": "", "value": "", "look": True, "crops": []}
+    html = build_review_view._scan(  # noqa: SLF001
+        {"other": {"cells": [one]}, "answer": "", "id": "q", "proposal_hash": "h", "open": 1}, say, "", "")
+    assert "BUILD-REVIEW-SCAN-ONE-READING" in html and "BUILD-REVIEW-SCAN-DIFFER" not in html
+    assert "BUILD-REVIEW-SCAN-OPEN-ONE" in html
+
+
 def test_the_confirmation_marks_each_changed_value_with_a_word():
     say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
     html = build_review_view.confirm(

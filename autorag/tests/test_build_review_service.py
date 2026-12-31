@@ -389,6 +389,23 @@ def test_after_a_changed_document_only_changed_and_new_numbers_are_asked(built, 
     assert [c.get("held") for c in third] == ["18", None, "26", None]
 
 
+def test_a_kept_value_is_shown_and_can_be_changed(built, tmp_path):
+    from autorag.ui import build_review_view
+
+    world, _outcome = built
+    cells = _scan_cells(("18", "7"))
+    cells[0]["held"] = "18"
+    _journal, service = _scan_run(tmp_path, world, cells)
+    data = service.page(0)
+    assert [c["row"] for c in data["kept"]] == ["1"] and len(data["question"]["other"]["cells"]) == 1
+    html = build_review_view.page(data, lambda key, **values: "{} {}".format(key, values), "t")
+    assert 'action="/admin/build-review/kept"' in html and 'name="value" type="text" value="18"' in html
+    assert service.change_kept("t", "c", "1", "17", "13") == "elsewhere"  # another window changed it meanwhile
+    assert service.change_kept("t", "c", "2", "7", "13") == "stale"  # not a kept value
+    assert service.change_kept("t", "c", "1", "18", "13") == "saved"
+    assert [c.get("held") for c in build_run.load_scans(tmp_path, SVC)] == ["13", None]
+
+
 def test_a_column_left_out_for_mixed_kinds_is_said_on_the_page(built, tmp_path):
     from autorag.ui import build_review_view
 
