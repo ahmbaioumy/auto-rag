@@ -358,13 +358,23 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
         tables.append(package)
         typed_rows.append((package.resource_id, table))
         columns = {column.resource.native_key: column for column in package.payload.columns}
+        mixed = {position for position, found in enumerate(table.columns, start=1) if found.reason == "mixed_values"}
+        for position, found in enumerate(table.columns, start=1):
+            column = columns.get(str(position))  # a column with a hidden name is not in the package and not named
+            if column is not None and position in mixed:
+                cells.append({"mixed": True, "file": path.name, "table": table.name, "column": column.resource.name})
         for ordinal, row in enumerate(scanned.rows, start=1):
             for position, cell in enumerate(row.cells, start=1):
                 column = columns.get(str(position))
-                if cell.unsure and column is not None and column.privacy == "public":
+                if cell.unsure and position not in mixed and column is not None and column.privacy == "public":
                     cells.append({"table_id": package.resource_id, "column_id": column.resource.id, "row": ordinal,
                                   "page": row.page, "file": path.name, "column": column.resource.name,
-                                  "read": cell.text, "crops": list(cell.crops), "weak": row.weak, "why": cell.why})
+                                  "read": cell.text, "second_read": cell.second_read, "crops": list(cell.crops),
+                                  "readings": list(cell.readings), "agree": cell.agree, "proposal": cell.proposal,
+                                  "row_name": _row_name(row, columns, position),
+                                  "proofs": _public_sum_proofs(scanned, columns, row.page),
+                                  "review_page_size": int(context.svc.engine_setting("sources_admin", "ocr_review_page_values")),
+                                  "weak": row.weak, "why": cell.why})
     coverage = _coverage(units, inventory_complete=True, schema_complete=schema_complete,
                          reasons=tuple(dict.fromkeys(limitations)))
     texts = []
@@ -375,6 +385,24 @@ def _with_scan_tables(result: FilePackageResult, path: Path, *, registry: Identi
     return replace(result, packages=_finalize((*texts, *tables), coverage), coverage=coverage,
                    limitations=tuple(dict.fromkeys(limitations)), rows=tuple(typed_rows), scan_cells=tuple(cells),
                    scan_tables=())
+
+
+def _row_name(row: Any, columns: Mapping[str, Any], position: int) -> str:
+    """The heading of a row: its first cell, only when it is surely read, from a public column and not the cell asked."""
+    first = columns.get("1")
+    if position == 1 or first is None or first.privacy != "public" or not row.cells or row.cells[0].unsure:
+        return ""
+    return row.cells[0].text
+
+
+def _public_sum_proofs(scanned: Any, columns: Mapping[str, Any], page: int) -> list[dict[str, Any]]:
+    """A proof is shown only when its source column is public."""
+    shown = []
+    for proof_page, index, total, parts in scanned.proofs:
+        column = columns.get(str(index + 1))
+        if proof_page == page and column is not None and column.privacy == "public":
+            shown.append({"column": scanned.header[index], "total": total, "parts": parts})
+    return shown
 
 
 def _pdf_page_count(path: Path) -> int:

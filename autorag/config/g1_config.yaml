@@ -184,6 +184,7 @@ topic_table:
     link_unmatched: "{count} rows from {start} have no entry in the list that names {column}."
     values_not_converted: "{count} values of {column} from {start} could not be converted."
     scan_number_not_read: "{count} values of {column} from {start} were read from a scan and nobody has confirmed them."
+    scan_number_not_read_undated: "{count} values of {column} were read from a scan and nobody has confirmed them."
     rows_rejected: "Some rows from {start} could not be placed (no date, no identity or a date outside the table)."
     conflicting_rows: "{count} events stand twice with different values from {start}; nobody said which one counts."
     marker_missing: "{count} events from {start} have a delivery without the correction mark."
@@ -824,6 +825,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-TABLE-COLUMNS
+  ocr_review_page_values:
+    name: "Doubtful scan values shown on one review page"
+    default: 100
+    recommended: 100
+    range: [1, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-REVIEW-PAGE
   ocr_extra_readings:
     name: "Further readings of each scanned page"
     default: "60:3,50:6"
@@ -858,8 +867,8 @@ sources_admin:
     help: UI-SOURCE-OCR-TEXT-CONFIDENCE
   ocr_sum_confirms:
     name: "A column total that fits confirms its numbers"
-    default: true
-    recommended: true
+    default: false
+    recommended: false
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-SUM-CONFIRMS
@@ -879,6 +888,22 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-INK-BESIDE
+  ocr_cut_reading_percent:
+    name: "Size of a doubtful number read once more (percent)"
+    default: 150
+    recommended: 150
+    range: [0, 400]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CUT-READING
+  ocr_cut_reading_border_px:
+    name: "White space around a number read once more (pixels)"
+    default: 30
+    recommended: 30
+    range: [0, 200]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-CUT-BORDER
   ocr_total_words:
     name: "Words that name a total line in a scanned table"
     default: "total,sum,المجموع,الإجمالي,إجمالي"

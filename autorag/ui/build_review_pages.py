@@ -16,7 +16,7 @@ from autorag.ui.server import _text
 
 PATH = build_review_view.PATH
 _FIELDS = ("factor", "day", "words")
-_NUMBERED = ("code:", "name:", "cell:")
+_NUMBERED = ("code:", "name:", "cell:", "pick:", "mark:", "skip:")
 
 
 def register(app: FastAPI, ctx: AdminContext) -> None:
@@ -71,8 +71,15 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             result, found = result
         if result == "confirm":
             return shown(request, token, build_review_view.confirm(found, form, say, request.cookies.get("csrf", "")))
+        if result == "open":  # values are still undecided: the same page again, with the choices made
+            data = await run_in_threadpool(service.page, found["at"])
+            if data.get("question"):
+                data["question"].update(sent=form, open=found["open"])
+            return shown(request, token, build_review_view.page(data, say, request.cookies.get("csrf", "")))
         if result == "stale":
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
+        if result == "elsewhere":
+            return refused(ctx, request, token, "BUILD-REVIEW-ELSEWHERE", 409)
         if result == "failed":
             return refused(ctx, request, token, "BUILD-REVIEW-FAILED", 409)
         if result != "saved":
@@ -82,14 +89,21 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     def answer(service: Any, admin: str, form: dict[str, str]):
         fields = {k: v for k, v in form.items() if k in _FIELDS or k.startswith(_NUMBERED)}
-        if set(form) - set(fields) - {"csrf_token", "question_id", "proposal_hash", "choice", "confirmed"}:
+        if set(form) - set(fields) - {"csrf_token", "question_id", "proposal_hash", "choice", "confirmed",
+                                     "confirmation_hash", "seen"}:
             return "invalid"
         if form.get("confirmed", "yes") != "yes":
             return "invalid"
         if not (form.get("question_id") and form.get("proposal_hash") and form.get("choice")):
             return "invalid"
         return service.answer(admin, form["question_id"], form["proposal_hash"], form["choice"], fields,
-                              "confirmed" in form)
+                              "confirmed" in form, form.get("confirmation_hash"), form.get("seen"))
+
+    def kept(service: Any, admin: str, form: dict[str, str]) -> str:
+        names = ("table_id", "column_id", "row", "old", "value")
+        if set(form) != {"csrf_token", *names}:
+            return "invalid"
+        return service.change_kept(*(form[name] for name in names))
 
     def batch(service: Any, admin: str, form: dict[str, str]) -> str:
         kept = [k[len("include:"):] for k in form if k.startswith("include:")]
@@ -116,7 +130,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     for route, action_name, operation in (
             ("answer", "build_review_answer", answer), ("batch", "build_review_batch", batch),
-            ("private", "build_review_private", private),
+            ("private", "build_review_private", private), ("kept", "build_review_kept", kept),
             ("finish", "build_review_finish", plain(lambda service, admin: service.finish(admin))),
             ("publish", "build_review_publish", plain(lambda service, admin: service.publish(admin))),
             ("retry", "build_review_retry", plain(lambda service, admin: service.build_again(admin, False))),

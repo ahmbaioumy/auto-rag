@@ -181,3 +181,50 @@ def test_common_values_are_counted_over_every_row_and_never_of_a_private_column(
 
     assert Held().common_values("t", "n", 2) == [("183", 3), ("147", 2)]
     assert Held().common_values("t", "secret", 2) == []
+
+
+def test_scan_review_has_one_row_a_value_with_tick_and_x_and_an_empty_field_where_readings_differ():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    same = {"key": "cell:0", "row": "7", "column": "Revenue", "read": "44", "readings": ["44"], "agree": True,
+            "shown": "44", "value": "44", "look": False, "crops": []}
+    differ = {"key": "cell:1", "row": "8", "column": "Revenue", "read": "18", "readings": ["18", "13"],
+              "agree": False, "shown": "", "value": "", "look": True, "crops": []}
+    item = {"other": {"cells": [same, differ]},
+            "proofs": [{"column": "Revenue", "total": "12", "parts": ["5", "7"]}],
+            "answer": "", "id": "q", "proposal_hash": "h"}
+    html = build_review_view._scan(item, say, "", "")  # noqa: SLF001
+    assert 'name="cell:0" type="text" value="44"' in html and 'name="cell:1" type="text" value=""' in html
+    assert 'name="mark:cell:0" value="ok"' in html and 'name="mark:cell:0" value="no"' in html
+    assert 'name="mark:cell:1"' not in html  # no proposal, no tick
+    assert 'name="pick:cell:1" value="18"' in html and 'name="pick:cell:1" value="13"' in html
+    assert 'data-all="ok"' in html and 'data-all="no"' in html and " checked" not in html
+    assert '<strong data-count="open">2</strong>' in html and '<strong data-count="look">1</strong>' in html
+    assert "BUILD-REVIEW-SCAN-PROOF" in html and "'total': '12'" in unescape(html) and "'parts': '5, 7'" in unescape(html)
+
+
+def test_one_reading_is_said_as_one_and_one_value_in_the_singular():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    one = {"key": "cell:0", "row": "7", "column": "Revenue", "read": "18", "readings": ["18"], "agree": False,
+           "shown": "", "value": "", "look": True, "crops": []}
+    html = build_review_view._scan(  # noqa: SLF001
+        {"other": {"cells": [one]}, "answer": "", "id": "q", "proposal_hash": "h", "open": 1}, say, "", "")
+    assert "BUILD-REVIEW-SCAN-ONE-READING" in html and "BUILD-REVIEW-SCAN-DIFFER" not in html
+    assert "BUILD-REVIEW-SCAN-OPEN-ONE" in html
+
+
+def test_the_confirmation_marks_each_changed_value_with_a_word():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    html = build_review_view.confirm(
+        {"question": "Read this page", "choice": "x", "typed": [], "confirmation_hash": "d",
+         "changes": [{"place": "1, Calls 3", "read": "18", "value": "13"}]}, {}, say, "csrf")
+    assert "BUILD-REVIEW-SCAN-CHANGED" in html and '<s dir="auto">18</s>' in html
+    assert '<strong dir="auto">13</strong>' in html
+
+
+def test_scan_confirmation_carries_the_hash_of_the_values_reviewed():
+    say = lambda key, **values: f"{key} {values}" if values else key  # noqa: E731
+    html = build_review_view.confirm({"question": "Read this page", "choice": "Correct values", "typed": [],
+                                      "confirmation_hash": "review-digest"},
+                                     {"question_id": "q", "proposal_hash": "proposal", "choice": "other",
+                                      "cell:0": "18"}, say, "csrf")
+    assert 'name="confirmation_hash" value="review-digest"' in html

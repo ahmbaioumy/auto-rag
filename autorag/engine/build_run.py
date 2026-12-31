@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import plausibility, private_codes, scan_answers
-from autorag.engine.build_contract import Answer
+from autorag.engine.build_contract import Answer, Question
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
@@ -131,9 +131,13 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
     used = {**_set_by_admin(svc), "held_columns": list((inputs or {}).get("held_columns") or ())}
-    file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
+    scan_cells = scan_answers.carry(load_scans(root, svc),
+                                    [Question.model_validate_json(payload) for payload, _state in journal.questions()],
+                                    journal.answer_records(), scan_cells)
     outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
                           scan_cells=scan_cells)
+    # written after the questions: until then the old cells stay beside the old questions
+    file_of(root, svc, "scan_file").write_text(json.dumps(scan_cells, ensure_ascii=False), encoding="utf-8")
     file_of(root, svc, "packages_file").write_text(
         "".join(p.model_dump_json() + "\n" for p in packages), encoding="utf-8")
     file_of(root, svc, "run_file").write_text(

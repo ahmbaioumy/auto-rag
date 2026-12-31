@@ -148,6 +148,14 @@ def test_one_question_per_page_holds_every_unsure_number_with_its_picture():
     assert page_review(words[1:2], minimum_confidence=70, page="Page 3", maximum_numbers=1) is None
 
 
+def test_doubtful_number_keeps_the_other_reading_for_admin_review():
+    first = _word("18", 10, 10, 95)
+    second = _word("13", 10, 10, 95)
+    judged = judge_words((first,), ((second,),), **JUDGE)
+    assert judged[0].text == "18"
+    assert judged[0].alternate_text == "13"
+
+
 def test_quote_marks_on_the_page_do_not_swallow_rows():
     rows = "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
     rows += '5\t1\t1\t1\t1\t1\t0\t0\t9\t9\t90\t"Total\n5\t1\t1\t1\t1\t2\t20\t0\t9\t9\t90\t12\n'
@@ -565,6 +573,14 @@ def test_a_column_total_that_fits_confirms_only_numbers_that_were_merely_weak():
     assert set(_unsure(judge_words(words, [other], sum_confirms=True, **judge))) >= {"5", "12"}
 
 
+def test_equal_sum_does_not_confirm_two_parts_when_readings_differ_and_errors_cancel():
+    primary = (_word("5", 0, 0, 50), _word("7", 0, 40, 50), _word("Total", -90, 80), _word("12", 0, 80, 50))
+    other = (_word("6", 0, 0, 95), _word("6", 0, 40, 95), *primary[2:])
+    judged = judge_words(primary, (other,), sum_confirms=True, **{**JUDGE, "column_tolerance": 12})
+    assert {word.text: word.unsure for word in judged if word.unsure} == {
+        "5": "readings_differ", "7": "readings_differ", "12": "low_confidence"}
+
+
 def test_a_slanted_page_is_turned_level():
     from PIL import Image, ImageDraw
 
@@ -574,3 +590,44 @@ def test_a_slanted_page_is_turned_level():
         draw.rectangle((60, y, 740, y + 10), fill=0)
     assert ocr_reader.skew_angle(image, 3.0) == 0.0
     assert abs(ocr_reader.skew_angle(image.rotate(1.5, fillcolor=255), 3.0) + 1.5) <= 0.25
+
+
+def test_a_value_is_proposed_only_when_one_reading_differs_and_the_cut_out_confirms_it(monkeypatch):
+    from PIL import Image
+
+    from autorag.engine import ocr_reader
+
+    class Settings:
+        def engine_setting(self, _section, key):
+            return {"ocr_cut_reading_percent": 150, "ocr_cut_reading_border_px": 30, "ocr_ink_reach_ratio": 0,
+                    "ocr_line_tolerance_px": 3, "ocr_split_gap_ratio": 2.0}[key]
+
+    def word(text, others, why="readings_differ"):
+        return ocr_reader.OCRWord(text, 10, 10, 40, 20, 95.0, unsure=why, other_texts=others)
+
+    seen = {"again": "18"}
+    monkeypatch.setattr(ocr_reader, "cut_reading", lambda *_args, **_more: seen["again"])
+
+    def proposal(item):
+        found, = ocr_reader.propose(Image.new("L", (100, 50), 255), [item], svc=Settings())
+        assert found.unsure == item.unsure  # a proposal never makes a number sure
+        return found.proposal
+
+    assert proposal(word("18", ("18", "13"))) == "18"
+    assert proposal(word("18", ("18", ""))) == "18"
+    assert proposal(word("13", ("18", "18"))) == "18"
+    assert proposal(word("18", ("13", "19"))) == ""  # all differ
+    assert proposal(word("18", ("", ""))) == ""  # only one reading
+    assert proposal(word("18", ("18", "13"), "split_number")) == ""
+    assert proposal(word("“18", ("“18", "13"))) == ""  # a mark the program could not name
+    def beside(gap):  # "18 136" is one printed number read as two words: neither part is offered
+        pair = [ocr_reader.OCRWord(text, left, 10, 40, 20, 95.0, unsure="readings_differ", other_texts=(text, "13"))
+                for text, left in (("18", 10), ("18", 50 + gap))]
+        return [item.proposal for item in ocr_reader.propose(Image.new("L", (300, 50), 255), pair, svc=Settings())]
+
+    assert beside(10) == ["", ""]
+    assert beside(100) == ["18", "18"]
+    seen["again"] = "~18"
+    assert proposal(word("18", ("18", "13"))) == ""
+    seen["again"] = "13"
+    assert proposal(word("18", ("18", "13"))) == ""

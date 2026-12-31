@@ -31,6 +31,10 @@ class OCRWord:
     unsure: str = ""  # why a number of this word may not be used; empty = the readings agree
     doubt: bool = False  # a word without a number that another reading reads differently (asked in tables only)
     confirmed: bool = False  # the total line of its column confirms the number whatever the confidence says
+    alternate_text: str = ""  # the second OCR reading at this place, when it differs
+    readings_agree: bool = False  # at least one second reading found this number in the same form
+    other_texts: tuple[str, ...] = ()  # what each further reading read at this place ("" = nothing)
+    proposal: str = ""  # the value to fill in for the admin where one reading differs; never used without the admin
 
 
 @dataclass(frozen=True)
@@ -184,7 +188,7 @@ def _sum_failures(lines: list[list[OCRWord]], unsure: dict[int, str], total_word
 
 
 def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_words: tuple[str, ...],
-                   column_tolerance: int) -> set[int]:
+                   column_tolerance: int, agreed: set[int]) -> set[int]:
     """Words of a column whose total line fits the values above it exactly, where nothing but a low confidence spoke
     against any of them: all readings read the same and the page's own arithmetic agrees."""
     fits: set[int] = set()
@@ -205,7 +209,7 @@ def _sum_confirmed(lines: list[list[OCRWord]], unsure: dict[int, str], total_wor
                     continue
                 column.append(cell)
             if len(column) < 2 or any(unsure.get(id(cell), "low_confidence") != "low_confidence"
-                                      for cell in (*column, total)):
+                                      or id(cell) not in agreed for cell in (*column, total)):
                 continue
             if sum(_value(cell) for cell in column) == _value(total):
                 fits.update(id(word) for word in (*column, total))
@@ -229,6 +233,15 @@ def join_decimals(words: Iterable[OCRWord], *, line_tolerance: int) -> list[OCRW
                 here.append(word)
         joined += here
     return joined
+
+
+def same_reading(first: str, second: str) -> bool:
+    """Two readings of one place say the same: the same numbers, or (without a number) the same words."""
+    numbers = [_same(value) for value in _NUMBER_RE.findall(first)]
+    others = [_same(value) for value in _NUMBER_RE.findall(second)]
+    if numbers or others:
+        return numbers == others
+    return " ".join(first.casefold().split()) == " ".join(second.casefold().split())
 
 
 def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]], *, minimum_confidence: float,
@@ -284,13 +297,35 @@ def judge_words(primary: Iterable[OCRWord], others: Iterable[Iterable[OCRWord]],
                     and _SPLIT_LEFT_RE.search(first.text) and _SPLIT_RIGHT_RE.search(second.text)):
                 for word in (first, second):
                     unsure.setdefault(id(word), "split_number")
+    def agrees(word: OCRWord) -> bool:
+        numbers = [_same(value) for value in _NUMBER_RE.findall(word.text)]
+        return bool(numbers and others) and all(
+            [_same(value) for item in reading if _overlap(word, item) for value in _NUMBER_RE.findall(item.text)]
+            == numbers for reading in others)
+
+    agreed = {id(word) for word in words if agrees(word)}
     if sum_confirms:
-        for ident in _sum_confirmed(lines, unsure, total_words, column_tolerance):
+        for ident in _sum_confirmed(lines, unsure, total_words, column_tolerance, agreed):
             unsure.pop(ident, None)
             confirmed.add(ident)
     for ident in _sum_failures(lines, unsure, total_words, column_tolerance):
         unsure.setdefault(ident, "total_does_not_fit")
+    def alternate(word: OCRWord) -> str:
+        for reading in others:
+            placed = sorted((item for item in reading if _overlap(word, item)), key=lambda item: item.left)
+            text = " ".join(item.text for item in placed)
+            if text:
+                return text
+        return ""
+
+    def each(word: OCRWord) -> tuple[str, ...]:
+        return tuple(" ".join(item.text for item in sorted((i for i in reading if _overlap(word, i)),
+                                                           key=lambda item: item.left)) for reading in others)
+
     return tuple(replace(word, unsure=unsure.get(id(word), word.unsure), doubt=id(word) in doubtful,
+                         other_texts=each(word),
+                         alternate_text=alternate(word),
+                         readings_agree=agrees(word),
                          confirmed=id(word) in confirmed and id(word) not in unsure)
                  if id(word) in unsure or id(word) in doubtful or id(word) in confirmed else word for word in words)
 
@@ -597,6 +632,75 @@ def mark_ink_beside(image, words: Iterable[OCRWord], *, reach: float, dark: int 
     return tuple(marked)
 
 
+def _majority(word: OCRWord) -> str:
+    """The number that all page readings but one saw, when the one left over reads something else or nothing.
+    "" = there is no such number, or something beside the text of a reading is no part of a number."""
+    readings = [word.text, *word.other_texts]
+    numbers = [text.replace(" ", "") for text in readings if _NUMBER_RE.search(text)]
+    for value in numbers:
+        same = [text for text in numbers if same_reading(value, text)]
+        if len(same) < 2 or len(same) != len(readings) - 1 or not _NUMBER_RE.fullmatch(value):
+            continue
+        if len(numbers) < len(readings) and not same_reading(word.text.replace(" ", ""), value):
+            return ""  # the first reading saw nothing: a case that was not measured
+        return value
+    return ""
+
+
+def _pieces(words: tuple[OCRWord, ...], *, line_tolerance: int, gap_ratio: float) -> set[int]:
+    """The words with another number close beside them on their line: each may be one part of a printed number."""
+    found: set[int] = set()
+    for line in group_lines(words, line_tolerance=line_tolerance):
+        for left, right in zip(line, line[1:]):
+            if right.left - (left.left + left.width) <= gap_ratio * max(left.height, right.height) \
+                    and all(any(ch.isdigit() for ch in word.text) for word in (left, right)):
+                found.update((id(left), id(right)))
+    return found
+
+
+def cut_reading(image, word: OCRWord, *, svc, percent: int, border: int,
+                stop: Callable[[], bool] | None = None) -> str:
+    """One number cut out of the page, made larger and read once more as a single line."""
+    from PIL import Image, ImageOps
+
+    margin = word.height // 4
+    part = image.crop((max(0, word.left - margin), max(0, word.top - margin),
+                       min(image.width, word.left + word.width + margin),
+                       min(image.height, word.top + word.height + margin))).convert("L")
+    part = part.resize((max(1, part.width * percent // 100), max(1, part.height * percent // 100)),
+                       Image.Resampling.BICUBIC)
+    part = ImageOps.expand(part, border=border, fill=255)
+    return "".join(item.text for item in read_once(part, svc=svc, page_mode=7, stop=stop)).replace(" ", "")
+
+
+def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """Where the page readings differ in one of them only, the number is cut out and read once more. Only when that
+    reading gives the same number, no unread mark stands beside it and no other number stands close by, is it offered to the admin filled in. The word
+    stays unsure: the admin looks at the picture and decides."""
+    words = tuple(words)
+    percent = int(_setting(svc, "ocr_cut_reading_percent"))
+    if not percent:
+        return words
+    border = int(_setting(svc, "ocr_cut_reading_border_px"))
+    pieces = _pieces(words, line_tolerance=int(_setting(svc, "ocr_line_tolerance_px")),
+                     gap_ratio=float(_setting(svc, "ocr_split_gap_ratio")))
+    found: dict[int, str] = {}
+    for index, word in enumerate(words):
+        value = _majority(word) if word.unsure == "readings_differ" and id(word) not in pieces else ""
+        if not value:
+            continue
+        again = cut_reading(image, word, svc=svc, percent=percent, border=border, stop=stop)
+        if _NUMBER_RE.fullmatch(again) and same_reading(again, value):
+            found[index] = value
+    if not found:
+        return words
+    checked = mark_ink_beside(image, [replace(word, unsure="", text=found[index]) if index in found else word
+                                      for index, word in enumerate(words)],
+                              reach=float(_setting(svc, "ocr_ink_reach_ratio")))
+    return tuple(replace(word, proposal=found[index]) if index in found and not checked[index].unsure else word
+                 for index, word in enumerate(words))
+
+
 def skew_angle(image, maximum: float, step: float = 0.25) -> float:
     """The small turn that makes the printed lines level: the one where dark and light rows differ most. 0 = level."""
     from PIL import Image, ImageOps
@@ -636,6 +740,7 @@ def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> 
     others = [read_scaled(image, svc=svc, percent=size, page_mode=mode, stop=stop) for size, mode in further]
     words = judge_words(first, others, **settings)
     words = mark_ink_beside(image, words, reach=float(_setting(svc, "ocr_ink_reach_ratio")))
+    words = propose(image, words, svc=svc, stop=stop)
     return _attach_review_crops(words, image, settings["minimum_confidence"],
                                 int(_setting(svc, "ocr_review_crop_max_pixels")))
 

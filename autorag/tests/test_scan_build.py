@@ -119,7 +119,10 @@ def answer_all(service: BuildReviewService, outcome, unanswered: set[int]) -> di
                 result, _ = service.answer("admin", question.id, question.proposal_hash, "dont_know", {}, False)
             else:
                 typed = {c["key"]: truth[(month, int(c["row"]), c["column"])] for c in cells}
-                result, _ = service.answer("admin", question.id, question.proposal_hash, "other", typed, True)
+                result, found = service.answer("admin", question.id, question.proposal_hash, "other", typed, False)
+                assert result == "confirm"
+                result, _ = service.answer("admin", question.id, question.proposal_hash, "other", typed, True,
+                                           found["confirmation_hash"])
         elif entries:
             result = service.confirm_list("admin", question.id, question.proposal_hash, [e["key"] for e in entries])
         else:
@@ -200,6 +203,56 @@ def test_every_value_that_was_not_read_for_certain_was_asked_one_question_a_page
         assert kinds.count("scan") == 2 and [c["column"] for c in built["asked"][1]] == ["Calls"]
 
 
+def test_page_review_chunks_are_limited_by_the_recorded_page_size():
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    cells = [{"file": "report.pdf", "page": 4, "table_id": "t", "column_id": "c", "row": n,
+              "read": str(n), "column": "Revenue", "review_page_size": 24} for n in range(200)]
+    builder = _Builder(0)
+    _scan_pages(builder, cells)
+    sizes = [len(q.choices[0].effect.values) for q in builder.questions]
+    assert sizes == [24] * 8 + [8]
+    assert sum(sizes) == len(cells)
+
+
+def test_exact_sum_confirmation_is_attached_as_a_visible_proof():
+    from autorag.engine.scan_table import page_table
+
+    raw = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+           ocr_reader.OCRWord("North", 0, 40, 50, 20, 95), ocr_reader.OCRWord("5", 200, 40, 12, 20, 50),
+           ocr_reader.OCRWord("South", 0, 80, 50, 20, 95), ocr_reader.OCRWord("7", 200, 80, 12, 20, 50),
+           ocr_reader.OCRWord("Total", 0, 120, 50, 20, 95), ocr_reader.OCRWord("12", 200, 120, 24, 20, 50))
+    judged = ocr_reader.judge_words(raw, (raw,), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                    total_words=("total",), column_tolerance=12, sum_confirms=True)
+    table = page_table(judged, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                       gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert table is not None
+    assert table.proofs == ((1, 1, "12", ("5", "7")),)
+    single_read = ocr_reader.judge_words(raw, (), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                         total_words=("total",), column_tolerance=12, sum_confirms=True)
+    lone = page_table(single_read, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                      gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert lone is not None and lone.proofs == ()
+
+
+def test_matching_sum_is_not_a_proof_when_different_readings_cancel_out():
+    from autorag.engine.scan_table import page_table
+
+    raw = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+           ocr_reader.OCRWord("North", 0, 40, 50, 20, 50), ocr_reader.OCRWord("5", 200, 40, 12, 20, 50),
+           ocr_reader.OCRWord("South", 0, 80, 50, 20, 50), ocr_reader.OCRWord("7", 200, 80, 12, 20, 50),
+           ocr_reader.OCRWord("Total", 0, 120, 50, 20, 50), ocr_reader.OCRWord("12", 200, 120, 24, 20, 50))
+    alternate = (ocr_reader.OCRWord("Queue", 0, 0, 50, 20, 95), ocr_reader.OCRWord("Calls", 200, 0, 50, 20, 95),
+                 ocr_reader.OCRWord("North", 0, 40, 50, 20, 95), ocr_reader.OCRWord("6", 200, 40, 12, 20, 95),
+                 ocr_reader.OCRWord("South", 0, 80, 50, 20, 95), ocr_reader.OCRWord("6", 200, 80, 12, 20, 95),
+                 ocr_reader.OCRWord("Total", 0, 120, 50, 20, 95), ocr_reader.OCRWord("12", 200, 120, 24, 20, 95))
+    judged = ocr_reader.judge_words(raw, (alternate,), minimum_confidence=70, line_tolerance=20, split_gap_ratio=0.2,
+                                    total_words=("total",), column_tolerance=12, sum_confirms=True)
+    table = page_table(judged, page=1, minimum_confidence=70, text_confidence=70, line_tolerance=20,
+                       gap_ratio=0.2, minimum_rows=3, total_words=("total",))
+    assert table is not None and table.proofs == ()
+
+
 def test_one_right_number_from_the_scanned_table(built):
     assert int(calls(built, 1)) == sum(row[2] for row in rows_of("2025_01"))
 
@@ -213,3 +266,74 @@ def test_a_number_nobody_confirmed_gives_no_answer_and_says_why(built):
         calls(built, 2)
     print(refused.value)
     assert "scan" in str(refused.value)
+    if not built["real"]:
+        assert "1 values of" in str(refused.value)  # the chat says how many numbers are left out
+
+
+# ---- the sum proof: every way two agreeing readings could still let a wrong number through
+def _column_page(parts, total="12", confidence=50, label="Total"):
+    words = [ocr_reader.OCRWord(value, 0, 40 * n, 30, 20, confidence) for n, value in enumerate(parts)]
+    y = 40 * len(parts)
+    return (*words, ocr_reader.OCRWord(label, -90, y, 50, 20, 95), ocr_reader.OCRWord(total, 0, y, 30, 20, confidence))
+
+
+def _sure(primary, others, sum_confirms):
+    judged = ocr_reader.judge_words(primary, others, minimum_confidence=70, line_tolerance=10, split_gap_ratio=0.2,
+                                    total_words=("total",), column_tolerance=12, sum_confirms=sum_confirms)
+    return [w.text for w in judged if ocr_reader._NUMBER_RE.search(w.text) and not ocr_reader._is_unsure(w, 70)]
+
+
+def test_the_sum_proof_is_shipped_switched_off():
+    assert ConfigService().engine_setting("sources_admin", "ocr_sum_confirms") is False
+
+
+def test_both_readings_wrong_the_same_way_would_pass_the_sum_proof_so_it_is_off():
+    wrong = _column_page(("5", "7"))  # printed: 6 and 6
+    assert _sure(wrong, (wrong,), True) == ["5", "7", "12"]  # why the proof is off
+    assert _sure(wrong, (wrong,), False) == []
+
+
+@pytest.mark.parametrize("primary,other", [
+    (_column_page(("5", "7")), _column_page(("6", "6"))),  # two errors that cancel out
+    (_column_page(("5", "7")), _column_page(("5", "7"), total="13")),  # the total read differently
+    (_column_page(("5", "7"), total="13"), _column_page(("5", "7"), total="13")),  # a wrong total
+    (_column_page(("5", "7", "12", "4"), total="16"), _column_page(("5", "7", "12", "4"), total="16")),  # a subtotal
+])
+def test_a_column_that_does_not_prove_itself_keeps_its_numbers_asked(primary, other):
+    for sum_confirms in (True, False):
+        assert _sure(primary, (other,), sum_confirms) == []
+
+
+def test_a_number_moved_to_the_neighbour_column_is_not_proved():
+    page = _column_page(("5", "7"))
+    moved = (page[0], ocr_reader.OCRWord("7", 200, 40, 30, 20, 50), *page[2:])
+    sure = _sure(page, (moved,), True)
+    assert "7" not in sure and "12" not in sure and "5" not in sure
+
+
+def test_one_document_is_one_review_over_all_its_pages():
+    from autorag.engine.build_questions import _Builder, _scan_pages
+
+    cells = [{"file": "report.pdf", "page": page, "table_id": "t", "column_id": "c", "row": page * 100 + n,
+              "read": str(n), "column": "Revenue", "review_page_size": 100} for page in (1, 2, 3) for n in range(10)]
+    builder = _Builder(0)
+    _scan_pages(builder, cells)
+    assert [len(q.choices[0].effect.values) for q in builder.questions] == [30]
+
+
+def test_an_unread_cell_of_a_table_without_a_period_closes_the_column_for_every_day(tmp_path):
+    import sqlite3
+    from types import SimpleNamespace as N
+
+    from autorag.engine import scan_answers
+
+    ready = tmp_path / "ready.sqlite"
+    sqlite3.connect(ready).execute("CREATE TABLE topic_blocks(a,b,c,d,e,f)").connection.close()
+    group = N(id="g", members=(N(table_id="t", period_start=None, period_end=None),),
+              mappings=(N(table_id="t", source_column_id="s", canonical_column_id="c"),),
+              columns=(N(id="c", name="Calls"),), identity=N(canonical_key_ids=()))
+    approved = N(map=N(group=group, period_binding=N(canonical_date_column_id="d")))
+    readiness = N(blocks=[])
+    scan_answers.block(ready, approved, [("t", "s"), ("t", "s")], readiness, ConfigService())
+    assert (readiness.blocks[0].start, readiness.blocks[0].end) == (dt.date.min, dt.date.max)
+    assert readiness.blocks[0].reason.startswith("2 values of Calls")
