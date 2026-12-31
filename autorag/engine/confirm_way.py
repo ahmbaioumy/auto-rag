@@ -29,6 +29,7 @@ from autorag.engine import condition_basis as basis
 from autorag.engine import reading_order
 from autorag.engine import ask_back, build_examples, compound, language, plan_list, plan_way, sql_notation
 from autorag.engine import catalogue as cg
+from autorag.engine import shown_units
 from autorag.engine import generated_measures as gm
 from autorag.engine import policy_gate as pg
 from autorag.engine import shapes
@@ -1229,6 +1230,9 @@ class ConfirmWay:
         settings = av.VerifierSettings.from_config(e._config)  # noqa: SLF001
         exact = [{labels: av.exact_number(value) for labels, value in f.rows} for f in found]
         note = None
+        unit = shown_units.same(f.answer.unit for f in good)  # of figures that are added, taken apart or listed together
+        if reading.kind == compound.PARTS and reading.form["operation"] == gm.OP_AVG:
+            unit = shown_units.same(f.answer.unit for f in good[:len(reading.parts)])  # the rest are counts of rows
         if reading.kind == compound.SHARE:
             part, whole = exact
             shares = [(labels, part.get(labels, Decimal(0)) / total) for labels, total in whole.items() if total]
@@ -1238,8 +1242,8 @@ class ConfirmWay:
             shown = e._combined(good[-1].answer, [(labels, value * 100) for labels, value in rows], percent=True)  # noqa: SLF001
             if len(rows) == 1:
                 labels = rows[0][0]
-                note = ae.AnswerNote("share_of", (("part", av.number_text(part.get(labels, Decimal(0)), settings, None)),
-                                                  ("whole", av.number_text(whole[labels], settings, None))),
+                note = ae.AnswerNote("share_of", (("part", shown_units.beside(av.number_text(part.get(labels, Decimal(0)), settings, None), unit)),
+                                                  ("whole", shown_units.beside(av.number_text(whole[labels], settings, None), unit))),
                                      "CONFIRM-NOTE-SHARE")
         elif reading.kind == compound.WITHOUT:  # all things less those that have a row
             whole, part = exact
@@ -1266,7 +1270,8 @@ class ConfirmWay:
                 percent = f" ({av.number_text((second - first) * 100 / abs(first), settings, settings.display_percent_decimals)}%)" \
                     if first else " " + get_message("CONFIRM-NO-PERCENT")
                 note = ae.AnswerNote("change", (("first", names[order[0]]), ("second", names[order[1]]),
-                                                ("change", av.number_text(second - first, settings, None)), ("percent", percent)),
+                                                ("change", shown_units.beside(av.number_text(second - first, settings, None), unit)),
+                                                ("percent", percent)),
                                      "CONFIRM-NOTE-CHANGE")
         else:  # one table kept in parts
             operation = reading.form["operation"]
@@ -1288,6 +1293,8 @@ class ConfirmWay:
             shown = e._combined(good[-1].answer, rows)  # noqa: SLF001
         if note is not None:
             shown = ae._noted(shown, note)  # noqa: SLF001
+        if reading.kind in (compound.COMPARE, compound.PARTS):  # a share and a count of rows have no unit of the column
+            shown = replace(shown, unit=unit)
         return shown, tuple(rows)
 
     def _all_seen(self, principal_id: str, parts: Sequence[tuple[Mapping[str, Any], Any]]) -> bool:

@@ -249,11 +249,23 @@ def answer(question: str, principal: str, engine: Any, store: Any, say: Callable
     if not rows:
         return ae.Answer(ae.ar.REFUSAL, message_id="CONFIRM-UNSURE", message=gm.get_message("CONFIRM-UNSURE"))
     shown = engine._combined(answers[-1], rows, percent=rule["percent"])  # noqa: SLF001
+    shown = replace(shown, unit="" if rule["percent"] else _unit_of(_form_of(rule["form"]).combine, answers))
     note = say("source", name=rule["name"], report=rule["report"])
     if rule["period"] != "all":
         note += " " + say("period", period=rule["period"].replace("..", " – "))
     return replace(shown, read_note=note,
                    resources=tuple(dict.fromkeys(path for one in answers for path in one.resources)))
+
+
+def _unit_of(rule: Any, answers: Sequence[Any]) -> str:
+    """The confirmed unit of a calculated report figure: the first part's when nothing is done to it, "X per Y" for a part
+    divided by a part when both are confirmed, else none."""
+    if rule.before or rule.after or (rule.divide and rule.divide != "part"):
+        return ""
+    if not rule.divide:
+        return answers[0].unit
+    top, bottom = answers[0].unit, answers[1].unit
+    return gm.get_message("UNIT-PER", top=top, bottom=bottom) if top and bottom else ""
 
 
 # ----- the admin's pages ------------------------------------------------------------------------------------------------

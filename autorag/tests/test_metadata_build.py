@@ -1,4 +1,4 @@
-﻿from autorag.engine.build_contract import StringValue
+from autorag.engine.build_contract import StringValue
 from autorag.engine.metadata_bindings import confirmed_claims
 from autorag.engine.metadata_contract import MetadataEntry, MetadataField, structural_content_revision
 from autorag.engine.build_runner import supported_claims

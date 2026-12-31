@@ -35,6 +35,7 @@ class TopicFacts:
     named: dict[str, str] = field(default_factory=dict)  # id column -> the approved column that is the NAME of that thing
     # a list of states: (date column, the columns that name the thing; none = not proven, the lines that stand twice)
     state: tuple[str, tuple[str, ...], int] | None = None
+    units: dict[tuple[str, str], str] = field(default_factory=dict)  # (table, column name) -> the unit the admin confirmed
 
     def of(self, table: str) -> "TopicFacts":
         return self
@@ -96,6 +97,7 @@ class TopicSet:
         self.held = held
         self.scales = {key: places for one in held.values() for key, places in one.scales.items()}
         self.scales.update({key: places for key, places in (plain or {}).items() if places})  # tables beside the topics
+        self.units = {key: unit for one in held.values() for key, unit in one.units.items()}
 
     def of(self, table: str) -> TopicFacts | None:
         return self.held.get(table)
@@ -137,13 +139,15 @@ def _facts_of(db: sqlite3.Connection, group_id: str, table: str) -> TopicFacts:
     held = db.execute("SELECT date_column,things,cases FROM topic_state WHERE group_id=?", (group_id,)).fetchone() \
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_state'").fetchone() else None
     state = None if held is None else (str(held[0]), tuple(json.loads(held[1])), int(held[2]))
+    units = db.execute("SELECT name,unit FROM topic_units WHERE group_id=?", (group_id,)).fetchall() \
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_units'").fetchone() else []
     # only a name OF the thing the column points at: "queue name" for "queue id", never "team name" for "agent id"
     return TopicFacts(table, read_readiness(db, group_id), {name: column_id for column_id, name, _s in described},
                       {(table, name): int(scale) for _i, name, scale in described if scale},
                       frozenset(name for name, in private), frozenset(name for name, in unshared),
                       named={via: name for via, name in pairs
                        if (name,) not in private and cg._names_a_row(via, [name])},  # a private name is never shown
-                      state=state)
+                      state=state, units={(table, name): unit for name, unit in units})
 
 
 _FACTS = ("topic_tables", "topic_columns", "topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
@@ -155,6 +159,15 @@ _EMPTY = {"topic_unshared": "group_id TEXT,name TEXT",
           **{name: "group_id TEXT" for name in ("topic_counts", "topic_sums", "topic_findings", "topic_ready_columns",
                                                 "topic_coverage", "topic_blocks", "topic_code_coverage",
                                                 "topic_links")}}
+
+
+def write_units(held: str | Path, units: dict[str, dict[str, str]]) -> None:
+    """`held`: the facts file; group id -> {column name: confirmed unit}."""
+    with closing(sqlite3.connect(held)) as db:
+        db.execute("CREATE TABLE topic_units (group_id TEXT, name TEXT, unit TEXT)")
+        db.executemany("INSERT INTO topic_units VALUES (?,?,?)",
+                       [(group, name, unit) for group, found in units.items() for name, unit in found.items()])
+        db.commit()
 
 
 def write_files(copy_path: str | Path, folder: str | Path, *tables: str,

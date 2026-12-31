@@ -2535,6 +2535,7 @@ BUILD-M-STATE-TWICE: "{table} holds one line per thing and day, but {count} time
 BUILD-M-STATE-NO-THING: "{table} holds one line per thing and day. Which column names the thing? Confirm the record number or the link to its list, then Build again. Until then no figure of this list is given."
 BUILD-M-NOT-THERE: "not in the data"
 BUILD-M-UNIT: "Unit: {unit}"
+UNIT-PER: "{top} per {bottom}"
 BUILD-M-BLOCKS: "What is open and blocked"
 BUILD-M-AGAIN: "Read your data again"
 exact_evidence_bound: "The name and evidence match one approved item in your data."

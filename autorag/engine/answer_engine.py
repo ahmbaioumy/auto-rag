@@ -33,6 +33,7 @@ from sqlglot import expressions as exp
 
 from autorag.engine import ai_reasons
 from autorag.engine import result_wording as rw
+from autorag.engine import shown_units
 from autorag.engine import answer_router as ar
 from autorag.engine import ask_back
 from autorag.engine import answer_verifier as av
@@ -346,6 +347,7 @@ class Answer:
     checked_at: str = ""
     amount_labels: tuple[str, ...] = ()  # names of the values that are amounts (value_kind); any other value is shown as written
     exact_values: tuple[str, ...] = ()  # "name: exact value" of the figures shown rounded; in the details only
+    unit: str = ""  # the confirmed unit of the figures, written beside them when shown (`shown_units`); "" = none
     answer_notes: tuple[AnswerNote, ...] = ()
     note_texts: tuple[str, ...] = ()  # the notes as finished sentences (`note_sentences`), for numbers and refusals
     read_note: str = ""  # follow-up: the full reading and what was kept, shown above the number
@@ -1493,7 +1495,8 @@ class AnswerEngine:
                 self._tls.part_resources = []
                 result = self._share(prepared, principal_id) if asked.operation == gm.SHARE \
                     else self._over_time(prepared, principal_id)
-                return self._one_release(result, access, principal_id, tuple(dict.fromkeys(self._tls.part_resources)))
+                released = self._one_release(result, access, principal_id, tuple(dict.fromkeys(self._tls.part_resources)))
+                return self._united(released, catalogue, prepared)
             if prepared.edge:
                 return self._edge_day(prepared, principal_id, asked.period())
             out, call = self._calculate_one(prepared, principal_id, asked.period())
@@ -1502,9 +1505,17 @@ class AnswerEngine:
             note = self._date_note(prepared)
             if note is not None and not out.message_id:
                 out = _noted(out, note)
-            return self._calculation(out, call.rows)
+            return self._united(self._calculation(out, call.rows), catalogue, prepared)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
+
+    @staticmethod
+    def _united(result: Calculation, catalogue: Catalogue, prepared: cg.Prepared) -> Calculation:
+        """The answer with the confirmed unit of its figures; the figures and the text stay as they are."""
+        if result.answer.message_id or catalogue.topic is None:
+            return result
+        unit = shown_units.of_plan(catalogue, prepared)
+        return replace(result, answer=replace(result.answer, unit=unit)) if unit else result
 
     def few_persons(self, column: str, value: str, principal_id: str) -> bool:
         """refuse36: `value` of `column` ("table.column") is held by fewer persons than the calculation shows this person
@@ -1808,7 +1819,7 @@ class AnswerEngine:
         # "not the whole period you asked for" is about ONE period of the split: said of the whole list it would be false
         notes = tuple(n for n in out.answer_notes if n.kind != "partial_data_range")
         return replace(out, text=text, period=None, data_range=None, handoff=None, answer_notes=notes,
-                       note_texts=note_sentences(notes), exact_values=exact)
+                       note_texts=note_sentences(notes), exact_values=exact, unit="")  # the caller knows the unit
 
     def _plan_range(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                     period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> None:

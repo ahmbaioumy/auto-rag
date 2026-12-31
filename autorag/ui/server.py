@@ -31,7 +31,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.routing import Match
 
-from autorag.engine import app_sources, app_update, finished_layer
+from autorag.engine import app_sources, app_update, finished_layer, shown_units
 from autorag.engine import layer_learn
 from autorag.engine.ai_path import AiStopped, admin_choice
 from autorag.engine.ai_path import setting as ai_setting
@@ -621,6 +621,7 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
         "day_notice": str(_answer_value(answer, "day_notice", "") or ""),
         "read_note": str(_answer_value(answer, "read_note", "") or ""),
         "exact_values": [str(item) for item in _answer_value(answer, "exact_values", ()) or ()],
+        "unit": str(_answer_value(answer, "unit", "") or ""),  # the confirmed unit; an old turn keeps the one it had
         # ai-wire W3: the asking user's own history only (the turn is kept per user); never logged or audited
         "thoughts": str(_answer_value(answer, "thoughts", "") or ""),
         "thoughts_note": str(_answer_value(answer, "thoughts_note", "") or ""),
@@ -2003,7 +2004,7 @@ def _shell(config: Any, nav: bool = True, current: str = "", role: str = "user",
 _VALUE_LINE = re.compile(r"(.{1,120}?): (-?\d[\d,]*(?:\.\d+)?%?)")
 
 
-def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
+def _text_html(text: str, amounts: Any = (), measure: str = "", unit: str = "") -> str:
     """One value: large number. Several values: a table with aligned numbers. Anything else: the text as it is.
     `measure`: the name of the one figure an answer is about; several lines that are not named like it are its breakdown: the name
     is the table's heading and every number gets thousands separators."""
@@ -2012,10 +2013,11 @@ def _text_html(text: str, amounts: Any = (), measure: str = "") -> str:
     breakdown = bool(measure) and len(found) > 1 and all(found) and measure not in {m[1] for m in found}
 
     def shown(match: Any) -> str:  # only an amount, or a figure's breakdown, gets thousands separators
-        return grouped_thousands(match[2]) if breakdown or match[1] in amounts else match[2]
+        figure = grouped_thousands(match[2]) if breakdown or match[1] in amounts else match[2]
+        return figure if figure.endswith("%") else shown_units.beside(figure, unit)
 
     if not all(found):
-        return '<p class="answer-text">{}</p>'.format(_escape(text))
+        return '<p class="answer-text">{}</p>'.format(_escape(shown_units.lines(text, unit)))
     if len(found) == 1:
         return ('<p class="answer-text answer-number"><span class="number-label">{}<span class="sr-only">: </span></span>'
                 '<span class="number-value">{}</span></p>').format(_escape(found[0][1]), _escape(shown(found[0])))
@@ -2137,7 +2139,8 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
     else:
         read_note = str(_answer_value(answer, "read_note", "") or "")
         body = '<h2 class="sr-only">{}</h2>{}{}{}{}{}{}{}{}'.format(
-            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source)), _day_html(answer), notes_html,
+            t("UI-ANSWER"), '<p class="notice read-note">{}</p>'.format(_escape(read_note)) if read_note else "", _text_html(text, _answer_value(answer, "amounts", ()) or (), _one_measure(source),
+                                                   str(_answer_value(answer, "unit", "") or "")), _day_html(answer), notes_html,
             '<div class="choices">{}</div>'.format(buttons) if buttons else "", id_html, _evidence_html(answer, source, config),
             _wording_html(config, worded_text) if worded_text else _wording_waiting_html(answer, conversation_id),
             _thoughts_html(answer, config))
@@ -2173,7 +2176,7 @@ def _answer_html(question: str, answer: Any, config: Any, conversation_id: str =
                'data-copied="{}" data-copy-failed="{}" title="{}" aria-label="{}">'
                '<span aria-hidden="true">\u29c9</span></button><span class="answer-action-status" role="status"></span>'
                '{}{}</div>{}').format(
-                   shown_date, _escape(text), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"),
+                   shown_date, _escape(shown_units.lines(text, str(_answer_value(answer, "unit", "") or ""))), t("UI-COPIED"), t("UI-COPY-FAILED"), t("UI-ANSWER-COPY"), t("UI-ANSWER-COPY"),
                    retry, thumbs, note_form)
     return ('<article><div class="turn-question"><p>{}</p></div><div class="turn-answer card {}">{}{}</div></article>'.format(
         _escape(question), kind, body, actions))
@@ -2250,7 +2253,9 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
     inner = "<p>{}</p>".format(_escape(steps)) if steps else ""
     if inner and notes:  # "I read ... as ..." belongs to how the number was got (askback3)
         inner += "<ul>{}</ul>".format(notes)
-    exact = "".join("<li>{}</li>".format(_escape(str(item))) for item in _answer_value(answer, "exact_values", ()) or ())
+    unit = str(_answer_value(answer, "unit", "") or "")
+    exact = "".join("<li>{}</li>".format(_escape(shown_units.lines(str(item), unit)))
+                    for item in _answer_value(answer, "exact_values", ()) or ())
     if exact:  # the figures above are rounded; here they are as the database returned them
         inner += "<p>{}</p><ul>{}</ul>".format(t("UI-EXACT-VALUES"), exact)
     inner = _day_html(answer) + inner if inner else inner

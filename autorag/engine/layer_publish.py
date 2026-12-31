@@ -16,6 +16,7 @@ from typing import Any, Callable, Mapping, Sequence
 from autorag.engine import build_run
 from autorag.engine import plain_tables
 from autorag.engine import finished_layer
+from autorag.engine import shown_units
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer
@@ -119,7 +120,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                   audit: Any = None, packages: Sequence[Any] = (),
                   extra: dict[str, bytes] | None = None,
                   passages: Path | None = None,
-                  listed_names: frozenset[str] = frozenset()) -> tuple[KnowledgeSource, LayerSettings]:
+                  listed_names: frozenset[str] = frozenset(),
+                  listed_units: Mapping[str, str] | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
@@ -144,6 +146,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
     folder.mkdir(parents=True)
     try:
         topic, facts_file = topic_answers.write_files(ready, folder, *tables, plain=plain)
+        topic_answers.write_units(facts_file, {one.map.group.id: shown_units.confirmed(
+            one.map.group, one.map.group.mappings, listed_units or {}) for one in maps})
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
         layer = dataclasses.replace(reading(ident, lambda: topic, svc, audit, egress), judged_at_source=True)
@@ -177,6 +181,12 @@ def _listed_names(record: Mapping[str, Any]) -> frozenset[str]:
         if entry["other_names"]["approved"] and not entry["private"]
         for name in str(entry["other_names"]["value"] or "").replace(";", "\n").replace(",", "\n").splitlines()
         if name.strip())
+
+
+def _listed_units(record: Mapping[str, Any]) -> dict[str, str]:
+    """source column id -> the unit the admin confirmed in the description list, as the run holds it."""
+    return {entry["item_id"]: str(entry["unit"]["value"]) for entry in record.get("metadata_entries", ())
+            if entry["unit"]["approved"] and entry["unit"]["value"] and not entry["private"]}
 
 
 def _no_second_product(approved: ApprovedMap, staging: KnowledgeStore, ident: str, prepared: Any,
@@ -266,6 +276,6 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
                          audit=audit, packages=packages, extra=extra,
                          passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
-                         else None, listed_names=_listed_names(record))
+                         else None, listed_names=_listed_names(record), listed_units=_listed_units(record))
     refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this
     return served
