@@ -114,7 +114,8 @@ def _tables(found: Mapping[str, Any] | None, t: Callable[..., str]) -> str:
     rows = "".join('<li><strong>{}</strong>: {}{}</li>'.format(
         _e(row["name"]), _e(row["reason"]), "" if row["at"] is None else
         " " + _link("{}?at={}".format(PATH, row["at"]), _say(t, "BUILD-REVIEW-TAKE-IN"))) for row in found["left"])
-    return body + ('<ul>{}</ul>'.format(rows) if rows else "")
+    body += ('<ul>{}</ul>'.format(rows) if rows else "")
+    return body + "".join('<p><strong>{}</strong>: {}</p>'.format(_e(n["name"]), _e(n["note"])) for n in found.get("notes", ()))
 
 
 def _answered(data: Mapping[str, Any], t: Callable[..., str]) -> str:

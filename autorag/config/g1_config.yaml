@@ -205,6 +205,7 @@ topic_table:
     no_days: "No period of it is complete enough for a figure."
     not_taken_in: "It has no date of its own and no used table points to it, or an answer leaves it out."
     readings_do_not_fit: "What was read about its columns does not fit together; start the build again or choose another model."
+    total_lines_left: "{count} lines of totals are not added up with the other lines: each is the sum of lines already counted."
     counts_do_not_match: "Its rows do not add up after preparing."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."

@@ -162,6 +162,7 @@ class BuildReviewService:
                         None)
         return {"used": sum(role != "left" for _t, _n, role, _w in rows), "of": len(rows),
                 "explains": [name for _t, name, role, _w in rows if role == "explains"],
+                "notes": [{"name": name, "note": why} for _t, name, role, why in rows if role != "left" and why],
                 "left": [{"name": name, "reason": why, "at": asked(table)}
                          for table, name, role, why in rows if role == "left"]}
 

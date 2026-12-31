@@ -606,8 +606,26 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
             if found:
                 identical, conflicting = identical + found.identical, conflicting + found.conflicting
                 markers |= set(found.markers)
+        if conflicting and not markers and _parts_of_one(canonical, facts, walker):
+            continue  # not a record number: several lines of one thing, told apart by their number inside it
         result.append((canonical.id, Repeats(identical, conflicting, tuple(sorted(markers)))))
     return tuple(result)
+
+
+def _parts_of_one(canonical, facts, walker) -> bool:
+    """Whether a small whole number beside the column tells its repeated lines apart in every list (a leg of a call, a
+    line of an order): then the column names the call or the order, not the line."""
+    different = getattr(facts, "different", None)
+    if different is None:
+        return False
+    for table_id, column in canonical.members.items():
+        package = walker.by_id[table_id].package
+        others = [x for x in package.payload.columns if x.type.kind == "int"
+                  and x.resource.id != column.resource.id]
+        found = [different(table_id, [column.resource.id, other.resource.id]) for other in others]
+        if not any(f is not None and f[0] == f[1] for f in found):
+            return False
+    return True
 
 
 def _twins(members, facts) -> int:

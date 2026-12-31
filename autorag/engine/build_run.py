@@ -17,7 +17,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine import plausibility, private_codes, scan_answers
+from autorag.engine import plausibility, private_codes, scan_answers, total_lines
 from autorag.engine.build_contract import Answer
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
@@ -276,7 +276,7 @@ def _one_plain_list(approved: Any) -> bool:
 
 def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any], reasons: Mapping[str, str],
                  svc: Any, copies: frozenset[str] = frozenset(),
-                 as_they_are: frozenset[str] = frozenset()) -> None:
+                 as_they_are: frozenset[str] = frozenset(), notes: Mapping[str, str] | None = None) -> None:
     """Every table the admin chose ends in exactly one place: used, a list that explains others, or left out with why."""
     member = {m.table_id for one in maps for m in one.map.group.members if m.state == "approved"}
     explains = {t.table_id for one in maps for rule in one.lookups for t in rule.targets}
@@ -290,7 +290,8 @@ def _used_tables(ready: Path, packages: Sequence[Envelope], maps: Sequence[Any],
         role = "used" if table in member else "listed" if table in as_they_are else \
             "left" if table in reasons or table in copies else \
             "explains" if table in explains else "left" if table in grouped else "listed"
-        why = "" if role != "left" else reasons.get(table) or text(svc, "not_taken_in")
+        why = (notes or {}).get(package.payload.table.name, "") if role != "left" \
+            else reasons.get(table) or text(svc, "not_taken_in")
         rows.append((table, package.payload.table.name, role, why))
     with closing(sqlite3.connect(ready)) as db, db:
         db.execute("CREATE TABLE build_tables (table_id TEXT,name TEXT,role TEXT,reason TEXT)")
@@ -322,6 +323,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
     unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())
+    summed = total_lines.remove(ready, packages, svc.engine_setting("sources_admin", "excel_total_words"))
     names = {p_.resource_id: p_.payload.table.name for p_ in packages if p_.payload_kind == "TABLE"}
     reasons = {table: text(svc, "readings_do_not_fit") for tables in failed for table in tables}
     blocks: list[str] = [text(svc, "list_left_out", name=names.get(t, t), reason=why) for t, why in reasons.items()]
@@ -349,7 +351,8 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     copies = frozenset(i for q in _outcome.questions for c in q.choices
                        if c.effect.kind == "select_members" and c.id == answered.get(q.id)
                        and c.id in ("copy", "shorter", "longer") for i in c.effect.target_ids)
-    _used_tables(ready, packages, used, reasons, svc, copies, frozenset(as_they_are))
+    notes = {name: text(svc, "total_lines_left", count=count) for name, count in summed.items()}
+    _used_tables(ready, packages, used, reasons, svc, copies, frozenset(as_they_are), notes)
     # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
     mark = layer_mark(used, ready)  # no topic table stands: the other tables are still there as they are
     if mark == NOTHING and maps:
