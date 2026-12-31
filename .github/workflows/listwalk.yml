@@ -20,7 +20,8 @@ env:
 jobs:
   tests:
     runs-on: windows-latest
-    timeout-minutes: 30
+    # these tests pass in the unit job; since the join they need more than 30 minutes in one process
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:

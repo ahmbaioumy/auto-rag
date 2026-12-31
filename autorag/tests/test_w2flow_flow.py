@@ -129,6 +129,19 @@ def test_own_number_can_choose_an_app_offered_reading_without_learning(tmp_path)
     assert answers.ask.call_args_list[-1].args[2] == "Use the current month"
 
 
+def test_own_number_asks_the_apps_own_reading_when_the_ai_statement_can_not_be_calculated(tmp_path) -> None:
+    refused = SimpleNamespace(message_id="CONFIRM-UNSUPPORTED", choices=(), checked_figures=(), source_lines=())
+    own = SimpleNamespace(message_id=None, ai_steps=0, checked_figures=(_figure("12.50"),),
+                          source_lines=(SimpleNamespace(measure="confirmed measure", filters="all",
+                                                        period="current month", read_at="read version"),),
+                          handoff=SimpleNamespace(pin=SimpleNamespace(generation=1)))
+    checks, answers, _state = _checks(tmp_path, own)
+    answers.ask.side_effect = [refused, own]
+    result = checks.own_number("admin", "How many?", Decimal("12.5"), "")
+    assert result["status"] == "same"
+    assert answers.ask.call_args_list[-1].kwargs == {"learn": False, "without_ai": True}
+
+
 def test_three_questions_do_not_create_conversation_or_learn_from_offered_readings(tmp_path) -> None:
     direct = SimpleNamespace(message_id="MSG-ASK-BACK", ai_steps=0,
                              choices=(SimpleNamespace(value="Read the current month"),), checked_figures=(), source_lines=())

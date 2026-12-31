@@ -150,6 +150,10 @@ class FlowChecks:
         except (InvalidOperation, ValueError):
             return {"status": "not_checked", "message_id": "UI-FLOW-NUMBER-ENTER"}
         answer = self.answers.ask(principal, "", reading_question or question, learn=False)
+        refused = str(getattr(answer, "message_id", None) or "") == "CONFIRM-UNSUPPORTED"
+        if refused and not reading_question and not getattr(answer, "choices", ()):
+            # the AI's statement can not be calculated: the app's own reading is asked, without the AI
+            answer = self.answers.ask(principal, "", question, learn=False, without_ai=True)
         if getattr(answer, "choices", ()) and not reading_question:
             return {"status": "choose_reading", "message_id": "UI-FLOW-CHOOSE-READING",
                     "choices": tuple(str(choice.value) for choice in answer.choices)}

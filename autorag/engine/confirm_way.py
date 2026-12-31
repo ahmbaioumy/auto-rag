@@ -81,10 +81,13 @@ class Link:
 def _log_refused(statement: str, code: str) -> None:
     """A statement the notation refused: its reason and the kinds of its parts, so the cause can be read. No words, no names."""
     try:
-        parts = " ".join(sorted({type(node).__name__ for node in sqlglot.parse_one(statement, read="sqlite").walk()}))
+        nodes = list(sqlglot.parse_one(statement, read="sqlite").walk())
+        parts = " ".join(sorted({type(node).__name__ for node in nodes}))
+        # a function the notation does not know is only "Anonymous": its name says which one the AI wrote
+        calls = " ".join(sorted({str(node.this)[:30] for node in nodes if isinstance(node, exp.Anonymous)}))
     except sqlglot.errors.SqlglotError:
-        parts = "unreadable"
-    logging.getLogger(__name__).warning("statement_refused code=%s parts=%s", code, parts)
+        parts, calls = "unreadable", ""
+    logging.getLogger(__name__).warning("statement_refused code=%s parts=%s calls=%s", code, parts, calls)
 
 
 class Layer:
