@@ -119,4 +119,6 @@ def test_over_after_the_running_total_and_months_kept_as_first_days(tmp_path_fac
 def test_today_less_an_interval_is_the_day_counted_by_the_program():
     today = _dt.date(2026, 3, 20)
     said = shapes.marked("SELECT COUNT(*) FROM t WHERE d >= CURRENT_DATE - INTERVAL '14 days'", today=today)
-    assert said.endswith("d >= '2026-03-06'"), said
+    assert said.endswith("d >= '2026-03-06' AND d < '2026-03-20'"), said
+    ended = shapes.marked("SELECT COUNT(*) FROM t WHERE d >= DAYS_AGO(3) AND d < TODAY AND x = 1", today=today)
+    assert ended.count("<") == 1, ended

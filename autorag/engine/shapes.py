@@ -53,7 +53,23 @@ _AGO = re.compile(r"\b(TODAY|YESTERDAY|DAYS_AGO|WEEK_START|WEEK_END)\b(?:\s*\(\s
 _GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|(?:valueof|dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 # "today less n days" as other databases write it: the same as DAYS_AGO(n), computed by code
 _INTERVAL = re.compile(r"\bCURRENT_DATE\s*-\s*INTERVAL\s*(?:'(\d{1,4})\s*DAYS?'|'?(\d{1,4})'?\s+DAYS?\b)", re.IGNORECASE)
+# "the last n days" written without its end: the n whole days before today, as the notation teaches
+_SINCE = re.compile(r'([\w."\[\]]+)\s*>=\s*DAYS_AGO\s*\(\s*[1-9]\d{0,3}\s*\)', re.IGNORECASE)
 _DATEDIFF = re.compile(r"\bDATEDIFF\s*\(", re.IGNORECASE)
+
+
+def _ended(sql: str) -> str:
+    """`col >= DAYS_AGO(n)` that has no end gets `AND col < TODAY`; nothing else is touched (no OR, no NOT)."""
+    if re.search(r"\b(OR|NOT)\b", sql, re.IGNORECASE):
+        return sql
+
+    def closed(found: re.Match) -> str:
+        column = re.escape(found[1])
+        if re.search(column + r"\s*(<|=|BETWEEN\b)", sql, re.IGNORECASE):
+            return found[0]
+        return f"{found[0]} AND {found[1]} < TODAY"
+
+    return _SINCE.sub(closed, sql)
 
 
 def marked(sql: str, week_start: int = 0, day_start: int = 0, today: _dt.date | None = None) -> str:
@@ -77,6 +93,7 @@ def marked(sql: str, week_start: int = 0, day_start: int = 0, today: _dt.date | 
 
     if today is not None:
         sql = _INTERVAL.sub(lambda found: f"DAYS_AGO({found[1] or found[2]})", sql)
+        sql = _ended(sql)
     parts = re.split(r"('(?:[^']|'')*')", _PIECE.sub(piece, sql))  # a written text is never changed
     if today is not None:
         parts[::2] = [_AGO.sub(day, part) for part in parts[::2]]
