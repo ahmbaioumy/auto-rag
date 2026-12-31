@@ -7,7 +7,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any, Callable, Mapping, Sequence
 
-from autorag.engine.admin_review import (COUNTS, LATER, OUT, OWN, ReviewDecision, ReviewRow, carried_text,
+from autorag.engine.admin_review import (COUNTS, LATER, OUT, OWN, SHOWN_KEPT, ReviewDecision, ReviewRow, carried_text,
                                          decision_counts)
 
 _ALWAYS = ("accepted", "refused", "open", "need_own_look")
