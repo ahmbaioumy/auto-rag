@@ -820,9 +820,23 @@ class Reading:
     parts: tuple[tuple[dict[str, Any], tuple], ...] = ()  # (plan, joins) of each statement of the other kinds
     top: int = 0
     low: bool = False
+    plain: str = ""  # the first line a person reads; "" = only the full sentence says it safely
 
 
 _PERIOD = ("year", "month", "from", "to")
+
+
+def plain_line(layer: Layer, form: Mapping[str, Any], marks: Sequence[str]) -> str:
+    """`question_plan.plain_words` where nothing beside the sentence could change the number: every name of the question
+    is used, the date is not in doubt, and a list whose rows are not things is not counted or averaged."""
+    date_in_doubt = get_message("CONFIRM-M-DATE", name="\x00").partition("\x00")[0]
+    if unused(layer, form) or any(m.startswith(date_in_doubt) for m in marks):
+        return ""
+    table = layer.table_of(form["column"])
+    if form["operation"] in (gm.ROWS, gm.OP_AVG, gm.DIFFERENT) \
+            and layer.row_words(table) != get_message("CONFIRM-ROW-ONE", table=layer.title(table), one=layer.one(table)):
+        return ""
+    return qp.plain_words(form, layer.entries)
 
 
 # ---- the order of the buttons -----------------------------------------------------------------------------------------------
@@ -1027,7 +1041,7 @@ class ConfirmWay:
         if out.message_id is None:
             self._keep(self._confirmed, key, (question, sql, reading.form))
             self._proven_before.pop(key, None)
-            return replace(out, read_note=reading.sentence)
+            return replace(out, read_note=reading.sentence, read_plain=reading.plain)
         return out
 
     def figures(self, reading: Reading, principal_id: str) -> tuple[Any, tuple]:
@@ -1411,7 +1425,7 @@ class ConfirmWay:
         sentence = f"{qp.plan_words(form, layer.entries)} ({layer.row_words(layer.table_of(form['column']))})"
         if marks:
             sentence = f"{sentence}. {get_message('CONFIRM-ASSUMED', what='; '.join(marks))}"
-        return Reading(form, tuple(joins), sentence, marks)
+        return Reading(form, tuple(joins), sentence, marks, plain=plain_line(layer, form, marks))
 
     def _offer(self, layer: Layer, question: str, principal_id: str, key: tuple[str, str], form: dict[str, Any],
                joins: Any, reply: str, confirmed: Mapping[str, Any] | None, read_again: Any = None) -> Any:
@@ -1530,6 +1544,7 @@ class ConfirmWay:
                  if r is not None]
         found = [r if r.marks else replace(r, marks=(note,), sentence=f"{r.sentence}. {get_message('CONFIRM-ASSUMED', what=note)}")
                  for r in found]
+        found = [replace(r, plain="") for r in found]  # guesses: the whole sentence
         if not found:
             return self._refuse(principal_id, "CONFIRM-UNSURE")
         # guesses out of the layer: where the first two carry the question equally, none of them stands first
@@ -1547,7 +1562,9 @@ class ConfirmWay:
                            {r.sentence: r for r in found}, sql)
         self._keep(self._pending, key, pending)
         none = get_message("CONFIRM-NONE")
-        buttons = tuple(ask_back.Choice(s, s) for s in pending.shown)
+        plains = [r.plain for r in pending.shown.values()]  # two readings with one short line are both said in full
+        buttons = tuple(ask_back.Choice(s, s, r.plain if plains.count(r.plain) == 1 else "")
+                        for s, r in pending.shown.items())
         if first_ok:
             buttons += (ask_back.Choice(none, none),)
         else:  # nothing in the question decides: no reading stands first, and the text says what differs

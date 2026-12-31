@@ -27,6 +27,7 @@ env:
     autorag/tests/test_condition_check.py
     autorag/tests/test_notation_check.py
     autorag/tests/test_question_plan.py
+    autorag/tests/test_plain_reading.py
     autorag/tests/test_confirm_way.py
     autorag/tests/test_build_examples.py
     autorag/tests/test_compound.py

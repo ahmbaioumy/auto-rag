@@ -50,6 +50,7 @@ class Choice:
     """One button: `label` is shown, `value` is sent as the new question."""
     label: str
     value: str
+    plain: str = ""  # a short line shown first; `label` then stands under it as "How I read it"
 
 
 @dataclass(frozen=True)

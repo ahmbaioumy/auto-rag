@@ -29,6 +29,9 @@ body:has(.menu-toggle[open]) .chat-history { display: none; }
 .message-id { margin: 0 0 .25rem; color: var(--muted); }
 .for-it summary { color: var(--muted); }
 .read-note, .answer-notes li { white-space: pre-line; }
+.plain { display: block; font-weight: 600; }
+.how-read { display: block; font-weight: 400; font-size: .85rem; color: var(--muted); }
+button.secondary .how-read { color: inherit; }
 .choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .answer-actions { display: flex; align-items: center; gap: .35rem; margin-top: .4rem; }
 .answer-icon { min-width: 2.75rem; width: 2.75rem; min-height: 2.75rem; height: 2.75rem; padding: .35rem;
