@@ -764,6 +764,18 @@ class Flow:
                     words = how.inner_text(timeout=5_000)
                     self.ok(f"how I got this: {name}", all(w in words.lower() for w in HOW[name]), words[:400])
         print(f"CHAT RIGHT {right} of {len(asked)}", flush=True)
+        if self.months:  # this question got no usable AI reply now and then: ten times on one start
+            with self.part("the same question ten times"):
+                name, question, statement = next(row for row in ASKED if row[0] == "by-zone")
+                rows, verdicts = self.sql(statement), []
+                for turn in range(10):
+                    figure, said, status = self.ask(page, question)
+                    verdicts.append(self.judge(figure, rows) if status == 200 else "NO ANSWER")
+                    if verdicts[-1] != "RIGHT":
+                        print(f"REPEAT {turn + 1} {verdicts[-1]}: " + " ".join(said.split())[:600], flush=True)
+                print("REPEAT by-zone: " + " ".join(verdicts), flush=True)
+                self.ok("the same question ten times gives its figure each time", verdicts == ["RIGHT"] * 10,
+                        " ".join(verdicts))
         with self.part("table without rights"):
             figure, said, status = self.ask(page, STAFF[0])
             named = [n for n in rs.FORBIDDEN_NAMES if n != "staff cost" and n in said.lower()]
@@ -1146,7 +1158,7 @@ class Flow:
             self.ok("the network guard stopped nothing", not blocked, blocked)
             self.ok("the browser asked only 127.0.0.1", not self.run.external, ", ".join(sorted(set(self.run.external))))
             (self.out / "server.log").write_text(rs.redact(text), encoding="utf-8")
-            for line in [ln for ln in rs.redact(text).splitlines() if re.search(r"Traceback|Error|failed|refused|reason=", ln)][-40:]:
+            for line in [ln for ln in rs.redact(text).splitlines() if re.search(r"Traceback|Error|failed|refused|reason=|ai_no_reply", ln)][-40:]:
                 print("APP LOG " + line[:500], flush=True)
             self.run.write()
         red = [s["step"] for s in self.run.steps if not s["works"]] + [f["step"] + ": " + f["what"][:150] for f in self.run.faults]
