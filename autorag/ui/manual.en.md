@@ -45,7 +45,6 @@ Open “Data sources”. Follow the steps on the page.
 
 To check it again later, select “Test again”.
 
-<!-- JOINER: sql-server:start -->
 ### Connect a SQL Server on this computer
 
 - Under “Database type”, select “SQL Server”.
@@ -53,7 +52,6 @@ To check it again later, select “Test again”.
 - Enter the connection details and the password of an account that can only read, then select “Test and save”.
 
 Only a SQL Server on this computer can be connected. A SQL Server elsewhere in the company network is refused. While the switch is off, the app does not connect, build, update or answer from a SQL Server.
-<!-- JOINER: sql-server:end -->
 
 ### Choose tables
 
