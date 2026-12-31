@@ -5,6 +5,7 @@ stored a second time: DECIDE plays the Build again from a copy of the journal (n
 asks exactly the questions the admin answered."""
 from __future__ import annotations
 
+import collections
 import datetime as dt
 import json
 import logging
@@ -301,7 +302,31 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
             logging.getLogger(__name__).error("group_failed reason=%s", type(exc).__name__)
             topic = unit.findings.topic if unit.findings else None
             failed.append(tuple(m.id for m in topic.members) if topic else ())
-    return outcome, packages, tuple(maps), tuple(failed)
+    return outcome, packages, _named_apart(maps, packages), tuple(failed)
+
+
+def _named_apart(maps: Sequence[Any], packages: Sequence[Envelope]) -> tuple[Any, ...]:
+    """No two one tables of one name (records_2015 and records_2016 with unlike columns are both "records"): each of them
+    takes the name of its first list instead, as the source writes it, and a number if two sources write it alike."""
+    def named(one: Any) -> str:
+        return str(one.table_name or one.map.group.name)
+
+    held = collections.Counter(named(m).casefold() for m in maps)
+    own = {p.resource_id: p.payload.table.name for p in packages if p.payload_kind == "TABLE"}
+    taken = {name for name, count in held.items() if count == 1}
+    result = []
+    for one in maps:
+        if held[named(one).casefold()] == 1:
+            result.append(one)
+            continue
+        name = base = own.get(one.map.group.members[0].table_id) or named(one)
+        number = 1
+        while name.casefold() in taken:
+            number += 1
+            name = f"{base} {number}"
+        taken.add(name.casefold())
+        result.append(replace(one, table_name=name))
+    return tuple(result)
 
 
 def prepared(ready: Path, maps: Sequence[Any]) -> tuple[Any, ...]:

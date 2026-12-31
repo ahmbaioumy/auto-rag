@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
-import functools
 import json
 import os
 import secrets
@@ -113,17 +112,14 @@ def library(folder: Path) -> Path:
     return target
 
 
-# unlike tables: names that differ only by a year are one series to the app, and unlike columns then cannot be finished
-UNLIKE = ("apples", "boats", "chairs", "drums", "engines", "fences", "gloves", "hammers", "islands", "jackets")
-
-
-def wide(folder: Path, unlike: bool = False) -> Path:
-    """10 tables of 150 columns."""
+def wide(folder: Path) -> Path:
+    """10 tables of 150 columns. Their names differ only by a year and their columns are unlike: the case in which Finish
+    gave all ten the one table name "records" and stopped."""
     target = folder / "wide.sqlite"
     with contextlib.closing(sqlite3.connect(target)) as db:
         for table in range(10):
             names = ["row_no INTEGER PRIMARY KEY", "made_on DATE"] + [f"c{table}_{n} INTEGER" for n in range(148)]
-            name = UNLIKE[table] if unlike else f"records_{2015 + table}"
+            name = f"records_{2015 + table}"
             db.execute(f"CREATE TABLE {name} ({', '.join(names)})")
             for n in range(1, 31):
                 db.execute(f"INSERT INTO {name} VALUES ({', '.join('?' * 150)})",
@@ -779,7 +775,7 @@ def main(topic: str, out_arg: str) -> int:
     app = pages = None
     try:
         (work / "data").mkdir()
-        data = {"sql": workshop, "plain": workshop, "excel": library, "big": wide, "ticks": functools.partial(wide, unlike=True)}[topic](work / "data")
+        data = {"sql": workshop, "plain": workshop, "excel": library, "big": wide, "ticks": wide}[topic](work / "data")
         rs.make_pack(work / "packs" / rs.PACK_ID)
         cfg = rs.write_settings(rs.pack_settings(work / "packs"))
         svc = ConfigService()
