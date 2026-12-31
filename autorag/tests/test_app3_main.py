@@ -350,7 +350,7 @@ class AppMainTests(unittest.TestCase):
         for responder in responders:
             responder.start()
         for responder in responders:
-            responder.join(0.2)
+            responder.join(10)  # they would wait for the lock for ever; 0.2 s failed on a loaded runner
         blocked = [responder.is_alive() for responder in responders]
         proof_finished.set()
         for responder in responders:

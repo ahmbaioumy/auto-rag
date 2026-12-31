@@ -23,9 +23,11 @@ MONTHS = range(1, 7)
 def _depot(path, *, orders: bool) -> None:
     rng = random.Random(4)
     with closing(sqlite3.connect(path)) as db, db:
-        db.execute("CREATE TABLE zones (zone_id INTEGER PRIMARY KEY, zone_name TEXT NOT NULL)")  # a list of 4 rows
-        db.executemany("INSERT INTO zones VALUES (?,?)", [(1, "North"), (2, "South"), (3, "East"), (4, "West")])
-        db.execute("CREATE TABLE bays (bay_id INTEGER PRIMARY KEY, zone_id INTEGER NOT NULL REFERENCES zones, "
+        # a list of 4 rows. A list this short is read when its names say a place or group (setting
+        # generated_measures.lookup_words); any other short list stays closed until the admin opens it
+        db.execute("CREATE TABLE branches (branch_id INTEGER PRIMARY KEY, branch_label TEXT NOT NULL)")
+        db.executemany("INSERT INTO branches VALUES (?,?)", [(1, "North"), (2, "South"), (3, "East"), (4, "West")])
+        db.execute("CREATE TABLE bays (bay_id INTEGER PRIMARY KEY, branch_id INTEGER NOT NULL REFERENCES branches, "
                    "places INTEGER NOT NULL)")
         db.executemany("INSERT INTO bays VALUES (?,?,?)", [(i, 1 + i % 4, 2 + i % 7) for i in range(1, 41)])
         db.execute("CREATE TABLE customers (customer_id INTEGER PRIMARY KEY, town TEXT NOT NULL)")
@@ -83,5 +85,6 @@ def test_a_total_over_the_month_tables_of_the_apps_own_layer(depot):
 
 
 def test_a_list_of_four_rows_is_in_the_layer_and_names_its_groups(depot):
-    _check(depot, "SELECT z.zone_name, SUM(b.places) FROM bays b JOIN zones z ON z.zone_id = b.zone_id GROUP BY z.zone_name",
-           "SELECT z.zone_name, SUM(b.places) FROM bays b JOIN zones z ON z.zone_id = b.zone_id GROUP BY z.zone_name")
+    statement = ("SELECT z.branch_label, SUM(b.places) FROM bays b JOIN branches z ON z.branch_id = b.branch_id "
+                 "GROUP BY z.branch_label")
+    _check(depot, statement, statement)

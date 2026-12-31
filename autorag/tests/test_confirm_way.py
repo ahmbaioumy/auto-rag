@@ -161,7 +161,8 @@ def test_asking_to_confirm_is_on_unless_the_admin_switches_it_off(shop):
     assert shop[1]._confirm_way.on() is True  # noqa: SLF001
 
 
-def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_once(shop, monkeypatch):
+def test_a_list_the_layer_left_out_and_the_question_names_gets_that_reason_and_no_figure(shop, monkeypatch):
+    # PM note 14 (31 Dec): never a figure or first button of another list; before it, this case offered a marked button
     _path, engine, _user = shop
     full = engine.catalogue_now()
     lines = next(e.table for e in full.entries if e.table.endswith("fittings"))
@@ -169,7 +170,8 @@ def test_a_list_the_layer_left_out_and_the_question_names_is_never_answered_at_o
     monkeypatch.setattr(engine, "catalogue_now", lambda: without)
     out, _last, _model = _ask(shop, "How many fittings are on waiting jobs?",
                               "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting'", "left-out")
-    assert out.choices and get_message("CONFIRM-ASSUMED", what="") in out.choices[0].label, (out.message, out.choices)
+    assert out.message_id == "CONFIRM-LIST-UNUSED" and not out.choices, (out.message, out.choices)
+    assert "fittings" in out.message and not any(ch.isdigit() for ch in out.message), out.message
 
 
 def test_a_one_nobody_said_is_not_carried_by_naming_its_column(shop):
