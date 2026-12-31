@@ -631,3 +631,40 @@ def test_a_value_is_proposed_only_when_one_reading_differs_and_the_cut_out_confi
     assert proposal(word("18", ("18", "13"))) == ""
     seen["again"] = "13"
     assert proposal(word("18", ("18", "13"))) == ""
+
+
+def test_on_a_poor_page_a_sure_number_must_be_confirmed_by_the_cut_out(monkeypatch):
+    from PIL import Image
+
+    values = {"ocr_cut_reading_percent": 150, "ocr_cut_reading_border_px": 30, "ocr_numeric_confidence": 90,
+              "ocr_poor_page_doubtful_percent": 20, "ocr_ink_reach_ratio": 0, "ocr_line_tolerance_px": 3,
+              "ocr_split_gap_ratio": 0}
+
+    class Settings:
+        def engine_setting(self, _section, key):
+            return values[key]
+
+    seen = {"again": "5.0%"}
+    monkeypatch.setattr(ocr_reader, "cut_reading", lambda *_args, **_more: seen["again"])
+    sure = ocr_reader.OCRWord("5.08", 10, 10, 40, 20, 95.0)
+    doubted = ocr_reader.OCRWord("7", 10, 50, 40, 20, 95.0, unsure="readings_differ", other_texts=("1",))
+    image = Image.new("L", (100, 100), 255)
+
+    def check(words):
+        return ocr_reader.check_sure(image, words, svc=Settings())[0]
+
+    asked = check([sure, doubted])
+    assert (asked.unsure, asked.text, asked.other_texts, asked.readings_agree) == (
+        "readings_differ", "5.08", ("5.0%",), False)
+    assert check([sure]) == sure  # nothing doubtful on the page: it is not poor
+    values["ocr_cut_reading_percent"] = 0
+    assert check([sure, doubted]).unsure == "readings_differ"  # nothing can confirm it
+    values["ocr_cut_reading_percent"], seen["again"] = 150, "5.08"
+    assert check([sure, doubted]) == sure
+    # a place far lower than the page's numbers is empty or dirt: nothing is offered there
+    speck = ocr_reader.OCRWord("1", 70, 10, 3, 3, 33.0, unsure="readings_differ", other_texts=("1", ""))
+    monkeypatch.setattr(ocr_reader, "cut_reading", lambda *_args, **_more: "1")
+    other = ocr_reader.OCRWord("44", 10, 50, 40, 20, 95.0)
+    third = ocr_reader.OCRWord("45", 10, 80, 40, 20, 95.0)
+    assert [word.proposal for word in ocr_reader.propose(image, [speck, other, third], svc=Settings())] == ["", "", ""]
+

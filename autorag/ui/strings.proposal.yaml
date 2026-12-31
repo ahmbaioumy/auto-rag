@@ -2149,6 +2149,7 @@ UI-SOURCE-OCR-SUM-CONFIRMS: "Off is recommended. On: when the readings agree and
 UI-SOURCE-OCR-STRAIGHTEN: "A slightly slanted page is turned level before it is read. 0 switches this off."
 UI-SOURCE-OCR-CUT-READING: "Where one reading of a number differs, the number is cut out, made this much larger and read again. Only when it confirms the others is their value filled in for you to check. 0 switches this off."
 UI-SOURCE-OCR-CUT-BORDER: "White space put around the cut-out number before it is read again."
+UI-SOURCE-OCR-POOR-PAGE: "When more than this share of the numbers of a page is doubtful, every other number of that page is also cut out and read again, and you are asked where that reading differs. A lower value asks more. 100 switches this check off."
 UI-SOURCE-OCR-INK-BESIDE: "Marks beside a number that were not read may be lost digits or a sign; such a number is shown to you first. 0 switches this off."
 UI-SOURCE-OCR-UNVERIFIED-NUMBER: "[number needs review]"
 UI-SOURCE-OCR-POLL-INTERVAL: "How often the reader checks whether it should stop or has reached its time limit."

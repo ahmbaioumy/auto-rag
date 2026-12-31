@@ -536,6 +536,14 @@ sources_admin:
     topic: source_admin
     screen: Sources > Scanned pages
     help: UI-SOURCE-OCR-CUT-BORDER
+  ocr_poor_page_doubtful_percent:
+    name: "A scanned page is poor above this share of doubtful numbers (percent)"
+    default: 20
+    recommended: 20
+    range: [0, 100]
+    topic: source_admin
+    screen: Sources > Scanned pages
+    help: UI-SOURCE-OCR-POOR-PAGE
   ocr_total_words:
     name: "Words that name a total line in a scanned table"
     default: "total,sum,المجموع,الإجمالي,إجمالي"

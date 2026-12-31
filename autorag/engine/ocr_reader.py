@@ -688,9 +688,11 @@ def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | 
     pieces = _pieces(words, line_tolerance=int(_setting(svc, "ocr_line_tolerance_px")),
                      gap_ratio=float(_setting(svc, "ocr_split_gap_ratio")))
     found: dict[int, str] = {}
+    heights = sorted(word.height for word in words if _NUMBER_RE.search(word.text))
     for index, word in enumerate(words):
         value = _majority(word) if word.unsure == "readings_differ" and id(word) not in pieces else ""
-        if not value:
+        # far lower than the page's numbers: the place is empty or only dirt, nothing is offered there
+        if not value or word.height * 2 < heights[len(heights) // 2]:
             continue
         again = cut_reading(image, word, svc=svc, percent=percent, border=border, stop=stop)
         if _NUMBER_RE.fullmatch(again) and same_reading(again, value):
@@ -702,6 +704,34 @@ def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | 
                               reach=float(_setting(svc, "ocr_ink_reach_ratio")))
     return tuple(replace(word, proposal=found[index]) if index in found and not checked[index].unsure else word
                  for index, word in enumerate(words))
+
+
+def check_sure(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
+    """On a poor page all readings can make the same mistake. There a number is used without asking only when the
+    number cut out and read alone says the same; otherwise it is asked, with both readings. A page is poor when more
+    than the set share of its numbers is already doubtful. A number that the total of its column confirms stays."""
+    words = tuple(words)
+    limit = float(_setting(svc, "ocr_numeric_confidence"))
+    numbers = [word for word in words if _NUMBER_RE.search(word.text)]
+    doubted = sum(_is_unsure(word, limit) for word in numbers)
+    if doubted * 100 <= float(_setting(svc, "ocr_poor_page_doubtful_percent")) * len(numbers):
+        return words
+    percent = int(_setting(svc, "ocr_cut_reading_percent"))
+    border = int(_setting(svc, "ocr_cut_reading_border_px"))
+    checked = []
+    for word in words:
+        if _NUMBER_RE.search(word.text) and not word.confirmed and not _is_unsure(word, limit):
+            text = word.text.replace(" ", "")
+            # with the cut-out reading switched off nothing can confirm the number: it is asked
+            again = cut_reading(image, word, svc=svc, percent=percent, border=border, stop=stop) if percent else ""
+            same = bool(_NUMBER_RE.search(again)) and same_reading(again, text) \
+                and bool(_NUMBER_RE.fullmatch(again) or not _NUMBER_RE.fullmatch(text))
+            if not same:
+                other = "" if same_reading(again, text) else again
+                word = replace(word, unsure="readings_differ", other_texts=(other,), alternate_text=other,
+                               readings_agree=False)
+        checked.append(word)
+    return tuple(checked)
 
 
 def skew_angle(image, maximum: float, step: float = 0.25) -> float:
@@ -744,6 +774,7 @@ def recognize_picture(image, *, svc, stop: Callable[[], bool] | None = None) -> 
     words = judge_words(first, others, **settings)
     words = mark_ink_beside(image, words, reach=float(_setting(svc, "ocr_ink_reach_ratio")))
     words = propose(image, words, svc=svc, stop=stop)
+    words = check_sure(image, words, svc=svc, stop=stop)
     return _attach_review_crops(words, image, settings["minimum_confidence"],
                                 int(_setting(svc, "ocr_review_crop_max_pixels")))
 

@@ -216,7 +216,7 @@ jobs:
           path: out/ocr_readings.json
           retention-days: 7
   ocrclicks-tests:
-    if: ${{ startsWith(github.ref_name, 'ci/core-files-ocrclicks') }}
+    if: ${{ startsWith(github.ref_name, 'ci/core-files-ocrclicks') || startsWith(github.ref_name, 'ci/core-files-ocrsure') }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -289,11 +289,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {part: bad, first: 22000, count: 200}
-          - {part: bad, first: 32000, count: 200}
-          - {part: medium, first: 21000, count: 200}
-          - {part: clean, first: 20000, count: 400}
-          - {part: dense, first: 23000, count: 10}
+          - {name: standard, sets: "clean 12000 200 dense 13000 5"}
+          - {name: standard-and-old, sets: "medium 12500 100 bad 12800 100 bad 22000 200 bad 32000 200"}
+          - {name: new-bad-1, sets: "bad 40000 240"}
+          - {name: new-bad-2, sets: "bad 40240 240"}
+          - {name: new-bad-3, sets: "bad 40480 240"}
+          - {name: new-medium-dense, sets: "medium 41000 240 dense 33000 10"}
+          - {name: new-clean, sets: "clean 42000 240"}
     runs-on: windows-latest
     timeout-minutes: 90
     steps:
@@ -326,11 +328,11 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
           PYTHONUTF8: "1"
         run: |
-          python -u scripts/coredata/ocr_numbers.py out sure ${{ matrix.part }} ${{ matrix.first }} ${{ matrix.count }}
+          python -u scripts/coredata/ocr_numbers.py out sure ${{ matrix.sets }}
           if ($LASTEXITCODE -ne 0) { throw "measuring failed" }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: core-ocr-sure-${{ matrix.part }}-${{ matrix.first }}
+          name: core-ocr-sure-${{ matrix.name }}
           path: out/*
           retention-days: 7
   ocr:
