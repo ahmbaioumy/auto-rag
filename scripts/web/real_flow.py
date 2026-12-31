@@ -37,6 +37,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT), str(ROOT / "scripts" / "web")]
 
 import real_start as rs  # noqa: E402
+import walk_build as wb  # noqa: E402
 from walk2 import stage_walk_model  # noqa: E402
 
 DATA, BASES = Path(str(ROOT) + "-data"), Path(str(ROOT) + "-databases")  # where the START file looks
@@ -425,14 +426,34 @@ class Flow:
         page = self.admin
         self.go(page, "/admin/data")
         self.press(page, f"main a[href='{REVIEW}']", 60_000)
-        if not page.locator("input[name=question_id]").count() and not self.button(page, "BUILD-REVIEW-FINISH").count():
+        if not page.locator("input[name=question_id], form[action='/admin/build-review/rows']").count() and not self.button(page, "BUILD-REVIEW-FINISH").count():
             self.shot(page, "30-no-questions")
             raise RuntimeError("the Build ended ready but its page offers no question and no next step: "
                                + " ".join(page.locator("main").inner_text().split())[:300])
         seen: list[str] = []
         clicks = 0
         self.wrong_suggestions: list[str] = []
-        while page.locator("input[name=question_id]").count() and len(seen) < self.most_questions:
+        while page.locator("input[name=question_id], form[action='/admin/build-review/rows']").count() and len(seen) < self.most_questions:
+            if page.locator("form[action='/admin/build-review/rows']").count():
+                def choose(ident, title, text, values):
+                    if ident in seen:
+                        raise RuntimeError(f"the same question came again: {title[:150]}")
+                    seen.append(ident)
+                    print(f"QUESTION {len(seen)} (row) {title[:200]}", flush=True)
+                    if "out" in values and "belongs" in values:
+                        self.wrong_suggestions.append(title[:80])
+                        return "out"
+                    if title.startswith(rs.text("BUILD-Q-GRAIN").split("\n")[0]) and "stock_level" in text:
+                        return "snapshot"
+                    if title.startswith(rs.text("BUILD-Q-RENAME").split("\n")[0]) and "returned_units" in text:
+                        return "no"
+                    if title.startswith(rs.text("BUILD-Q-IDENTITY").split("{")[0]) and re.match(r'Can "[a-z_]*(amount|units)"', title):
+                        return "no"
+                    return next((v for v in ("same", "both") if v in values), values[0])
+                self.shot(page, f"30-rows-{len(seen) + 1}")
+                clicks += wb.answer_rows(page, choose) + 1
+                self.press(page, "form[action='/admin/build-review/rows'] button[name=save]", 120_000)
+                continue
             ident = page.locator("input[name=question_id]").first.get_attribute("value")
             title = " ".join(page.locator("main article h2").first.inner_text().split())
             if ident in seen:

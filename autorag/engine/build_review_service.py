@@ -12,6 +12,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
+from autorag.engine import admin_review as ar
 from autorag.engine import build_run, scan_answers
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
@@ -290,6 +291,74 @@ class BuildReviewService:
                 place = "{}, {}".format(source["page"], place)
             result.append(({**cell, "place": place}, value))
         return ("open", still) if still else ("values", result)
+
+    def rows(self, words: Callable[..., str]) -> dict[str, Any] | None:
+        """The open questions of one kind as rows of one page (POINT-24). None where there is only one, or where the
+        next question has a page of its own (a scanned page, a list confirmed as one)."""
+        data = self.overview()
+        if data["screen"] != "question":
+            return None
+        _journal, questions, states, _answers = self._load()
+        kind = questions[data["at"]].kind
+        if kind == "scan":
+            return None
+        hashes, holding = self._hashes(), self.journal().answer_records()
+        rows = []
+        for at, question in enumerate(questions):
+            if question.kind != kind or states[question.id] != "open" or self._entries(question):
+                continue
+            item = self._question(at, questions, states)
+            plain = [(c["id"], c["label"]) for c in item["choices"]]
+            unit = any(c.effect.kind == "set_unit" for c in question.choices)
+            near = (item.get("conversion") or {}).get("result") == NEAR
+            # what has to be typed, or confirmed a second time, keeps its own page
+            if item["stale"] or (item.get("other") or {}).get("unknown") or not plain or unit and not near:
+                if not rows:
+                    return None
+                continue
+            lines = item["lines"]
+            consequences = {c.id: c.consequence for c in question.choices}
+            proposal = "yes" if any(cid == "yes" for cid, _ in plain) and (question.evidence or lines) else None
+            if unit:
+                plain = [(cid, label) for cid, label in plain if cid == "yes"]
+            shown = "; ".join("{}: {}".format(c["name"], ", ".join(c["values"][:3]))
+                              for c in item.get("columns") or [] if not c["private"] and c.get("values"))
+            rows.append(ar.ReviewRow(
+                item_id=question.id, name=item["title"], value=dict(plain).get(proposal, ""),
+                effect=consequences.get(proposal, ""), evidence=" ".join(lines) or shown, proposal=proposal,
+                choices=tuple((cid, text) for cid, text in plain if cid != proposal), later=True,
+                proposal_revision=question.proposal_hash[:16],
+                former_answer_revision=holding.get(question.id, {}).get("id", ""),
+                details=tuple("{}: {}".format(c.label, c.consequence) for c in question.choices
+                              if c.id not in _OWN_WORDS),
+                link=("/admin/build-review?at={}".format(at), words("ADMIN-REVIEW-ALONE"))))
+        if len(rows) < 2:
+            return None
+        return {**data, "kind": kind, "rows": rows}
+
+    def save_rows(self, principal: str, choices: Mapping[str, str]) -> str:
+        """question id -> choice id, as one save: all of them or none."""
+        journal, questions, states, _answers = self._load()
+        if journal is None or self.running():
+            return "stale"
+        by_id, hashes = {q.id: q for q in questions}, self._hashes()
+        holding = journal.answer_records()
+        answers = []
+        for question_id, choice_id in choices.items():
+            question = by_id.get(question_id)
+            if question is None or states[question_id] != "open" or any(e.content_hash not in hashes
+                                                                        for e in question.evidence):
+                return "stale"
+            choice = next((c for c in question.choices if c.id == choice_id and c.id != "other"), None)
+            if choice is None or self._entries(question) or question.kind == "scan":
+                return "invalid"
+            answers.append((question_id, question.proposal_hash, holding.get(question_id, {}).get("id", ""),
+                            choice.label, choice.id))
+        try:
+            journal.submit_answers(answers, principal)
+        except ValueError:
+            return "stale"
+        return "saved"
 
     @staticmethod
     def _entries(question: Question) -> list[dict[str, Any]]:

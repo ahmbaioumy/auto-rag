@@ -188,6 +188,36 @@ def questions_of(data_root: Path) -> dict:
     return {q.id: q for q in (Question.model_validate_json(payload) for payload, _state in rows)}
 
 
+ROWS_FORM = "form[action='/admin/build-review/rows']"
+
+
+def answer_rows(page, choose) -> int:
+    """A page that asks several questions of one kind as rows: every row gets what `choose(id, title, text, values)`
+    says, by its tick where that is the proposal, by the cross and a choice where not. Returns the clicks before Save."""
+    clicks = 0
+    rows = page.locator(f"{ROWS_FORM} tbody tr[data-row]")
+    for number in range(rows.count()):
+        row = rows.nth(number)
+        ident = row.get_attribute("data-row")
+        radios = row.locator("input[name^='v:']")
+        values = [radios.nth(i).get_attribute("value") for i in range(radios.count())]
+        proposed = row.locator("input[name^='d:'][value=accept]").count()
+        values = ["yes", *values] if proposed else values
+        values = ["dont_know" if v == "__later" else v for v in values]
+        wanted = choose(ident, row.locator("th").inner_text().split("\n")[0], row.inner_text(), values)
+        value = "__later" if wanted == "dont_know" else wanted
+        if proposed and wanted == "yes":
+            row.locator("input[name^='d:'][value=accept]").check()
+            clicks += 1
+            continue
+        if proposed:
+            row.locator("input[name^='d:'][value=cross]").check()
+            clicks += 1
+        row.locator(f"input[name^='v:'][value='{value}']").check()
+        clicks += 1
+    return clicks
+
+
 def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
     """Every question by its own buttons; returns the clicks up to "ready"."""
     from types import SimpleNamespace
@@ -199,6 +229,11 @@ def answer_pages(pages: Pages, url: str, data_root: Path) -> int:
     by_id = questions_of(data_root)
     private_shown = False
     while True:
+        if page.locator(ROWS_FORM).count():
+            pages.look("question-rows")
+            clicks += answer_rows(page, lambda ident, *_row: admin.answer(by_id[ident])) + 1
+            pages.press(page.locator(f"{ROWS_FORM} button[name=save]"))
+            continue
         identity = page.locator("input[name=question_id]")
         if not identity.count():
             break

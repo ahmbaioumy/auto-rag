@@ -5,6 +5,7 @@ import re
 from html import escape
 from typing import Any, Callable, Mapping
 
+from autorag.ui.admin_review_view import render_review
 from autorag.ui import tick_list
 
 PATH = "/admin/build-review"
@@ -106,6 +107,21 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             body += _form("publish", guard, said + _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
         body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
         body += _answered(data, t)
+    body += '<p>{}</p>'.format(_link("/admin/metadata-list", _say(t, "METADATA-LIST-TITLE")))
+    return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
+
+
+def rows_page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
+    """Several questions of one kind as rows, one Save."""
+    body = '<h1>{}</h1><p>{}<br><strong>{}</strong></p>'.format(
+        _say(t, "BUILD-REVIEW-HEADING"), _say(t, "BUILD-REVIEW-IN-STEP"),
+        _say(t, "ADMIN-REVIEW-QUESTIONS", count=len(data["rows"]), total=data["left"]))
+    if data.get("unaligned"):
+        body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
+    body += "".join('<p class="notice" role="alert">{}</p>'.format(_e(note)) for note in data.get("notes", ()))
+    body += render_review(data["rows"], data["shown_ids"], data.get("staged", {}), action=PATH + "/rows", csrf=csrf,
+                          t=t, page=data.get("page", 1), pages=data.get("pages", 1), changed=data.get("changed", ()))
+    body += _answered(data, t)
     body += '<p>{}</p>'.format(_link("/admin/metadata-list", _say(t, "METADATA-LIST-TITLE")))
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
 

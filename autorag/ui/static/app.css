@@ -270,24 +270,52 @@ button.linklike:hover { background: none; }
 .tick-head button[aria-pressed="true"] { border: 3px solid var(--text); font-weight: 700; }
 .scan-review th { white-space: normal; }
 .scan-review input[type=text] { min-width: 8rem; }
-.metadata-list { font-size: 16px; }
-.metadata-list table { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.metadata-list th, .metadata-list td { padding: .55rem; text-align: left; vertical-align: top; overflow-wrap: anywhere;
-  font-size: 1rem; text-transform: none; }
-.metadata-list tbody tr { border-top: 1px solid currentColor; }
-.metadata-list th small { display: block; font-size: 1rem; font-weight: 400; }
-.metadata-list .notice, .metadata-list .works { font-weight: 400; }
-.metadata-list .metadata-effect { font-style: italic; }
-.metadata-list fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
-.metadata-list input[type="radio"], .metadata-list input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
-.metadata-list input[type="file"] { max-width: 100%; }
-.metadata-list .choice-button { display: block; border: 1px solid currentColor; border-radius: .25rem; cursor: pointer;
-  padding: .35rem; margin: 0 0 .35rem; min-height: 2.75rem; }
-.metadata-list .choice-button:has(input:checked) { border-width: 3px; font-weight: 700; }
-.metadata-list .choice-button:focus-within { outline: 2px solid var(--accent); }
+.admin-review table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.admin-review th, .admin-review td { padding: .2rem .4rem; text-align: left; vertical-align: top; text-transform: none;
+  font-size: 1rem; line-height: 1.35; overflow-wrap: anywhere; }
+.admin-review tbody tr { border-top: 1px solid var(--line); }
+.admin-review thead th:first-child { width: 24%; }
+.admin-review thead th:nth-child(3) { width: 24%; }
+.admin-review th.ar-marks { width: 6.2rem; }
+.admin-review .ar-marks { white-space: nowrap; text-align: right; }
+.admin-review .ar-note { display: block; font-size: 1rem; font-weight: 400; }
+.admin-review .ar-own { font-weight: 700; }
+.admin-review .ar-evidence { display: flex; flex-wrap: wrap; gap: 0 .5rem; }
+.admin-review .ar-evidence > span { flex: 1 1 0; min-width: 0; }
+.admin-review .ar-evidence details[open] { flex-basis: 100%; }
+.admin-review details summary { cursor: pointer; font-size: 1rem; }
+.admin-review .ar-i { display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box;
+  width: 40px; min-width: 40px; height: 40px; min-height: 40px; margin: 0 0 0 .25rem; padding: 0; position: relative;
+  border: 1px solid var(--line); border-radius: .5rem; background: var(--surface); color: inherit; font-size: 1.25rem;
+  cursor: pointer; vertical-align: top; }
+.admin-review .ar-i input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
+.admin-review .ar-i:has(input:checked) { border: 4px double currentColor; font-weight: 700; background: var(--line); }
+.admin-review .ar-i:has(input:focus-visible) { outline: 3px solid var(--accent); outline-offset: 2px; }
+.admin-review fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.admin-review .ar-choice { display: inline-flex; align-items: center; gap: .3rem; min-height: 40px; margin: 0 .9rem 0 0;
+  font-weight: 400; }
+.admin-review .ar-choice input[type="radio"] { flex: none; width: 1.25rem; min-width: 0; height: 1.25rem; min-height: 0;
+  margin: 0; padding: 0; }
+.admin-review .ar-choice:has(input:checked) { font-weight: 700; }
+.admin-review .ar-text { display: block; }
+.admin-review .ar-text input { width: 100%; }
+.admin-review .ar-behind { display: none; }
+.admin-review tr:has(.ar-marks input[value="cross"]:checked) .ar-behind { display: block; }
+.admin-review .ar-actions { display: flex; flex-wrap: wrap; gap: .75rem; align-items: center; }
+.admin-review .ar-pages { display: flex; flex-wrap: wrap; gap: .25rem; margin: .5rem 0; }
+.admin-review .ar-pages button { min-width: 40px; min-height: 40px; margin: 0; }
+.admin-review .ar-pages [aria-current="page"] { border-width: 3px; font-weight: 700; }
 @media (max-width: 45rem) {
-  .metadata-list table, .metadata-list tbody, .metadata-list tr, .metadata-list th, .metadata-list td { display: block; width: auto; }
-  .metadata-list thead tr { display: block; }
-  .metadata-list thead th:not(:last-child) { display: none; }
-  .metadata-list td::before { content: attr(data-label); display: block; font-weight: 700; }
+  .admin-review table, .admin-review tbody, .admin-review thead { display: block; }
+  .admin-review thead tr { display: flex; justify-content: flex-end; }
+  .admin-review thead th:not(.ar-marks) { display: none; }
+  .admin-review tbody tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; border: 1px solid var(--line);
+    border-radius: .75rem; margin: .5rem 0; padding: .25rem; }
+  .admin-review tbody th, .admin-review tbody td { display: block; grid-column: 1 / -1; }
+  .admin-review tbody th { grid-column: 1; grid-row: 1; }
+  .admin-review tbody td.ar-marks { grid-column: 2; grid-row: 1; width: auto; }
+  .admin-review tbody th, .admin-review tbody td { border: 0; }
+  .admin-review .ar-evidence > span { flex-basis: 100%; }
 }
+.metadata-list { font-size: 16px; }
+.metadata-list input[type="file"] { max-width: 100%; }

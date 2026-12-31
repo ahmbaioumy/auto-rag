@@ -87,6 +87,21 @@ class BuildReviewRoutes(unittest.TestCase):
             self.assertEqual(page.status_code, 200)
             self.assertEqual(red_buttons(page.text), 1, page.text)
             self.assertNotIn("invented-line", page.text)
+            if 'action="%s/rows"' % PATH in page.text:
+                marks = {unescape(k): unescape(v) for k, v in
+                         re.findall(r'<input type="hidden" name="([rwh]:[^"]+)" value="([^"]*)">', page.text)}
+                for ident in [k[2:] for k in marks if k.startswith("r:")]:
+                    self.assertNotIn(ident, seen)
+                    seen.append(ident)
+                    choice = admin.answer(by_id[ident])
+                    if choice == "yes" and 'name="d:%s"' % ident in page.text:
+                        marks["d:" + ident] = "accept"
+                    else:
+                        marks["d:" + ident] = "cross" if 'name="d:%s"' % ident in page.text else ""
+                        marks["v:" + ident] = "__later" if choice == "dont_know" else choice
+                sent = self.post("/rows", {**marks, "page": "1", "staged": "", "save": "yes"})
+                self.assertEqual(sent.status_code, 303, sent.text)
+                continue
             found = re.search(r'name="question_id" value="([^"]+)"', page.text)
             if found is None:
                 break
@@ -112,6 +127,32 @@ class BuildReviewRoutes(unittest.TestCase):
         self.assertIn('action="%s/finish"' % PATH, page.text)
         for q in self.outcome.questions:
             self.assertNotIn(q.id, unescape(re.sub(r"<[^>]+>", " ", page.text)))
+
+    def test_rows_of_one_kind_are_saved_together_or_not_at_all(self):
+        self.sign_in("ada")
+        one = next(q for q in self.outcome.questions if q.kind == "membership")
+        two = one.model_copy(update={"id": one.id + "-b", "wording": "A second group\nits lists"})
+        self.journal.replace_questions([(q.id, q.proposal_hash, q.model_dump_json()) for q in (one, two)])
+        by_id = {q.id: q for q in (one, two)}
+        page = self.client.get(PATH, headers=_HOST)
+        self.assertIn('action="%s/rows"' % PATH, page.text)
+        self.assertEqual(red_buttons(page.text), 1, page.text)
+        found = self.service.rows(lambda key, **_values: key)
+        self.assertEqual([row.proposal for row in found["rows"]], ["yes", "yes"])
+        first, second = found["rows"][:2]
+        marks = {"page": "1", "save": "yes"}
+        for row in (first, second):
+            marks.update({"r:" + row.item_id: row.revision, "w:" + row.item_id: row.value, "v:" + row.item_id: "__later"})
+        question = by_id[first.item_id]  # another admin answers one of them after the page was shown
+        self.assertEqual(self.service.answer("other", question.id, question.proposal_hash, "dont_know", {}, True)[0],
+                         "saved")
+        sent = self.post("/rows", marks)
+        self.assertEqual(sent.status_code, 409, sent.text)
+        self.assertEqual(self.journal.answer_count(second.item_id), 0)
+        with self.assertRaises(ValueError):  # and inside the save itself
+            self.journal.submit_answers([(second.item_id, question.proposal_hash, "", "x", "yes"),
+                                         (first.item_id, question.proposal_hash, "", "x", "yes")], "ada")
+        self.assertEqual(self.journal.answer_count(second.item_id), 0)
 
     def test_the_same_answer_is_stored_once_and_an_unknown_question_is_stale(self):
         self.sign_in("ada")
