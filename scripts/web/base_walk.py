@@ -238,7 +238,7 @@ class Base(rl.Live):
             seen.append(ident)
             choices = [(b.get_attribute("value") or "", " ".join(b.inner_text().split()))
                        for b in page.locator("button[name=choice]").all()]
-            if len(seen) == 1 or page.locator("input[name^='include:']").count():
+            if not self.published and (len(seen) == 1 or page.locator("input[name^='include:']").count()):
                 self.picture("4-admin-confirms")  # the list with ticks, where the Build shows one
             if page.locator("input[name^='include:']").count():
                 self.transcript.append(f"Q{len(seen)} (list, all ticked kept) {title}\n{said}")
@@ -475,20 +475,40 @@ class Base(rl.Live):
         return bool(row) and row[0] == rs.text("UI-ADMIN-UPDATE-WAITING-ANSWER")
 
     def answer_waiting(self, label: str, row: list[str]) -> list[str]:
-        """The update stopped with a question: the admin answers what the page shows; the row of the run after it."""
+        """The update stopped with a question: the admin answers what the page shows until no question is open (rows
+        that are gone, then the Build's own questions); the row of the last run."""
         page = self.admin
-        said = " ".join(self.update_page() and page.locator("main").inner_text().split())
-        self.transcript.append(f"UPDATE WAITS ({label}) {said[:2000]}")
-        self.picture(f"8-update-waits-{label}")
-        gone = page.locator("form[action='/admin/update/missing'] button")
-        if gone.count():  # no row was deleted by the walk's change, only a column added and filled
-            self.ok(f"{label}: no question about rows that were not deleted", False, said[said.find("Were these"):][:300])
-            before = self.rows()
-            page.select_option("select[name=choice]", "deleted")  # the copy follows the source as it is now
-            self.press(page, gone, 120_000)
-            return self.wait_row(before, f"8-{label}-after-answer", 900)
-        self.answer_update_questions()
-        return self.update_now(f"8-{label}-after-answer", 900)
+        for turn in range(1, 5):
+            self.update_page()
+            said = " ".join(page.locator("main").inner_text().split())
+            self.transcript.append(f"UPDATE WAITS ({label}, {turn}) {said[:2000]}")
+            if turn == 1:
+                self.picture(f"8-update-waits-{label}")
+            gone = page.locator("form[action='/admin/update/missing'] button")
+            if gone.count():  # no row was deleted by the walk's change, only a column added and filled
+                self.ok(f"{label}: no question about rows that were not deleted", False,
+                        said[said.find("Were these"):][:300])
+                before = self.rows()
+                page.select_option("select[name=choice]", "deleted")  # the copy follows the source as it is now
+                self.press(page, gone, 120_000)
+                row = self.wait_row(before, f"8-{label}-after-{turn}", 900)
+            elif page.locator(f"main a[href='{rf.REVIEW}']").count():
+                asked = self.results["admin_questions"]
+                self.press(page, f"main a[href='{rf.REVIEW}']", 60_000)
+                self.answer_questions()
+                for key in ("BUILD-REVIEW-FINISH", "BUILD-REVIEW-PUBLISH"):
+                    button = self.button(page, key)
+                    if button.count():
+                        for box in page.locator("input[name=without]").all():
+                            box.check()
+                        self.press(page, button, rf.SLOW)
+                print(f"UPDATE QUESTIONS answered {self.results['admin_questions'] - asked}", flush=True)
+                row = self.update_now(f"8-{label}-after-{turn}")
+            else:
+                break
+            if not self.waiting(row):
+                break
+        return row
 
     def scheduled(self, label: str, days: list[int] | None) -> None:
         """Set a due time about two minutes ahead (all days, or only the given weekday) and wait for the run."""
@@ -527,12 +547,9 @@ class Base(rl.Live):
             if self.waiting(row):
                 row = entry["row_after_answer"] = self.answer_waiting("now", row)
             said = self.update_page()
-            waits = rs.text("UI-ADMIN-UPDATE-NEW-COLUMNS").split("{")[0].strip() in said
-            self.go(page, "/admin/data")
-            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
-            listed = "site_name" in page.locator("main").inner_text()
-            entry.update(new_column_says=waits, new_column_listed=listed)
-            self.ok("a new column waits for the admin", waits and listed, f"update page says so {waits}, listed {listed}")
+            waits = rs.text("UI-UPDATE-HELD-COLUMNS").split("{")[0].strip() in said and "site_name" in said
+            entry["new_column_says"] = waits
+            self.ok("a new column waits for the admin", waits, " ".join(said.split())[-600:])
             self.ok("update now ends with a successful run", self.succeeded(row), " | ".join(row) or "no run")
             self.november("update-now")
         with self.part("daily"):
