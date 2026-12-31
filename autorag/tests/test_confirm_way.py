@@ -391,3 +391,12 @@ def test_no_reply_of_the_ai_leaves_the_apps_own_reading_and_a_refusal_only_witho
         assert engine._confirm_way._refuse("admin-person", "CONFIRM-AI-EMPTY").message_id == "CONFIRM-AI-EMPTY"  # noqa: SLF001
     finally:
         engine._tls.silent = None  # noqa: SLF001
+
+
+def test_a_word_nothing_explains_keeps_the_reading_without_the_condition_from_standing_first(shop):
+    out, _last, _model = _ask(shop, "How many jobs did we abandon?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "beyond")
+    assert out.choices[0].label == get_message("CONFIRM-NONE") and len(_offered(out)) >= 2, out.choices
+    plain, last, _model = _ask(shop, "How many jobs are there?",
+                               "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "explained")
+    assert plain.choices[0].label != get_message("CONFIRM-NONE"), last

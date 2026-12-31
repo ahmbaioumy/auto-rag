@@ -958,8 +958,26 @@ def _parts(form: Mapping[str, Any]) -> int:
     return len(form["filters"]) + bool(form["year"] or form.get("from"))
 
 
+def beyond(layer: Layer, form: Mapping[str, Any], calculation_words: Sequence[str] = ()) -> list[str]:
+    """Words of the question that no part of this reading explains: not a word of the language file, not a word for a
+    calculation, not the name of a table, column or value the reading uses. Something said may be missing from it."""
+    named = [form["column"], *(f["column"] for f in form["filters"]), *form["split"], form.get("per", ""),
+             form.get("date", "")]
+    said = [str(f["value"]) for f in form["filters"]]
+    for table in used_tables(layer, form):
+        said += [" ".join(name_stems(table)), layer.row_words(table), layer.title(table)]
+    for identifier in named:
+        if identifier in layer.raw:
+            said += [identifier.rsplit(".", 1)[-1].replace("_", " "), str(layer.shown.get(identifier, {}).get("name", ""))]
+            said += list(layer.own_words(identifier))
+    taken = {stem(w) for phrase in said for w in _TOKEN.findall(phrase)}
+    left = language.unused_words(layer.question, names=calculation_words).words
+    return [w for w in left if stem(w) not in taken]
+
+
 def first_rule(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
-               confirmed: Mapping[str, Any] | None = None) -> tuple[list[Reading], bool, str]:
+               confirmed: Mapping[str, Any] | None = None,
+               calculation_words: Sequence[str] = ()) -> tuple[list[Reading], bool, str]:
     """(the buttons in order, whether the first may stand first, why). The model's reading `form` gives way only when it
     stands first and (1) it holds exactly ONE condition or period nobody said and the same reading without it is
     allowed (several such parts: the model did not understand the question, and taking all of them away would show a total
@@ -974,6 +992,8 @@ def first_rule(layer: Layer, found: Sequence[Reading], form: Mapping[str, Any],
     if bare is not None and _parts(form) - _parts(bare.form) == 1 and len(unused(layer, bare.form)) <= len(unused(layer, form)):
         chosen = reading_order.choose_first((_described(layer, model, True), _described(layer, bare, False)))
         if chosen.first is not None and chosen.first.label == bare.sentence:
+            if beyond(layer, bare.form, calculation_words):  # a word nothing explains: the condition may stand for it
+                return out, False, "a word of the question stands for nothing without the condition"
             return [bare, *(r for r in out if r is not bare)], True, chosen.reason
     if unused(layer, form):
         whole = [r for r in out if r is not model and not r.marks and not unused(layer, r.form)]
@@ -1630,7 +1650,9 @@ class ConfirmWay:
         shown, first_ok = ordered(layer, both, form, read)
         why = "the two readings of the model differ"
         if not read:  # one reading of the model: the app's rule says which button is first
-            shown, ruled, why = first_rule(layer, shown, form, confirmed)
+            operations = qp.words_of_the_app(self.engine._service)["operations"]  # noqa: SLF001
+            shown, ruled, why = first_rule(layer, shown, form, confirmed,
+                                           [phrase for group in operations.values() for phrase in group])
             first_ok = ruled and not other_date(layer, shown[0].form)
             if ruled and not first_ok:
                 why = "the question names another date than the one of the first reading"
