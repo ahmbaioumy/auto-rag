@@ -9,7 +9,10 @@ _PEOPLE = ["Aylin Marsh", "Bram Kuster", "Chidi Okafor", "Delia Voss", "Emre Tan
 def _rules_and_settings():
     from autorag.tests import test_app3_build as tb
     from autorag.engine import generated_measures as gm
-    service = tb._service(__file__)  # only its settings are read
+    import tempfile
+    from pathlib import Path
+
+    service = tb._service(Path(tempfile.mkdtemp()) / "none.sqlite")  # only its settings are read
     return pe._Rules(service), gm.Settings.read(service)
 
 
