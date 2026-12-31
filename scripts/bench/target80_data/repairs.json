@@ -1,0 +1,21 @@
+{
+ "sources": {
+  "jobs": {"tables": ["jobs"], "join": ["workshops", "workshop_id"], "date": "opened", "record": "one repair job", "splits": ["town", "workshop_name", "state"], "filters": ["town", "workshop_name", "state"], "numbers": ["hours"]},
+  "fittings": {"tables": ["fittings"], "join": ["jobs", "job_id", "workshops", "workshop_id"], "date": "opened", "record": "one line of pieces fitted on a job (the job's date, state and workshop apply)", "splits": ["town", "workshop_name", "state"], "filters": ["town", "workshop_name", "state"], "numbers": ["pieces"]},
+  "workshops": {"tables": ["workshops"], "join": null, "date": "", "record": "one repair workshop", "splits": ["town"], "filters": ["town", "workshop_name"], "numbers": []}
+ },
+ "figures": [
+  {"id": "jobs", "name": "Number of jobs", "meaning": "How many repair jobs", "unit": "jobs", "source": "jobs", "kind": "count", "column": "", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "job-hours", "name": "Hours worked on jobs", "meaning": "Total hours of the jobs", "unit": "hours", "source": "jobs", "kind": "sum", "column": "hours", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "average-job-hours", "name": "Average hours per job", "meaning": "Hours per job, on average", "unit": "hours", "source": "jobs", "kind": "average", "column": "hours", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "longest-job", "name": "Longest job", "meaning": "The most hours of one job", "unit": "hours", "source": "jobs", "kind": "max", "column": "hours", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "shortest-job", "name": "Shortest job", "meaning": "The fewest hours of one job", "unit": "hours", "source": "jobs", "kind": "min", "column": "hours", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "job-share", "name": "Share of jobs in a state", "meaning": "Percent of jobs that are in the state given as filter", "unit": "percent", "source": "jobs", "kind": "share", "column": "", "num": [], "den": [], "key": "", "part": ["state"], "exclude": {}},
+  {"id": "workshops", "name": "Number of workshops", "meaning": "How many workshops the company has", "unit": "workshops", "source": "workshops", "kind": "count", "column": "", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "workshops-with-jobs", "name": "Workshops with jobs", "meaning": "How many different workshops had such a job", "unit": "workshops", "source": "jobs", "kind": "distinct", "column": "workshop_id", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "pieces", "name": "Pieces fitted", "meaning": "Total number of pieces fitted", "unit": "pieces", "source": "fittings", "kind": "sum", "column": "pieces", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "fitting-lines", "name": "Fitting lines", "meaning": "How many fitting lines there are", "unit": "lines", "source": "fittings", "kind": "count", "column": "", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "jobs-with-fittings", "name": "Jobs with a fitting", "meaning": "How many different jobs had something fitted", "unit": "jobs", "source": "fittings", "kind": "distinct", "column": "job_id", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "pieces-per-job", "name": "Average pieces per job", "meaning": "Pieces fitted per job that had something fitted", "unit": "pieces", "source": "fittings", "kind": "per", "column": "pieces", "num": [], "den": [], "key": "job_id", "part": [], "exclude": {}}
+ ]
+}

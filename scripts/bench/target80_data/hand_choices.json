@@ -1,0 +1,18 @@
+[
+ {"id": "q01", "choice": {"action": "figure", "figure": "service-level", "periods": ["2026-11"]}},
+ {"id": "q02", "choice": {"action": "figure", "figure": "service-level", "periods": ["2026-11"], "filters": [{"column": "queue_name", "op": "=", "value": "Sales"}]}},
+ {"id": "q03", "choice": {"action": "figure", "figure": "offered-calls", "periods": ["2026-12"]}},
+ {"id": "q04", "choice": {"action": "figure", "figure": "abandoned-calls", "periods": ["2026-12"]}},
+ {"id": "q05", "choice": {"action": "figure", "figure": "abandon-rate", "periods": ["2026"]}},
+ {"id": "q06", "choice": {"action": "figure", "figure": "handling-time", "periods": ["2026-06"]}},
+ {"id": "q07", "choice": {"action": "figure", "figure": "average-wait", "periods": ["2026"], "filters": [{"column": "queue_name", "op": "=", "value": "Tech Support"}]}},
+ {"id": "q08", "choice": {"action": "figure", "figure": "answered-calls", "periods": ["2026-03"], "filters": [{"column": "queue_name", "op": "=", "value": "Billing"}]}},
+ {"id": "q09", "choice": {"action": "figure", "figure": "service-level", "periods": ["2026"], "split": "queue_name", "rank": "lowest"}},
+ {"id": "q10", "choice": {"action": "figure", "figure": "service-level", "periods": ["2026-10"], "split": "queue_name", "rank": "highest"}},
+ {"id": "q11", "choice": {"action": "figure", "figure": "offered-calls", "periods": ["2026-11"], "split": "queue_name"}},
+ {"id": "q12", "choice": {"action": "figure", "figure": "offered-calls", "periods": ["2026-11"], "compare": [{"figure": "forecast-volume", "period": "2026-11"}]}},
+ {"id": "q13", "choice": {"action": "figure", "figure": "forecast-volume", "periods": ["2026-12"], "filters": [{"column": "queue_name", "op": "=", "value": "Billing"}]}},
+ {"id": "q14", "choice": {"action": "figure", "figure": "offered-calls", "periods": ["2026-12"], "compare": [{"figure": "offered-calls", "period": "2026-11"}]}},
+ {"id": "q15", "choice": {"action": "figure", "figure": "service-level", "periods": ["2026-12"], "compare": [{"figure": "service-level", "period": "2025-12"}]}},
+ {"id": "q16", "choice": {"action": "figure", "figure": "offered-calls", "periods": ["2026-12"], "split": "day", "rank": "highest"}}
+]

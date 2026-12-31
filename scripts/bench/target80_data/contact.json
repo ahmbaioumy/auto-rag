@@ -1,0 +1,16 @@
+{
+ "sources": {
+  "acd": {"prefix": "acd_", "join": ["queues", "queue_id"], "date": "interval_date", "record": "one queue in one half hour of one day (ACD call data)", "splits": ["queue_name"], "filters": ["queue_name"], "numbers": []},
+  "forecast": {"tables": ["forecast"], "join": null, "date": "forecast_date", "record": "what was forecast for one queue on one day", "splits": ["queue_name"], "filters": ["queue_name"], "numbers": []}
+ },
+ "figures": [
+  {"id": "offered-calls", "name": "Calls received", "meaning": "Calls that arrived (offered), short hang-ups included; this is call volume", "unit": "calls", "source": "acd", "kind": "sum", "column": "offered", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "answered-calls", "name": "Calls answered", "meaning": "Calls that were answered", "unit": "calls", "source": "acd", "kind": "sum", "column": "answered", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "abandoned-calls", "name": "Abandoned calls", "meaning": "Number of callers who hung up, short hang-ups included", "unit": "calls", "source": "acd", "kind": "sum", "column": "abandoned", "num": [], "den": [], "key": "", "part": [], "exclude": {}},
+  {"id": "abandon-rate", "name": "Abandon rate", "meaning": "Percent of callers who hung up, leaving out hang-ups under 5 seconds", "unit": "percent", "source": "acd", "kind": "ratio", "column": "", "num": ["abandoned", "-abandoned_short"], "den": ["offered", "-abandoned_short"], "key": "", "part": [], "exclude": {}},
+  {"id": "service-level", "name": "Service level", "meaning": "Percent of calls answered within the target, leaving out hang-ups under 5 seconds", "unit": "percent", "source": "acd", "kind": "ratio", "column": "", "num": ["answered_in_sl"], "den": ["offered", "-abandoned_short"], "key": "", "part": [], "exclude": {}},
+  {"id": "handling-time", "name": "Average handling time", "meaning": "Talk, hold and wrap-up seconds per answered call", "unit": "seconds", "source": "acd", "kind": "ratio", "column": "", "num": ["talk_sec", "hold_sec", "wrap_sec"], "den": ["answered"], "key": "", "part": [], "exclude": {}},
+  {"id": "average-wait", "name": "Average wait before answer", "meaning": "Seconds a caller waited before the call was answered, per answered call", "unit": "seconds", "source": "acd", "kind": "ratio", "column": "", "num": ["wait_sec"], "den": ["answered"], "key": "", "part": [], "exclude": {}},
+  {"id": "forecast-volume", "name": "Forecast call volume", "meaning": "Number of calls that was forecast", "unit": "calls", "source": "forecast", "kind": "sum", "column": "forecast_calls", "num": [], "den": [], "key": "", "part": [], "exclude": {"queue_name": "TOTAL"}}
+ ]
+}

@@ -1,0 +1,2 @@
+{"model_temperature": 0, "repair_rounds": 1, "context_tokens": 16384, "choice_tokens": 500, "proposal_tokens": 2500,
+ "server_port": 8089, "server_start_seconds": 900, "listed_values": 40, "sample_values": 5}
