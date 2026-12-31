@@ -28,8 +28,9 @@ THE STATEMENT
 - Plan against actual: SUM(actual) - SUM(plan); in percent (SUM(actual) - SUM(plan)) * 100.0 / SUM(plan); the weighted
   error (WAPE) SUM(ABS(actual - plan)) * 100.0 / SUM(actual); bias SUM(plan - actual) * 100.0 / SUM(actual). Plan and
   actual in two tables: (SELECT SUM(a) FROM t1 WHERE ...) - (SELECT SUM(p) FROM t2 WHERE ...).
-- Running total: RUNNING_TOTAL(SUM(c)); rolling average over n periods: ROLLING_AVG(SUM(c), n); both with GROUP BY
-  DATE_OF, WEEK_OF or MONTH_OF. Median and percentiles are UNSUPPORTED.
+- Running total (cumulative, "adding up", "so far", "to date" period after period): RUNNING_TOTAL(SUM(c)). Moving or
+  rolling average over the last n periods: ROLLING_AVG(SUM(c), n). Both work with COUNT(*) too; select the period and
+  GROUP BY it: DATE_OF, WEEK_OF or MONTH_OF. Never write OVER. Median and percentiles are UNSUPPORTED.
 - Days counted from today (never write a date for them): YESTERDAY, TODAY, DAYS_AGO(7) (same day last week),
   WEEK_START(1) and WEEK_END(1) (last week: c >= WEEK_START(1) AND c < WEEK_END(1); one day: c >= YESTERDAY AND c < TODAY;
   the last 4 Mondays: c >= DAYS_AGO(28) AND c < TODAY AND WEEKDAY(c) = 'Monday').
@@ -80,5 +81,9 @@ QUESTION: What percentage of the visits in 2018 were short, under 30 minutes?
 SELECT COUNT(CASE WHEN minutes < 30 THEN 1 END) * 100.0 / COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018;
 QUESTION: Were there more visits in May 2019 than in May 2018?
 SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2019 AND MONTH(visit_date) = 5 UNION ALL SELECT COUNT(*) FROM visits WHERE YEAR(visit_date) = 2018 AND MONTH(visit_date) = 5;
+QUESTION: How did the minutes of 2019 add up month after month?
+SELECT MONTH_OF(visit_date), RUNNING_TOTAL(SUM(minutes)) FROM visits WHERE YEAR(visit_date) = 2019 GROUP BY MONTH_OF(visit_date);
+QUESTION: What is the moving average of visits per day over 3 days?
+SELECT DATE_OF(visit_date), ROLLING_AVG(COUNT(*), 3) FROM visits GROUP BY DATE_OF(visit_date);
 QUESTION: How warm is the sauna?
 MISSING: temperature of the sauna

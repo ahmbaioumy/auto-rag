@@ -286,6 +286,10 @@ def run(args: argparse.Namespace) -> int:
                     other.prepare(ai)
                 databases[f"{name}*"] = other
                 asked[name] = Asked(other.engine, other.bench.user, ai, switched)
+                if args.set == "shapes":  # as the app after its start: the model reads the stable text before the first question
+                    seconds = float(other.engine._service.engine_setting("answer", "stable_beginning_warm_seconds"))  # noqa: SLF001
+                    for text in other.engine._plan_way.beginnings(other.bench.user, ai):  # noqa: SLF001
+                        ai.warm(text, seconds)
         by_id = {r["id"]: r for r in rows}
 
         def root(row: dict[str, Any]) -> str:
