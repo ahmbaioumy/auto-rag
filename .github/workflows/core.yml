@@ -89,6 +89,13 @@ env:
     autorag/tests/test_shown_units.py
     autorag/tests/test_metadata_review.py
     autorag/tests/test_metadata_build.py
+    autorag/tests/test_metadata_exchange.py
+    autorag/tests/test_metadata_list_pages.py
+    autorag/tests/test_per_row_results.py
+    autorag/tests/test_shapes.py
+    autorag/tests/test_trap_fixtures.py
+    autorag/tests/test_trap_repairs.py
+    autorag/tests/test_rule_formula.py
   # the tests of the protection of personal columns and of discovery: they stay green
   PROTECTION_FILES: >-
     autorag/tests/test_g2_sensitive.py
@@ -255,11 +262,11 @@ jobs:
     if: ${{ !startsWith(github.ref_name, 'ci/core-refresh-') && !startsWith(github.ref_name, 'ci/core-files-ocr') && !startsWith(github.ref_name, 'ci/core-build-real-') && (!startsWith(github.ref_name, 'ci/core-chat-') || contains(github.event.head_commit.message, '[unit]')) }}
     runs-on: windows-latest
     timeout-minutes: 90
-    # the test files in three places side by side: in one place they no longer end in time
+    # the test files in four places side by side: in one place they no longer end in time
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2]
+        part: [0, 1, 2, 3]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
@@ -278,7 +285,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           $all = @($env:TEST_FILES.Split(" ") | Where-Object { Test-Path $_ })
-          $mine = @(0..($all.Count - 1) | Where-Object { $_ % 3 -eq ${{ matrix.part }} } | ForEach-Object { $all[$_] })
+          $mine = @(0..($all.Count - 1) | Where-Object { $_ % 4 -eq ${{ matrix.part }} } | ForEach-Object { $all[$_] })
           python -m pytest -q -rs -p no:cacheprovider --durations=15 -o faulthandler_timeout=420 $mine
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
   protection:
