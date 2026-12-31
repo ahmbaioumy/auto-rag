@@ -434,6 +434,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     out_ids = {q_table for q in asked("select_members", "out") if given.choice(q) == "out"
                for q_table in q.choices[0].effect.target_ids}
     columns = [c for c in columns if set(c.members) - out_ids]
+    record = [c for c in record if c in columns]  # the key of a list left out is no key of the one table
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}

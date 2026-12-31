@@ -89,6 +89,7 @@ env:
     autorag/tests/test_shown_units.py
     autorag/tests/test_metadata_review.py
     autorag/tests/test_metadata_build.py
+    autorag/tests/test_join_together.py
     autorag/tests/test_metadata_exchange.py
     autorag/tests/test_metadata_list_pages.py
     autorag/tests/test_per_row_results.py
