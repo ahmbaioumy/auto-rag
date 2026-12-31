@@ -40,6 +40,11 @@ REPAIR = ("That choice cannot be used: {reason}. Send a corrected JSON choice. I
 # PASS bar of the order
 CONTACT_BAR = {"right": 16, "wrong": 0, "no_number": 4}
 REPAIR_RIGHT = 32
+# the column decisions of the walk's admin, by MEANINGS.md (scripts/web/base_walk.py, open_zone_label)
+ADDED = ("offered", "answered", "abandoned", "abandoned_short", "answered_in_sl", "talk_sec", "hold_sec", "wrap_sec",
+         "wait_sec", "handled", "available_sec", "forecast_calls", "required_agents", "planned_minutes", "critical_fail")
+AVERAGED = ("forecast_aht_sec", "score_pct", "csat", "nps")
+NOT_PRIVATE = ("queue_name", "team")
 
 
 # ---- data and truth ----------------------------------------------------------------------------------------------------
@@ -328,10 +333,27 @@ def build_app(company: str, path: Path) -> tuple[Any, Any, str]:
 
     database = A.Database(company, path)
     cat_world.confirm(database.bench.w, everything=True)
+    if company == "contact":
+        admin_decisions(database.bench.w)
     database.bench.reload()
     database.prepare(None)
     layer, cards = B.layer_of(database)
     return database, layer, cards
+
+
+def admin_decisions(world: Any) -> None:
+    """What the walk's admin chooses on the data page beside the recommended choices: queue and team names are no persons."""
+    from autorag.engine import generated_measures as gm
+
+    done = []
+    for proposal in gm.list_proposals(world.model()):
+        column = proposal.column
+        want = "sum" if column in ADDED else "avg" if column in AVERAGED else "use" if column in NOT_PRIVATE else ""
+        if not want or proposal.decision == want or want not in proposal.allowed:
+            continue
+        gm.confirm_one(world.store, world.model(), proposal.subject, want, by="admin")
+        done.append(f"{proposal.subject}={want}")
+    print("ADMIN " + " ".join(done), flush=True)
 
 
 def exported_layer(database: Any) -> list[dict]:
@@ -365,7 +387,7 @@ def notation(company: F.Company, layer: Any, figure: Mapping[str, Any], aggregat
             raise NotByApp("the layer does not hold the monthly tables as one table")
         table = groups[0]
     join, owner = "", "a"
-    if source["join"]:
+    if source["join"] and (split == "queue_name" or any(f["column"] == "queue_name" for f in filters)):
         parent, key = source["join"][:2]
         join, owner = f" JOIN {parent} u ON u.{key} = a.{key}", "u"
 
@@ -390,11 +412,35 @@ def notation(company: F.Company, layer: Any, figure: Mapping[str, Any], aggregat
     return sql
 
 
+@contextlib.contextmanager
+def where_rejected(found: list):
+    """file:line of the app's query notation where it gives up (watched in this process only, nothing changed)."""
+    from autorag.engine import sql_notation
+
+    kind = sql_notation._Reject  # noqa: SLF001
+    own = kind.__init__
+
+    def noted(self: Any, *args: Any, **kwargs: Any) -> None:
+        frame = sys._getframe(1)  # noqa: SLF001
+        found.append(f"autorag/engine/{Path(frame.f_code.co_filename).name}:{frame.f_lineno}")
+        own(self, *args, **kwargs)
+
+    kind.__init__ = noted
+    try:
+        yield
+    finally:
+        kind.__init__ = own
+
+
 def app_rows(database: Any, layer: Any, sql: str, split: str, tried: list) -> list[tuple[Any, Any]]:
     """[(label, value)] by the app's own check and calculation of one statement; NotByApp with its reason."""
     import bridgeprobe as B
 
-    status, made = B.statement(database, layer, sql)
+    rejected: list[str] = []
+    with where_rejected(rejected):
+        status, made = B.statement(database, layer, sql)
+    if rejected and "rows" not in made:
+        made = {**made, "at": rejected[-1], "why": f"{made.get('why', '')} [{rejected[-1]}]"}
     tried.append({"statement": sql, "status": status, "made": made})
     if "rows" not in made:
         raise NotByApp(f"{made.get('refusal', status)}: {made.get('why', '')}")

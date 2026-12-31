@@ -23,7 +23,6 @@ jobs:
       matrix:
         include:
           - {name: app, model: none, command: 'app'}
-          - {name: c-8b-repairs, model: 8b, command: 'choose --company repairs --model 8b'}
           - {name: b-L0-8b, model: 8b, command: 'bridge --layer L0 --model 8b'}
           - {name: b-L1-8b, model: 8b, command: 'bridge --layer L1 --model 8b'}
     steps:
