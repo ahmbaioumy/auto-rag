@@ -14,6 +14,7 @@ import collections
 import json
 import statistics
 import sys
+import re
 import time
 import traceback
 import unittest
@@ -68,6 +69,15 @@ def with_ties(path: Path, sql: str, key: list[tuple[Any, ...]]) -> list[tuple[An
 def fits(rows: Any, key: list[tuple[Any, ...]]) -> bool:
     found = [[*labels, value] for labels, value in rows]
     return bool(found) and N.rows_match([""] * len(found[0]), found, key)
+
+
+def written(said: str, key: list[tuple[Any, ...]]) -> list[tuple[list[str], str]] | None:
+    """The rows of a reply that is written as "label: figure" lines; None when it is not written so."""
+    lines = [line for line in said.splitlines() if line.strip()]
+    found = [re.fullmatch(r"(.*?):\s*(-?[\d,]+(?:\.\d+)?)\s*", line) for line in lines]
+    if not key or not lines or not all(found):
+        return None
+    return [([] if len(key[0]) == 1 else [f[1]], (float if "." in f[2] else int)(f[2].replace(",", ""))) for f in found]
 
 
 class Asked:
@@ -137,7 +147,10 @@ class Asked:
             record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12],
                           answer_text=str(out.text or "")[:1200])  # a figure of the app's own reading is read from here
             if rows is None:
-                record["outcome"] = "other_way_number"
+                record.update(text=str(out.text)[:400], kind_of=str(out.kind), scope=str(out.scope)[:300])
+                said = written(str(out.text), key)  # "label: figure" lines of the app's own list answer
+                record["outcome"] = "other_way_number" if said is None else \
+                    "right_at_once" if kind == "answer" and fits(said, key) else "wrong"
             else:
                 record["outcome"] = "right_at_once" if kind == "answer" and fits(rows, key) else "wrong"
         return record

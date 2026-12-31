@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import ipaddress
+import logging
 import os
 import select
 import socket
@@ -1357,6 +1358,8 @@ class EgressGuard:
                 "protocol": "UNKNOWN",
                 "reason": reason,
             }
+        # why the app stopped: the address and port only, never what was sent
+        logging.getLogger(__name__).error("egress_halted %s", self.last_block)
         self._terminate_managed_children()
         with self._halt_lock:
             hooks = list(self._halt_hooks)
