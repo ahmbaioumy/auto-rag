@@ -117,8 +117,8 @@ def test_a_condition_nobody_asked_for_is_marked_and_can_be_left_out(shop):
     out, _last, _model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM jobs WHERE state = 'Finished'", "b")
     labels = [c.label for c in out.choices if c.label != get_message("CONFIRM-NONE")]
     assumed = get_message("CONFIRM-ASSUMED", what="")
-    assert len(labels) == 2 and assumed in labels[0] and assumed not in labels[1], labels
-    assert _click(shop, "b", labels[1]) == [600]
+    assert len(labels) == 2 and assumed not in labels[0] and assumed in labels[1], labels  # the cleaned reading first
+    assert _click(shop, "b", labels[0]) == [600]
 
 
 def test_lines_and_the_things_they_belong_to_are_both_offered(shop):
@@ -352,3 +352,29 @@ def test_the_apps_own_reading_stands_in_only_where_the_statement_cannot_be_calcu
     finally:
         engine._tls.instead = None  # noqa: SLF001
     assert got == "own reading" and missing.message_id == "CONFIRM-MISSING"
+
+
+def test_a_condition_a_word_of_the_question_may_stand_for_is_not_taken_away_first(shop):
+    out, last, _model = _ask(shop, "How many jobs did we cancel?", "SELECT COUNT(*) FROM jobs WHERE state = 'Cancelled'",
+                             "tied")
+    assert _click(shop, "tied", _offered(out)[0]) == [200], last
+
+
+def test_an_invented_period_is_left_out_of_the_first_reading(shop):
+    out, last, _model = _ask(shop, "How many jobs are Waiting?",
+                             "SELECT COUNT(*) FROM jobs WHERE state = 'Waiting' AND YEAR(opened) = 2019", "years")
+    assert _click(shop, "years", _offered(out)[0]) == [200], last
+    assert last["first_reason"], last
+
+
+def test_a_refused_right_or_missing_calculation_is_not_tried_again(shop):
+    _out, _last, model = _ask(shop, "What is the average state of jobs?", "SELECT AVG(state) FROM jobs", "norepeat")
+    assert len(model.systems) == 1
+    _out, _last, model = _ask(shop, "How many jobs are there?", "SELECT COUNT(*) FROM nothing", "repeat")
+    assert len(model.systems) == 2
+
+
+def test_two_conditions_nobody_said_do_not_put_the_bare_total_first(shop):
+    out, _last, _model = _ask(shop, "How many jobs are there?",
+                              "SELECT COUNT(*) FROM jobs WHERE state = 'Finished' AND YEAR(opened) = 2019", "guessed")
+    assert get_message("CONFIRM-ASSUMED", what="") in _offered(out)[0], _offered(out)

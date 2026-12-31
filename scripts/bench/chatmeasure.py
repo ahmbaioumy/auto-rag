@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+import hashlib
 import json
 import statistics
 import sys
@@ -29,6 +30,7 @@ import aiprobe as A
 import notation_check as N
 import runner as R
 
+from autorag.engine import answer_engine as ae
 from autorag.engine.config import get_message
 
 VERDICT = {"type": "object", "properties": {"verdict": {"type": "string", "enum": ["ONE", "ASK"]}},
@@ -85,31 +87,51 @@ class Asked:
 
     def __init__(self, engine: Any, user: str, ai: Any, switched: frozenset[str] = frozenset()) -> None:
         self.engine, self.user, self.ai = engine, user, ai
+        self.cards: dict[str, str] = {}
         way = engine._confirm_way  # noqa: SLF001
         way.on = lambda: True
         way._on = lambda choice: choice.removeprefix("confirm_") in switched
         if not hasattr(ai, "systems"):
             real, ai.systems, ai.real = ai.plan_form, [], ai.plan_form
+            ai.calls = []
 
             def watched(question: str, principal: str, **more: Any) -> Any:
                 ai.systems.append(more["system_prompt"])
-                return real(question, principal, **more)
+                ai._last_model_metrics = {}  # noqa: SLF001
+                began = time.monotonic()
+                got = real(question, principal, **more)
+                # reading of the prompt and writing of the reply, apart, for every call of the question
+                ai.calls.append({**getattr(ai, "_last_model_metrics", {}), "wall_seconds": round(time.monotonic() - began, 2)})
+                return got
 
             ai.plan_form = watched
+
+    def card_key(self) -> str:
+        """The logged layer: the text the model was given for this question, kept once and named by its digest."""
+        if not self.ai.calls:
+            return ""
+        text = self.ai.systems[-1]
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+        self.cards[key] = text
+        return key
 
     def ask(self, sentence: str, conversation: str, kind: str, key: list[tuple[Any, ...]]) -> dict[str, Any]:
         engine, way, user = self.engine, self.engine._confirm_way, self.user  # noqa: SLF001
         place = (user, conversation)
         way.last.pop(place, None)
         way._pending.pop(place, None)  # noqa: SLF001
+        self.ai.calls.clear()
         began = time.monotonic()
         out = engine.answer(sentence, user, conversation_id=conversation, ai=self.ai)
+        text = str(out.text or "")
         record: dict[str, Any] = {"seconds": round(time.monotonic() - began, 2), "message_id": str(out.message_id or "")}
         last = way.last.get(place, {})
         record.update(reply=last.get("reply", ""), first_reply=last.get("first", ""), first_why=last.get("first_why", ""),
                       why=last.get("why", ""), status=last.get("status", ""), plan=last.get("plan", []),
                       examples=last.get("examples", []),
                       way="confirm" if last else "other",
+                      calls=list(self.ai.calls), readings=last.get("readings", []),
+                      first_reason=last.get("first_reason", ""), card=self.card_key(),
                       second_reply=last.get("second_reply", ""), second_seconds=last.get("second_seconds", 0))
         if out.choices:
             none = get_message("CONFIRM-NONE")
@@ -145,10 +167,16 @@ class Asked:
         else:
             rows = last.get("rows")
             record.update(sentence_shown=last.get("sentence", ""), rows=[[*l, str(v)] for l, v in (rows or ())][:12],
-                          answer_text=str(out.text or "")[:1200])  # a figure of the app's own reading is read from here
-            if rows is None:
-                record.update(text=str(out.text)[:400], kind_of=str(out.kind), scope=str(out.scope)[:300])
-                said = written(str(out.text), key)  # "label: figure" lines of the app's own list answer
+                          answer_text=text[:1200])  # a figure of the app's own reading is read from here
+            if rows is None:  # the app's own reading of the words answered: judged by the lines of its figure
+                record.update(text=text[:600], kind_of=str(out.kind), scope=str(out.scope)[:300])
+                said = written(text, key)  # "label: figure" lines of the app's own list answer
+                if said is None:
+                    shown = [ae._CARD_LINE.fullmatch(line) for line in text.split("\n")]  # noqa: SLF001
+                    single = len(key) == 1 and len(key[0]) == 1
+                    said = [(() if single else (m[1],), float(m[2].replace(",", "")))
+                            for m in shown if m and not m[2].endswith("%")] or None
+                record["own_reading"] = True
                 record["outcome"] = "other_way_number" if said is None else \
                     "right_at_once" if kind == "answer" and fits(said, key) else "wrong"
             else:
@@ -237,7 +265,9 @@ def every_question(args: argparse.Namespace) -> list[str]:
     for path in (args.sentences, Path(__file__).parent / "sentences.json", Path(__file__).parent / "third_questions.json"):
         if path.is_file():
             found += [r["sentence"] for r in json.loads(path.read_text(encoding="utf-8"))]
-    return found
+    import fresh_set
+
+    return found + [q for _i, _d, q, _sql in fresh_set.QUESTIONS]
 
 
 def run(args: argparse.Namespace) -> int:
@@ -257,6 +287,16 @@ def run(args: argparse.Namespace) -> int:
         if args.set == "topic":
             names = A.SETS["hard"][:1]
             rows, engine, _case = topic_questions(args.out.resolve() / "work")
+        elif args.set == "fresh":
+            import fresh_set
+
+            names = ("boatyard", "tutoring")
+            args.sqlite_dir = args.out.resolve() / "work"
+            args.sqlite_dir.mkdir(parents=True, exist_ok=True)
+            built = fresh_set.build(str(args.sqlite_dir))
+            for name, path in built.items():
+                Path(path).replace(args.sqlite_dir / f"{name}.sqlite")
+            rows = [{"id": i, "database": d, "sentence": q, "sql": sql} for i, d, q, sql in fresh_set.QUESTIONS]
         elif args.set == "third":
             data = json.loads((Path(__file__).parent / "third_questions.json").read_text(encoding="utf-8"))
             names, rows = ("repairs",), data
@@ -281,6 +321,7 @@ def run(args: argparse.Namespace) -> int:
                 databases[f"{name}*"] = other
                 asked[name] = Asked(other.engine, other.bench.user, ai, switched)
         by_id = {r["id"]: r for r in rows}
+        every = list({id(one): one for one in (asked[r.get("database", "")] for r in rows)}.values())
 
         def root(row: dict[str, Any]) -> str:
             while row.get("after") in by_id:
@@ -310,6 +351,8 @@ def run(args: argparse.Namespace) -> int:
             record.update(id=row["id"], database=name, sentence=row["sentence"])
             records.append(record)
             save()
+            (args.out / f"layer-{args.set}.json").write_text(
+                json.dumps({k: v for one_asked in every for k, v in one_asked.cards.items()}, indent=1), encoding="utf-8")
             print(f"SENT {row['id']} [{record.get('kind')}: {record['outcome']}] {record.get('seconds')}s "
                   f"{record.get('message_id')} {record.get('verdict')} {record.get('reply', '')[:250]!r} "
                   f"{record.get('marked', '')}", flush=True)
@@ -356,7 +399,7 @@ def run(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Measure the chat with confirmation")
-    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic"], required=True)
+    parser.add_argument("--set", choices=[*sorted(A.SETS), "third", "topic", "fresh"], required=True)
     parser.add_argument("--sqlite-dir", type=Path, required=True)
     parser.add_argument("--sentences", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
