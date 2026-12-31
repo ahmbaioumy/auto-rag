@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
 from autorag.engine import build_links, build_texts
+from autorag.engine.metadata_compare import code_map
 from autorag.engine.build_periods import gaps, name_token, span as month_span
 from autorag.engine.build_copies import same_data
 from autorag.engine.build_connect import Canonical, ConnectedGroup, stated_meanings
@@ -128,7 +129,8 @@ def identity_of(group: ConnectedGroup):
 
 def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, str]], packages: Mapping[str, Envelope],
            facts: Any, settings: Mapping[str, Any], statements: Sequence[Any] = (),
-           passages: Sequence[Any] = (), links: Sequence[Mapping[str, Any]] = ()) -> Findings:
+           passages: Sequence[Any] = (), links: Sequence[Mapping[str, Any]] = (),
+           told: Mapping[str, Mapping[str, str]] | None = None) -> Findings:
     found = Findings()
     if not groups or facts is None:
         return found
@@ -153,7 +155,7 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
         ids = {c.resource.id for c in canonical.members.values()}
         if ids & markers or canonical.id in found.date_columns or canonical.id in keyed:
             continue
-        page = _code_page(topic, canonical, facts, lists, settings, statements, passages, found.date_columns)
+        page = _code_page(topic, canonical, facts, lists, settings, statements, passages, found.date_columns, told or {})
         if page is not None:
             found.code_pages[canonical.id] = page
             if page.list_name:
@@ -174,6 +176,12 @@ def survey(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mapping[str, s
     found.missing_lists = build_texts.missing_lists(topic)
     build_texts.text_findings(found, claims, passages, facts, links, statements, settings)
     found.unproven = _unproven(topic, claims, passages)
+    for column_id, fields in (told or {}).items():  # what the admin said needs no second yes
+        if column_id in found.unproven:
+            name, meaning, unit = found.unproven.pop(column_id)
+            meaning, unit = "" if "meaning" in fields else meaning, "" if "unit" in fields else unit
+            if meaning or unit:
+                found.unproven[column_id] = (name, meaning, unit)
     found.copies = same_data(topic, facts, float(settings["same_data_share"]))
     return found
 
@@ -368,7 +376,7 @@ def _said_in_documents(topic, canonical: Canonical, passages, code: str) -> list
 
 
 def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, passages=(),
-               date_ids=()) -> CodePage | None:
+               date_ids=(), told: Mapping[str, Mapping[str, str]] | None = None) -> CodePage | None:
     if canonical.private or any(c.privacy != "public" for c in canonical.members.values()):
         return None
     mixed = padded_codes(canonical.members, facts)
@@ -412,7 +420,10 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
         changed = True
     listed = _from_lists({table_id: set(found.values()) for table_id, found in written.items()}, periods, lists)
     telling = listed is not None and listed[0] > 0
-    if not (changed or short or telling or shifted):
+    own: dict[str, str] = {}
+    for column in canonical.members.values():
+        own.update(code_map((told or {}).get(column.resource.id, {}).get("code", "")))
+    if not (changed or short or telling or shifted or own):
         return None
     meanings: dict[str, dict[str, str | None]] = {t: {code: None for code in codes} for t, codes in seen.items()}
     support: dict[tuple[str, str], Support] = {}
@@ -448,6 +459,8 @@ def _code_page(topic, canonical: Canonical, facts, lists, settings, statements, 
                     codes[code] = value
     if any(m is None for codes in meanings.values() for m in codes.values()) and not support:
         support = _example_rows(topic, canonical, facts)
+    if own:  # the admin's list overrides what the app read
+        meanings = {t: {code: own.get(code, meaning) for code, meaning in codes.items()} for t, codes in meanings.items()}
     by_code: dict[str, set] = {}
     for codes in meanings.values():
         for code, meaning in codes.items():

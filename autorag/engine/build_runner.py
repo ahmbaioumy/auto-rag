@@ -411,7 +411,8 @@ def _reads_as_day(value: str) -> bool:
 
 
 def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowed: frozenset[str] | None = None,
-                read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = ()) -> BuildOutcome:
+                read_scope: frozenset[str] | None = None, scan_cells: Sequence[Any] = (),
+                metadata_entries: Sequence[Any] = ()) -> BuildOutcome:
     """INVENTORY, CANDIDATES, READ, CONNECT, ASK over the permitted packages. Stop raises ModelFailure("cancelled");
     the same call again goes on where it was."""
     from autorag.engine.build_connect import PackageFacts
@@ -472,6 +473,9 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
         found_claims, found = registry.handler("READ_TEXT")(work, package)
         claims += found_claims
         statements += found
+    from autorag.engine.metadata_bindings import PREFIX, confirmed_claims, told
+    if metadata_entries:
+        claims.extend(confirmed_claims(metadata_entries, packages))
     meanings, identity = supported_claims(claims)
 
     groups = []
@@ -489,13 +493,16 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
                                      int(work.settings["partial_gap_days"]))
     step("BUILD-S-CHECK")
     claims = checked_units(claims, groups, facts, work.settings)
-    claims = no_guessed_names(claims, groups, facts, passages(texts), int(work.settings["max_codes"]))
+    listed = [c for c in claims if c.id.startswith(PREFIX)]  # the admin's own word is no guess
+    claims = no_guessed_names([c for c in claims if not c.id.startswith(PREFIX)], groups, facts, passages(texts),
+                              int(work.settings["max_codes"])) + listed
+    said_by_admin = told(claims)
     meanings, identity = supported_claims(claims)
     over_time = {t.id for t in described if dated(t)}
     activities = [g for g in ordered(groups) if any(m.period or m.id in over_time for m in g.members)]
     def surveyed(unit):
         return survey(unit, meanings, tables, facts if hasattr(facts, "rows") else None, work.settings, statements,
-                      passages(texts), [link for group in unit for link in group.text_links])
+                      passages(texts), [link for group in unit for link in group.text_links], told=said_by_admin)
 
     # a list that another one points to, or that spells out its codes, explains: it is no activity of its own
     own: list[tuple[Any, Any]] = []
@@ -515,7 +522,8 @@ def build_chain(work: Any, packages: Sequence[Any], facts: Any = None, *, allowe
     questions_by_id: dict[str, Any] = {}
     for unit, findings in [([g], f) for g, f in own] if several else [(groups, surveyed(groups))]:
         inside = {m.id for g in unit for m in g.members}
-        findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE)
+        findings.vague = tuple(c.subject_ids[0] for c in claims if c.field == "unit" and c.unknown_reason == VAGUE
+                              and "unit" not in said_by_admin.get(c.subject_ids[0], {}))
         findings.periods = [u for u in unsure_periods if not several or u.table_id in inside]
         findings.taken = sum(len(take.taken) for table_id, take in takes.items() if not several or table_id in inside)
         step("BUILD-S-ASK")

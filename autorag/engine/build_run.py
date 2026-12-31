@@ -115,7 +115,8 @@ def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[s
 
 def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, tokenizer: Callable[[str], Any], *,
             run_id: str, stopped: Callable[[], bool] = lambda: False,
-            inputs: Mapping[str, Any] | None = None, scan_cells: Sequence[Mapping[str, Any]] = ()) -> tuple[BuildOutcome, Stats]:
+            inputs: Mapping[str, Any] | None = None, scan_cells: Sequence[Mapping[str, Any]] = (),
+            metadata_entries: Sequence[Any] = ()) -> tuple[BuildOutcome, Stats]:
     """INVENTORY to ASK over the finished copy in `root`, and everything kept that the review needs."""
     root = Path(root)
     packages = tuple(packages)
@@ -132,13 +133,68 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     used = {**_set_by_admin(svc), "held_columns": list((inputs or {}).get("held_columns") or ())}
     file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
     outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
-                          scan_cells=scan_cells)
+                          scan_cells=scan_cells, metadata_entries=metadata_entries)
+    _answer_listed(journal, outcome, metadata_entries)
     file_of(root, svc, "packages_file").write_text(
         "".join(p.model_dump_json() + "\n" for p in packages), encoding="utf-8")
     file_of(root, svc, "run_file").write_text(
-        json.dumps({**(inputs or {}), **used, "run_id": run_id, "tokens": counted}), encoding="utf-8")
+        json.dumps({**(inputs or {}), **used, "run_id": run_id, "tokens": counted,
+                    "metadata_entries": [entry.model_dump(mode="json") for entry in metadata_entries]},
+                   ensure_ascii=False), encoding="utf-8")
     journal.set_figures(_conversion_figures(outcome, facts, svc))
     return outcome, stats
+
+
+LIST_ACTOR = "description-list"
+
+
+def _answer_listed(journal: BuildJournal, outcome: BuildOutcome, entries: Sequence[Any], actor: str = LIST_ACTOR) -> None:
+    """A page of codes whose every meaning the admin's own list states is answered by that: it is not asked again."""
+    from autorag.engine.metadata_compare import code_map
+
+    listed = {e.item_id: code_map(e.code_meanings.value or "") for e in entries
+              if e.code_meanings.approved and e.code_meanings.value and not e.private}
+    answered = journal.answers()
+    for question in outcome.questions:
+        if question.kind != "codes" or question.id in answered:
+            continue
+        choices = {c.id: c for c in question.choices}
+        right = choices.get("right")
+        if right is None or "leave" not in choices:  # a code is unknown, or the meaning changed over time: asked
+            continue
+        own: dict[str, str] = {}
+        for column_id in question.subject_ids:
+            own.update(listed.get(column_id, {}))
+        if own and all(own.get(v.value[1], "").casefold() == v.value[2].casefold() for v in right.effect.values):
+            journal.submit_answer(question.id, question.proposal_hash, actor, right.label, "right")
+
+
+def apply_descriptions(root: Path, svc: Any, entries: Sequence[Any], model: Any, tokenizer: Callable[[str], Any], *,
+                       actor: str) -> int:
+    """The admin's list laid over the finished Build: the questions are made again from the journal (what was read is not
+    read again) and only what the list settles is gone. Answers to questions that stay are kept. Returns their number."""
+    root = Path(root)
+    run = json.loads(file_of(root, svc, "run_file").read_text(encoding="utf-8"))
+    packages = load_packages(root, svc)
+    counted = dict(run["tokens"])
+
+    def tokens(text: str) -> range:
+        key = sha256_hex(text)
+        if key not in counted:
+            counted[key] = len(tokenizer(text))
+        return range(counted[key])
+
+    entries = tuple(e for e in entries if not e.private)
+    journal = BuildJournal(file_of(root, svc, "journal_file"))
+    facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
+    outcome = build_chain(_work(run["run_id"], journal, model, tokens, lambda: False, Stats(), run), packages, facts,
+                          scan_cells=load_scans(root, svc), metadata_entries=entries)
+    file_of(root, svc, "run_file").write_text(json.dumps(
+        {**run, "tokens": counted, "metadata_entries": [e.model_dump(mode="json") for e in entries]},
+        ensure_ascii=False), encoding="utf-8")
+    journal.set_figures(_conversion_figures(outcome, facts, svc))
+    _answer_listed(journal, outcome, entries, actor)
+    return len(outcome.questions)
 
 
 class _Silent:
@@ -162,8 +218,10 @@ def replay(root: Path, svc: Any) -> BuildOutcome:
         again = Path(folder) / journal_file.name
         shutil.copyfile(journal_file, again)
         facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
+        from autorag.engine.metadata_contract import MetadataEntry
+        metadata_entries = tuple(MetadataEntry.model_validate(item) for item in run.get("metadata_entries", ()))
         outcome = build_chain(_work(run["run_id"], BuildJournal(again), _Silent(), tokens, lambda: False, Stats(), run),
-                              packages, facts, scan_cells=load_scans(root, svc))
+                              packages, facts, scan_cells=load_scans(root, svc), metadata_entries=metadata_entries)
     held = {(q["id"], q["proposal_hash"]) for q in (json.loads(p) for p, _s in BuildJournal(journal_file).questions())}
     if held != {(q.id, q.proposal_hash) for q in outcome.questions}:
         raise RunError("build_changed")

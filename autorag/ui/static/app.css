@@ -243,3 +243,25 @@ button.linklike:hover { background: none; }
 .admin-review-save { background: var(--danger); border-color: var(--danger); }
 @media (max-width: 42rem) { .admin-review li { grid-template-columns: minmax(0, 1fr) 40px 40px; } }
 
+
+.metadata-list { font-size: 16px; }
+.metadata-list table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.metadata-list th, .metadata-list td { padding: .55rem; text-align: left; vertical-align: top; overflow-wrap: anywhere;
+  font-size: 1rem; text-transform: none; }
+.metadata-list tbody tr { border-top: 1px solid currentColor; }
+.metadata-list th small { display: block; font-size: 1rem; font-weight: 400; }
+.metadata-list .notice, .metadata-list .works { font-weight: 400; }
+.metadata-list .metadata-effect { font-style: italic; }
+.metadata-list fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.metadata-list input[type="radio"], .metadata-list input[type="checkbox"] { width: 1.1rem; height: 1.1rem; }
+.metadata-list input[type="file"] { max-width: 100%; }
+.metadata-list .choice-button { display: block; border: 1px solid currentColor; border-radius: .25rem; cursor: pointer;
+  padding: .35rem; margin: 0 0 .35rem; min-height: 2.75rem; }
+.metadata-list .choice-button:has(input:checked) { border-width: 3px; font-weight: 700; }
+.metadata-list .choice-button:focus-within { outline: 2px solid var(--accent); }
+@media (max-width: 45rem) {
+  .metadata-list table, .metadata-list tbody, .metadata-list tr, .metadata-list th, .metadata-list td { display: block; width: auto; }
+  .metadata-list thead tr { display: block; }
+  .metadata-list thead th:not(:last-child) { display: none; }
+  .metadata-list td::before { content: attr(data-label); display: block; font-weight: 700; }
+}

@@ -9,6 +9,7 @@ import json
 from decimal import Context, Decimal, InvalidOperation
 from typing import Any, Mapping, Sequence
 
+from autorag.engine.metadata_bindings import told
 from autorag.engine.build_contract import (
     Answer, CoverageRule, DeliveryPolicy, ExecutionMap, NumericEncoding, PeriodBinding, Question,
 )
@@ -436,6 +437,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     columns.sort(key=lambda c: c.id)
     units = {column_id: found.get("unit") for column_id, found in _claims(outcome).items()}
     meanings = {column_id: found.get("meaning") for column_id, found in _claims(outcome).items()}
+    listed = told(outcome.claims)  # the admin's own list: it counts before what was read in another month's column
     confirmed = any(any(c.id == "without" for c in q.choices) and given.choice(q) == "yes" for q in given.questions)
     if not confirmed:  # a reading without evidence goes in only after a yes
         for column_id, (_name, meaning, unit) in findings.unproven.items():
@@ -445,15 +447,19 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     for column in columns:
         approved = bool(column.yes) and not column.refused
         sources = list(column.members.values())
+        first = sorted(sources, key=lambda c: c.resource.id not in listed)
+        other_names = [name.strip() for c in sources for line in listed.get(c.resource.id, {}).get("alias", "").splitlines()
+                       for name in line.replace(";", ",").split(",")]
         kind, places = _column_type(column, column is date_column, facts)
         types[column.id] = kind
-        unit = next((units.get(c.resource.id) for c in sources if units.get(c.resource.id)), None)
-        meaning = next((meanings.get(c.resource.id) for c in sources if meanings.get(c.resource.id)), None)
+        unit = next((units.get(c.resource.id) for c in first if units.get(c.resource.id)), None)
+        meaning = next((meanings.get(c.resource.id) for c in first if meanings.get(c.resource.id)), None)
         meaning = typed_meanings.get(column.name) or meaning
         canonical_columns.append(CanonicalColumn(
             id=column.id, name=column.name, type=_type(kind, places), meaning=meaning or column.name,
-            unit=None if unit == "none" else unit, aliases=tuple(dict.fromkeys(c.resource.name for c in sources[1:]
-                                                                               if c.resource.name != column.name)),
+            unit=None if unit == "none" else unit, aliases=tuple(dict.fromkeys(
+                [c.resource.name for c in sources[1:] if c.resource.name != column.name]
+                + [name for name in other_names if name and name.casefold() != column.name.casefold()])),
             decision=decisions.yes(column.yes[0]) if approved else
             decisions.alone(column.id, first_package) if column.id in alone else decisions.open(column.id)))
         if kind == "decimal":

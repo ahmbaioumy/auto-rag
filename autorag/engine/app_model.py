@@ -367,6 +367,9 @@ class AppModelService:
             adapter, process = self._active_adapter, self._active_process
         if adapter is None:
             return None
+        proc = getattr(process, "proc", None)
+        if getattr(adapter, "busy", False) is True and proc is not None and proc.poll() is None:
+            return True  # it is working on a call (the advance reading): a test beside it would only run out of time
         self._test_adapter(adapter, process)
         return True
 

@@ -257,6 +257,18 @@ class AppModelTests(unittest.TestCase):
             self.assertEqual(service._state, "failed")
             self.assertTrue(service._not_answered(mock.Mock(proc=mock.Mock(poll=lambda: 1))))
 
+    def test_the_connection_test_does_not_fail_a_model_that_is_busy_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            service = AppModelService(config_service=_Config(), egress_guard=mock.Mock(), audit_store=None, vault=_Vault(),
+                                      data_dir=Path(folder))
+            service._active_adapter = mock.Mock(busy=True)  # noqa: SLF001
+            service._active_process = mock.Mock(proc=mock.Mock(poll=lambda: None))  # noqa: SLF001
+            with mock.patch.object(service, "_test_adapter", side_effect=TimeoutError) as test:
+                self.assertTrue(service.test_running())
+                test.assert_not_called()
+                service._active_process.proc.poll = lambda: 1  # noqa: SLF001 - a process that has ended is tested
+                self.assertRaises(TimeoutError, service.test_running)
+
     def test_local_model_start_refuses_when_file_differs_from_saved_test_fingerprint(self):
         with tempfile.TemporaryDirectory() as folder:
             model = Path(folder) / "model.gguf"
