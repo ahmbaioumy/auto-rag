@@ -120,6 +120,7 @@ MSG_RANGE_PART = "MSG-SEM-55"  # {part} {start} {end}: the range of ONE part of 
 MSG_PARTIAL_GROUPS = "MSG-SEM-56"  # {groups}: shown groups whose data does not cover the whole period
 MSG_AND_MORE = "MSG-SEM-57"  # {names} {count}: a list of names in a note, cut
 MSG_UNDATED_PART = "MSG-SEM-58"  # {part}: a part without a date column, read in full
+MSG_NO_DATE_ALL, MSG_DATE_OF = "CAT-NOTE-ALL-ROWS", "CAT-NOTE-DATE-OF"  # {table}: a list without a date of its own
 MSG_GROUPS_UNCHECKED = "MSG-SEM-59"  # the range could not be checked for every shown group
 MSG_OLD_DAY = "MSG-SEM-62"  # {day}: a "latest / now / current" number whose newest day is older than today
 MSG_ROWS_WITHOUT_PARENT = "MSG-SEM-104"  # {n} {parent}: rows of a link that name no parent, or one that is not there
@@ -157,6 +158,7 @@ _NOTE_IDS = {
     "state_counted": MSG_STATE_COUNTED,
     "state_average": MSG_STATE_AVERAGE, "state_averages": MSG_STATE_AVERAGES, "state_highest": MSG_STATE_HIGHEST,
     "state_lowest": MSG_STATE_LOWEST, "state_part": MSG_STATE_PART, "partial_data_range_part": MSG_RANGE_PART, "partial_groups": MSG_PARTIAL_GROUPS,
+    "no_date": MSG_NO_DATE_ALL, "date_of": MSG_DATE_OF,
     "undated_part": MSG_UNDATED_PART, "partial_groups_unchecked": MSG_GROUPS_UNCHECKED,
     mg.REASON_WITHOUT_PARTNER: MSG_ROWS_WITHOUT_PARENT, mg.REASON_WITHOUT_VALUE: MSG_ROWS_WITHOUT_PARENT,
     mg.REASON_LINK_FOUND: MSG_FOUND_LINK, mg.REASON_USUAL_WAY: MSG_USUAL_WAY,
@@ -1468,6 +1470,9 @@ class AnswerEngine:
             out, call = self._calculate_one(prepared, principal_id, asked.period())
             if prepared.text and not prepared.groups and out.message_id is None:
                 out = self._both_numbers(out, call.rows, prepared, principal_id, asked.period())
+            note = self._date_note(prepared)
+            if note is not None and not out.message_id:
+                out = _noted(out, note)
             return self._calculation(out, call.rows)
         except cg.Refused as refused:
             return self._calculation(self._refusal(refused, principal_id), [])
@@ -1633,7 +1638,28 @@ class AnswerEngine:
         if prepared.plan.time_split:
             return self._over_time(prepared, principal_id)
         out, call = self._calculate_one(prepared, principal_id, prepared.plan.period())
+        note = self._date_note(prepared)
+        if note is not None and not out.message_id:
+            out = _noted(out, note)
         return self._calculation(out, call.rows, call.who)
+
+    def _date_note(self, prepared: cg.Prepared) -> AnswerNote | None:
+        """In a published layer a table may have no date of its own: the answer says that all rows are counted, or whose
+        date the asked period was read from."""
+        catalogue = self.catalogue_now()
+        if getattr(catalogue, "topic", None) is None or not prepared.measures:
+            return None
+        table = prepared.measures[0].table
+        if catalogue.topic.of(table) is not None:
+            return None
+        used = prepared.dated
+        if used is not None and used.date_via:
+            if not (prepared.plan.period() or prepared.plan.days):
+                return None
+            return AnswerNote("date_of", (("table", gm.spoken(used.date_via[1])),), MSG_DATE_OF)
+        if prepared.time_column or any(e.table == table and e.role == gm.R_DATE for e in catalogue.entries):
+            return None
+        return AnswerNote("no_date", (("table", gm.spoken(table)),), MSG_NO_DATE_ALL)
 
     def _over_time(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         """A split by year or month: the first and last day with data, then every period on its own through the guarded path (so
