@@ -313,7 +313,10 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
                     continue
                 filters = [None] + [(d, v) for d in others if d not in (key, text) and _kind_column(rows, d)
                                     for v in sorted({r[d] for _t, r in rows if r[d] is not None})]
+                once = {d: _listed_once(rows, month, key, d) for d in {None if f is None else f[0] for f in filters}}
                 for only in filters:
+                    if not once[None if only is None else only[0]]:
+                        continue
                     matched = _match(seen, periods, rows, month, key, text, only)
                     if matched is None:
                         continue
@@ -324,6 +327,14 @@ def _from_lists(seen: Mapping[str, set[str]], periods: Mapping[str, str | None],
                         best = (telling, matched[0], lines, name)
                     break
     return best if best is not None or not per_source else _by_source(seen, periods, lists)
+
+
+def _listed_once(rows: list[tuple], month: int | None, key: int, kind: int | None) -> bool:
+    """A list of codes says each code once (per database, month and kind): a list of records says it again and again,
+    and a few of its lines would pass for a code list by chance."""
+    held = [(table_id, None if month is None else row[month], None if kind is None else row[kind], row[key])
+            for table_id, row in rows if row[key] is not None]
+    return len(held) == len(set(held))
 
 
 def readable(value: str) -> bool:
