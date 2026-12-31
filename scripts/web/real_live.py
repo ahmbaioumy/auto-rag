@@ -216,6 +216,28 @@ class Live(rw.Words):
         again = self.one(*march, "sql-on-again")
         self.ok("on again: the figure again", again["outcome"] == "right", again["said"])
 
+    # ---- the length of the settings pages ----------------------------------------------------------------------------------
+
+    def settings_pages(self) -> None:
+        """Every settings page as it opens, 1100 px wide: at most 3 screens high; the advanced settings found by a word."""
+        page = self.admin
+        self.go(page, "/admin/core-settings")
+        groups = page.locator(".tiles a[href*='/group/']").evaluate_all("all => all.map(a => a.getAttribute('href'))")
+        for path in ["/admin/core-settings", *groups, "/admin/model"]:
+            self.go(page, path)
+            high, screen = page.evaluate("() => [document.documentElement.scrollHeight, window.innerHeight]")
+            self.shot(page, "80-settings-" + path.rsplit("/", 1)[-1])
+            print(f"HEIGHT {path} {high} px = {high / screen:.1f} screens", flush=True)
+            self.ok(f"at most 3 screens: {path}", len(groups) > 3 and high <= 3 * screen, f"{high} px of screens of {screen}")
+        self.go(page, "/admin/core-settings/group/chat")
+        hidden = page.locator(".advanced .opt:visible").count()
+        page.locator(".advanced > summary").click()
+        page.fill(".opt-search", "whole question")
+        shown = page.locator(".advanced .opt:visible").count()
+        self.shot(page, "81-settings-search")
+        self.ok("closed at first; the search field shows the settings with the words", hidden == 0 and 0 < shown < 10,
+                f"{hidden} visible before, {shown} after the search")
+
     # ---- the switch and one question -------------------------------------------------------------------------------------
 
     def switch(self, on: bool, tag: str) -> None:
@@ -301,6 +323,10 @@ class Live(rw.Words):
         note = LIVE if server else NOT_LIVE
         with self.part("wait for the AI"):
             self.ready()
+        if server and not self.months:
+            with self.part("the settings pages"):
+                self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
+                self.settings_pages()
         off = self.round_("off", LAYER)
         with self.part("switch on"):
             self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
