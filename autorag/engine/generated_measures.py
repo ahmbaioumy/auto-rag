@@ -229,6 +229,7 @@ class Entry:
     parts: tuple[tuple[str, str], ...] = ()  # (column, declared type)
     one: str = ""  # a table: what one of its rows is called
     numbered: bool = False  # a table of things without a name column: its key number is the group ("store 1")
+    currency: str = ""  # an amount: the entry of the column that says its currency, where lines differ
     automatic: tuple[str, ...] = ()  # operations ready because the Build recognised the column, not yet confirmed by the admin
     # the knowledge layer (LAYER-FORM.md), filled by `knowledge_layer.enrich`; nothing below changes what can be calculated
     names: tuple[tuple[str, str, str], ...] = ()  # (everyday word, origin, state)
@@ -772,10 +773,19 @@ def _column_operations(column: str, info: discovery.ColumnInfo, settings: Settin
     return tuple((op, ready or op in plain) for op, ready in found), automatic
 
 
-def _mixed(info: discovery.TableInfo, settings: Settings) -> bool:
-    """A table with a column that names a currency or a unit: its numbers may be in several of them."""
-    return any(_has(c.name, settings.currency_words) or (
+def _mixed(info: discovery.TableInfo, settings: Settings, currency: bool = True) -> bool:
+    """A table with a column that names a currency or a unit: its numbers may be in several of them. A currency column
+    that holds one currency only names no second one; `currency` False: currencies are kept apart elsewhere."""
+    return any((currency and _has(c.name, settings.currency_words) and c.distinct_count != 1) or (
         _names_a_unit(c.name, settings) and not mg.is_numeric_type(c.type_name)) for c in info.columns)
+
+
+def _currency_of(plan: str, info: discovery.TableInfo, usable: Mapping, settings: Settings) -> str:
+    """The entry of the one column that says the currency of each line, when lines differ and it may be read; "" else."""
+    named = [c for c in info.columns if _has(c.name, settings.currency_words)]
+    if len(named) != 1 or named[0].distinct_count == 1 or (plan, named[0].name) not in usable:
+        return ""
+    return f"{plan}.{named[0].name}"
 
 
 def _unit_unsaid(column: str, settings: Settings, info: discovery.TableInfo | None = None) -> bool:
@@ -876,7 +886,10 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             state = _state_of(plan, info, usable, settings) if role == R_STOCK else ""
             basis = role_basis(c.name, found, settings, role, info.row_count,
                                int(service.load().get("auto_build.min_value_check_rows")))
-            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
+            apart = _currency_of(plan, info, usable, settings) if role in (R_AMOUNT, R_PRICE) or _has(
+                c.name, settings.money_words) else ""
+            operations, automatic = _column_operations(c.name, found, settings, role, decision, personal,
+                                                       _mixed(info, settings, currency=not apart),
                                                        basis, state, _unit_unsaid(c.name, settings, info))
             if (OP_SUM in dict(operations)) and state != "daily":
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
@@ -887,7 +900,7 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                 automatic += (SHARE,)
             entries.append(Entry(f"{plan}.{c.name}", COLUMN, plan, c.name, name, meaning, role, operations, found.type_name,
                                  automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state,
-                                 nullable=c.nullable and c.name not in info.primary_key))
+                                 nullable=c.nullable and c.name not in info.primary_key, currency=apart))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
             decision = chosen.get(subject)
