@@ -37,6 +37,9 @@ from scripts.fields import cc_a, sets  # noqa: E402
 
 QUESTIONS = json.loads((HERE / "base_walk_data" / "questions.json").read_text(encoding="utf-8"))
 QUEUES = [q[1] for q in cc_a.QUEUES]
+ADDED = ("offered", "answered", "abandoned", "abandoned_short", "answered_in_sl", "talk_sec", "hold_sec", "wrap_sec",
+         "wait_sec", "handled", "available_sec", "forecast_calls", "required_agents", "planned_minutes", "critical_fail")
+AVERAGED = ("forecast_aht_sec", "score_pct", "csat", "nps")  # MEANINGS.md, "How the numbers combine"
 NOT_PRIVATE = ("queue_name", "team", "evaluator_is_not_listed")  # MEANINGS.md: names of queues and teams, not of persons
 MONTH_WORDS = "January February March April May June July August September October November December".split()
 NOVEMBER = "How many calls did we get in November 2026?"
@@ -234,8 +237,8 @@ class Base(rl.Live):
             seen.append(ident)
             choices = [(b.get_attribute("value") or "", " ".join(b.inner_text().split()))
                        for b in page.locator("button[name=choice]").all()]
-            if len(seen) == 1:
-                self.picture("4-admin-confirms")
+            if len(seen) == 1 or page.locator("input[name^='include:']").count():
+                self.picture("4-admin-confirms")  # the list with ticks, where the Build shows one
             if page.locator("input[name^='include:']").count():
                 self.transcript.append(f"Q{len(seen)} (list, all ticked kept) {title}\n{said}")
                 self.press(page, self.button(page, "BUILD-REVIEW-BATCH-CONFIRM"), 120_000)
@@ -249,23 +252,34 @@ class Base(rl.Live):
                 self.press(page, self.button(page, "BUILD-REVIEW-CONFIRM"), 120_000)
 
     def open_zone_label(self) -> None:
-        """Columns the app closed as facts about persons that the list says are none: the admin opens them."""
-        page, card, opened = self.admin, "form[action='/admin/data/column']", []
-        for _ in range(8):
+        """The data page's own decisions ("please choose"), by the list: what is added up, what is averaged, and names the
+        app closed that are not private. Columns the list does not cover stay as the app left them."""
+        page, card = self.admin, "form[action='/admin/data/column']"
+        done: list[str] = []
+        chosen: list[str] = []
+        for _ in range(80):
             self.go(page, "/admin/data")
             page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
             for form in page.locator(card).all():
                 subject = form.locator("input[name=subject]").get_attribute("value") or ""
+                column = subject.split(".")[-1]
                 choice = form.locator("select[name=choice]")
-                if (subject.split(".")[-1] in NOT_PRIVATE and subject not in opened
-                        and choice.locator("option[value='use']").count() and choice.input_value() == "hidden"):
-                    choice.select_option("use")
-                    opened.append(subject)
-                    self.press(page, form.locator("button[type=submit]"), 120_000)
-                    break
+                if subject in done or not choice.count():
+                    continue
+                now = choice.input_value()
+                want = "sum" if column in ADDED else "avg" if column in AVERAGED else \
+                    "use" if column in NOT_PRIVATE and now == "hidden" else ""
+                if not want or now == want or not choice.locator(f"option[value='{want}']").count():
+                    continue
+                done.append(subject)
+                choice.select_option(want)
+                chosen.append(f"{subject}: {now or 'nothing'} -> {want}")
+                self.press(page, form.locator("button[type=submit]"), 120_000)
+                break
             else:
                 break
-        self.results["notes"].append(f"columns the admin had to open: {opened}")
+        self.results["notes"].append(f"column decisions by the admin ({len(chosen)}): {chosen}")
+        print("COLUMNS " + "; ".join(chosen), flush=True)
 
     def publish_figures(self) -> None:
         page = self.admin
@@ -368,6 +382,9 @@ class Base(rl.Live):
             entry["after"] = judge(after)
             entry["figure"] = " ".join(after["figure"].split())[:400]
             entry["said_after"] = rs.redact(" ".join(article.inner_text().split()))[:900]
+        if spec["id"] == "q03" and label in ("off", "on"):  # the user's answer as it stands, for the owner's picture
+            with contextlib.suppress(Exception):
+                self.user.locator("#answer article").last.screenshot(path=str(self.pictures / f"7-user-gets-the-answer-{label}.png"))
         print(f"ASK {label} {spec['id']} at_once={entry['at_once']} after={entry['after']} {entry['seconds']}s "
               f"truth={str(entry['truth'])[:160]} | {spec['question']} -> {entry.get('said_after') or entry['said']}"[:900], flush=True)
         return entry
@@ -408,9 +425,13 @@ class Base(rl.Live):
             lost = self.ask_one(spec, "on-source-off")
             self.results["rounds"]["on-source-off"] = [lost]
             self.picture("7b-source-off", self.user)
-            self.ok("switch on, source off: a message and no number",
-                    "right" not in (lost["at_once"], lost["after"]) and not figures(lost["figure"]),
-                    lost.get("said_after") or lost["said"])
+            said = lost.get("said_after") or lost["said"]
+            if self.source == "sqlserver":
+                self.ok("switch on, source off: a message and no number",
+                        "right" not in (lost["at_once"], lost["after"]) and not figures(lost["figure"]), said)
+            else:  # a database file cannot be read live: the page has to say so
+                self.ok("switch on, file gone: the answer says it cannot be read live",
+                        rl.NOT_LIVE in said or not figures(lost["figure"]), said)
         finally:
             if self.source == "sqlserver":
                 self.sqlsrv._admin(f"ALTER DATABASE [{rl.DATABASE}] SET ONLINE;")  # noqa: SLF001
@@ -422,7 +443,6 @@ class Base(rl.Live):
             self.ready()
         with self.part("the twenty, switch off"):
             self.twenty("off")
-            self.picture("7-user-gets-the-answer", self.user)
         with self.part("switch on"):
             self.sign_in(self.admin, rs.ADMIN_USER, self.passwords["admin"])
             self.switch(True, "40-on")
@@ -447,6 +467,25 @@ class Base(rl.Live):
         self.ok(f"{label}: the new figure is right", "right" in (entry["at_once"], entry["after"]),
                 f"at once {entry['at_once']}, after {entry['after']}: {entry.get('said_after') or entry['said']}")
 
+    def waiting(self, row: list[str]) -> bool:
+        return bool(row) and row[0] == rs.text("UI-ADMIN-UPDATE-WAITING-ANSWER")
+
+    def answer_waiting(self, label: str, row: list[str]) -> list[str]:
+        """The update stopped with a question: the admin answers what the page shows; the row of the run after it."""
+        page = self.admin
+        said = " ".join(self.update_page() and page.locator("main").inner_text().split())
+        self.transcript.append(f"UPDATE WAITS ({label}) {said[:2000]}")
+        self.picture(f"8-update-waits-{label}")
+        gone = page.locator("form[action='/admin/update/missing'] button")
+        if gone.count():  # no row was deleted by the walk's change, only a column added and filled
+            self.ok(f"{label}: no question about rows that were not deleted", False, said[said.find("Were these"):][:300])
+            before = self.rows()
+            page.select_option("select[name=choice]", "deleted")  # the copy follows the source as it is now
+            self.press(page, gone, 120_000)
+            return self.wait_row(before, f"8-{label}-after-answer", 900)
+        self.answer_update_questions()
+        return self.update_now(f"8-{label}-after-answer", 900)
+
     def scheduled(self, label: str, days: list[int] | None) -> None:
         """Set a due time about two minutes ahead (all days, or only the given weekday) and wait for the run."""
         page = self.admin
@@ -464,8 +503,10 @@ class Base(rl.Live):
         row = self.wait_row(before, label, (due - dt.datetime.now()).total_seconds() + 420)
         self.results["update"].append({"how": label, "row": row, "due": due.strftime("%a %H:%M")})
         self.picture(f"8-update-{label}")
-        self.ok(f"{label}: the update runs by itself", self.succeeded(row)
-                and row[2] == rs.text("UI-ADMIN-UPDATE-TRIGGER-DAILY"), " | ".join(row) or "no run")
+        by_itself = bool(row) and row[2] == rs.text("UI-ADMIN-UPDATE-TRIGGER-DAILY")
+        self.ok(f"{label}: the update runs by itself", by_itself and self.succeeded(row), " | ".join(row) or "no run")
+        if self.waiting(row):
+            self.results["update"][-1]["row_after_answer"] = self.answer_waiting(label, row)
 
     def updates(self) -> None:
         page = self.admin
@@ -476,16 +517,18 @@ class Base(rl.Live):
             self.both(column, "ALTER TABLE dbo.queues ADD site_name NVARCHAR(100)")
             self.both("UPDATE queues SET site_name = 'Harbour'")
             row = self.update_now("8-update-now", 900)
-            said = self.update_page()
-            waits = rs.text("UI-ADMIN-UPDATE-NEW-COLUMNS").split("{")[0].strip() in said \
-                or rs.text("UI-UPDATE-WAITING-LINK") in said
+            entry = {"how": "now", "row": row}
+            self.results["update"].append(entry)
             self.picture("8-update")
-            self.results["update"].append({"how": "now", "row": row, "new_column_waits": waits, "page": " ".join(said.split())[:900]})
-            self.ok("a new column waits for the admin", waits, said[:600])
-            if rs.text("UI-UPDATE-WAITING-LINK") in said:
-                self.answer_update_questions()
-                row = self.update_now("8-update-after-answer", 900)
-                self.results["update"][-1]["row_after_answer"] = row
+            if self.waiting(row):
+                row = entry["row_after_answer"] = self.answer_waiting("now", row)
+            said = self.update_page()
+            waits = rs.text("UI-ADMIN-UPDATE-NEW-COLUMNS").split("{")[0].strip() in said
+            self.go(page, "/admin/data")
+            page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+            listed = "site_name" in page.locator("main").inner_text()
+            entry.update(new_column_says=waits, new_column_listed=listed)
+            self.ok("a new column waits for the admin", waits and listed, f"update page says so {waits}, listed {listed}")
             self.ok("update now ends with a successful run", self.succeeded(row), " | ".join(row) or "no run")
             self.november("update-now")
         with self.part("daily"):

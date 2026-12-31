@@ -42,3 +42,9 @@ No column changed its unit or the meaning of its values over the months. Differe
 - average handling time = (talk_sec + hold_sec + wrap_sec) / answered, ratio of sums, seconds.
 - average wait before answer = wait_sec / answered.
 - forecast volume = sum of forecast_calls without the TOTAL lines.
+
+## How the numbers combine (written out after the first run, same content as above)
+- Added up: offered, answered, abandoned, abandoned_short, answered_in_sl, talk_sec, hold_sec, wrap_sec, wait_sec,
+  handled, available_sec, forecast_calls, required_agents, planned_minutes, critical_fail.
+- Averaged: forecast_aht_sec, score_pct, csat, nps.
+- Never added: sl_pct, aht, staffed_sec, hour, sl_seconds, call_length.
