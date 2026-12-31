@@ -378,8 +378,85 @@ def measure_classes(output: Path, part: str) -> None:
     (output / f"ocr_places_{part}.json").write_text(json.dumps(places, ensure_ascii=False), encoding="utf-8")
 
 
+def beside(word, truth) -> list[str]:
+    """The printed numbers at the place of a read word."""
+    return [text.replace(" ", "") for text, (left, top, r, bottom) in truth
+            if min(r, word.left + word.width) - max(left, word.left) > 0
+            and min(bottom, word.top + word.height) - max(top, word.top) > (bottom - top) / 3]
+
+
+def keep_picture(image, word, path: Path) -> None:
+    margin = word.height
+    part = image.crop((max(0, word.left - margin), max(0, word.top - margin),
+                       min(image.width, word.left + word.width + margin),
+                       min(image.height, word.top + word.height + margin)))
+    part.resize((part.width * 4, part.height * 4), Image.Resampling.NEAREST).save(path)
+
+
+def measure_sure(output: Path, part: str, first_page: int, count: int) -> None:
+    """Every number the app would use without asking, on the given pages: is it what is printed, and does the number
+    cut out and read again agree? A wrong one is named with all its readings and its picture is kept."""
+    svc = ConfigService()
+    settings = ocr_reader.judge_settings(svc)
+    limit = settings["minimum_confidence"]
+    mode = int(svc.engine_setting("sources_admin", "ocr_page_segmentation"))
+    percent_first = int(svc.engine_setting("sources_admin", "ocr_first_reading_percent"))
+    slant = float(svc.engine_setting("sources_admin", "ocr_straighten_degrees"))
+    reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
+    border = int(svc.engine_setting("sources_admin", "ocr_cut_reading_border_px"))
+    further = ocr_reader.parse_readings(str(svc.engine_setting("sources_admin", "ocr_extra_readings")))
+    kind = None if part == "dense" else next(q for q in QUALITIES if q[0].startswith(part))[0]
+    output.mkdir(exist_ok=True)
+    rows, numbers = [], 0
+    for index in range(first_page, first_page + count):
+        image, truth = dense_page(index) if kind is None else page(index, kind)
+        numbers += len(truth)
+        image, angle = ocr_reader.straightened(image, slant)
+        truth = turn(truth, angle) if angle and kind else truth
+        first = ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)
+        others = [ocr_reader.read_scaled(image, svc=svc, percent=size, page_mode=m) for size, m in further]
+        judged = ocr_reader.mark_ink_beside(image, ocr_reader.judge_words(first, others, **settings), reach=reach)
+        after = ocr_reader.propose(image, judged, svc=svc)
+        read = [w for w in judged if ocr_reader._NUMBER_RE.search(w.text)]
+        doubted = sum(ocr_reader._is_unsure(w, limit) for w in read)
+        for n, word in enumerate(after):
+            if word.proposal and not beside(word, truth):
+                keep_picture(image, word, output / f"empty_{part}_{index}_{n}.png")
+                print(f"NONUMBER [{part}] page {index}: place {word.left},{word.top},{word.width},{word.height} "
+                      f"proposed {word.proposal!r} first {word.text!r} others {word.other_texts} conf {word.confidence}")
+        for n, word in enumerate(judged):
+            if ocr_reader._is_unsure(word, limit) or not ocr_reader._NUMBER_RE.search(word.text):
+                continue
+            text = word.text.replace(" ", "")
+            printed = beside(word, truth)
+            wrong = any(match.group() not in printed for match in ocr_reader._NUMBER_RE.finditer(word.text))
+            cuts = [ocr_reader.cut_reading(image, word, svc=svc, percent=percent, border=border) for percent in CUTS]
+            agree = [bool(ocr_reader._NUMBER_RE.search(cut)) and ocr_reader.same_reading(cut, text) for cut in cuts]
+            rows.append({"page": index, "wrong": wrong, "agree": agree, "cuts": cuts, "read": text,
+                         "printed": printed, "confidence": word.confidence, "confirmed": word.confirmed,
+                         "doubtful_share": round(doubted / len(read), 3), "doubted": doubted})
+            if wrong:
+                keep_picture(image, word, output / f"wrong_{part}_{index}_{n}.png")
+                print(f"WRONGSURE [{part}] page {index}: place {word.left},{word.top},{word.width},{word.height} "
+                      f"printed {printed!r} read {word.text!r} others {word.other_texts} conf {word.confidence} "
+                      f"confirmed={word.confirmed} cuts {cuts} page_doubtful={doubted}/{len(read)}")
+    wrong = [row for row in rows if row["wrong"]]
+    print(f"SURE [{part}] pages {first_page}..{first_page + count - 1} numbers={numbers} sure={len(rows)} "
+          f"wrong_sure={len(wrong)}")
+    for i, percent in enumerate(CUTS):
+        print(f"SURE [{part}] cut{percent}: differs={sum(not r['agree'][i] for r in rows)} of them wrong="
+              f"{sum(not r['agree'][i] for r in wrong)}; agrees although wrong={sum(r['agree'][i] for r in wrong)}")
+    for share in (0.0, 0.05, 0.1, 0.2, 0.3):
+        poor = [r for r in rows if r["doubtful_share"] > share]
+        print(f"SURE [{part}] pages with more than {share} doubtful: sure={len(poor)} "
+              f"cut150_differs={sum(not r['agree'][0] for r in poor)} wrong={sum(r['wrong'] for r in poor)}")
+    (output / f"ocr_sure_{part}_{first_page}.json").write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
+
+
 def run() -> None:
     output = Path(sys.argv[1])
+    if sys.argv[2:3] == ["sure"]:
+        return measure_sure(output, sys.argv[3], int(sys.argv[4]), int(sys.argv[5]))
     if sys.argv[2:3] == ["classes"]:
         return measure_classes(output, sys.argv[3])
     if sys.argv[2:] == ["dump"]:
