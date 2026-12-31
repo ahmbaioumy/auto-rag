@@ -30,7 +30,8 @@ THE STATEMENT
   actual in two tables: (SELECT SUM(a) FROM t1 WHERE ...) - (SELECT SUM(p) FROM t2 WHERE ...).
 - Running total (cumulative, "adding up", "so far", "to date" period after period): RUNNING_TOTAL(SUM(c)). Moving or
   rolling average over the last n periods: ROLLING_AVG(SUM(c), n). Both work with COUNT(*) too; select the period and
-  GROUP BY it: DATE_OF, WEEK_OF or MONTH_OF. Never write OVER. Median and percentiles are UNSUPPORTED.
+  GROUP BY it: DATE_OF, WEEK_OF or MONTH_OF. Never write OVER.
+- The middle value: MEDIAN(c); "90 % are at or below what?": PERCENTILE(c, 90). c is a number column; WHERE and GROUP BY as above.
 - Days counted from today (never write a date for them): YESTERDAY, TODAY, DAYS_AGO(7) (same day last week),
   WEEK_START(1) and WEEK_END(1) (last week: c >= WEEK_START(1) AND c < WEEK_END(1); one day: c >= YESTERDAY AND c < TODAY;
   the last 4 Mondays: c >= DAYS_AGO(28) AND c < TODAY AND WEEKDAY(c) = 'Monday').

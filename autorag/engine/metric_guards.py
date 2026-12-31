@@ -388,6 +388,12 @@ def _gaps(plan: exp.Expression, *, tsql: bool) -> exp.Expression:
     return plan.copy().transform(convert)
 
 
+# Where the values of a column are themselves the groups (median, percentile) they are written in letters: a group name that is
+# no number is never mistaken for a figure of the answer, whatever its sign or size. NO_VALUE: the row holds none.
+VALUE_LETTERS = str.maketrans("0123456789-.e+", "ghijklmnopqrst")
+NO_VALUE = "z"
+
+
 def _piece(kind: str, value: exp.Expression, *, tsql: bool) -> exp.Expression:
     """One piece of a date as text. kind = "<piece>_<first day of the week, 0 = Monday>_<hour at which a day begins>"."""
     piece, week_start, day_start = kind.split("_")
@@ -434,6 +440,11 @@ def _piece(kind: str, value: exp.Expression, *, tsql: bool) -> exp.Expression:
         ifs = [exp.If(this=exp.LT(this=subject.copy(), expression=number(limit)), true=text(said)) for limit, said in choices]
         return exp.Case(ifs=ifs, default=text(otherwise))
 
+    if piece == "valueof":  # the number itself, written in letters
+        made = call("CONVERT", exp.var("varchar(40)"), moved, number(3)) if tsql else moved  # 3: no digit is lost
+        for written, letter in VALUE_LETTERS.items():
+            made = call("replace", made, text(chr(written)), text(chr(letter)))
+        return call("COALESCE", made, text(NO_VALUE))
     if piece == "dayof":
         return written
     if piece == "weekof":

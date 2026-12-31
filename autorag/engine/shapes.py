@@ -45,11 +45,12 @@ def one_form(parts: Sequence[tuple[Mapping[str, Any], Any]], table_of: Callable[
 PAIRS = ("absgap", "paired")  # of two numbers of one row: |a - b|; b where a is filled (the base of that difference)
 MADE = ("times", "filled", *PAIRS)  # of two numbers of one row: a × b; b where a is filled (a weighted average's two sums)
 PIECES = ("dayof", "weekof", "monthof", "weekday", "hourof", "halfhour", "quarter")  # one piece of one date, to group or keep by
+VALUE = "valueof"  # a number column as its own groups: how many rows hold each value (median, percentile)
 _PIECE_WORDS = {"DATE_OF": "dayof", "WEEK_OF": "weekof", "MONTH_OF": "monthof", "WEEKDAY": "weekday", "HOUR_OF": "hourof",
                 "HALF_HOUR_OF": "halfhour", "QUARTER_HOUR_OF": "quarter"}
 _PIECE = re.compile(r"\b(" + "|".join(_PIECE_WORDS) + r")\s*\(\s*([^()]+?)\s*\)", re.IGNORECASE)
 _AGO = re.compile(r"\b(TODAY|YESTERDAY|DAYS_AGO|WEEK_START|WEEK_END)\b(?:\s*\(\s*(\d{0,4})\s*\))?", re.IGNORECASE)
-_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|(?:dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
+_GAP = re.compile(r"(?P<table>.+)\.gm_gap~(?P<kind>day|hour|minute|second|times|filled|absgap|paired|(?:valueof|dayof|weekof|monthof|weekday|hourof|halfhour|quarter)_\d_\d+)~(?P<start>[^.~]+)~(?P<end>[^.~]+)")
 _DATEDIFF = re.compile(r"\bDATEDIFF\s*\(", re.IGNORECASE)
 
 
@@ -82,7 +83,7 @@ def piece_of(identifier: str) -> str:
     """"dayof", "weekday", ... of a column that is one piece of a date; "" otherwise."""
     found = _GAP.fullmatch(str(identifier))
     piece = found["kind"].split("_")[0] if found else ""
-    return piece if piece in PIECES else ""
+    return piece if piece in (*PIECES, VALUE) else ""
 
 
 def gap_id(table: str, kind: str, start: str, end: str) -> str:
@@ -113,6 +114,16 @@ def with_gaps(catalogue: Any, plan: Any) -> Any:
             continue
         ends = [known.get(f"{found['table']}.{found[key]}") for key in ("start", "end")]
         numbers, piece = found["kind"] in MADE, piece_of(name)
+        if piece == VALUE:  # the values of a number column: never of a result per row, never of persons' amounts
+            column = ends[0]
+            if column is None or column.kind != gm.COLUMN or column.table != found["table"] or column.role not in (gm.R_AMOUNT, gm.R_QUANTITY, gm.R_PRICE, gm.R_SCORE, gm.R_STOCK, gm.R_UNKNOWN) \
+                    or column.per_row or ends[1] is not column:
+                raise cg.Refused(cg.UNKNOWN, name=name)
+            if any((t, c) == (column.table, column.column) for t, c, _ in catalogue.person_amounts):
+                raise cg.Refused("CAT-REFUSE-TOO-FEW", k=ConfigService().engine_setting("generated_measures", "min_persons_in_group"))
+            made[name] = gm.Entry(name, gm.COLUMN, found["table"], name[len(found["table"]) + 1:], column.name, column.name,
+                                  gm.R_GROUP, (), column_type="TEXT", parts=((column.column, column.column_type),))
+            continue
         if any(e is None or e.kind != gm.COLUMN or e.table != found["table"] for e in ends) \
                 or (not numbers and any(e.role != gm.R_DATE for e in ends)) \
                 or (numbers and found["kind"] not in PAIRS and (not ends[0].per_row or ends[0].base != ends[1].column)) \
@@ -155,7 +166,7 @@ def remarks(engine: Any, prepared: Any, principal_id: str) -> list[tuple[str, tu
     if rule is not None and not pg.lets_every_row(rule):
         return [("gap_left_out", (), "GAP-NOTE-LEFT-OUT")]
     for made, kind, _start, _end in table.gaps:
-        if kind in MADE or kind.split("_")[0] in PIECES:
+        if kind in MADE or kind.split("_")[0] in (*PIECES, VALUE):
             continue
         column = exp.column(made, table="gm_t")
 

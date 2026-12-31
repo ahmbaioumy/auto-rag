@@ -410,10 +410,13 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         """The time between two dates of one row of one table, as a column of the plan."""
         ends = [_last(column.id) for column in (start, end)]
         numbers = kind in shapes.MADE  # a × b and "b where a is filled": only with the confirmed base
-        piece = kind.split("_")[0] in shapes.PIECES
+        value = kind.split("_")[0] == shapes.VALUE  # a number column as its own groups, for its middle
+        piece = value or kind.split("_")[0] in shapes.PIECES
         fits = start.per_row and start.base == end.name.casefold() if numbers else start.date and end.date
         if kind in shapes.PAIRS:
             fits = _numeric(start) and _numeric(end) and not (start.per_row or end.per_row)
+        if value:
+            fits = _numeric(start) and not start.per_row
         timed = "time" in start.type.casefold()
         if piece and not timed:
             if kind.split("_")[0] in ("hourof", "halfhour", "quarter"):
@@ -423,7 +426,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
                 or any(mark in name for name in ends for mark in ".~"):
             raise _Reject("gap")
         if piece:
-            return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "TEXT", start.nullable, frozenset(), group=True)
+            return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "TEXT", start.nullable and not value,
+                          frozenset(), group=True)  # a row without a value is its own group and is left out of the middle
         return Column(shapes.gap_id(start.id.rsplit(".", 1)[0], kind, *ends), "gap", "INTEGER" if kind in ("day", "second")
                       else "REAL", True, frozenset({"sum"} if numbers else {"sum", "average", "smallest", "largest"}))
 
@@ -438,7 +442,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
         used(arguments[0])
         kind = used.name(arguments[0].this).casefold()
         if kind != "day" and kind not in mg.GAP_SECONDS and kind not in shapes.MADE \
-                and kind.split("_")[0] not in shapes.PIECES:
+                and kind.split("_")[0] not in (*shapes.PIECES, shapes.VALUE):
             raise _Reject("gap")
         return gap(kind, bind(arguments[1]), bind(arguments[2]))
 

@@ -28,6 +28,21 @@ _ARITHMETIC = {exp.Add: "+", exp.Sub: "-", exp.Mul: "*", exp.Div: "/"}
 _AGGREGATES = (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max)
 
 
+def _rank_of(node: exp.Expression) -> tuple[exp.Expression, Decimal] | None:
+    """(column, per cent) of MEDIAN(column) or PERCENTILE(column, per cent); None for anything else."""
+    if isinstance(node, exp.Median):
+        return node.this, Decimal(50)
+    if not isinstance(node, exp.Anonymous) or str(node.this).upper() != "PERCENTILE" or len(node.expressions) != 2:
+        return None
+    said = compound._number(node.expressions[1])  # noqa: SLF001
+    if said is None:
+        return None
+    share = Decimal(said)
+    if 0 < share < 1:  # 0.9 is the 90th
+        share *= 100
+    return (node.expressions[0], share) if 0 <= share <= 100 else None
+
+
 class _Not(Exception):
     """Not a calculation of this kind: the statement goes the plain way, whose reader says what it can not do."""
 
@@ -37,6 +52,7 @@ class Leaf:
     terms: tuple[tuple[int, str], ...]  # (+1 | -1, plain statement); none: no row can meet the condition
     narrowed: bool  # it has a condition of its own: a group it does not hold counts 0, else it has no figure
     where: str  # the condition of its own that is not plain "and", as written ("" = the statement itself says all)
+    rank: Decimal | None = None  # the middle (50) or another per cent point of a column; the statements count each value
 
 
 @dataclass(frozen=True)
@@ -198,7 +214,8 @@ class _Reader:
     def column(self, node: exp.Expression) -> Any:
         return self.columns.get(node.name.casefold()) if isinstance(node, exp.Column) else None
 
-    def leaf(self, figure: exp.Expression, own: exp.Expression | None = None) -> tuple:
+    def leaf(self, figure: exp.Expression, own: exp.Expression | None = None, value: exp.Expression | None = None,
+             rank: Decimal | None = None) -> tuple:
         conditions = [c for c in (self.where, own) if c is not None]
         alternatives = _alternatives(exp.and_(*(c.copy() for c in conditions), wrap=True)) if conditions else [[]]
         terms = _terms(alternatives, self.whole) if conditions else [(1, [])]
@@ -209,7 +226,10 @@ class _Reader:
         made = []
         for sign, found in terms:
             one = self.select.copy()
-            one.set("expressions", [*(g.copy() for g in self.group), figure.copy()])
+            groups = [*self.group, *([value] if value is not None else ())]
+            one.set("expressions", [*(g.copy() for g in groups), figure.copy()])
+            if value is not None:
+                one.set("group", exp.Group(expressions=[g.copy() for g in groups]))
             one.set("where", exp.Where(this=exp.and_(*(c.copy() for c in found))) if found else None)
             one.set("order", None)
             one.set("limit", None)
@@ -217,7 +237,7 @@ class _Reader:
         said = own if own is not None else (self.where if self.special else None)
         if own is not None and self.special:
             said = exp.and_(self.where.copy(), own.copy(), wrap=True)
-        leaf = Leaf(tuple(made), own is not None, said.sql() if said is not None else "")
+        leaf = Leaf(tuple(made), own is not None, said.sql() if said is not None else "", rank)
         if leaf not in self.leaves:
             self.leaves.append(leaf)
         return ("leaf", self.leaves.index(leaf))
@@ -232,11 +252,23 @@ class _Reader:
             return ("num", Decimal(node.this))
         if isinstance(node, exp.Neg):
             return ("-", ("num", Decimal(0)), self.read(node.this))
+        if found := _rank_of(node):
+            return self.ranked(*found)
         if isinstance(node, _AGGREGATES):
             return self.aggregate(node)
         if isinstance(node, exp.Subquery):
             return self.other(node.this)
         raise _Not
+
+    def ranked(self, node: exp.Expression, share: Decimal) -> tuple:
+        """The rows counted by each value of the column: the middle of them is found from these counts."""
+        inner = _unwrapped(node)
+        column = self.column(inner)
+        if column is None or column.per_row:
+            raise _Not
+        if column.nullable and column.name not in self.empties:
+            self.empties.append(column.name)
+        return self.leaf(exp.Count(this=exp.Star()), value=_derived("valueof_0_0", inner, inner), rank=share)
 
     def other(self, select: exp.Expression) -> tuple:
         """A figure of its own table and conditions, written as (SELECT ...): plan and actual kept in two tables."""
@@ -382,7 +414,8 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
             return None
     elif isinstance(tree.args["from_"].this, exp.Subquery) or len(list(tree.find_all(exp.Select))) != 1:
         return None
-    figures = [f for f in tree.expressions if f.find(*_AGGREGATES) is not None]
+    figures = [f for f in tree.expressions
+               if f.find(*_AGGREGATES, exp.Median) is not None or any(_rank_of(n) for n in f.find_all(exp.Anonymous))]
     if len(figures) != 1:
         return None
     figure = _unwrapped(figures[0])
@@ -472,6 +505,37 @@ def _ranking(select: exp.Select, figure: exp.Expression) -> tuple[int, bool]:
     return int(said.this), not first.args.get("desc")
 
 
+def point_of(counts: Mapping[Decimal, Decimal], share: Decimal) -> Decimal:
+    """The value below which `share` per cent of the rows lie, between two rows in a straight line (as MEDIAN and
+    PERCENTILE.INC of a spreadsheet). `counts`: {value: how many rows hold it}."""
+    ordered = sorted((value, int(n)) for value, n in counts.items() if n > 0)
+    place = (sum(n for _, n in ordered) - 1) * share / 100
+    low = int(place)
+
+    def at(position: int) -> Decimal:
+        seen = 0
+        for value, n in ordered:
+            seen += n
+            if position < seen:
+                return value
+        return ordered[-1][0]
+
+    return at(low) + (at(low + 1) - at(low)) * (place - low) if place != low else at(low)
+
+
+def _ranked(found: Mapping[tuple, Decimal], share: Decimal) -> dict[tuple, Decimal]:
+    """{group labels: the point} from {(*group labels, value in letters): rows}. A row without a value is left out."""
+    back = {letter: written for written, letter in mg.VALUE_LETTERS.items()}
+    groups: dict[tuple, dict[Decimal, Decimal]] = {}
+    for labels, n in found.items():
+        said = str(labels[-1])
+        if said != mg.NO_VALUE and n > 0:
+            value = Decimal(said.translate(back))
+            counts = groups.setdefault(labels[:-1], {})
+            counts[value] = counts.get(value, Decimal(0)) + n
+    return {labels: point_of(counts, share) for labels, counts in groups.items()}
+
+
 def value_of(tree: tuple, values: list[dict], labels: tuple, leaves: tuple[Leaf, ...]) -> Decimal | None:
     """None: a part has no value for these labels, or a divisor is zero."""
     kind = tree[0]
@@ -498,7 +562,7 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
     values: list[dict] = []
     last = None
     resources: list[str] = []
-    for terms in reading.parts:  # one list per leaf: (sign, [(form, joins), ...] added together)
+    for leaf, terms in zip(formula.leaves, reading.parts):  # per leaf: (sign, [(form, joins), ...] added together)
         total: dict[tuple, Decimal] = {}
         for sign, adds in terms:
             for form, joins in adds:
@@ -515,7 +579,7 @@ def figures(way: Any, reading: Any, principal_id: str) -> tuple[Any, tuple]:
                 for labels, value in got.rows:
                     if value is not None:
                         total[tuple(labels)] = total.get(tuple(labels), Decimal(0)) + sign * av.exact_number(value)
-        values.append(total)
+        values.append(total if leaf.rank is None else _ranked(total, leaf.rank))
     after = e._store.active_generation()  # noqa: SLF001
     if access != e._ask_back._access(principal_id) or (before != after  # noqa: SLF001
                                                       and not e._store.only_words_since(before, after)):  # noqa: SLF001
@@ -594,14 +658,29 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
                     e._tls.catalogue = None  # noqa: SLF001
                     return e.calculate(form, principal_id, joins).answer  # the true reason
                 forms.append(form)
-                marks += [m for m in confirm_way.assumed(layer, _without_gaps(form), confirmed, left_out=False)]
-                lost.append({(word, what) for word, _kind, what in confirm_way.unused(layer, _without_gaps(form))})
+                plain = _without_gaps(form)
+                if leaf.rank is not None:  # what was assumed is the column the middle is of, never "that rows are counted"
+                    column, rest = _rank_form(form)
+                    plain = {**rest, "column": column, "operation": gm.OP_AVG}
+                marks += [m for m in confirm_way.assumed(layer, plain, confirmed, left_out=False)]
+                lost.append({(word, what) for word, _kind, what in confirm_way.unused(layer, plain)
+                             if not (leaf.rank is not None and word.isdigit() and Decimal(word) == leaf.rank)})
                 joins_of = joins_of or tuple(joins)
         if not terms:
             said.append(get_message("CALC-NO-ROWS", where=leaf.where))
             continue
         first = _without_gaps(terms[0][1][0][0])
-        if (made := shapes._GAP.fullmatch(str(terms[0][1][0][0]["column"]))) and made["kind"] in shapes.MADE:  # noqa: SLF001
+        if leaf.rank is not None:
+            column, rest = _rank_form(terms[0][1][0][0])
+            name = layer.raw[column].name
+            what = get_message("CALC-MEDIAN", name=name) if leaf.rank == 50 \
+                else get_message("CALC-PERCENTILE", name=name, share=f"{leaf.rank.normalize():f}")
+            if leaf.where:
+                rest = {**rest, "filters": []}
+            rows = qp.plan_words(rest, shapes.said_entries(layer.entries, rest))
+            what = get_message("CALC-RANK-OF", what=what, rows=rows)
+            said.append(get_message("CALC-ONLY", what=what, where=_readable(layer, leaf.where)) if leaf.where else what)
+        elif (made := shapes._GAP.fullmatch(str(terms[0][1][0][0]["column"]))) and made["kind"] in shapes.MADE:  # noqa: SLF001
             names = {end: layer.raw[f"{made['table']}.{made[end]}"].name for end in ("start", "end")}
             key_ = f"CALC-{made['kind'].upper()}"
             said.append(get_message("CALC-ONLY", what=get_message(key_, share=names["start"], base=names["end"]),
@@ -633,6 +712,18 @@ def offer(way: Any, layer: Any, question: str, principal_id: str, key: tuple[str
         return way._figure(principal_id, key, question, reading, reply)  # noqa: SLF001
     return way._buttons(principal_id, key, question, [reading], reply, get_message("CONFIRM-ASK"),  # noqa: SLF001
                         not confirm_way.other_date(layer, reading.form))
+
+
+def _rank_form(form: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
+    """(the column the middle is taken of, the plan without the grouping by its own values)."""
+    split, column = [], ""
+    for name in form.get("split") or ():
+        if shapes.piece_of(name) == shapes.VALUE:
+            found = shapes._GAP.fullmatch(str(name))  # noqa: SLF001
+            column = f"{found['table']}.{found['start']}"
+        else:
+            split.append(name)
+    return column, {**form, "split": split}
 
 
 def _without_gaps(form: Mapping[str, Any]) -> dict[str, Any]:
