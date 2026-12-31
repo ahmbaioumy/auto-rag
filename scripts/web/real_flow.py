@@ -605,9 +605,15 @@ class Flow:
             form.locator(f"input[type=checkbox][name='{name}']").check()
         self.press(page, form.locator("button[type=submit]"))
         self.shot(page, "35-users")
-        # the lists that only explain others have no box of their own
-        self.ok("step 6: a normal user with rights on three lists, not on staff cost", len(self.boxes) == 3,
-                f"ticked {self.boxes} of {names}")
+        # every granted list has a box, staff cost has one too and stays open, and a reload shows the same
+        self.go(page, "/admin/users")
+        kept = [box.get_attribute("name") for box in
+                self.rights_form(rs.ROLE).locator("input[type=checkbox][name^='r:']:checked").all()]
+        ticked = {re.split(r"[/.]", n)[-1] for n in self.boxes}
+        offered = {re.split(r"[/.]", n)[-1] for n in names}
+        self.ok("step 6: a normal user with rights on the named lists, not on staff cost, still there after a reload",
+                ticked == set(self.granted) and "staff_cost" in offered - ticked and sorted(kept) == sorted(self.boxes),
+                f"ticked {self.boxes} of {names}; after the reload {kept}")
 
     def user_sign_in(self) -> None:
         user = self.user
@@ -748,14 +754,14 @@ class Flow:
                     words = how.inner_text(timeout=5_000)
                     self.ok(f"how I got this: {name}", all(w in words.lower() for w in HOW[name]), words[:400])
         print(f"CHAT RIGHT {right} of {len(asked)}", flush=True)
-        if self.months:
-            return
         with self.part("table without rights"):
             figure, said, status = self.ask(page, STAFF[0])
             named = [n for n in rs.FORBIDDEN_NAMES if n != "staff cost" and n in said.lower()]
             self.shot(page, "71-refused")
             self.ok("table without rights is refused without naming it", status == 200 and not named
                     and not numbers(figure) and not rs.shows(said, self.sql(STAFF[1])[0][0]), said)
+        if self.months:
+            return
         with self.part("private column"):
             _, said, _ = self.ask(page, "What is the contact email of each depot?")
             self.shot(page, "72-private")
