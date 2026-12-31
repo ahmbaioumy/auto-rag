@@ -1239,20 +1239,32 @@ class _Scanner:
             return int(self._run(conn, f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {cols} FROM {ref}) AS d")[0]["n"])
 
         of_time = {str(w).casefold() for w in self.svc.engine_setting("generated_measures", "version_key_words")}
-        keys: list[str] = []
+        share = float(self.svc.engine_setting("generated_measures", "version_unique_share"))
+        # two readings of "what a row is about": every column that repeats (a second version may hold only some of the
+        # things), and only the plainly telling ones (a measure or a note would make every row look different)
+        wide: list[str] = []
+        narrow: list[str] = []
+        fixed: dict[str, bool] = {}
         for c in t.columns:
             if c.name == v.name or c.name in single or c.sensitive and c.name not in links or c.unreadable or c.not_comparable:
                 continue
             family = self._family(c.type_name)
-            about = (c.name in links or c.name in t.primary_key or family == "date"
-                     or (family == "text" and (c.distinct_count or 0) * 2 <= rows)
-                     or bool(of_time & set(_words(c.name))))
-            if about and count((v.name, c.name)) > (v.distinct_count or 0):  # not fixed by the version (when it was made)
-                keys.append(c.name)
-        if not keys:
+            telling = (c.name in links or c.name in t.primary_key or family == "date"
+                       or (family == "text" and (c.distinct_count or 0) * 2 <= rows)
+                       or bool(of_time & set(_words(c.name))))
+            whole = str(c.type_name or "").split("(")[0].strip().casefold() in {
+                str(x).casefold() for x in self.svc.engine_setting("generated_measures", "integer_types_without_fraction")}
+            loose = (family == "text" and (c.distinct_count or 0) < rows) or (whole and (c.distinct_count or 0) < rows)
+            if not (telling or loose) or count((v.name, c.name)) <= (v.distinct_count or 0):  # fixed by the version
+                continue
+            wide.append(c.name)
+            if telling:
+                narrow.append(c.name)
+        if not wide:
             return rows == (v.distinct_count or 0)
-        share = float(self.svc.engine_setting("generated_measures", "version_unique_share"))
-        return count(keys) < rows and count((*keys, v.name)) >= share * rows
+        # each column alone too: one of them may be the key of the thing, whatever the others hold
+        return any(count(keys) < rows and count((*keys, v.name)) >= share * rows
+                   for keys in dict.fromkeys((tuple(wide), tuple(narrow), *((c,) for c in wide))) if keys)
 
     def _may_be_share(self, t: TableInfo, column: ColumnInfo, low: Any, high: Any) -> bool:
         def setting(key: str) -> Any:

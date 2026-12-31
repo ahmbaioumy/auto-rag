@@ -33,6 +33,12 @@ def _planning(db) -> None:
     db.executemany("INSERT INTO sales (month, region, product, amount) VALUES (?,?,?,?)",
                    [(month, region, product, rng.randrange(10, 900)) for month in MONTHS
                     for region in ("coast", "hills") for product in ("tea", "coffee", "juice")])
+    # the second round names only some of many items, told by a number no word explains
+    db.execute("CREATE TABLE orders_plan (line_id INTEGER PRIMARY KEY, sku INTEGER NOT NULL, scenario TEXT NOT NULL, "
+               "pieces INTEGER NOT NULL)")
+    db.executemany("INSERT INTO orders_plan (sku, scenario, pieces) VALUES (?,?,?)",
+                   [(sku, "base", rng.randrange(100, 90000)) for sku in range(1, 41)]
+                   + [(sku, "high", rng.randrange(100, 90000)) for sku in range(1, 8)])
     db.execute("CREATE TABLE tickets (ticket_id INTEGER PRIMARY KEY, day DATE NOT NULL, status TEXT NOT NULL, "
                "minutes INTEGER NOT NULL)")
     db.executemany("INSERT INTO tickets (day, status, minutes) VALUES (?,?,?)",
@@ -74,7 +80,7 @@ def _choose(world, subject: str, choice: str) -> None:
 
 def test_versions_are_recognised_and_a_second_dimension_is_not(planning):
     world, _app = planning
-    assert _asked(world) == {"call_forecast.plan_version", "budget.status"}, _asked(world)
+    assert _asked(world) == {"call_forecast.plan_version", "budget.status", "orders_plan.scenario"}, _asked(world)
 
 
 def test_before_the_choice_there_is_no_total_and_the_reason_is_said(planning):
@@ -147,7 +153,7 @@ def test_the_build_page_asks_one_question_and_the_answer_names_the_version(tmp_p
         admin = app_main.AdminKnowledge(world.store, app[1].catalogue_now().source_id, world.svc)
         data = understood_pages.collect(admin, "admin")
         asked = {d["subject"] for d in data["doubts"] if d["cause"] == "version"}
-        assert asked == {"call_forecast.plan_version", "budget.status"}, data["doubts"]
+        assert asked == {"call_forecast.plan_version", "budget.status", "orders_plan.scenario"}, data["doubts"]
         page = understood_view.page(data, lambda key, **values: _text(world.svc, key, **values), "")
         assert "Which one counts?" in page and "Only final counts" in page and "Always the newest one counts" in page
         _choose(world, "budget.status", "only:final")
