@@ -16,11 +16,13 @@ import sqlite3
 from collections import Counter
 from contextlib import closing
 from dataclasses import dataclass, field
+from decimal import Decimal
 from pathlib import Path
 from typing import AbstractSet as Set, Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_layer as layer
 from autorag.engine import build_run
+from autorag.engine import private_codes
 from autorag.engine.build_contract import Question
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
@@ -191,25 +193,54 @@ def _select(held: Mapping[str, tuple], columns: Sequence[str], schema: str) -> s
     return f"SELECT {','.join(chosen)} FROM {source}"
 
 
-def _text_of(held: Mapping[str, tuple], columns: Sequence[str]) -> str:
+def _value(place: str, column: str, coded: Mapping[str, tuple[str, int]]) -> str:
+    """The SQL for one cell; a clear value that has to meet a one-way code is turned into its code first."""
+    if column not in coded:
+        return place
+    kind, scale = coded[column]
+    return f"as_code({place},'{kind}',{int(scale or 0)})"
+
+
+def _text_of(held: Mapping[str, tuple], columns: Sequence[str], coded: Mapping[str, tuple[str, int]]) -> str:
     parts = sorted({place[0] for place in held.values()})
     alias = {name: f"p{number}" for number, name in enumerate(parts)}
-    return "||'|'||".join(f"quote({alias[held[c][0]]}.{held[c][1]})" for c in columns) or "''"
+    cells = (_value(f"{alias[held[c][0]]}.{held[c][1]}", c, coded) for c in columns)
+    return "||'|'||".join(f"quote({cell})" for cell in cells) or "''"
 
 
 def _fill(db: sqlite3.Connection, name: str, schema: str, held: Mapping[str, tuple], columns: Sequence[str],
-          identity: Sequence[str], date: str | None) -> None:
+          identity: Sequence[str], date: str | None, coded: Mapping[str, tuple[str, int]]) -> None:
     parts = sorted({place[0] for place in held.values()})
     source = f"{schema}.{parts[0]} p0" + "".join(f" JOIN {schema}.{n} p{i} USING(row_ordinal)"
                                                  for i, n in enumerate(parts) if i)
-    row = _text_of(held, columns)
-    key = _text_of(held, identity) if identity else row
+    row = _text_of(held, columns, coded)
+    key = _text_of(held, identity, coded) if identity else row
     day = "NULL"
     if date in held:
         day = f"substr(p{parts.index(held[date][0])}.{held[date][1]},1,10)"
     db.execute(f"DROP TABLE IF EXISTS temp.{name}")
     db.execute(f"CREATE TEMP TABLE {name} AS SELECT p0.row_ordinal AS id,{key} AS k,{row} AS r,{day} AS day FROM {source}")
     db.execute(f"CREATE INDEX temp.{name}_k ON {name}(k)")
+
+
+def _stored(db: sqlite3.Connection, schema: str) -> dict[tuple[str, str], tuple[str, int]]:
+    """(table id, column id) -> (how the copy stores the column, its scale)."""
+    return {(table_id, column_id): (kind, scale) for table_id, column_id, kind, scale in db.execute(
+        f"SELECT table_id,column_id,storage_kind,scale FROM {schema}.copy_layout")}
+
+
+def _as_code(value: Any, kind: str, scale: int) -> str | None:
+    """The one-way code the copy writer would have made of this clear value."""
+    if value is None:
+        return None
+    if kind == "scaled_integer":
+        value = Decimal(value).scaleb(-scale)
+    elif kind == "decimal_text":
+        value = Decimal(value)
+    secret = private_codes.key()
+    if secret is None:
+        raise private_codes.KeyMissing()
+    return private_codes.code(secret, value)
 
 
 def _one(db: sqlite3.Connection, sql: str, *values: Any) -> Any:
@@ -249,9 +280,11 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
     asks: list[dict[str, Any]] = []
     with closing(sqlite3.connect(new)) as db:
         db.execute("ATTACH DATABASE ? AS old", (str(base),))
+        db.create_function("as_code", 3, _as_code)
         db.execute("CREATE TABLE IF NOT EXISTS copy_retained(table_id TEXT,row_ordinal INTEGER,last_seen TEXT)")
         was_kept = bool(db.execute("SELECT 1 FROM old.sqlite_master WHERE name='copy_retained'").fetchone())
         old_layout, new_layout = _layout(db, "old"), _layout(db, "main")
+        old_stored, new_stored = _stored(db, "old"), _stored(db, "main")
         old_tables = dict(db.execute("SELECT table_id,source_name FROM old.copy_tables"))
         new_tables = dict(db.execute("SELECT table_id,source_name FROM main.copy_tables"))
         missing = [old_tables[t] for t in old_tables if t not in new_tables]
@@ -268,6 +301,12 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
         for table_id, source_name in old_tables.items():
             held_old, held_new = old_layout.get(table_id, {}), new_layout.get(table_id, {})
             columns = sorted(set(held_old) & set(held_new))
+            was = {c: old_stored[table_id, c] for c in columns}
+            now = {c: new_stored[table_id, c] for c in columns}
+            # a column that is private in one copy only (codes there, values here) is compared code with code
+            code_old = {c: was[c] for c in columns if now[c][0] == private_codes.STORAGE != was[c][0]}
+            code_new = {c: now[c] for c in columns if was[c][0] == private_codes.STORAGE != now[c][0]}
+            layout_changed = set(held_old) != set(held_new) or bool(code_old or code_new)
             if not columns:
                 raise UpdateStopped("failed", "UI-UPDATE-TABLE-MISSING", tables=source_name)
             mode, days, written = _how(svc, source_name)
@@ -275,13 +314,14 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                         else list(info.get("identity", {}).get(table_id) or ()))
             identity = identity if all(c in columns for c in identity) else []
             date = info.get("date", {}).get(table_id)
-            _fill(db, "o", "old", held_old, columns, identity, date)
-            _fill(db, "n", "main", held_new, columns, identity, date)
+            date = None if date in code_old or date in code_new else date  # a code says no day
+            _fill(db, "o", "old", held_old, columns, identity, date, code_old)
+            _fill(db, "n", "main", held_new, columns, identity, date, code_new)
             if drop_kept and was_kept:
                 db.execute("DELETE FROM temp.o WHERE id IN (SELECT row_ordinal FROM old.copy_retained WHERE table_id=?)",
                            (table_id,))
             before = _one(db, "SELECT COUNT(*) FROM o")
-            if set(held_old) == set(held_new) and _same_rows(db):
+            if not layout_changed and _same_rows(db):
                 continue
             if identity:
                 db.execute("CREATE TEMP TABLE lost AS SELECT id,day FROM o WHERE k NOT IN (SELECT k FROM n)")
@@ -307,7 +347,7 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                 values = []
             db.execute(f"CREATE TEMP TABLE keep AS SELECT id FROM lost WHERE {keep}", values)
             removed = _one(db, "SELECT COUNT(*) FROM lost WHERE id NOT IN (SELECT id FROM keep)")
-            _keep_rows(db, table_id, held_old, held_new, was_kept, read_at)
+            _keep_rows(db, table_id, held_old, held_new, was_kept, read_at, code_old, code_new)
             if removed:
                 gone[table_id] = removed
             if answer != DELETED and (removed or fewer):
@@ -320,8 +360,8 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                 if fewer or lost_periods or removed * 100 > once * before or so_far * 100 > total * full:
                     asks.append({"table": source_name, "rows": removed or fewer,
                                  "period": ", ".join(str(p) for p in lost_periods if p and p != "all")})
-            _fill(db, "n", "main", held_new, columns, identity, date)  # with the rows that are kept
-            if set(held_old) != set(held_new) or not _same_rows(db):
+            _fill(db, "n", "main", held_new, columns, identity, date, code_new)  # with the rows that are kept
+            if layout_changed or not _same_rows(db):
                 changed.append(source_name)
             db.execute("DROP TABLE temp.lost")
             db.execute("DROP TABLE temp.keep")
@@ -349,8 +389,10 @@ def _layout(db: sqlite3.Connection, schema: str) -> dict[str, dict[str, tuple[st
 
 
 def _keep_rows(db: sqlite3.Connection, table_id: str, held_old: Mapping[str, tuple], held_new: Mapping[str, tuple],
-               was_kept: bool, read_at: str) -> None:
-    """The rows of temp.keep are copied from the old copy behind the rows of the new one, with when they were last seen."""
+               was_kept: bool, read_at: str, code_old: Mapping[str, tuple[str, int]],
+               code_new: Mapping[str, tuple[str, int]]) -> None:
+    """The rows of temp.keep are copied from the old copy behind the rows of the new one, with when they were last seen.
+    A value that is now private goes in as its code; a code cannot become a value again, so that cell stays empty."""
     count = _one(db, "SELECT COUNT(*) FROM keep")
     if not count:
         return
@@ -361,7 +403,8 @@ def _keep_rows(db: sqlite3.Connection, table_id: str, held_old: Mapping[str, tup
     source = "moved m" + "".join(f" JOIN old.{n} p{i} ON p{i}.row_ordinal=m.id" for i, n in enumerate(old_parts))
     for part in parts:
         columns = [(c, short) for c, (physical, short) in held_new.items() if physical == part]
-        read = [f"p{old_parts.index(held_old[c][0])}.{held_old[c][1]}" if c in held_old else "NULL" for c, _s in columns]
+        read = [_value(f"p{old_parts.index(held_old[c][0])}.{held_old[c][1]}", c, code_old)
+                if c in held_old and c not in code_new else "NULL" for c, _s in columns]
         db.execute(f"INSERT INTO main.{part}(row_ordinal,{','.join(s for _c, s in columns)}) "
                    f"SELECT m.new_id,{','.join(read)} FROM {source}")
     seen = "?"
