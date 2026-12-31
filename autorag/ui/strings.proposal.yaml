@@ -115,6 +115,8 @@ RULE-PAGES-FILLER: "what is was are the a an of me show give tell please our my 
 RULE-PAGES-WHICH: "Several reports have a calculation with this name. Ask again with the report's name: {names}."
 RULE-PAGES-SOURCE: "Calculated with the approved rule \"{name}\" from the report {report}."
 RULE-PAGES-PERIOD: "Days as the report sets them: {period}."
+RULE-PAGES-NARROWED: "Taken only as you asked: {what}."
+RULE-PAGES-BY: "for each {column}"
 MSG-SEM-106: "Warning: the structure files were written to {folder}, outside the app's own data folder. They name every table and column, also hidden ones. Keep them where only administrators can read them."
 UI-APP-TITLE: "Heronix"
 UI-USERNAME: "User name"

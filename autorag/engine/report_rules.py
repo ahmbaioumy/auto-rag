@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any, Callable, Mapping
 
 from autorag.engine import build_run, confirm_way, rule_chain as chain
+from autorag.engine import value_store as vs
 from autorag.engine import generated_measures as gm
 from autorag.engine.rule_bind import bind_rule
 from autorag.engine.rule_contract import rules_payload
@@ -111,6 +112,150 @@ def asked_rule(question: str, rules: list, filler: str) -> list:
     return named or [rule for rule, _ in found]
 
 
+# ----- an approved rule with a period, a group and a value of the person's own ------------------------------------------
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[^\W_]+", str(text).casefold())
+
+
+def _take(said: list[str], phrase: list[str]) -> int:
+    """Where `phrase` stands in `said` (taken out of it), or -1."""
+    for at in range(len(said) - len(phrase) + 1):
+        if phrase and said[at:at + len(phrase)] == phrase:
+            del said[at:at + len(phrase)]
+            return at
+    return -1
+
+
+def narrowing(question: str, rules: list, filler: str, columns_of: Callable[[dict], list]) -> tuple | None:
+    """(rule, {group, year, month, filter}) when the question names ONE approved rule and besides it says only a year (with
+    a month or not), "by <column>" and stored values of columns of the rule's one table. None: any other word, or two ways
+    to read one: then no rule is used. `columns_of(rule)`: [(column, names, stored values, is a date)]."""
+    from autorag.engine import language
+
+    lang = language.load()
+    found = []
+    for rule in rules:
+        said = _words(question)
+        name = words_of(rule["name"]).split()
+        if _take(said, name) < 0 and _take(said, ["".join(name)]) < 0:
+            continue
+        columns = columns_of(rule)
+        wanted: dict[str, Any] = {"group": "", "year": 0, "month": 0, "filter": ()}
+        for word in [w for w in said if re.fullmatch(r"(19|20)\d\d", w)]:
+            if wanted["year"]:
+                return None
+            at = _take(said, [word])
+            wanted["year"] = int(word)
+            if at > 0 and said[at - 1] in lang.months:
+                wanted["month"] = lang.months.index(said[at - 1]) + 1
+                del said[at - 1]
+        for keyword in ("by", "per"):
+            if keyword not in said:
+                continue
+            at = said.index(keyword)
+            hits = [(len(words), column) for column, names, _values, _date in columns for words in names
+                    if said[at + 1:at + 1 + len(words)] == words]
+            best = {column for length, column in hits if length == max(n for n, _ in hits)} if hits else set()
+            if len(best) != 1 or wanted["group"]:
+                return None
+            wanted["group"] = best.pop()
+            del said[at:at + 1 + max(n for n, _ in hits)]
+        values = sorted(((len(_words(v)), column, v) for column, _names, stored, _date in columns for v in stored
+                         if _words(v)), reverse=True)
+        for _length, column, value in values:
+            if _take(said, _words(value)) >= 0:
+                if any(c == column for c, _ in wanted["filter"]) or any(
+                        c != column and _words(v) == _words(value) for _n, c, v in values):
+                    return None
+                wanted["filter"] += ((column, value),)
+                for names in next(names for c, names, _v, _d in columns if c == column):
+                    _take(said, names)
+        report = set(words_of(PurePosixPath(rule["report"]).stem).split())
+        if set(said) - set(filler.split()) - report - {"in", "per", "only", "the", "year", "month"}:
+            continue
+        if wanted["group"] or wanted["year"] or wanted["filter"]:
+            found.append((rule, wanted))
+    return found[0] if len(found) == 1 else None
+
+
+def _one_table(text: str) -> tuple[Any, str]:
+    """(the parsed part, its table) of a part that reads one table in one SELECT; (None, "") otherwise."""
+    import sqlglot
+    from sqlglot import exp
+
+    try:
+        tree = sqlglot.parse_one(chain.part_text(text), read="tsql")
+    except Exception:  # noqa: BLE001 - a part that cannot be read is not narrowed
+        return None, ""
+    tables = list(tree.find_all(exp.Table))
+    if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1 or len(tables) != 1:
+        return None, ""
+    return tree, tables[0].name
+
+
+def narrowed_text(text: str, wanted: Mapping[str, Any], date: str) -> str:
+    """The text of one part with the person's period, values and group added to it."""
+    from sqlglot import exp
+
+    tree, _table = _one_table(text)
+
+    def column(name: str) -> exp.Column:
+        return exp.column(exp.to_identifier(name, quoted=True))
+
+    conditions = [exp.EQ(this=column(name), expression=exp.Literal.string(value)) for name, value in wanted["filter"]]
+    if wanted["year"]:
+        conditions.append(exp.EQ(this=exp.Year(this=column(date)), expression=exp.Literal.number(wanted["year"])))
+    if wanted["month"]:
+        conditions.append(exp.EQ(this=exp.Month(this=column(date)), expression=exp.Literal.number(wanted["month"])))
+    if conditions:  # one flat chain of AND; only the report's own OR keeps its brackets
+        if (where := tree.args.get("where")) is not None:
+            own = where.this
+            conditions.insert(0, exp.Paren(this=own.copy()) if isinstance(own, exp.Or) else own.copy())
+        joined = conditions[0]
+        for one in conditions[1:]:
+            joined = exp.And(this=joined, expression=one)
+        tree.set("where", exp.Where(this=joined))
+    if wanted["group"]:
+        tree.set("expressions", [column(wanted["group"]), *tree.expressions])
+        tree = tree.group_by(column(wanted["group"]))
+    return tree.sql(dialect="tsql")
+
+
+def _columns_for(engine: Any, principal: str, question: str) -> Callable[[dict], list]:
+    """[(column, its names, the stored values the person may see, is a date)] of the one table every part of a rule reads."""
+    def columns_of(rule: dict) -> list:
+        tables = {_one_table(part["text"])[1].casefold() for part in rule["form"]["parts"]}
+        if len(tables) != 1 or "" in tables or rule["form"]["groups"]:
+            return []
+        table = tables.pop()
+        engine._tls.catalogue = None  # noqa: SLF001
+        catalogue = engine.catalogue_now()
+        entries = engine._plan_way._listing(catalogue, principal)  # noqa: SLF001
+        engine._tls.catalogue = catalogue  # noqa: SLF001
+        engine._tls.ask_members = None  # noqa: SLF001 - the values the question names are searched
+        values = engine._plan_way._values(catalogue, entries, question, principal)  # noqa: SLF001
+        marker = vs.QUESTION.set(question)
+        try:
+            members = engine._ask_back._members(principal)  # noqa: SLF001
+        finally:
+            vs.QUESTION.reset(marker)
+            engine._tls.ask_members = None  # noqa: SLF001
+            engine._tls.catalogue = None  # noqa: SLF001
+        layer = confirm_way.Layer(catalogue, entries, question, list(values), members)
+        shown = {e["id"] for e in entries}
+        found = []
+        for entry in catalogue.entries:
+            if entry.kind != gm.COLUMN or entry.id not in shown or entry.table.split(".")[-1].casefold() != table:
+                continue
+            names = [words_of(entry.column).split(), words_of(entry.name).split()]
+            names += [n[:-1] for n in names if len(n) > 1 and n[-1] == "name"]
+            found.append((entry.column, [n for n in names if n], layer.stored(entry.id), entry.role == gm.R_DATE))
+        return found
+
+    return columns_of
+
+
 def _whole(value: Any) -> Any:
     """A count is written as a count: 457, not 457.00."""
     return int(value) if value is not None and value == int(value) else value
@@ -134,16 +279,32 @@ def answer(question: str, principal: str, engine: Any, store: Any, say: Callable
     with store.reader_for(generation) as reader:
         rules = json.loads(reader.read_file(FILE).decode("utf-8"))
     found = asked_rule(question, rules, say("filler"))
+    wanted: dict[str, Any] = {}
+    date = ""
     if not found:
-        return None
+        columns_of = _columns_for(engine, principal, question)
+        one = narrowing(question, rules, say("filler"), columns_of)
+        if one is None:
+            return None
+        rule, wanted = one
+        dates = [column for column, _names, _values, is_date in columns_of(rule) if is_date]
+        if wanted["year"] and (len(dates) != 1 or rule["period"] != "all"):
+            return None  # which date, or a period beside the report's own: not guessed
+        date = dates[0] if wanted["year"] else ""
+        found = [rule]
     from autorag.engine import answer_engine as ae
 
     if len(found) > 1:
         return ae.Answer(ae.ar.TEXT, text=say("which", names=", ".join(f"{r['name']} {PurePosixPath(r['report']).stem}"
                                                                       for r in found)))
     rule, answers = found[0], []
+    form, values = _form_of(rule["form"]), part_values(engine, principal, answers)
+    if wanted:
+        plain, values = values, (lambda text: plain(narrowed_text(text, wanted, date)))
+        if wanted["group"]:
+            form.groups = [wanted["group"]]
     try:
-        figures = chain.calculate(_form_of(rule["form"]), part_values(engine, principal, answers))
+        figures = chain.calculate(form, values)
     except NotCalculated as refusal:
         return ae.Answer(ae.ar.REFUSAL, message_id="CONFIRM-UNSUPPORTED", message=str(refusal))
     rows = [(labels, value * 100 if rule["percent"] else _whole(value)) for labels, value in sorted(figures.items())
@@ -154,6 +315,12 @@ def answer(question: str, principal: str, engine: Any, store: Any, say: Callable
     note = say("source", name=rule["name"], report=rule["report"])
     if rule["period"] != "all":
         note += " " + say("period", period=rule["period"].replace("..", " – "))
+    if wanted:
+        said = [say("by", column=wanted["group"])] if wanted["group"] else []
+        if wanted["year"]:
+            said.append(f"{wanted['year']}-{wanted['month']:02d}" if wanted["month"] else str(wanted["year"]))
+        said += [f"{column} = {value}" for column, value in wanted["filter"]]
+        note += " " + say("narrowed", what=", ".join(said))
     return replace(shown, read_note=note,
                    resources=tuple(dict.fromkeys(path for one in answers for path in one.resources)))
 

@@ -134,8 +134,24 @@ def test_a_workbook_is_read_questioned_published_and_asked(app):
     grouped = ask("calls offered")
     print(grouped.text)
     assert grouped.text.count("300") == 3
-    assert ask("answered fast for Billing") is None  # a condition is never dropped
-    assert ask("answered fast in 2024") is None
+    # a named calculation with a value, a period and a group of the person's own: worked out again from the rows
+    def fast_of(keep):
+        return sum(1 for r in fixture.rows() if r[2] <= 30 and keep(r))
+
+    for question, keep, said in (
+            ("answered fast for Billing", lambda r: r[1] == "Billing", "Billing"),
+            ("answered fast in March 2025", lambda r: r[5].startswith("2025-03"), "2025-03"),
+            ("answered fast in 2024", lambda r: r[5].startswith("2024"), "2024")):
+        got = ask(question)
+        print(question, got.text, got.message, got.read_note)
+        if fast_of(keep):
+            assert got.text.replace(",", "") == str(fast_of(keep)) and said in got.read_note
+    by_queue = ask("answered fast by queue")
+    print(by_queue.text, by_queue.read_note)
+    for queue in fixture.QUEUES:
+        assert queue.casefold() in by_queue.text and str(fast_of(lambda r, q=queue: r[1] == q)) in by_queue.text
+    assert ask("answered fast for Billing last week") is None  # a word that is not read: no rule, nothing dropped
+    assert ask("answered fast for long calls") is None
 
 
 def test_saved_sql_is_read_and_a_column_that_looks_like_people_asks_why_and_opens_with_one_click(app):
