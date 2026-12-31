@@ -207,9 +207,10 @@ def _alone(topic, given: _Answers, findings, columns, held: frozenset[str] = fro
             and c.id not in changed and not c.ids() & (asked | held)}
 
 
-def _line_key(columns: Sequence["_Column"], member_ids: Sequence[str], facts: Any) -> list["_Column"]:
+def _line_key(columns: Sequence["_Column"], member_ids: Sequence[str], facts: Any, numbers: bool = True) -> list["_Column"]:
     """The fewest columns that together tell every line of every list apart: days and times, texts and reference numbers
-    first, other whole numbers only when those are not enough. Empty when even all of them leave equal lines."""
+    first, other whole numbers only when those are not enough. Empty when even all of them leave equal lines.
+    `numbers` False (a state per day): other whole numbers are the values of the state and never say which line it is."""
     different = getattr(facts, "different", None)
     if different is None:
         return []
@@ -234,7 +235,7 @@ def _line_key(columns: Sequence["_Column"], member_ids: Sequence[str], facts: An
         return bool(pool)
 
     ranked = sorted((c for c in columns if rank(c) is not None), key=rank)
-    for pool in ([c for c in ranked if rank(c) < 3], ranked):
+    for pool in ([c for c in ranked if rank(c) < 3], ranked)[:2 if numbers else 1]:
         if apart(pool):
             for column in reversed(list(pool)):
                 rest = [c for c in pool if c is not column]
@@ -468,8 +469,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         if not record and not daily and repeat == "collapse_equal_same_identity":  # equal lines are one: the whole line is its number
             record = [c for c in columns if set(member_ids) <= set(c.members)
                       and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
-        if not record and not daily:  # no number is declared: the columns that tell the lines apart, together
-            record = _line_key(columns, member_ids, facts)
+        if not record:  # no number is declared: the columns that tell the lines apart, together
+            record = _line_key(columns, member_ids, facts, numbers=not daily)
     # no number and no such columns: the lines are counted as they are, one each (the admin said one line is one event)
     as_they_are = not record and row_kind == "event" and (identity_question is None or refused) and repeat == "keep_all"
     columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record
