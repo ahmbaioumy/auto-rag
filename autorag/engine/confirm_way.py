@@ -12,6 +12,7 @@ from __future__ import annotations
 import collections
 import datetime as _dt
 import difflib
+import logging
 import os
 import re
 import time
@@ -75,6 +76,15 @@ class Link:
     parent: str
     parent_column: str
     whole: bool
+
+
+def _log_refused(statement: str, code: str) -> None:
+    """A statement the notation refused: its reason and the kinds of its parts, so the cause can be read. No words, no names."""
+    try:
+        parts = " ".join(sorted({type(node).__name__ for node in sqlglot.parse_one(statement, read="sqlite").walk()}))
+    except sqlglot.errors.SqlglotError:
+        parts = "unreadable"
+    logging.getLogger(__name__).warning("statement_refused code=%s parts=%s", code, parts)
 
 
 class Layer:
@@ -1593,6 +1603,7 @@ class ConfirmWay:
         for statement in taken.statements:
             translated = self._translate(layer, statement)
             if not translated.accepted:
+                _log_refused(statement, translated.refusal.code)
                 return "refused", translated.refusal.sentence, translated.refusal.code
             found.append((_form(translated.plan), translated.joins))
         if taken.kind == compound.PARTS and shapes.needs_together(found[0][0]):
