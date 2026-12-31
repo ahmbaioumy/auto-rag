@@ -171,7 +171,7 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
     identity_of: dict[int, Question] = {}
     detailed = [(n, g) for n, g in enumerate(groups)
                 if n == 0 or g.series and len({m.name.casefold() for m in g.members}) > 1
-                and (g.twins or any(r.identical or r.conflicting for _c, r in g.identity))]
+                and (g.twins or g.equal or any(r.identical or r.conflicting for _c, r in g.identity))]
     for number, group in detailed:
         tables = tuple(m.id for m in group.members)
         scope = build.span(tables, [m.period for m in group.members if m.period])
@@ -195,6 +195,11 @@ def make_questions(groups: Sequence[ConnectedGroup], claims: Mapping[str, Mappin
                         (_s("keep_all"),)),
                        ("copies", "BUILD-A-TWINS-COPIES", _t("BUILD-C-TWINS-COPIES"), "set_duplicate_rule", tables,
                         (_s("copies"),))), after=base)
+        if group.equal:
+            build.add("correction", ("equal", *tables), _t("BUILD-Q-EQUAL", count=group.equal), scope,
+                      (("both", "BUILD-A-EQUAL-BOTH", _t("BUILD-C-TWO"), "set_duplicate_rule", tables, (_s("keep_all"),)),
+                       ("one", "BUILD-A-EQUAL-ONE", _t("BUILD-C-ONE"), "set_duplicate_rule", tables,
+                        (_s("collapse_equal_same_identity"),))), after=base)
         if not group.identity:
             continue
         column, repeats = chosen_identity(group)

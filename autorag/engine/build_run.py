@@ -106,11 +106,18 @@ def _set_by_admin(svc: Any) -> dict[str, Any]:
             "prompts": {f"build_{kind}_prompt": instructions.get(kind) for kind in KINDS if kind != COMMON}}
 
 
+def _record_words(svc: Any) -> frozenset[str]:
+    """Words of a column name that say its value numbers or points at something ("id", "no", "ref", "number")."""
+    return frozenset(str(w).casefold() for key in ("key_words", "count_number_words", "person_reference_words")
+                     for w in svc.engine_setting("generated_measures", key))
+
+
 def _work(run_id: str, journal: BuildJournal, model: Any, tokenizer: Callable[[str], Any], stopped, stats,
           used: Mapping[str, Any]) -> Work:
     return Work(run_id=run_id, journal=journal, model=model,
                 instructions=Instructions(prompt_loader=used["prompts"].__getitem__),
-                settings={**settings(used["settings"]), "held_columns": tuple(used.get("held_columns") or ())},
+                settings={**settings(used["settings"]), "held_columns": tuple(used.get("held_columns") or ()),
+                          "identity_name_words": used.get("identity_name_words")},
                 tokenizer=tokenizer, stats=stats, stopped=stopped)
 
 
@@ -130,7 +137,8 @@ def execute(root: Path, svc: Any, packages: Sequence[Envelope], model: Any, toke
     stats = Stats()
     journal = BuildJournal(file_of(root, svc, "journal_file"))
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
-    used = {**_set_by_admin(svc), "held_columns": list((inputs or {}).get("held_columns") or ())}
+    used = {**_set_by_admin(svc), "held_columns": list((inputs or {}).get("held_columns") or ()),
+            "identity_name_words": sorted(_record_words(svc))}
     file_of(root, svc, "scan_file").write_text(json.dumps(list(scan_cells), ensure_ascii=False), encoding="utf-8")
     outcome = build_chain(_work(run_id, journal, model, tokens, stopped, stats, used), packages, facts,
                           scan_cells=scan_cells)
@@ -213,6 +221,7 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
     # who and when as the answers say it: the same answers give the same map, whenever and by whomever it is read again
     last = max(answers.values(), key=lambda a: a.time, default=None)
     at = last.time if last else dt.datetime.now(dt.timezone.utc)
+    facts.name_words = _record_words(svc)
     by_id = {q.id: q for q in outcome.questions}
     units = [replace(outcome, findings=found, questions=tuple(by_id[i] for i in ids), units=())
              for found, ids in outcome.units] or [outcome]

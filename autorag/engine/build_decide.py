@@ -9,6 +9,7 @@ import json
 from decimal import Context, Decimal, InvalidOperation
 from typing import Any, Mapping, Sequence
 
+from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import (
     Answer, CoverageRule, DeliveryPolicy, ExecutionMap, NumericEncoding, PeriodBinding, Question,
 )
@@ -203,6 +204,43 @@ def _alone(topic, given: _Answers, findings, columns, held: frozenset[str] = fro
     changed = {c.id for c in topic.canonicals if c.changes or len(c.names) != 1}
     return {c.id for c in columns if not c.refused and not c.yes and c.id not in findings.code_pages
             and c.id not in changed and not c.ids() & (asked | held)}
+
+
+def _line_key(columns: Sequence["_Column"], member_ids: Sequence[str], facts: Any) -> list["_Column"]:
+    """The fewest columns that together tell every line of every list apart: days and times, texts and reference numbers
+    first, other whole numbers only when those are not enough. Empty when even all of them leave equal lines."""
+    different = getattr(facts, "different", None)
+    if different is None:
+        return []
+    words = getattr(facts, "name_words", frozenset())
+
+    def rank(column: "_Column") -> int | None:
+        if not set(member_ids) <= set(column.members):
+            return None
+        source = column.members[member_ids[0]]
+        kind = source.type.kind
+        if kind in ("date", "datetime", "time"):
+            return 0
+        if kind == "int" and words & {w.casefold() for w in gm.words_of(source.resource.name)}:
+            return 1
+        return 2 if kind == "text" else 3 if kind == "int" else None
+
+    def apart(pool: Sequence["_Column"]) -> bool:
+        for member in member_ids:
+            found = different(member, [c.members[member].resource.id for c in pool])
+            if found is None or found[0] != found[1]:
+                return False
+        return bool(pool)
+
+    ranked = sorted((c for c in columns if rank(c) is not None), key=rank)
+    for pool in ([c for c in ranked if rank(c) < 3], ranked):
+        if apart(pool):
+            for column in reversed(list(pool)):
+                rest = [c for c in pool if c is not column]
+                if apart(rest):
+                    pool = rest
+            return pool
+    return []
 
 
 def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope], facts: Any, *, actor: str,
@@ -426,6 +464,13 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
                                                                and all(countable(i) for i in c.ids()))]
         if all(k is not None and set(k.columns) <= set().union(*(c.ids() for c in found)) for k in primaries):
             record = found
+        if not record and repeat == "collapse_equal_same_identity":  # equal lines are one: the whole line is its number
+            record = [c for c in columns if set(member_ids) <= set(c.members)
+                      and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
+        if not record:  # no number is declared: the columns that tell the lines apart, together
+            record = _line_key(columns, member_ids, facts)
+    # no number and no such columns: the lines are counted as they are, one each (the admin said one line is one event)
+    as_they_are = not record and row_kind == "event" and (identity_question is None or refused) and repeat == "keep_all"
     columns = [c for c in columns if not (c.ids() <= keys and c is not identity and c not in record
                                           and not (daily and c is date_column))
                and (not c.private or countable is not None and all(countable(i) for i in c.ids()))]
@@ -519,7 +564,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
     correction_decision = (decisions.open("correction") if correction_open else
                            decisions.yes(correction_yes[-1]) if correction_yes else
                            decisions.yes(identity_question) if identity_yes else
-                           decisions.yes(grain_question) if declared or daily else decisions.open("correction"))
+                           decisions.yes(grain_question) if declared or daily or as_they_are else decisions.open("correction"))
     order = tuple(c.id for c in markers) if correction == "latest" and not correction_open else ()
     if not order:
         correction = "none"

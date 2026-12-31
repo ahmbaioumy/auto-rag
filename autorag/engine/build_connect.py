@@ -17,6 +17,7 @@ from autorag.engine.build_texts import dated_from, segments
 from autorag.engine.build_periods import name_token
 from autorag.engine.group_candidates import CandidateSettings, cryptic, detect_unit_jump
 from autorag.engine.package_render import Item, Slice, _record, column_line, shown
+from autorag.engine import generated_measures as gm
 from autorag.engine.source_package import Envelope
 
 _MONTH = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -149,6 +150,7 @@ class ConnectedGroup:
     side_tables: tuple[tuple[str, tuple[str, ...]], ...]  # (table name, ids) of lists that speak about these months
     text_links: tuple[dict, ...] = ()
     twins: int = 0  # lines equal in all but the record number, where no other column names an event
+    equal: int = 0  # lines equal in every column, in lists whose database numbers no record
     doubtful: tuple[str, ...] = ()  # members that only resemble the others: each is asked before it counts
 
     @property
@@ -563,7 +565,17 @@ def connect(work: Work, packages: Mapping[str, Envelope], group_ids: Sequence[st
     links = sorted(found)
     identity = _identity(work, walker, members, of_column, identity_claims, facts)
     return ConnectedGroup(members, canonicals, tuple(links), identity, _side_tables(packages, members, facts),
-                          twins=0 if identity else _twins(members, facts))
+                          twins=0 if identity else _twins(members, facts),
+                          equal=0 if identity else _equal(members, facts))
+
+
+def _may_name(column, words) -> bool:
+    """A record number is a text or a whole number called like one: never a time, a measure or a yes/no mark.
+    `words` None: the names are not looked at."""
+    kind = column.type.kind
+    if kind in ("date", "datetime", "time", "float64", "decimal", "bool"):
+        return False
+    return kind != "int" or words is None or bool({w.casefold() for w in gm.words_of(column.resource.name)} & set(words))
 
 
 def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple[tuple[str, Repeats], ...]:
@@ -571,15 +583,18 @@ def _identity(work, walker, members, of_column, identity_claims, facts) -> tuple
     share = float(work.settings["identity_unique_share"])
     primary = {c for m in members for key in m.package.payload.keys if key.kind == "primary" for c in key.columns}
     wanted: dict[str, int] = {}
+    words = work.settings.get("identity_name_words")
+    held = {column.resource.id: column for member in members for column in member.package.payload.columns}
     for member in members:
         for column_id in identity_claims.get(member.id, ()):
-            if column_id in of_column and column_id not in primary:
+            if column_id in of_column and column_id not in primary and column_id in held \
+                    and _may_name(held[column_id], words):
                 wanted[of_column[column_id].id] = wanted.get(of_column[column_id].id, 0) + 2
         for column in member.package.payload.columns:
             countable = getattr(facts, "countable", None)
             open_to_count = column.privacy == "public" or bool(countable) and countable(column.resource.id)
             found = facts.unique_share(member.id, column.resource.id) if open_to_count else None
-            if found is not None and found >= share and column.resource.id not in primary:
+            if found is not None and found >= share and column.resource.id not in primary and _may_name(column, words):
                 wanted[of_column[column.resource.id].id] = wanted.get(of_column[column.resource.id].id, 0) + 1
     result = []
     for canonical in sorted((c for c in walker.canonicals if c.id in wanted), key=lambda c: -wanted[c.id]):
@@ -607,6 +622,15 @@ def _twins(members, facts) -> int:
         if key is not None and len(key.columns) == 1:
             total += count(member.id, key.columns) or 0
     return total
+
+
+def _equal(members, facts) -> int:
+    """Lines equal in every column where no list numbers its own records: counted twice or once, the admin says."""
+    count = getattr(facts, "twins", None)
+    if count is None:
+        return 0
+    return sum(count(m.id, ()) or 0 for m in members
+               if not any(k.kind == "primary" for k in m.package.payload.keys))
 
 
 def _side_tables(packages, members, facts) -> tuple[tuple[str, tuple[str, ...]], ...]:
