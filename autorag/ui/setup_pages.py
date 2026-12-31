@@ -14,6 +14,11 @@ from autorag.ui.server import _escape, _local_time, _log_fault, _text
 
 _NO_RIGHTS = {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"}
 
+
+
+def _reader(config: Any, said: str) -> str:
+    """The check gives the reader as a sentence; where only a text id is known, its sentence is shown."""
+    return _text(config, said) if said.startswith("UI-") else said
 
 def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] | None = None,
                       csrf: str = "") -> str:
@@ -46,9 +51,9 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
                               for item in question.get("checked_figures", ()))
             rows.append("<li><p>{}</p><p>{}</p><p>{} {}</p>{}</li>".format(
                 _escape(question.get("question", "")),
-                _escape(_text(config, question.get("reader", "UI-FLOW-READER-APP"))),
+                _escape(_reader(config, question.get("reader", "UI-FLOW-READER-APP"))),
                 _escape(question.get("reading_question", "")),
-                _escape(_text(config, question.get("reading_reader", "UI-FLOW-READER-APP"))), figures))
+                _escape(_reader(config, question.get("reading_reader", "UI-FLOW-READER-APP"))), figures))
         message += '<ol class="check-lines">{}</ol>'.format("".join(rows))
     if result.get("expected") is not None:
         message += "<p>{}</p><p>{}</p><p>{}</p>".format(
@@ -61,7 +66,7 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
             message += "<ul>{}</ul>".format("".join("<li>{}</li>".format(_escape(_text(config, key, value=line.get(field, ""))))
                 for key, field in (("UI-FLOW-RESULT-MEASURE", "measure"), ("UI-FLOW-RESULT-FILTERS", "filters"),
                                    ("UI-FLOW-RESULT-PERIOD", "period"), ("UI-FLOW-RESULT-VERSION", "data_version"))))
-        message += "<p>{}</p>".format(_escape(_text(config, result.get("reader", "UI-FLOW-READER-APP"))))
+        message += "<p>{}</p>".format(_escape(_reader(config, result.get("reader", "UI-FLOW-READER-APP"))))
         if result.get("status") == "different":
             message += '<p><a href="/admin/data">{}</a></p>'.format(_escape(_text(config, "UI-FLOW-CHANGE-MEANING")))
     return message

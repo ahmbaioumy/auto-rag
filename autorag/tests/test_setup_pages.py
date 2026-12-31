@@ -269,3 +269,16 @@ def test_server_registers_setup_check_and_publish_pages_with_existing_admin_guar
     app = create_app(Config(), Auth(), Sessions(), Answers(), publish_state=PublishState(tmp_path / "publish.json"))
     paths = {route.path for route in app.routes}
     assert {"/admin/setup/check", "/admin/setup/own-number", "/admin/setup/publish"} <= paths
+
+
+def test_a_reader_given_as_a_sentence_is_shown_without_a_lookup(caplog):
+    from autorag.ui import setup_pages
+
+    class Unknown:
+        def get_message(self, key, **_values):
+            raise KeyError(key)
+
+    page = setup_pages.connection_result(Unknown(), {"status": "different", "expected": "4",
+                                                "reader": "The app read this question directly."})
+    assert "The app read this question directly." in page
+    assert "key=The app" not in caplog.text
