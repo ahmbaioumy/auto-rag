@@ -989,6 +989,42 @@ generated_measures:
     recommended: [percentage, percent, ratio, share, average, avg]
     range: words
     topic: "Measures"
+  version_words:
+    name: "Words of a column name that means: versions of the same figures"
+    default: [version, ver, scenario, snapshot, revision, rev, vintage]
+    recommended: [version, ver, scenario, snapshot, revision, rev, vintage]
+    range: words
+    topic: "Measures"
+  version_run_words:
+    name: "Words that mean a version only beside a planning word"
+    default: [run, round, iteration]
+    recommended: [run, round, iteration]
+    range: words
+    topic: "Measures"
+  version_value_words:
+    name: "Stored values that mean: a version of the same figures"
+    default: [draft, final, approved, preliminary, provisional, revised, forecast, budget, plan, planned, actual, baseline, optimistic, pessimistic]
+    recommended: [draft, final, approved, preliminary, provisional, revised, forecast, budget, plan, planned, actual, baseline, optimistic, pessimistic]
+    range: words
+    topic: "Measures"
+  version_key_words:
+    name: "Words of a number column that says what a row is about"
+    default: [year, month, week, day, hour, period, quarter, id, code, no, nr]
+    recommended: [year, month, week, day, hour, period, quarter, id, code, no, nr]
+    range: words
+    topic: "Measures"
+  version_max_values:
+    name: "Most versions a column can hold and still be asked about"
+    default: 60
+    recommended: 60
+    range: [2, 1000]
+    topic: "Measures"
+  version_unique_share:
+    name: "Share of rows that the keys and the version must tell apart"
+    default: 0.99
+    recommended: 0.99
+    range: [0.5, 1]
+    topic: "Measures"
   quotient_rows:
     name: "Rows read to find a column worked out from two others"
     default: 500

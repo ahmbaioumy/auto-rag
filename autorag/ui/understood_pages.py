@@ -35,7 +35,7 @@ PATH = "/admin/understood"
 _CHANGED, _REFUSED = "UI-LINKS-CHANGED", "UI-COLUMNS-REFUSED"
 _NAME_REFUSED = "UI-UNDERSTOOD-NAME-REFUSED"
 _NONE_TICKED = "UI-UNDERSTOOD-NONE-TICKED"
-_CAUSES = ("sums", "share", "links", "dates", "tables", "kind")  # money first
+_CAUSES = ("version", "sums", "share", "links", "dates", "tables", "kind")  # money first
 _NAMED = ("both", "declared", "name")  # what `generated_measures.role_basis` calls a reading the column name carries
 
 
@@ -291,6 +291,10 @@ def _doubts(data: dict[str, Any]) -> list[dict[str, Any]]:
         if e.kind in (gm.COLUMN, gm.PRODUCT):
             p = data["proposals"].get(e.id)
             if p is None or e.id in data["protected"] or e.role == gm.R_PERSONAL:
+                continue
+            if p.kind == gm.P_VERSION:  # "which one counts?"; until then no total of this table
+                if not p.decision:
+                    add("version", e, None, None, choices=columns_view.offered(p))
                 continue
             if p.kind == gm.P_RESULT:  # the one question "what is this share of?"; also after an old Yes to its average
                 if not p.decision:

@@ -42,6 +42,10 @@ CHOICES = (SUM, AVG, LAST, USE, HIDDEN)  # USE: smallest and largest only
 # or that it is one measured value per row (EACH: then, and only then, a plain average)
 EACH, OF = "each", "of:"
 P_RESULT = "per_row_result"
+# a column that tells several versions of the same figures apart (`discovery.versions`): never added up over its values. The
+# admin says which one counts ("only:value"), the newest, ask every time - or that these are no versions (VERSIONS_ALL)
+ONLY, NEWEST, VERSION_ASK, VERSIONS_ALL = "only:", "newest", "ask", "all"
+P_VERSION = "version_column"
 CLEAR, DOUBTFUL = "clear", "doubtful"
 READY, WAITING = "ready", "waiting"
 # proposal kinds (why a column is in the admin list)
@@ -285,6 +289,8 @@ class Entry:
     nullable: bool = True  # the column may be empty
     per_row: str = ""  # the column is itself a result per row (`per_row_of`): never added up, no plain average
     base: str = ""  # the column the admin says it is a share of
+    versions: tuple[str, ...] = ()  # the column holds several versions of the same figures: its values
+    counts: str = ""  # which of them counts: "only:value", NEWEST, VERSION_ASK, VERSIONS_ALL, "" not said
 
 
 @dataclass(frozen=True)
@@ -493,6 +499,10 @@ def generate(names: Mapping[str, tuple[str, discovery.TableInfo]], usable: Mappi
         for c in info.columns:
             place = (plan, c.name)
             column_info = listable.get(place)
+            if column_info is not None and column_info.versions:  # also a text column: one question, no figure of it
+                proposals.append(_version_proposal(config_service, plan, table, column_info,
+                                                   chosen.get(f"{plan}.{c.name}")))
+                continue
             if column_info is None or place in keyed or place in linked or column_info.not_comparable:
                 continue
             if is_coded(c.name, settings):
@@ -899,6 +909,9 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
             operations, automatic = _column_operations(c.name, found, settings, role, decision, personal, _mixed(info, settings),
                                                        basis, state, _unit_unsaid(c.name, settings, info), result)
             choice = str(getattr(decision, "choice", "") or "")
+            if found.versions:  # its values name a version: they are never a figure
+                operations = tuple((op, ready) for op, ready in operations if op not in (OP_SUM, OP_AVG, OP_LAST))
+                automatic = tuple(op for op in automatic if op not in (OP_SUM, OP_AVG, OP_LAST))
             if (OP_SUM in dict(operations)) and state != "daily":
                 operations += ((SHARE, dict(operations)[OP_SUM]),)
             name = str(getattr(decision, "name", "") or "") or spoken(c.name)
@@ -910,6 +923,8 @@ def _catalogue(service: ConfigService, settings: Settings, names: Mapping[str, t
                                  automatic=automatic, basis=basis, table_kind=t_kind, key_member=is_key_col, holds=state,
                                  per_row=result if choice != EACH else "",
                                  base=choice[len(OF):] if result and choice.startswith(OF) else "",
+                                 versions=found.versions,
+                                 counts=choice if found.versions and choice in version_choices(found.versions) else "",
                                  nullable=c.nullable and c.name not in info.primary_key))
         for factors in _products(plan, info, usable, settings, ()):
             subject = f"{plan}.{'*'.join(factors[:2])}"
@@ -1129,6 +1144,22 @@ def _allowed(column: str, settings: Settings, number: bool = True, role: str = "
     return (AVG, LAST, USE, HIDDEN) if cumulative else (SUM, AVG, LAST, USE, HIDDEN)
 
 
+def version_choices(values: Sequence[str]) -> tuple[str, ...]:
+    """What the admin can answer to "which one counts?"."""
+    newest = (NEWEST,) if discovery.orderable(tuple(values)) else ()
+    return (*(f"{ONLY}{v}" for v in values), *newest, VERSION_ASK, VERSIONS_ALL)  # never hidden: it would be added up
+
+
+def _version_proposal(service: ConfigService, plan: str, table: str, info: discovery.ColumnInfo, decision: Any) -> Proposal:
+    allowed = version_choices(info.versions)
+    stored = str(getattr(decision, "choice", "") or "")
+    stored = stored if stored in allowed else ""  # a fixed version that is gone is asked again
+    reason = _text(service, "MEA-WHY-VERSION", column=info.name, values=", ".join(info.versions[:5]))
+    return Proposal(f"{plan}.{info.name}", plan, info.name, P_VERSION, "", CLEAR if stored else DOUBTFUL, reason, allowed,
+                    spoken(info.name), (), stored, getattr(decision, "by", "") if stored else "",
+                    getattr(decision, "at", "") if stored else "", info.type_name or "")
+
+
 def _proposal(service: ConfigService, settings: Settings, plan: str, table: str, column: str, info: discovery.ColumnInfo,
               dated: Sequence[str], shared: Counter[str], decision: Any = None, kind_ok: bool = True,
               currency: str | None = None, role: str = "", single: bool = False, bases: Sequence[str] = ()) -> Proposal:
@@ -1238,7 +1269,7 @@ def decision(subject: str, choice: str, *, by: str, table: str = "", column: str
     """One admin decision as the existing store's record (`answer_model.Confirmation`, kind "measure")."""
     from autorag.engine import answer_model as am  # late: answer_model imports this module
 
-    if choice not in (*CHOICES, EACH, WITHDRAWN) and not choice.startswith(OF):
+    if choice not in (*CHOICES, EACH, WITHDRAWN, NEWEST, VERSION_ASK, VERSIONS_ALL) and not choice.startswith((OF, ONLY)):
         raise ValueError(choice)
     at = (now or _dt.datetime.now(_dt.timezone.utc)).isoformat(timespec="seconds")
     return am.Confirmation(Q_MEASURE, subject, choice, table=table, column=column, name=name.strip(),
@@ -1261,7 +1292,7 @@ def current_build(store: Any, source_id: str, *, config_service: ConfigService, 
 
 # what has no safe answer without the admin: a product to add up, the names of persons, a decision whose column changed.
 # Every other doubtful column is simply not used (never added up, never shown) until somebody opens it
-ASKED = (P_PRODUCT, P_NAMES, P_KIND_CHANGED, P_RESULT)
+ASKED = (P_PRODUCT, P_NAMES, P_KIND_CHANGED, P_RESULT, P_VERSION)
 
 
 def is_asked(proposal: Proposal) -> bool:
@@ -1301,7 +1332,7 @@ def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, n
                 time_column: str = "", audit: Any = None, config_service: ConfigService | None = None) -> Any:
     """Confirm or change one column's decision (choice in sum / avg / last / hidden). A choice the rules forbid is refused."""
     found = next((p for p in list_proposals(build) if p.subject == subject), None)
-    if found is None or (choice not in found.allowed and choice != HIDDEN):
+    if found is None or (choice not in found.allowed and (choice != HIDDEN or found.kind == P_VERSION)):
         raise ValueError(subject)
     if found.date_columns and time_column and time_column not in found.date_columns:
         raise ValueError(time_column)

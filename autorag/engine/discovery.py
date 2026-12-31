@@ -144,6 +144,9 @@ class ColumnInfo(_SnapModel):
     part_of_one: bool = Field(default=False, exclude_if=lambda value: not value)  # fractions from 0 to 1, not all zero
     # "a/b": in every row read, this number is the quotient (or per cent) of two other columns of the row
     quotient_of: str = Field(default="", exclude_if=lambda value: not value)
+    # the column tells several versions of the same figures apart (`versions_of`): their stored values, oldest first where
+    # they can be ordered
+    versions: tuple[str, ...] = Field(default=(), exclude_if=lambda value: not value)
 
     @property
     def about_a_person(self) -> bool:
@@ -210,6 +213,20 @@ def quotient_columns(names: list[str], rows: list[dict[str, Any]], least: int) -
                         break
     mutual = {c for c, (a, b) in found.items() if b in found and found[b] == (a, c)}
     return {c: f"{a}/{b}" for c, (a, b) in found.items() if c not in mutual}
+
+
+def _words(name: str) -> list[str]:
+    return [w.casefold() for w in re.findall(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+", str(name))]
+
+
+def version_order(value: str) -> tuple:
+    """"v2" before "v10": numbers inside a value are compared as numbers."""
+    return tuple((0, int(p), "") if p.isdigit() else (1, 0, p) for p in re.split(r"(\d+)", value.casefold()) if p)
+
+
+def orderable(values: Sequence[str]) -> bool:
+    """"The newest" can be told: the values differ by their numbers only (2, "v3", a day written as a day)."""
+    return len({re.sub(r"\d+", "#", v.casefold()) for v in values}) == 1 and all(re.search(r"\d", v) for v in values)
 
 
 class TableInfo(_SnapModel):
@@ -1169,6 +1186,70 @@ class _Scanner:
         for p in self.snap.procedures:
             p.definition = fix(p.definition)
 
+    def versions(self, conn: ReadOnlySqlConnector, t: TableInfo, raw: _RawCatalog) -> None:
+        """A column that holds several versions of the same figures (plan version, forecast run, draft / final, snapshot day):
+        its name or its values say so AND the content proves it - the same keys repeat with only this column different.
+        A second dimension (region, product) has neither such a name nor such values."""
+        def setting(key: str) -> Any:
+            return self.svc.engine_setting("generated_measures", key)
+
+        def words(key: str) -> set[str]:
+            return {str(w).casefold() for w in setting(key)}
+
+        named, valued, runs = words("version_words"), words("version_value_words"), words("version_run_words")
+        links = {c for fk in raw.fks if (fk.schema_name, fk.table) == (t.schema_name, t.name) for c in fk.columns}
+        single = {k[0] for k in (t.primary_key, *t.unique_keys) if len(k) == 1}
+        dates = [c.name for c in t.columns if self._family(c.type_name) == "date"]
+        ref, most = self._ref(t.schema_name, t.name), int(setting("version_max_values"))
+        rows = t.row_count or 0
+        for v in t.columns:
+            if (v.sensitive or v.coded or v.unreadable or v.not_comparable or v.name in single or rows < 2
+                    or not 2 <= (v.distinct_count or 0) <= most):
+                continue
+            said = set(_words(v.name))
+            # "run" alone is a machine's run; "forecast run", "budget round" are versions
+            by_name = bool(named & said) or bool(runs & said and valued & (said | set(_words(t.name))))
+            family = self._family(v.type_name)
+            if family == "date" and not (by_name and len(dates) > 1):
+                continue  # the only date of a table is the time of the figures, not their version
+            if not by_name and family != "text":
+                continue
+            column = self._q(v.name)
+            try:
+                found = self._run(conn, self._top(most + 1, f"FROM {ref} WHERE {column} IS NOT NULL", f"DISTINCT {column} AS v"))
+                values = [str(row["v"]) for row in found]
+                if not 2 <= len(values) <= most or not (by_name or all(valued & set(_words(x)) for x in values)):
+                    continue
+                if self._repeats(conn, t, v, links, single, ref, rows):
+                    v.versions = tuple(sorted((str(self._mask_sample(x)) for x in values), key=version_order))
+            except (_BudgetExhausted, EgressBlockedError):
+                raise
+            except Exception:
+                self.spot("profile_failed", schema=t.schema_name, table=t.name, column=v.name)
+
+    def _repeats(self, conn: ReadOnlySqlConnector, t: TableInfo, v: ColumnInfo, links: set[str], single: set[str],
+                 ref: str, rows: int) -> bool:
+        """The other columns that say WHAT a row is about repeat, and together with `v` they tell the rows apart."""
+        def count(names: Sequence[str]) -> int:
+            cols = ", ".join(self._q(n) for n in names)
+            return int(self._run(conn, f"SELECT COUNT(*) AS n FROM (SELECT DISTINCT {cols} FROM {ref}) AS d")[0]["n"])
+
+        of_time = {str(w).casefold() for w in self.svc.engine_setting("generated_measures", "version_key_words")}
+        keys: list[str] = []
+        for c in t.columns:
+            if c.name == v.name or c.name in single or c.sensitive and c.name not in links or c.unreadable or c.not_comparable:
+                continue
+            family = self._family(c.type_name)
+            about = (c.name in links or c.name in t.primary_key or family == "date"
+                     or (family == "text" and (c.distinct_count or 0) * 2 <= rows)
+                     or bool(of_time & set(_words(c.name))))
+            if about and count((v.name, c.name)) > (v.distinct_count or 0):  # not fixed by the version (when it was made)
+                keys.append(c.name)
+        if not keys:
+            return rows == (v.distinct_count or 0)
+        share = float(self.svc.engine_setting("generated_measures", "version_unique_share"))
+        return count(keys) < rows and count((*keys, v.name)) >= share * rows
+
     def min_max(self, conn: ReadOnlySqlConnector, t: TableInfo) -> None:
         ref = self._ref(t.schema_name, t.name)
         eligible = [
@@ -1478,6 +1559,7 @@ class _Scanner:
         try:  # last, after the personal columns are dropped: the checks above keep their reads
             for t in live:
                 self.quotients(conn, t)
+                self.versions(conn, t, raw)
         except _BudgetExhausted:
             self.spot("limit_reached")
         return exempt

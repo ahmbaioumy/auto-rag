@@ -318,10 +318,9 @@ class _View:
         buttons = "".join(self.button("answer", {"key": doubt["key"], "choice": choice}, label, choice == "no")
                           for choice, label in (("yes", "UI-UNDERSTOOD-YES"), ("no", "UI-UNDERSTOOD-NO"))
                           if doubt.get(choice) is not None)
-        if cause == "share":
-            buttons = "".join(self.button("change", {"subject": entry.id, "choice": c},
-                                          "UI-COLUMNS-CHOICE-of" if c.startswith(gm.OF) else "UI-COLUMNS-CHOICE-" + c,
-                                          c == gm.HIDDEN, column=c[len(gm.OF):]) for c in doubt["choices"])
+        if cause in ("share", "version"):
+            buttons = "".join(self.button("change", {"subject": entry.id, "choice": c}, columns_view.named_choice(c)[0][0],
+                                          c == gm.HIDDEN, **columns_view.named_choice(c)[1]) for c in doubt["choices"])
         change = self.change_link(entry)
         return ('<article class="card u-doubt" data-doubt="{}"><p><span class="u-cause">{}:</span> <strong>{}</strong></p>'
                 '{}<p class="muted">{} {}</p><div class="u-buttons">{}{}</div></article>').format(

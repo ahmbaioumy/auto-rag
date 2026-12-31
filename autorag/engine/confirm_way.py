@@ -1379,6 +1379,8 @@ class ConfirmWay:
             return self._ask_which(layer, question, principal_id, key)
         if made[0] == "CLARIFY":
             return self._ask_which(layer, question, principal_id, key)
+        if made[0] == "VERSION":
+            return self._refuse(principal_id, made[1], **made[2])
         if made[0] == "MISSING":
             return self._refuse(principal_id, "CONFIRM-MISSING")
         return self._refuse(principal_id, "CONFIRM-UNSUPPORTED", reason=made[1])
@@ -1415,7 +1417,10 @@ class ConfirmWay:
         if formula and self._plain_share(layer, sql, groups):  # a share the plain way already says as part of whole
             formula = None
         if formula:
-            return self._read_calc(layer, formula, groups)
+            made_calc = self._read_calc(layer, formula, groups)
+            if made_calc[0] == "plan" and (why := self._which_version(layer, [f for f, _ in _pairs(made_calc)])):
+                return why
+            return made_calc
         if why := _per_row(layer, sql):
             return "refused", get_message(why), ""
         flags = {c.rsplit(".", 1)[-1] for c in layer.shown if (found := layer.stored(c)) and {v for v in found} <= {"0", "1"}}
@@ -1426,6 +1431,8 @@ class ConfirmWay:
             if not translated.accepted:
                 return "refused", translated.refusal.sentence, ""
             found.append((_form(translated.plan), translated.joins))
+        if why := self._which_version(layer, [form for form, _ in found]):
+            return why
         if taken.kind == compound.PARTS and shapes.needs_together(found[0][0]):
             made = shapes.one_form([part for part in found if _may_hold(layer, part[0])] or found, layer.table_of)
             if made is None:
@@ -1446,6 +1453,18 @@ class ConfirmWay:
         group = next((name for name, members in groups.items() if len(found) == len(members)
                       and layer.table_of(found[0][0]["column"]) in members), "") if taken.kind == compound.PARTS else ""
         return "plan", taken.kind, found, group
+
+    @staticmethod
+    def _which_version(layer: Layer, forms: Sequence[Mapping[str, Any]]) -> tuple | None:
+        """("VERSION", message id, its words) when a figure would add up several versions of the same figures."""
+        for form in forms:
+            try:
+                plan = cg.read_plan(form)
+                cg.one_version(layer.catalogue, plan)
+            except cg.Refused as refused:
+                if refused.message_id in (cg.VERSION_UNSAID, cg.VERSION_ASKED):
+                    return "VERSION", refused.message_id, dict(refused.fields)
+        return None
 
     def _calendar(self) -> tuple[int, int]:
         """(first day of the week, 0 = Monday; hour at which a day begins): the admin's settings."""

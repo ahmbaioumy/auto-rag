@@ -33,6 +33,7 @@ NONE = "none"
 _TIME_SPLITS = (YEAR, MONTH)
 _MONTHS = len(calendar.month_abbr) - 1  # the calendar, not a setting
 _YES_NO, _NUMBER = "yesno", "number"  # the kinds of a condition named by its column
+_VERSION = "version"  # a condition the app adds: the version that counts
 COMPARISONS = {"=": "=", "!=": "\u2260", "<": "<", "<=": "\u2264", ">": ">", ">=": "\u2265"}  # comparison -> how it is shown
 _FORM_KEYS = frozenset({"operation", "column", "filters", "split", "year", "month", "top", "per", "date", "bindings", "counts",
                         "of", "words_not_understood", "sure", "from", "to", "low", "things", "having", "parts"})
@@ -62,6 +63,8 @@ PROTECTED = "CAT-REFUSE-PROTECTED"
 NEVER_SUM, NOT_ALLOWED, CONFIRM, PERSONAL = ("CAT-REFUSE-NEVER-SUM", "CAT-REFUSE-NOT-ALLOWED", "CAT-REFUSE-CONFIRM",
                                              "CAT-REFUSE-PERSONAL")
 PER_ROW, PER_ROW_BASE = "CAT-REFUSE-PER-ROW", "CAT-REFUSE-PER-ROW-BASE"
+VERSION_UNSAID, VERSION_ASKED = "CAT-REFUSE-VERSION", "CAT-REFUSE-VERSION-ASK"
+NEWEST_VALUE = "{newest}"  # the newest version is read when the figure is calculated, not when the plan is made
 TOPIC = "CAT-REFUSE-TOPIC"  # {why}: the approved data does not cover what was asked
 CHANGED = "CAT-REFUSE-CHANGED"  # {date}: the column behind it changed; the admin confirms again
 WAY = "CAT-REFUSE-WAY"  # {table_a} {table_b}: no link waits for a Yes; the app is not sure which connection is meant
@@ -288,6 +291,8 @@ class Prepared:
     # a list of states and a figure about its days: "days" = the total of every day first, then `plan.operation` of those
     # totals; "one" = a column that is not added up: answered only when one day is asked
     daily: str = ""
+    # (column name, value, "said" | "only" | "newest", table, column, dimension) of every versioned table that is read
+    versions: tuple[tuple[str, str, str, str, str, str], ...] = ()
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
@@ -484,11 +489,50 @@ def named_columns(catalogue: Any, plan: Plan) -> tuple[tuple[str, str], ...]:
     return tuple(dict.fromkeys(out))
 
 
+def _one_version(known: Mapping[str, gm.Entry], plan: Plan,
+                 columns: Sequence[tuple[str, str]]) -> tuple[Plan, tuple[tuple[str, str, str, str], ...]]:
+    """A table that holds several versions of the same figures is never calculated over them: the question names one, or
+    groups by the version, or the admin has said which one counts. Also returns (column name, value, how it was chosen,
+    entry id) of every version used: it is said beside the figure."""
+    entry = known[plan.column]
+    tables = {table for table, _ in columns} | {entry.table}
+    used: list[tuple[str, str, str, str]] = []
+    for e in [e for e in known.values() if e.versions and e.table in tables and e.counts != gm.VERSIONS_ALL]:
+        if e.id == entry.id and plan.operation in (gm.DIFFERENT, gm.OP_MIN, gm.OP_MAX):
+            continue  # "which versions are there"
+        stored = {name: value for name, value, _ in plan.typed}
+        named = [stored.get(name, value) for name, value in plan.filters if name == e.id]
+        if named and dict(plan.compare).get(e.id, "=") == "=":
+            used.append((e.name, named[-1], "newest" if named[-1] == NEWEST_VALUE else "said", e.id))
+            continue
+        if e.id in plan.groups and plan.operation != gm.SHARE and not named:
+            continue  # every version on its own line
+        values = ", ".join(e.versions)
+        if named or not e.counts:
+            raise Refused(VERSION_UNSAID if not e.counts else VERSION_ASKED, name=e.name, values=values)
+        if e.counts == gm.VERSION_ASK:
+            raise Refused(VERSION_ASKED, name=e.name, values=values)
+        newest = e.counts == gm.NEWEST
+        value = NEWEST_VALUE if newest else e.counts[len(gm.ONLY):]
+        plan = replace(plan, filters=(*plan.filters, (e.id, value)), typed=(*plan.typed, (e.id, value, _VERSION)))
+        used.append((e.name, value, "newest" if newest else "only", e.id))
+    return plan, tuple(used)
+
+
+def one_version(catalogue: Any, plan: Plan) -> None:
+    """Refuses a plan that would add up several versions of the same figures (before anything else is checked)."""
+    catalogue = shapes.with_gaps(catalogue, plan)
+    _one_version(entries_by_id(catalogue), plan, named_columns(catalogue, plan))
+
+
 def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepared:
     """Refuses what the catalogue does not allow, with the true reason. `operation_words`: how the operation is named."""
     catalogue = shapes.with_gaps(catalogue, plan)
     known = entries_by_id(catalogue)
     columns = named_columns(catalogue, plan)
+    plan, versions = _one_version(known, plan, columns)
+    if versions:
+        columns = named_columns(catalogue, plan)
     entry = known[plan.column]
     ready = dict(entry.operations)
     said = operation_words or plan.operation
@@ -646,7 +690,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=other.name)
         base = str(other.column_type).split("(")[0].strip().lower()
         value, is_number = asked[name].strip(), base not in _TEXT_TYPES
-        if name in typed:
+        if name in typed and typed[name][1] == _VERSION:
+            value, is_number = typed[name][0], base in mg._NUMERIC_TYPES  # noqa: SLF001  (a day is compared as written)
+        elif name in typed:
             value, kind = typed[name]
             if kind == _NUMBER and not is_number:
                 raise Refused(BAD_FORM)
@@ -683,6 +729,8 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
         return found
 
     filters = tuple((condition(name), value) for name, value in plan.filters)
+    versioned = {name: dimension_id for (name, _), (dimension_id, _) in zip(plan.filters, filters)}
+    versions = tuple((name, value, how, known[e].table, known[e].column, versioned[e]) for name, value, how, e in versions)
     fact, over = entry.table, None
     if entry.kind == gm.TABLE and operation == gm.ROWS and plan.groups:
         over = _several_parents(catalogue, entry.table, [known[name].table for name in plan.groups])
@@ -815,5 +863,6 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                     numbered=tuple(numbered), literal=literal, compare=compared, extra=tuple(keys), keyed=tuple(keyed), open_keys=tuple(open_keys), overlap=over is not None or shared or (plan.things and bool(plan.split)), edge=operation if edge else "",
                     text=not plan.per and operation == gm.DIFFERENT and over is None and str(measures[0].column_type).split("(")[0].strip().lower()
                     in _TEXT_TYPES,
-                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily)
+                    automatic=operation in entry.automatic, dated=dated, scale=scale, unnamed=unnamed, threshold=threshold, daily=daily,
+                        versions=versions)
     return shapes.derived(catalogue, prepared)

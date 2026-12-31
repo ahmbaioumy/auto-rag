@@ -43,13 +43,24 @@ def choice_key(choice: str, type_key: str, proposal_kind: str = "") -> str:
 
 def choice_text(say: Callable[..., str], choice: str, type_key: str, proposal_kind: str = "") -> str:
     """The words of one choice, escaped; "share of" names its column."""
-    if choice.startswith(gm.OF):
-        return say("UI-COLUMNS-CHOICE-of", column=choice[len(gm.OF):])
+    if choice.startswith((gm.OF, gm.ONLY)):
+        return say(*named_choice(choice)[0], **named_choice(choice)[1])
     return say(choice_key(choice, type_key, proposal_kind))
+
+
+def named_choice(choice: str) -> tuple[tuple[str], dict[str, str]]:
+    """The text id and words of a choice that names a column ("share of") or a stored value ("only this version")."""
+    if choice.startswith(gm.OF):
+        return ("UI-COLUMNS-CHOICE-of",), {"column": choice[len(gm.OF):]}
+    if choice.startswith(gm.ONLY):
+        return ("UI-COLUMNS-CHOICE-only",), {"value": choice[len(gm.ONLY):]}
+    return ("UI-COLUMNS-CHOICE-" + choice,), {}
 
 
 def offered(proposal: Any) -> list[str]:
     """The choices a page shows for one column, "Keep hidden" last."""
+    if proposal.kind == gm.P_VERSION:
+        return list(proposal.allowed)
     return [c for c in proposal.allowed if c.startswith(gm.OF)] + [
         c for c in (gm.SUM, gm.AVG, gm.LAST, gm.EACH, gm.USE) if c in proposal.allowed] + [gm.HIDDEN]
 

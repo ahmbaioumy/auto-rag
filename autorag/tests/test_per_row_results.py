@@ -10,6 +10,7 @@ import pytest
 
 from autorag.engine import confirm_way
 from autorag.engine import generated_measures as gm
+from autorag.engine.config import get_message
 from autorag.engine.discovery import quotient_columns
 from autorag.tests.test_shapes import _check, _database, _hand, _ran
 
@@ -89,6 +90,8 @@ def _message(app, statement: str) -> str:
     engine._tls.catalogue = catalogue  # noqa: SLF001
     layer = confirm_way.Layer(catalogue, way.way._listing(catalogue, user), "")  # noqa: SLF001
     made = way._read(layer, statement)  # noqa: SLF001
+    if made[0] == "VERSION":
+        return get_message(made[1], **made[2])
     if made[0] != "plan":
         return str(made[1])
     kind, statements = made[1], made[2]

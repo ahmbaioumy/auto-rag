@@ -39,6 +39,7 @@ from autorag.engine import answer_verifier as av
 from autorag.engine import knowledge_model as km
 from autorag.engine import formula_ast as fa
 from autorag.engine import catalogue as cg
+from autorag.engine.discovery import version_order
 from autorag.engine import generated_measures as gm
 from autorag.engine import plan_rules
 from autorag.engine import knowledge_resolve as kr
@@ -144,6 +145,7 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
 _NOTE_IDS = {
     "calc_no_base": "CALC-NOTE-NO-BASE", "calc_missing_days": "CALC-NOTE-MISSING-DAYS",
     "calc_window": "CALC-NOTE-WINDOW", "calc_empty": "CALC-NOTE-EMPTY",
+    "version_said": "VERSION-NOTE-USED", "version_only": "VERSION-NOTE-ONLY", "version_newest": "VERSION-NOTE-NEWEST",
     "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
@@ -1588,12 +1590,18 @@ class AnswerEngine:
         vs.QUESTION.set(" ".join(value for _, value in prepared.filters))  # the member reader looks the asked values up
         try:
             try:
+                prepared = self._newest_versions(prepared)
                 out, call = self._once("", principal_id, period, (), None, False, prepared)
             except Exception as error:
                 self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
+            if prepared.versions and out.message_id is None:  # the version goes with the number
+                said = tuple(AnswerNote(f"version_{how}", (("name", name), ("value", value)), _NOTE_IDS[f"version_{how}"])
+                             for name, value, how, *_ in prepared.versions)
+                notes = (*out.answer_notes, *said)
+                out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
             if prepared.overlap and out.message_id is None:
                 notes = (*out.answer_notes, AnswerNote("groups_overlap", (), MSG_GROUPS_OVERLAP))
                 out = replace(out, answer_notes=notes, note_texts=note_sentences(notes))
@@ -1614,6 +1622,28 @@ class AnswerEngine:
         finally:
             self._tls.catalogue = None
             self._tls.call = None
+
+    def _newest_versions(self, prepared: cg.Prepared) -> cg.Prepared:
+        """Which version is the newest is read now: an update may have brought another one."""
+        found: dict[str, str] = {}
+        for _, value, _, table, column, dimension in prepared.versions:
+            if value != cg.NEWEST_VALUE:
+                continue
+            node = exp.column(column, quoted=True)
+            query = exp.select(exp.alias_(node, mg.VALUE_COLUMN)).distinct().from_(mg._table_node(table)) \
+                .where(exp.Not(this=exp.Is(this=node.copy(), expression=exp.Null())))  # noqa: SLF001
+            decision = mg.Decision(True, plan=mg._quote_reserved(query), columns=(mg.VALUE_COLUMN,))  # noqa: SLF001
+            # names of versions of a column that is not personal (the scan proved it): not masked like a row's text
+            rows = self._connector.execute_query(decision.sql(self._connector.dialect))
+            values = [str(next(iter(row.values()))) for row in rows]
+            if values:
+                found[dimension] = max(values, key=version_order)
+        if not found:
+            return prepared
+        literal = {d: (found[d], v[1]) if d in found else v for d, v in prepared.literal.items()}
+        return replace(prepared, literal=literal,
+                       filters=tuple((d, found.get(d, v)) for d, v in prepared.filters),
+                       versions=tuple((*one[:1], found.get(one[5], one[1]), *one[2:]) for one in prepared.versions))
 
     def _each(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
         if prepared.plan.time_split:
@@ -1672,19 +1702,23 @@ class AnswerEngine:
         part = self._each(base, principal_id)
         if part.answer.message_id:
             return part
-        split = plan.split if plan.filters else ()
-        groups = prepared.groups if plan.filters else ()
-        whole = self._each(replace(base, plan=replace(base.plan, filters=(), split=split), filters=(), groups=groups), principal_id)
+        dims = {one[5] for one in prepared.versions}
+        kept = tuple(f for f, (d, _) in zip(plan.filters, prepared.filters) if d in dims)
+        filtered = len(plan.filters) > len(kept)  # by something else than the version
+        split = plan.split if filtered else ()
+        groups = prepared.groups if filtered else ()
+        whole = self._each(replace(base, plan=replace(base.plan, filters=kept, split=split),
+                                   filters=tuple(f for f in prepared.filters if f[0] in dims), groups=groups), principal_id)
         if whole.answer.message_id:
             return whole
         totals = {thing.match: value for thing, (_, value) in zip(whole.who, whole.rows)}
-        pairs = [(labels, value, totals.get(thing.match if plan.filters else ()))
+        pairs = [(labels, value, totals.get(thing.match if filtered else ()))
                  for labels, (thing, (_, value)) in zip(_labels(part.who), zip(part.who, part.rows))]
         if not pairs or not all(_is_number(value) and _is_number(total) for _, value, total in pairs):
             return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         parts = [av.exact_number(value) for _, value, _ in pairs]
         wholes = [av.exact_number(total) for *_, total in pairs]
-        others = self._all_parts(base) if plan.filters else None
+        others = self._all_parts(base) if filtered else None
         why = av.share_block([*parts, *(others or ())], wholes)
         if why:
             return self._no_share(prepared, part, why, None if split else wholes[0], principal_id)
@@ -1701,9 +1735,11 @@ class AnswerEngine:
         """Every part of the whole a filtered share is taken from (grouped by the filtered columns, no filter), so that a
         negative one outside the filter is seen; None: these columns can not be grouped by."""
         plan = base.plan
-        split = tuple(dict.fromkeys((*plan.split, *(column for column, _ in plan.filters))))
+        dims = {one[5] for one in base.versions}
+        kept = tuple(f for f, (d, _) in zip(plan.filters, base.filters) if d in dims)
+        split = tuple(dict.fromkeys((*plan.split, *(column for column, _ in plan.filters if (column, _) not in kept))))
         try:
-            every = cg.prepare(self.catalogue_now(), replace(plan, filters=(), split=split), operation_words=plan.operation)
+            every = cg.prepare(self.catalogue_now(), replace(plan, filters=kept, split=split), operation_words=plan.operation)
             found = self._each(every, self._tls.principal)
         except cg.Refused:
             return None

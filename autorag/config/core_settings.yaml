@@ -84,6 +84,8 @@ shown:
   generated_measures.day_start_hour: {min: 0, max: 23, protects: numbers, rare: true}
   generated_measures.named_days: {min: 1, max: 100, rare: true}
   generated_measures.score_group_max_range: {min: 1, max: 100000, rare: true}
+  generated_measures.version_max_values: {min: 2, max: 1000, protects: numbers, rare: true, unit: values}
+  generated_measures.version_unique_share: {min: 0.5, max: 1, decimal: true, protects: numbers, rare: true}
   generated_measures.quotient_tolerance: {min: 0, max: 0.001, decimal: true, protects: numbers, rare: true}
   generated_measures.quotient_slack: {min: 1, max: 2, decimal: true, protects: numbers, rare: true}
   generated_measures.quotient_percent_whole: {min: 1, max: 1000, protects: numbers, rare: true}
@@ -350,6 +352,10 @@ left_out:
       - generated_measures.average_words
       - generated_measures.result_words
       - generated_measures.result_description_words
+      - generated_measures.version_words
+      - generated_measures.version_run_words
+      - generated_measures.version_value_words
+      - generated_measures.version_key_words
       - generated_measures.money_words
       - generated_measures.currency_words
       - generated_measures.personal_words
