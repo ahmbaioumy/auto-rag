@@ -341,8 +341,6 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         else '<div id="connect">{}</div>'.format(connect))
     connection_step = switch_hint + connection_step
     said = str(state.get("test_result") or "")
-    if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
-        said = ""  # a card says the same when the test just worked: told once
     step_messages = (
         ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
         + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")

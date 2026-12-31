@@ -260,6 +260,11 @@ class SourcesViewTests(unittest.TestCase):
         self.assertIn('href="/admin/sources?kind=sql_server&amp;allow=1#connect"', html)  # one button: the switch
         self.assertIn('href="/admin/sources?kind=sqlite#connect"', html)  # and a plain link to a database file
 
+    def test_a_test_that_worked_is_said_outside_the_folded_connection(self) -> None:
+        card = {"id": "a", "name": "A", "dialect": "sqlite", "status_text": "UI-SOURCE-TEST-OK"}
+        html = build_page([card], [], (), {"test_result": "UI-SOURCE-TEST-OK"}, lambda key, **values: key)
+        self.assertIn('<p role="status">UI-SOURCE-TEST-OK</p>', html)
+
     def test_an_open_sql_server_states_what_can_be_connected(self) -> None:
         html = build_page([], [], (), {"sql_policy_text": "UI-SOURCE-SQL-LOCAL-ONLY"}, lambda key, **values: key,
                           kind="sql_server")
