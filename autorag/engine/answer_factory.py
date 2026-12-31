@@ -54,6 +54,12 @@ _MEMBER_ALIAS = "member_value"
 _BLANKS = ("\t", "\n", "\r", "\xa0")  # what strip() drops and SQL TRIM keeps
 _LOWER_ASCII = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 _MEMBER_COUNT_ALIAS = "member_count"
+_MEMBER_BYTES = "member_bytes"
+
+
+def _spellings(rows: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """A member read without its helper column."""
+    return [{key: value for key, value in row.items() if key != _MEMBER_BYTES} for row in rows]
 _SEPARATOR = "/"  # resource paths: source/schema/table/column
 _HIDDEN_UNREADABLE = "hidden_names_unreadable"  # internal reason code, never shown as text
 _TOKEN = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -64,7 +70,10 @@ def _member_query(table: str, column: str, dialect: str, row_filter: exp.Express
     member = exp.column(exp.to_identifier(column))
     if dialect in {"tsql", "mssql"}:
         member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
-    query = exp.select(exp.alias_(member, _MEMBER_ALIAS)).distinct().from_(mg._table_node(table))
+    selected = [exp.alias_(member, _MEMBER_ALIAS)]
+    if dialect in {"tsql", "mssql"}:  # without it DISTINCT keeps one of 'a' and 'a ': every spelling is a member of its own
+        selected.append(exp.alias_(mg._bytes_of(exp.column(exp.to_identifier(column)), False), _MEMBER_BYTES))
+    query = exp.select(*selected).distinct().from_(mg._table_node(table))
     if row_filter is not None:
         query = query.where(row_filter.copy())
     return query
@@ -73,7 +82,7 @@ def _member_query(table: str, column: str, dialect: str, row_filter: exp.Express
 def _member_count_query(table: str, column: str, dialect: str, row_filter: exp.Expression | None = None) -> exp.Select:
     member = exp.column(exp.to_identifier(column))
     if dialect in {"tsql", "mssql"}:
-        member = exp.Collate(this=member, expression=exp.Var(this=SERVER_MEMBER_COLLATION))
+        member = mg._bytes_of(member, False)
     distinct = exp.Distinct(expressions=[member])
     query = exp.select(exp.alias_(exp.Count(this=distinct), _MEMBER_COUNT_ALIAS)).from_(mg._table_node(table))
     if row_filter is not None:
@@ -199,7 +208,7 @@ def _lookup(connector: ReadOnlySqlConnector, dim: mg.Dimension, terms: Sequence[
     query = _member_query(dim.table, dim.column, connector.dialect, rows).where(
         exp.In(this=member, expressions=[exp.Placeholder(this=f"w{index}") for index in range(len(words))]))
     plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-    return connector.execute_query(plan.sql(connector.dialect), params)
+    return _spellings(connector.execute_query(plan.sql(connector.dialect), params))
 
 
 def _named(values: Sequence[str], question: str) -> list[str]:
@@ -248,7 +257,8 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             searchable_ids.add(identifier)
             dimension_columns.add((table, column))
     prepared: list[tuple[mg.Dimension, exp.Expression | None, Sequence[str]]] = []  # served from the store
-    for dim in dimensions:
+    # the column a breakdown is by is listed first: it must not lose its list to the columns before it
+    for dim in sorted(dimensions, key=lambda d: d.id not in vs.GROUPED.get()):
         table_path = _SEPARATOR.join((*((source_id,) if source_id else ()), *dim.table.split(".")))
         if not gate.check(principal_id, (table_path + _SEPARATOR + dim.column,)).allowed:
             continue  # hidden or denied column: not read at all
@@ -273,6 +283,7 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
             continue
         if over_limit:  # no list any more: only the typed words are looked up in this column
             over_ids.add(dim.id)
+            vs.CUT.set((*vs.CUT.get(), dim.id))
             prepared.append((dim, rows, ()))
             continue
         count_query = _member_count_query(dim.table, dim.column, connector.dialect, rows)
@@ -285,11 +296,12 @@ def list_members(connector: ReadOnlySqlConnector, model: mg.Model, *, gate: pg.P
                 raise mg.MemberListLimitExceeded
             over_limit = True
             over_ids.add(dim.id)
+            vs.CUT.set((*vs.CUT.get(), dim.id))
             prepared.append((dim, rows, ()))
             continue
         query = _member_query(dim.table, dim.column, connector.dialect, rows)
         plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-        raw = connector.execute_query(plan.sql(connector.dialect))
+        raw = _spellings(connector.execute_query(plan.sql(connector.dialect)))
         found += [(dim.id, value) for value in _visible_members(dim.column, raw, release, redact)]
     if prepared and question:
         service = service or ConfigService()
@@ -371,7 +383,7 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
                         continue
                     query = _member_query(table, column, connector.dialect)
                     plan = mg.Decision(True, plan=mg._quote_reserved(query), columns=(_MEMBER_ALIAS,))
-                    raw = connector.execute_query(plan.sql(connector.dialect))
+                    raw = _spellings(connector.execute_query(plan.sql(connector.dialect)))
                     # documents and notes are typed by nobody: not copied, looked up live like a column over the limit
                     long_texts = sum(len(str(row.get(_MEMBER_ALIAS))) for row in raw) > longest * len(raw)
                     if long_texts or len(raw) < count:  # the query row limit cut the list: never a part of a column as all of it
@@ -392,7 +404,7 @@ def prepare_values(connect: Callable[[list[str]], Any], snapshot: discovery.Snap
 
 def model_fingerprint(model: mg.Model) -> str:
     """sha256 of the model's canonical JSON (names and types only), the same form as `answer_model.ModelBuild.fingerprint`."""
-    return km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
+    return km.sha256_hex(km.canonical_json(mg.model_record(model)))
 
 
 def bound_metric_ids(pack: Mapping[str, Any], metric_ids: Sequence[str], metrics: Sequence[mb.MetricSpec],

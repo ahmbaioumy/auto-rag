@@ -726,6 +726,29 @@ class SourcesControllerTests(unittest.TestCase):
         service.save.assert_not_called()
         vault.delete_password.assert_not_called()
 
+    def test_a_full_windows_password_store_is_said_in_plain_words(self) -> None:
+        from autorag.engine.config import ConfigService
+        from autorag.ui.sources_pages import SourceOperationError, SourcesController
+
+        class Full(OSError):
+            winerror = 8  # what CredWrite answers when the store takes nothing more
+
+        service, vault, probe = Mock(), Mock(), Mock(return_value={"ok": True, "error_code": ""})
+        service.engine_setting.return_value = 1
+        loaded = Mock()
+        loaded.get.side_effect = lambda key: []
+        service.load.return_value = loaded
+        vault.set_password.side_effect = Full("CredWrite")
+        controller = SourcesController(service, vault=vault, probe=probe)
+        values = {"name": "Sales", "dialect": "sql_server", "server": "127.0.0.1", "database": "sales",
+                  "username": "reporter", "password": LONG_WORD}
+        with self.assertRaises(SourceOperationError) as caught:
+            controller.test_and_save(values)
+        self.assertEqual(caught.exception.message_id, "UI-SOURCE-PW-STORE-FAILED")
+        self.assertIn("Windows Credential Manager", ConfigService().get_message(caught.exception.message_id))
+        service.save.assert_not_called()
+        vault.delete_password.assert_not_called()
+
     def test_starting_a_build_keeps_the_connection_checks_and_table_choices(self) -> None:
         from autorag.ui.sources_pages import SourceOperationError, SourcesController
 
@@ -876,7 +899,8 @@ class SourcesControllerTests(unittest.TestCase):
 
         current = {"sources.sql_connections": [{"id": "sales", "name": "Sales", "dialect": "sql_server",
                                                   "server": "db", "database": "sales", "username": "reader",
-                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"]}
+                                                  "credential_id": "old"}], "sources.selected_tables": ["orders"],
+                   "sources.sql_server_enabled": True, "sources.python_tds_enabled": True}
         service, vault = Mock(), Mock()
         loaded = Mock()
         loaded.get.side_effect = lambda key: current[key]
@@ -969,6 +993,12 @@ class SourcesAdminRouteTests(unittest.TestCase):
                          admin=self.world.knowledge, sources=self.controller)
         app.state.bound_port = 8000
         self.world.web = app
+
+    def _sql_server_on(self) -> None:
+        """The admin's switch: SQL Server connections are off in a fresh installation."""
+        from autorag.engine.app_sources import sql_switch_updates
+
+        self.world.app.svc.save(sql_switch_updates(self.world.app.svc, True))
 
     def _shown(self, key: str) -> str:
         """The text as the page shows it."""
@@ -1200,6 +1230,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
 
         admin = self.world.signed_in("ada")
         self.world.app.svc.save({"sources": {"sql_connections": []}})  # one database per installation: none yet
+        self._sql_server_on()
         self.controller.vault = Mock()
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                  "server": "127.0.0.1", "database": "sales",
@@ -1214,6 +1245,7 @@ class SourcesAdminRouteTests(unittest.TestCase):
         from autorag.tests.test_app8_admin_users import _POST
 
         self.controller.probe = Mock(return_value={"ok": False, "error_code": "CONNECT"})
+        self._sql_server_on()
         admin = self.world.signed_in("ada")
         result = self.world.post(admin, "/admin/sources/connect", {"name": "Sales", "dialect": "sql_server",
                                                                      "server": "127.0.0.1", "database": "sales",

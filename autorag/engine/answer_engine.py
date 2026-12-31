@@ -51,6 +51,7 @@ from autorag.engine import policy_gate as pg
 from autorag.engine import confirm_way, dialog_way, plan_way
 from autorag.engine import refresh_contract as rc
 from autorag.engine import text_route as tr
+from autorag.engine.sql_connector import QueryTooSlow
 from autorag.engine import value_store as vs
 from autorag.engine.live_contract import LiveRefusal
 from autorag.engine.live_contract import refusal as live_refusal
@@ -86,6 +87,8 @@ MSG_WHICH_DATE = "SAY-WHICH-DATE"
 MSG_WHY_UNSUPPORTED = "MSG-SEM-28"
 MSG_NOT_UNDERSTOOD = "MSG-SEM-66"  # {words}: a wording that is not read yet (a part of a month, a left-out member)
 MSG_NO_YEAR = "MSG-SEM-67"  # {words}: a day written without its year
+MSG_QUERY_TOO_SLOW = "MSG-SQL-SLOW"
+MSG_KEY_SPELLING = "MSG-SQL-SPELLING"  # the database took longer than the set limit: the true reason, no number
 MSG_DB_UNREACHABLE = "MSG-SEM-64"  # the database can not be reached: the true reason, no number, path or name
 # answer notes (n9); texts the kit does not carry are in the app's own strings file
 MSG_LATEST_AVAILABLE = "MSG-SEM-26"  # {requested_day} {latest_day}
@@ -420,6 +423,24 @@ def _period_text(out: Answer) -> str:
             period = get_message(_DEFAULT_PERIOD, period=period)
         return period
     return get_message(_ALL_DATES)
+
+
+def _as_a_file_orders(rows: Sequence[Mapping[str, Any]], columns: Sequence[str]) -> list[Mapping[str, Any]]:
+    """Group rows in the order a database file returns them: empty first, then numbers by value, then text by its characters
+    (a capital before a small letter). A database server promises no order at all."""
+    def key(row: Mapping[str, Any]) -> list[tuple[int, Any]]:
+        out: list[tuple[int, Any]] = []
+        for name in columns:
+            value = row.get(name)
+            if value is None:
+                out.append((0, 0))
+            elif isinstance(value, (int, float, Decimal)):
+                out.append((1, value))
+            else:
+                out.append((2, str(value)))
+        return out
+
+    return sorted(rows, key=key)
 
 
 def _group_label(label: str) -> str:
@@ -1112,6 +1133,7 @@ class AnswerEngine:
             return confirmed if without_ai else self._word_calculated(confirmed, ai, self._tls.asked or question)
         vs.QUESTION.set(question)  # run-speed: the member reader looks the words of this question up
         vs.GROUPED.set(())
+        vs.CUT.set(())
         self._tls.typed = question
         not_used: list[str] = []  # onecore O4: why the AI did not lead; the note is added AFTER ask back (a note stops ask back)
 
@@ -1138,6 +1160,8 @@ class AnswerEngine:
             except Exception as error:
                 last = getattr(self._tls, "call", None) or _Call()
                 self._record_failure(principal_id, error, last)  # written down, then still raised
+                if isinstance(error, QueryTooSlow):
+                    return self._worded(Answer(ar.REFUSAL, message_id=MSG_QUERY_TOO_SLOW))
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE))
@@ -1619,6 +1643,8 @@ class AnswerEngine:
                 out, call = self._once("", principal_id, period, (), None, False, prepared)
             except Exception as error:
                 self._record_failure(principal_id, error, getattr(self._tls, "call", None) or _Call())
+                if isinstance(error, QueryTooSlow):
+                    return self._worded(Answer(ar.REFUSAL, message_id=MSG_QUERY_TOO_SLOW)), _Call()
                 if isinstance(error, EgressBlockedError) or not self._database_gone():
                     raise
                 return self._worded(Answer(ar.REFUSAL, message_id=MSG_DB_UNREACHABLE)), _Call()
@@ -1986,6 +2012,7 @@ class AnswerEngine:
         reader = self._catalogue.member_reader
         call.members = tuple(self._catalogue.members)
         vs.GROUPED.set(self._group_by_in(question)[0])
+        vs.CUT.set(())
         if first.metrics:
             self._measure_rights(first, question, principal_id, filters, call=call)  # n9 point 8: before the member read and any query
             listed = call.members
@@ -3962,7 +3989,7 @@ class AnswerEngine:
                 child_table, parent_table = (get_message("MSG-SEM-108"), get_message("MSG-SEM-109")) if link.private else (link.child_table, link.parent_table)
                 missing = "" if link.private else f"{link.child_table}.{link.child_column} -> {link.parent_table}.{link.parent_column}"
                 # a key that was unique when measured and repeats now says exactly that; "not confirmed" would be untrue
-                stopped = MSG_KEY_REPEATS if failed.kind == mg.CHECK_DUPLICATE else mg.MSG_LINK_UNCONFIRMED
+                stopped = {mg.CHECK_DUPLICATE: MSG_KEY_REPEATS, mg.CHECK_SPELLING: MSG_KEY_SPELLING}.get(failed.kind, mg.MSG_LINK_UNCONFIRMED)
                 text = get_message(
                     stopped, metric=spec.name or spec.metric_id, other=parent_table,
                     table_a=child_table, table_b=parent_table,
@@ -3977,9 +4004,16 @@ class AnswerEngine:
                 ))
             if notes != built.decision.notes:  # the numbers of rows without a partner go out with the answer
                 builds[place] = (spec, replace(built, decision=replace(built.decision, notes=notes)))
+            # a column with more values than one query returns has no full list: every unlisted value would be put together
+            # as "not known yet", so no number is shown and the true reason is said
+            if any(dimension in vs.CUT.get() and any(row.get(shown) == "MSG-SEM-24" for row in raw)
+                   for shown, dimension in zip(built.decision.columns, call.group_by)):
+                raise _Stop(Answer(ar.REFUSAL, message_id=cg.TOO_MANY, message=get_message(cg.TOO_MANY)))
             if built.decision.checks and call.live != "live":  # the check columns are read here only; they are no part of the answer
                 hidden = {check.column for check in built.decision.checks}
                 raw = [{name: value for name, value in row.items() if name not in hidden} for row in raw]
+            if call.group_by and self._connector.dialect != "sqlite":  # no statement orders groups: a file gives them by name
+                raw = _as_a_file_orders(raw, built.decision.columns[:len(call.group_by)])
             rows = self._release(raw, built.decision, grouped)
             raw, rows = self._enough_persons(built, raw, rows, call)
             if call.plan is not None:

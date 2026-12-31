@@ -53,6 +53,23 @@ class LiveSwitch:
         return {str(e.get("id") or e.get("name") or e.get("database")): e
                 for e in config.get("sources.sql_connections") or ()}
 
+    def server_off(self) -> bool:
+        """The published layer holds data of an SQL Server source while the admin's SQL Server switch is off."""
+        from autorag.engine.app_sources import server_switched_off
+
+        if not server_switched_off(self.svc.load()):
+            return False
+        record = layer_publish.served_record(self.store)
+        if record is None:
+            return False
+        used = [record["source_id"]]
+        if record["source_id"] == layer_publish.LAYER:
+            run = build_run.file_of(self.root, self.svc, "run_file")
+            used = json.loads(run.read_text(encoding="utf-8"))["sources"] if run.is_file() else []
+        entries = self._entries()
+        # a source that was removed from the settings may have been a server: refused as well
+        return any(n not in entries or readable_live(entries[n]) for n in used)
+
     def mode(self) -> str:
         """Read for every calculation: a change of the switch needs no restart and no new Build."""
         if self.svc.engine_setting("answer", "live_source") != "on":

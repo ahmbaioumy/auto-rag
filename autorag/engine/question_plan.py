@@ -101,7 +101,7 @@ def unused(question: str, form: Mapping[str, Any], entries: Sequence[Mapping[str
         if entry is None:
             continue
         table = known.get(entry["table"], {})
-        for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.split(".", 1)[-1].split("*")):
+        for text in (entry["name"], entry["table"], table.get("name", ""), *identifier.rsplit(".", 1)[-1].split("*")):
             names += _forms(text) if text else []
     names += [f["value"] for f in form["filters"] if f["value"].casefold() in question.casefold()]
     names += [w for f in form["filters"] for w in f.get("said", ())]
@@ -435,7 +435,7 @@ def lines(form: Mapping[str, Any], entries: Sequence[Mapping[str, Any]],
     elif entry.get("kind") != gm.TABLE:
         fields["x"] = _small(entry["name"])
         if entry.get("kind") == gm.PRODUCT:
-            price, quantity, *discount = entry.get("parts") or form["column"].split(".", 1)[-1].split("*")
+            price, quantity, *discount = entry.get("parts") or form["column"].rsplit(".", 1)[-1].split("*")
             if entry["name"] == get_message("CAT-PRODUCT-NAME", price=price, quantity=quantity) and not any(
                     e["table"] == table and _small(e["name"]) == get_message("ASK-AMOUNT") for e in entries):
                 fields["x"] = get_message("ASK-AMOUNT")

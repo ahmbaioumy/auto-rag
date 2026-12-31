@@ -320,6 +320,23 @@ def _contradicted(proof: ProofResult | None, current: Collection[str], chosen: M
     return out
 
 
+_FIXED_WIDTH = frozenset({"char", "nchar"})  # stored padded with spaces to the column's width
+
+
+def _server_texts(snapshot: discovery.Snapshot, types: Collection[str]) -> tuple[tuple[str, str, str], ...]:
+    """(table, column, "var" or "fixed") of every text column of a SQL Server source (metric_guards: a text means its bytes)."""
+    if snapshot.dialect == "sqlite":
+        return ()
+    found = []
+    for table in snapshot.tables:
+        name = physical_name(snapshot.dialect, table.schema_name, table.name)
+        for column in table.columns:
+            base = mg._base_type(column.type_name)  # noqa: SLF001
+            if base in types or base in ("char", "varchar", "nchar", "nvarchar", "text", "ntext", "sysname"):
+                found.append((name, column.name, "fixed" if base in _FIXED_WIDTH else "var"))
+    return tuple(found)
+
+
 def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, str], str],
                        pack: Mapping[str, Any], confirmations: Sequence[Confirmation] = (), *, config_service: ConfigService,
                        hidden_names: Collection[str] = (), evidence: JoinEvidence | None = None,
@@ -406,7 +423,8 @@ def build_answer_model(items: Sequence[km.KnowledgeItem], snapshot: discovery.Sn
     model = mg.Model(tables=tables, measures=tuple(measures), dimensions=dimensions, links=tuple(links), time_units=settings.time_units,
                      usual_ways=tuple(sorted((*c.subject.split(">", 1), c.choice) for c in confirmations
                                              if c.kind == Q_WAY and c.choice and ">" in c.subject)))
-    fingerprint = km.sha256_hex(km.canonical_json(dataclasses.asdict(model)))
+    fingerprint = km.sha256_hex(km.canonical_json(mg.model_record(model)))
+    model = dataclasses.replace(model, text_columns=_server_texts(snapshot, settings.dimension_types))
     bound = tuple(p for p in entries if p.subject in proven and any(m.id == p.subject for m in measures))
     built = {m.id for m in measures}
     generated = tuple(s for s in made.specs if s.state == gm.WAITING or gm._formula_names(s.formula) <= built)  # noqa: SLF001

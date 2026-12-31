@@ -210,7 +210,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                web: Mapping[str, Any] | None = None,
                view_id: str = "", progress_poll_sec: int | None = None, kind: str = "", add: bool = False,
                pdf_folder: str = "", pdf_files: Sequence[Mapping[str, Any]] = (),
-                pdf_selected: Sequence[str] = (), pdf_error: str = "", edit_tables: bool = False) -> str:
+                pdf_selected: Sequence[str] = (), pdf_error: str = "", edit_tables: bool = False, allow: bool = False) -> str:
     t = lambda key, **values: escape(messages(key, **values))
     values = form_values or {}
     # the caller says what is ticked (all of them until a choice is saved); nothing named = nothing ticked
@@ -305,6 +305,10 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
                                                             t("UI-SOURCE-REMOVE")))
     removal = "<section><h2>{}</h2>{}</section>".format(t("UI-SOURCE-REMOVE-HEADING"), "".join(removals)) if removals else ""
 
+    # SQL Server off while a server is saved: said once, with the way to the one button that allows it
+    switch_hint = '<p role="status">{} <a href="/admin/sources?kind=sql_server#connect">{}</a></p>'.format(
+        t("UI-SOURCE-SQL-LOCKED"), t("UI-SOURCE-SQL-SWITCH-LINK")) if locked and kind != "sql_server" and any(
+        str(item.get("dialect") or "") == "sql_server" for item in connections) else ""
     # the connect area: folded away behind "Add" or "Change" once a connection exists
     choice_rows = (("database", "UI-SOURCE-KIND-DATABASE"), ("excel", "UI-SOURCE-KIND-EXCEL")) if not kind else (
         ("sql_server", "UI-SOURCE-KIND-SQL"), ("sqlite", "UI-SOURCE-KIND-SQLITE")) if kind == "database" else ()
@@ -314,10 +318,17 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     if kind == "excel":
         connect = _excel_panel(state, csrf, t, messages)
     elif kind == "sql_server":
-        connect = "<p>{}</p>{}".format(
-            t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")),
-            ('<p><a class="button-link secondary" href="/admin/sources?kind=sqlite#connect">{}</a></p>'.format(
-                t("UI-SOURCE-KIND-SQLITE")) if locked else sql_form))
+        if not locked:
+            below = sql_form
+        elif allow:  # asked once more before anything changes
+            below = ('<p><strong>{}</strong></p><form method="post" action="/admin/model/sql-server">{}'
+                     '<input type="hidden" name="sql_server_enabled" value="on"><input type="hidden" name="back" value="sources">'
+                     '<button class="source-primary">{}</button></form><p><a href="/admin/sources">{}</a></p>').format(
+                t("UI-SOURCE-SQL-ALLOW-CONFIRM"), csrf, t("UI-SOURCE-SQL-ALLOW-YES"), t("UI-SOURCE-SQL-ALLOW-NO"))
+        else:  # the one button; only the full administrator reaches this page
+            below = '<p><a class="button-link source-primary" href="/admin/sources?kind=sql_server&amp;allow=1#connect">{}</a></p>'.format(
+                t("UI-SOURCE-SQL-SWITCH-LINK"))
+        connect = "<p>{}</p>{}".format(t(str(state.get("sql_policy_text") or "UI-SOURCE-SQL-LOCAL-ONLY")), below)
     elif kind == "sqlite":
         connect = sqlite_form
     elif kind == "database":
@@ -327,7 +338,10 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     connection_step = ('<details><summary><span class="mark done">✓ {}</span> — {}</summary>{}{}</details>'.format(
         t("UI-SOURCE-CONNECTION-DONE"), t("UI-SOURCE-CHANGE"), "".join(cards), "") if connections and not (add or kind or edit_id)
         else '<div id="connect">{}</div>'.format(connect))
+    connection_step = switch_hint + connection_step
     said = str(state.get("test_result") or "")
+    if said == "UI-SOURCE-TEST-OK" and any(str(item.get("status_text") or "") == said for item in connections):
+        said = ""  # a card says the same when the test just worked: told once
     step_messages = (
         ("<p role=\"status\">{}</p>".format(t(said)) if said else "")
         + ("<p role=\"status\">{}</p>".format(t("UI-SOURCE-SAVED")) if state.get("saved") else "")
@@ -381,7 +395,8 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
             t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
             escape(search), edit_field, t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
             t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
-            '<p role="alert">{}</p>'.format(t("UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
+            '<p role="alert">{}</p>'.format(t("MSG-REP-CLI-locked" if state.get("table_error") == "MSG-REP-CLI-locked"
+                                              else "UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     if connections and not (add or kind or edit_id):
         if state.get("tables_saved") and not edit_tables:
             tables_step = ('<details><summary><span class="mark done">✓ {}</span> — '

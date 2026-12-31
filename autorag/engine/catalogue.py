@@ -307,7 +307,8 @@ class Prepared:
         inner.set("limit", None)
         *groups, _, value = built.decision.columns
         checks = [check.column for check in built.decision.checks]
-        picked = [exp.column(name, quoted=True) for name in groups]
+        texts = mg.text_outputs(inner)
+        picked = [mg.marked_text(exp.column(name, quoted=True), texts.get(name)) for name in groups]
         if self.plan.things:  # a row without the thing's key is no thing; no row at all gives no figure, never a made 0
             counted: exp.Expression = exp.not_(exp.Is(this=exp.column(built.decision.columns[-2], quoted=True),
                                                       expression=exp.Null()))

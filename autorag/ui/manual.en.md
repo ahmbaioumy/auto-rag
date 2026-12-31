@@ -43,10 +43,16 @@ Open “Data sources”. Follow the steps on the page.
 - Enter a “Connection name” and the “Database file path”.
 - Select “Test and save”. Wait for “Connection works and the account cannot write.”
 
-This version connects a database file on this computer. To check it again later, select “Test again”.
+To check it again later, select “Test again”.
 
 <!-- JOINER: sql-server:start -->
-Coming later: connecting a “SQL Server”. It is switched off in this version.
+### Connect a SQL Server on this computer
+
+- Under “Database type”, select “SQL Server”.
+- The first time, select “Allow SQL Server on this PC”, then “Yes, allow it”. Only the administrator can do this. The same switch is on the “Settings” page, where it can be switched off again.
+- Enter the connection details and the password of an account that can only read, then select “Test and save”.
+
+Only a SQL Server on this computer can be connected. A SQL Server elsewhere in the company network is refused. While the switch is off, the app does not connect, build, update or answer from a SQL Server.
 <!-- JOINER: sql-server:end -->
 
 ### Choose tables

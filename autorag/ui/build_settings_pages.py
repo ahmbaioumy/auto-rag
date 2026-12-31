@@ -23,6 +23,7 @@ from autorag.engine import core_options, live_switch
 from autorag.engine.core_options import Rule
 from autorag.tools.config_loader import shared_yaml
 from autorag.ui.admin_pages import AdminContext, done, guard, _escape, _hidden, _t
+from autorag.ui.model_pages import sql_switch_form
 
 _TEXTS = Path(__file__).with_name("core_settings_texts.yaml")
 _SETTINGS = Path(__file__).with_name("settings.proposal.yaml")
@@ -333,6 +334,7 @@ def start_page(ctx: AdminContext, request: Request) -> str:
     tiles.append((f"{_BASE}/file", _t(ctx, "CORE-GROUP-FILE"), _t(ctx, "CORE-TILE-FILE")))
     body.append('<div class="tiles">{}</div>'.format("".join(
         '<a class="tile" href="{}"><strong>{}</strong><span class="muted">{}</span></a>'.format(*tile) for tile in tiles)))
+    body.append(sql_switch_form(ctx, _escape(request.cookies.get("csrf", ""))))
     return "".join(body)
 
 

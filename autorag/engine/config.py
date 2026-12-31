@@ -531,6 +531,14 @@ class ConfigService:
             raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
         return spec["default"]
 
+    def setting_spec(self, dotted_key: str) -> dict[str, Any]:
+        """The schema entry of a setting (label, help, default ...), the caller's own copy."""
+        group, key = dotted_key.split(".", 1)
+        spec = self._schema.get(group, {}).get(key)
+        if not isinstance(spec, dict):
+            raise ConfigError(self.get_message("MSG-CFG-16", dotted_key=dotted_key))
+        return own_copy(spec)
+
     def sql_allowed_functions(self) -> frozenset[str]:
         """Return the normalized SQL function allowlist from g1_config.yaml."""
         g1_cfg = load_proof_config(_G1_PATHS_CONFIG)

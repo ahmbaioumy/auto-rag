@@ -1,0 +1,24 @@
+# The invented shop of scripts/demo/data.py (dates, empty values, whole numbers, capital letters), in the core check's form.
+no_rights_question: "How many orders are there?"
+update:
+  table: order_lines
+  sql_apply: "INSERT INTO order_lines (line_id, order_id, product_id, sale_date, quantity, sales_amount) VALUES (999999, 1, 1, '2026-06-30', 2, 50)"
+  question: "How many order lines are there?"
+  sql_check: "SELECT COUNT(*) FROM order_lines"
+sentences:
+  - {id: sh-s01, expect: number, text: "How many orders?", sql: "SELECT COUNT(*) FROM orders"}
+  - {id: sh-s02, expect: number, text: "How many shops?", sql: "SELECT COUNT(*) FROM shops"}
+  - {id: sh-s03, expect: number, text: "How many products?", sql: "SELECT COUNT(*) FROM products"}
+  - {id: sh-s04, expect: number, text: "Total quantity?", sql: "SELECT SUM(quantity) FROM order_lines"}
+  - {id: sh-s05, expect: number, text: "Total sales amount?", sql: "SELECT SUM(sales_amount) FROM order_lines"}
+  - {id: sh-s06, expect: number, text: "Largest quantity?", sql: "SELECT MAX(quantity) FROM order_lines"}
+  - {id: sh-s07, expect: number, text: "Total sales amount in March 2025?", sql: "SELECT SUM(sales_amount) FROM order_lines WHERE sale_date >= '2025-03-01' AND sale_date < '2025-04-01'"}
+  - {id: sh-s08, expect: number, text: "Total quantity in 2025?", sql: "SELECT SUM(quantity) FROM order_lines WHERE sale_date >= '2025-01-01' AND sale_date < '2026-01-01'"}
+  - {id: sh-s09, expect: number, text: "How many orders were there in March 2025?", sql: "SELECT COUNT(*) FROM orders WHERE order_date >= '2025-03-01' AND order_date < '2025-04-01'"}
+  - {id: sh-s10, expect: number, text: "How many returns?", sql: "SELECT COUNT(*) FROM returns"}
+  - {id: sh-s11, expect: refused, text: "What was total customer satisfaction in March 2025?"}
+  - {id: sh-s12, expect: refused, text: "Total marketing budget?"}
+followups:
+  - {id: sh-f01, expect: number, text: "How many orders are there?", sql: "SELECT COUNT(*) FROM orders"}
+  - {id: sh-f02, expect: number, text: "And in March 2025?", sql: "SELECT COUNT(*) FROM orders WHERE order_date >= '2025-03-01' AND order_date < '2025-04-01'"}
+  - {id: sh-f03, expect: number, text: "And in April 2025?", sql: "SELECT COUNT(*) FROM orders WHERE order_date >= '2025-04-01' AND order_date < '2025-05-01'"}

@@ -124,12 +124,15 @@ def _run_connection(ns: argparse.Namespace, svc: ConfigService, cfg: EngineConfi
     audit = AuditStore(_audit_path(ns.audit_db, svc))
     username = str(item.get("username") or "")
     try:
-        secret = ReadOnlySqlConnector.fetch_vault_secret(
-            service_name=str(svc.engine_setting("discovery_report", "keyring_service")),
-            username=username,
-            config_service=svc,
-            audit_store=audit,
-        )
+        def secret() -> str:  # read again for every connection, never held
+            return ReadOnlySqlConnector.fetch_vault_secret(
+                service_name=str(svc.engine_setting("discovery_report", "keyring_service")),
+                username=username,
+                config_service=svc,
+                audit_store=audit,
+            )
+
+        secret()
     except CredentialVaultError as exc:
         _say(out, str(exc))
         return 2

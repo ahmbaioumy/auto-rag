@@ -10,8 +10,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import app_sources
 from autorag.engine.ai_path import admin_choice, save_choices, setting_entry, stored_choice
-from autorag.ui.admin_pages import AdminContext, done, guard
+from autorag.engine.config import ConfigError
+from autorag.ui.admin_pages import AdminContext, done, guard, refused
 from autorag.ui.server import _escape, _text
 
 
@@ -255,6 +257,25 @@ def _answer_switch(ctx: AdminContext, csrf: str) -> str:
                 _t(ctx, "UI-ADMIN-AI-ANSWERS-SAVE"))
 
 
+_SQL_SWITCH = "sources.sql_server_enabled"
+_SQL_FIELD = "sql_server_enabled"
+
+
+def sql_switch_form(ctx: AdminContext, csrf: str) -> str:
+    """The admin's one SQL Server switch: the group "Data sources" of the settings page."""
+    spec = ctx.config.setting_spec(_SQL_SWITCH)
+    now = bool(ctx.config.load().get(_SQL_SWITCH))
+    said = {True: "UI-ADMIN-AI-ON", False: "UI-ADMIN-AI-OFF"}
+    options = "".join('<option value="{}"{}>{}</option>'.format(
+        "on" if value else "off", " selected" if value is now else "", _t(ctx, said[value])) for value in (True, False))
+    return ('<section id="sql-server"><h2>{}</h2><form method="post" action="/admin/model/sql-server">'
+            '<input type="hidden" name="csrf_token" value="{}"><p><label>{} <select name="{}">{}</select></label><br>{} {}'
+            '</p><button>{}</button></form></section>').format(
+        _t(ctx, "UI-SOURCES-PAGE"), csrf, _escape(spec["admin_label"]), _SQL_FIELD, options, _escape(spec["help"]),
+        _t(ctx, "UI-ADMIN-AI-DEFAULT", default=_text(ctx.config, said[bool(spec["default"])]),
+           recommended=_text(ctx.config, said[bool(spec["recommended"])])), _t(ctx, "UI-SAVE"))
+
+
 async def model_body(ctx: AdminContext, request: Request, notice: str = "") -> str:
     if ctx.model is None:
         return "<h1>{}</h1><p>{}</p>".format(_t(ctx, "UI-ADMIN-MODEL"), _t(ctx, "UI-ADMIN-MODEL-UNAVAILABLE"))
@@ -454,6 +475,27 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         result = ctx.page(await model_body(ctx, request, notice), 400)
         ctx.keep_session(result, token)
         return result
+
+    @app.post("/admin/model/sql-server")
+    async def save_sql_switch(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        choice = data.get(_SQL_FIELD)
+        if choice not in ("on", "off"):
+            return refused(ctx, request, token, "UI-REQUEST-REFUSED", 403)
+        on = choice == "on"
+        try:
+            await run_in_threadpool(ctx.config.save, app_sources.sql_switch_updates(ctx.config, on))
+        except ConfigError:
+            return refused(ctx, request, token, "UI-SETTINGS-NOT-SAVED", 409)
+        ctx.auth.audit_admin_action(admin, "setting_change", "{}={}".format(_SQL_SWITCH, choice))
+        if ctx.sources is not None:
+            await run_in_threadpool(ctx.sources.server_switch_changed, on)
+        if data.get("back") == "sources":  # the button of step 2 "Connect your data": on to the connection form
+            return done(ctx, token, "/admin/sources?kind=sql_server#connect")
+        return done(ctx, token, "/admin/core-settings#sql-server")
 
     @app.post("/admin/model/answers")
     async def save_answer_choice(request: Request) -> Response:

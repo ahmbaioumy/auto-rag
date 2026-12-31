@@ -46,6 +46,26 @@ EXECUTE_PERM_SQL = (
     "SELECT 'EXECUTE' AS permission_name, "
     "HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'EXECUTE') AS has_permission;"
 )
+# Rights given below the database level (a schema, a table, a view, a column, a procedure) are not in the two answers above.
+# One query over all of the database's own objects; it gives a row only for a right this login holds. Every object is asked,
+# not only the tables in use: a login that may change any of them is refused like one that may change the database.
+_QUOTED_OBJECT = "QUOTENAME(SCHEMA_NAME(o.schema_id)) + '.' + QUOTENAME(o.name)"
+OBJECT_PERMS_SQL = (
+    "SELECT DISTINCT found.permission_name, 1 AS has_permission FROM ("
+    "SELECT p.permission_name FROM sys.schemas AS s "
+    "CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('EXECUTE')) AS p(permission_name) "
+    "WHERE EXISTS (SELECT 1 FROM sys.objects AS o WHERE o.schema_id = s.schema_id AND o.is_ms_shipped = 0) "
+    "AND HAS_PERMS_BY_NAME(QUOTENAME(s.name), 'SCHEMA', p.permission_name) = 1 "
+    "UNION ALL SELECT p.permission_name FROM sys.objects AS o "
+    "CROSS JOIN (VALUES ('INSERT'), ('UPDATE'), ('DELETE'), ('ALTER'), ('EXECUTE')) AS p(permission_name) "
+    "WHERE o.is_ms_shipped = 0 AND ((o.type IN ('U', 'V') AND p.permission_name <> 'EXECUTE') "
+    "OR (o.type IN ('P', 'PC', 'X') AND p.permission_name IN ('EXECUTE', 'ALTER'))) "
+    f"AND HAS_PERMS_BY_NAME({_QUOTED_OBJECT}, 'OBJECT', p.permission_name) = 1 "
+    "UNION ALL SELECT 'UPDATE' AS permission_name FROM sys.columns AS c JOIN sys.objects AS o ON o.object_id = c.object_id "
+    "WHERE o.is_ms_shipped = 0 AND o.type IN ('U', 'V') "
+    f"AND HAS_PERMS_BY_NAME({_QUOTED_OBJECT}, 'OBJECT', 'UPDATE', c.name, 'COLUMN') = 1"
+    ") AS found;"
+)
 ENCRYPT_OPTION_SQL = "SELECT CONNECTIONPROPERTY('encrypt_option') AS encrypt_option;"
 
 
@@ -81,6 +101,13 @@ class ConnectorSecurityError(PermissionError):
     """Raised when a connector violates read-only, least-privilege, or disabled-feature policy."""
 
 
+def _switched_off_error(svc: ConfigService) -> ConnectorSecurityError:
+    """The refusal while SQL Server is switched off; its message id is what the daily update reports as the reason."""
+    error = ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+    error.message_id = "MSG-REP-CLI-locked"  # type: ignore[attr-defined]
+    return error
+
+
 class CredentialVaultError(RuntimeError):
     """Raised when the OS credential vault is locked or unavailable (MSG-ACC-04)."""
 
@@ -88,8 +115,29 @@ class CredentialVaultError(RuntimeError):
 _FAILURE_KINDS = {"AUTHENTICATION_FAILED": "credentials", "CERTIFICATE_VERIFY_FAILED": "certificate"}
 
 
+class QueryTooSlow(TimeoutError):
+    """A statement that was stopped because it ran longer than sources.query_timeout_sec."""
+
+
+def _on_the_clock(executor: Any, timeout: float,
+                  statement: Callable[[float, list[bool]], list[dict[str, Any]]]) -> list[dict[str, Any]]:
+    """Run one statement; a failure after its time limit is a slow statement, however the driver words it."""
+    deadline = time.monotonic() + float(timeout)
+    sent: list[bool] = []  # filled once the database was reached: a failure before that is not a slow statement
+    try:
+        return statement(deadline, sent)
+    except (EgressBlockedError, ConnectorSecurityError, QueryTooSlow):
+        raise
+    except Exception as exc:
+        if sent and time.monotonic() >= deadline and executor._egress_guard.is_healthy():
+            raise QueryTooSlow(executor._config_service.get_message("MSG-SQL-31")) from exc
+        raise
+
+
 def _connection_error_code(exc: Exception, config_service: ConfigService | None = None) -> str:
     """Return a safe category for the admin source test; never return a driver message."""
+    if getattr(exc, "error_code", None):  # a refusal of this app that already says which it is
+        return str(exc.error_code)
     cause = getattr(exc, "orig", None)
     text_value = (str(exc) + " " + str(cause or "")).casefold()
     svc = config_service or ConfigService()
@@ -157,7 +205,9 @@ def check_sqlserver_least_privilege(
                 if config_service is not None
                 else get_message("MSG-SQL-01", perm=perm)
             )
-            raise ConnectorSecurityError(msg)
+            error = ConnectorSecurityError(msg)
+            error.error_code = "WRITE_PERMISSION"  # type: ignore[attr-defined]  # the admin reads "may change data"
+            raise error
         if perm == "SELECT" and has_perm:
             saw_select = True
 
@@ -219,7 +269,8 @@ class SqliteSqlAlchemyExecutor:
 
     def _verify_sqlserver_conn(self, conn: Any) -> None:
         conn.execute(text("SELECT 1")).scalar()
-        perm_rows = conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all()
+        perm_rows = list(conn.execute(text(HAS_PERMS_BY_NAME_SQL)).mappings().all())
+        perm_rows += list(conn.execute(text(OBJECT_PERMS_SQL)).mappings().all())
         check_sqlserver_least_privilege(perm_rows, config_service=self._config_service)
 
     def _probe(self) -> _ProbeResult:
@@ -248,7 +299,11 @@ class SqliteSqlAlchemyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
-        deadline = time.monotonic() + float(timeout)
+        return _on_the_clock(self, timeout, lambda deadline, sent: self._run_statement(
+            sql, params, timeout, max_rows, deadline, sent))
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       deadline: float, sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._engine.connect() as conn:
             if self._dialect != "sqlite":
@@ -263,6 +318,7 @@ class SqliteSqlAlchemyExecutor:
                     lambda: 1 if (time.monotonic() > deadline or not self._egress_guard.is_healthy()) else 0,
                     steps,
                 )
+            sent.append(True)
             try:
                 exec_conn = (
                     conn if self._dialect == "sqlite" else conn.execution_options(timeout=float(timeout))
@@ -286,7 +342,7 @@ class SqliteSqlAlchemyExecutor:
             self._egress_guard.ensure_healthy()
         if time.monotonic() > deadline:
             rows.clear()
-            raise TimeoutError(self._config_service.get_message("MSG-SQL-31"))
+            raise QueryTooSlow(self._config_service.get_message("MSG-SQL-31"))
         return rows
 
     def _execute_fixed(self, sql: str, timeout: float) -> list[dict[str, Any]]:
@@ -401,7 +457,7 @@ class TdsReadOnlyExecutor:
         port: int,
         database: str,
         username: str,
-        password: str | None,
+        password: str | Callable[[], str | None] | None,
         tls_cafile: str | Path | None,
         expected_hostname: str,
         config: EngineConfig,
@@ -441,6 +497,9 @@ class TdsReadOnlyExecutor:
                 pinned_ip = self._host
         else:
             pinned_ip = self._egress_guard.resolve_host_ipv4(self._host, self._port)
+        # the address the name really leads to, not the name: until OWNER-SQL-02 only a server on this computer
+        if not ipaddress.ip_address(pinned_ip).is_loopback and not is_owner_sql_02_verified(self._config_service):
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-32", server=self._host))
         with LoopbackForwarder(
             pinned_ip,
             self._port,
@@ -457,7 +516,7 @@ class TdsReadOnlyExecutor:
                 server_hostname=self._expected_hostname,
                 cafile=self._tls_cafile,
                 user=self._username,
-                password=self._password,
+                password=self._password() if callable(self._password) else self._password,
                 database=self._database,
                 login_timeout=login_timeout,
                 timeout=timeout,
@@ -485,8 +544,12 @@ class TdsReadOnlyExecutor:
             exec_rows = [
                 {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
             ]
+            cur.execute(OBJECT_PERMS_SQL)
+            object_rows = [
+                {"permission_name": r[0], "has_permission": r[1]} for r in cur.fetchall()
+            ]
             check_sqlserver_least_privilege(
-                perm_rows + exec_rows, config_service=self._config_service
+                perm_rows + exec_rows + object_rows, config_service=self._config_service
             )
             cur.execute(ENCRYPT_OPTION_SQL)
             enc_rows = cur.fetchall()
@@ -522,6 +585,10 @@ class TdsReadOnlyExecutor:
         *,
         max_rows: int | None = None,
     ) -> list[dict[str, Any]]:
+        return _on_the_clock(self, timeout, lambda _deadline, sent: self._run_statement(sql, params, timeout, max_rows, sent))
+
+    def _run_statement(self, sql: str, params: Mapping[str, Any] | None, timeout: float, max_rows: int | None,
+                       sent: list[bool]) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
         with self._open_connection(timeout) as conn:
             self._verify_connection(conn)
@@ -529,6 +596,7 @@ class TdsReadOnlyExecutor:
             if self.on_open is not None:
                 self.on_open(conn.close)
             cur = conn.cursor()
+            sent.append(True)
             try:
                 self.snapshot_used = False
                 if self.snapshot_of:  # only where every database already allows it: the app changes no setting
@@ -581,6 +649,7 @@ class ReadOnlySqlConnector:
         audit_store: AuditStore | None = None,
         principal_checked: bool = False,
         executor: _SqlExecutor | None = None,
+        live_switch_off: Callable[[], bool] | None = None,
     ) -> None:
         svc = config_service or ConfigService()
         if not isinstance(config, EngineConfig):
@@ -601,6 +670,7 @@ class ReadOnlySqlConnector:
         self._allowed_tables = tuple(allowed_tables)
         self._config_service = svc
         self._config = config
+        self._live_switch_off = live_switch_off
         self._audit_store = audit_store
         # Always starts unchecked until verified against the live connection.
         self._principal_checked = False
@@ -625,6 +695,18 @@ class ReadOnlySqlConnector:
     @property
     def dialect(self) -> str:
         return self._dialect
+
+    def server_switched_off(self) -> bool:
+        """A SQL Server connector while SQL Server connections are off, also when switched off after it was made."""
+        if self._dialect == "sqlite":
+            return False
+        if not bool(self._config.get("sources.sql_server_enabled")):
+            return True
+        return self._live_switch_off is not None and self._live_switch_off()
+
+    def _require_switched_on(self) -> None:
+        if self.server_switched_off():
+            raise _switched_off_error(self._config_service)
 
     @property
     def allowed_tables(self) -> tuple[str, ...]:
@@ -713,7 +795,7 @@ class ReadOnlySqlConnector:
         host: str,
         database: str,
         username: str,
-        password: str | None = None,
+        password: str | Callable[[], str | None] | None = None,
         allowed_tables: Collection[str],
         port: int | None = None,
         tls_cafile: str | Path | None = None,
@@ -743,7 +825,7 @@ class ReadOnlySqlConnector:
                         "reason": "sources.sql_server_enabled is false",
                     },
                 )
-            raise ConnectorSecurityError(svc.get_message("MSG-SQL-04"))
+            raise _switched_off_error(svc)
         if not (
             bool(cfg.get("sources.python_tds_enabled"))
             and str(cfg.get("sources.sql_driver")) == "python-tds"
@@ -813,6 +895,7 @@ class ReadOnlySqlConnector:
             audit_store=audit_store,
             principal_checked=False,
             executor=executor,
+            live_switch_off=lambda: not bool(svc.load().get("sources.sql_server_enabled")),
         )
 
     @staticmethod
@@ -859,8 +942,7 @@ class ReadOnlySqlConnector:
         self._egress_guard.ensure_healthy()
         self._connection_verified = False
         try:
-            if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-                raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+            self._require_switched_on()
 
             probe = self._executor._probe()  # noqa: SLF001
             self._egress_guard.ensure_healthy()
@@ -973,8 +1055,7 @@ class ReadOnlySqlConnector:
             raise ConnectorSecurityError(
                 self._config_service.get_message("MSG-SQL-07", error_type="verification_required")
             )
-        if self._dialect != "sqlite" and not bool(self._config.get("sources.sql_server_enabled")):
-            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-04"))
+        self._require_switched_on()
         guarded = validate_and_bound_sql(
             sql,
             allowed_tables=self._allowed_tables,
@@ -1000,6 +1081,9 @@ class ReadOnlySqlConnector:
                 details={"correlation_id": correlation_id, "reason": "EGRESS_HALTED"},
             )
             raise
+        if self.server_switched_off():  # switched off while the statement ran: its rows are not handed on
+            rows.clear()
+            self._require_switched_on()
         # The engine works on the real, typed rows. Masking happens where rows are SHOWN/EXPORTED/LOGGED/sent to a
         # model: audit.release_rows (by column class), never inside the connector.
         halted: EgressBlockedError | None = None

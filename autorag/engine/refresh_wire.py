@@ -623,6 +623,14 @@ class LayerUpdates:
             made = Update("failed", "UI-UPDATE-NO-MODEL")
             _save(self.root, status="failed", last_run_at=_now(), error={"key": made.key, "values": {}})
             return made
+        from autorag.engine.app_sources import server_switched_off
+
+        config = self.svc.load()
+        if server_switched_off(config) and any(str(e.get("dialect") or "") == "sql_server"
+                                               for e in config.get("sources.sql_connections") or ()):
+            made = Update("failed", "UI-SOURCE-SQL-LOCKED")
+            _save(self.root, status="failed", last_run_at=_now(), error={"key": made.key, "values": {}})
+            return made
         with source_operation_lock(self.store), LEASE.build():
             return update_layer(self.root, svc=self.svc, sources=self.sources, adapter=adapter, publish=self.publish,
                                 cancelled=cancelled, files=self.files(), audit=self.audit)

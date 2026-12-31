@@ -426,6 +426,9 @@ class FakeTsql:
         if self.fail_when is not None and self.fail_when(sql):
             raise RuntimeError(f"driver failure with value {_SECRET_EMAIL}")
         low = sql.lower()
+        for topic, found in (("sys.synonyms", "synonym_rows"), ("sys.computed_columns", "computed_rows"), ("sys.tables", "external_rows")):
+            if topic in low:
+                return self._page(getattr(self, found, []), sql, "oid")
         if "sys.foreign_keys" in low:
             return self._page(self.fk_rows, sql, "oid")
         if "sys.index_columns" in low:
@@ -1389,6 +1392,34 @@ class EngineBoundaryTests(unittest.TestCase):
             text = py.read_text(encoding="utf-8")
             self.assertNotIn("g2_answer_key", text, py.name)
             self.assertNotIn("fixtures", text, py.name)
+
+
+class NothingLeavesTheComputerTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.cfg = _cfg(auto={"excluded_tables": ["ops_scratch"]}, auth={"users_table": "app_users"}, sql_server=True)
+
+    def test_external_table_and_function_column_are_never_selected_and_are_named(self) -> None:
+        fake = _tsql_world()
+        fake.external_rows = [{"oid": 20, "external_name": "cust"}]
+        fake.computed_rows = [{"oid": 10, "computed_name": "amount", "def": "([dbo].[f_rate]([order_id]))"}]
+        fake.synonym_rows = [{"oid": 60, "synonym_schema": "dbo", "synonym_name": "far", "base": "[srv].[db].[dbo].[t]"}]
+        fake.defs[40] = "CREATE VIEW dbo.v_readable AS SELECT a FROM OPENQUERY(srv, 'select 1')"
+        snap = _tsql_scan(fake, self.cfg)
+        self.assertEqual({t.name for t in snap.tables}, {"orders"})
+        self.assertNotIn("amount", [c.name for c in snap.tables[0].columns])
+        reads = [q for q in fake.statements if "FROM [dbo]." in q]
+        self.assertFalse([q for q in reads if "[cust]" in q or "[amount]" in q], reads)
+        found = {(b.reason_id, b.table, b.column) for b in snap.blind_spots}
+        self.assertLessEqual({("external_table_not_read", "cust", None), ("computed_column_calls_function", "orders", "amount"),
+                              ("remote_object_not_read", "far", None), ("remote_object_not_read", "v_readable", None)}, found)
+
+    def test_a_catalogue_that_cannot_be_read_closes_the_scan(self) -> None:
+        for topic in ("external_name", "sys.synonyms", "sys.computed_columns"):
+            fake = _tsql_world()
+            fake.fail_when = lambda sql, topic=topic: topic in sql
+            with self.assertRaises(ConfigError, msg=topic):
+                _tsql_scan(fake, self.cfg)
+            self.assertFalse([q for q in fake.statements if "FROM [dbo]." in q])
 
 
 if __name__ == "__main__":

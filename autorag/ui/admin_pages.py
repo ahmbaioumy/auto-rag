@@ -501,7 +501,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
                 reason_id = classify_update_failure(failed.failure_kind, failed.message_id)
                 reason = _text(ctx.config, reason_id, error_id=failed.message_id or "MSG-REF-04",
                                items=", ".join(failed.changed_items))
-                action = _text(ctx.config, classify_update_action(failed.failure_kind),
+                action = _text(ctx.config, classify_update_action(failed.failure_kind, failed.message_id),
                                error_id=failed.message_id or "MSG-REF-04")
                 source_name = next((str(entry.get("name") or entry.get("id"))
                                     for entry in (ctx.config.load().get("sources.sql_connections") or ())
