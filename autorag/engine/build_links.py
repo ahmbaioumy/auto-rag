@@ -129,9 +129,11 @@ def undeclared(topic, packages, facts, settings) -> tuple[list[Link], int]:
         keys = [tuple(by_id[c] for c in key.columns if c in by_id) for key in package.payload.keys
                 if len(key.columns) > 1 or key.kind == "primary" and [by_id.get(c, "").casefold() for c in key.columns] != ["id"]]
         if not keys and not package.payload.keys:
-            # no key is declared (a file): pairs of columns the topic also names, if neither is a key alone
+            # no key is declared (a file): a column the topic also names that carries the list's own name (its record
+            # number), and pairs of shared columns; the data decides below: unique in the list, or no link
             shared = [c.resource.name for c in package.payload.columns if _fitting(topic.canonicals, package, c.resource.name)]
-            keys = list(combinations(shared, 2))
+            own = _norm(name).rstrip("s")
+            keys = [(k,) for k in shared if own and own in _norm(k)] + list(combinations(shared, 2))
         same = {c.resource.name.casefold() for m in topic.members for c in m.package.payload.columns}
         for key in keys:
             if len(key) == 1 and {n.casefold() for n in by_id.values()} & same - {key[0].casefold()}:

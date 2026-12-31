@@ -39,6 +39,7 @@ from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
 from autorag.engine import layer_publish
+from autorag.engine import live_switch
 from autorag.engine import refresh_wire
 from autorag.engine import catalogue as cg
 from autorag.engine import wording
@@ -178,6 +179,7 @@ class Answers:
         """Atomically swap the engine; the answer-use counter retires its connector after old questions finish."""
         with self._lock:
             previous = self._engine
+            engine.live = self._live
             self._engine, self._entry, self._source = engine, entrypoint, source
             self._generation = generation if generation is not None else self._store_generation()
             self._pair_version += 1
@@ -255,8 +257,15 @@ class Answers:
         self._asked_under: collections.OrderedDict[tuple[str, str], frozenset[str]] = collections.OrderedDict()
         self._retired_connectors: dict[int, Any] = {}
         self._active_answer_uses: dict[int, int] = {}
+        self._live: Any = None  # live_switch.LiveSwitch, given to every engine that answers
         self._ai: Any = None  # ai-wire: the app's AiRunner (None = the calculated path only, as before)
         self.report_rule: Any = None  # (question, principal, engine) -> answer by an approved report rule, else None
+
+    def use_live(self, switch: Any) -> None:
+        with self._lock:
+            self._live = switch
+            if self._engine is not None:
+                self._engine.live = switch
 
     def attach_ai(self, runner: Any) -> None:
         """ai-wire W1: the AI loop leads on whichever engine answers (a swapped engine included: the loop is built per question
@@ -1422,18 +1431,25 @@ class AdminKnowledge:
         return confirm_source_review(self._svc, store=self.store, source_id=self.source_id, expected_fingerprint=fingerprint)
 
 
-def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
-                  publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
-    """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
+def configured_sources(parts: Any, data_root: Path, protected_roots: Any) -> Callable[[], list[Any]]:
+    """The configured databases as the Build reads them; asked each time, so a changed settings file counts at once."""
     def sources() -> list[Any]:
         config, found = parts.config_service.load(), []
         for entry in config.get("sources.sql_connections") or ():
             try:
                 found.append(src.knowledge_source(config, parts.config_service, audit=parts.audit, egress=parts.egress,
                                                   entry=entry, data_root=data_root, protected_roots=protected_roots))
-            except src.SourceRefused:  # a file that is gone: the update names it as not read
+            except src.SourceRefused:  # a file that is gone: the reader of this list names it as not read
                 pass
         return found
+
+    return sources
+
+
+def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
+                  publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
+    """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
+    sources = configured_sources(parts, data_root, protected_roots)
 
     def files() -> list[Path]:
         state = controller.state()
@@ -1602,6 +1618,9 @@ class WebServer:
                                          knowledge=lambda: self.app.state.admin_context.knowledge)
         rules.store = parts.store
         self.app.state.rule_pages = rules
+        parts.answers.use_live(live_switch.LiveSwitch(  # the admin's one switch: figures from the source or the layer
+            data_root, svc=parts.config_service, store=parts.store,
+            sources=configured_sources(parts, data_root, protected_roots)))
         parts.answers.report_rule = lambda question, principal, engine: report_rules.answer(
             question, principal, engine, parts.store, words) if parts.config_service.engine_setting(
             "report_rules", "enabled") is True else None

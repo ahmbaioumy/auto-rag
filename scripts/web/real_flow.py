@@ -1079,7 +1079,7 @@ class Flow:
                 self.setup(kill_first_build=job == "life")
                 if not self.published:
                     pass
-                elif job in ("chat", "months"):
+                elif job in ("chat", "months", "chat-live"):  # chat-live: real_live.py
                     self.chat()
                     if job == "chat":
                         self.model_faults()

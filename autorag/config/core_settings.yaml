@@ -116,6 +116,7 @@ shown:
   generated_measures.group_distinct_share: {min: 1, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
   generated_measures.group_max_length: {min: 1, max: 1000, protects: privacy, rare: true, unit: letters}
   generated_measures.address_value_share: {min: 0, max: 100, protects: privacy, rare: true, decimal: true, unit: share, scale: 0.01}
+  answer.live_source: {choices: ['on', 'off'], protects: numbers}
   answer.max_empty_value_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
   answer.stock_lookback_days: {min: 1, max: 366, protects: numbers, unit: days}
   answer.stock_missing_refuse_share: {min: 0, max: 100, protects: numbers, decimal: true, unit: share, scale: 0.01}
