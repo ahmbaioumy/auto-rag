@@ -644,6 +644,16 @@ class Flow:
         page.fill("#known-number", str(known))
         page.fill("#known-unit", "count")
         self.press(page, "form[action='/admin/setup/own-number'] button:not([name=reading_question])", SLOW)
+        # an app that is not sure of its reading asks the admin which one is meant and compares after that choice
+        offered = page.locator("input[name=reading_question]")
+        if offered.count():
+            values = [offered.nth(n).get_attribute("value") or "" for n in range(offered.count())]
+            print("OWN NUMBER asked which reading: " + " | ".join(values)[:600], flush=True)
+            meant = [n for n, value in enumerate(values) if "units of shipment" in value and "March 2025" in value
+                     and not value.startswith("No")]
+            if meant:
+                offered.nth(meant[0]).check()
+                self.press(page, "form[action='/admin/setup/own-number'] button", SLOW)
         said = page.locator("main").inner_text()
         self.shot(page, "41-own-number")
         self.ok("step 4: the own number is the same", rs.text("UI-FLOW-NUMBER-SAME") in said and rs.shows(said, known), said[:500])
