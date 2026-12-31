@@ -322,6 +322,9 @@ def compile_live(approved: ApprovedMap, tables: dict[str, SourceTable], members:
     if ask.start is not None:
         where += [f"kp.{name[date_id]} >= {_day(ask.start)}", f"kp.{name[date_id]} < {_day(ask.end)}"]
     for column_id, comparison, value in ask.filters:
+        if comparison == "filled":
+            where.append(f"{of(column_id)} IS NOT NULL")
+            continue
         if comparison not in ("=", "!=", "<", "<=", ">", ">="):
             raise refusal("PLAN_UNSUPPORTED")
         if is_text(column_id):

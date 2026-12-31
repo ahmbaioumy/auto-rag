@@ -42,8 +42,13 @@ _STORED_NUMBER = re.compile(r"-?\d+(\.\d+)?")
 _TRUTHS = {"true": "1", "yes": "1", "1": "1", "false": "0", "no": "0", "0": "0"}
 
 
+FILLED = "filled"  # a condition without a value: the column is not empty (COUNT of a column)
+
+
 def shown(value: str, op: str = "=") -> str:
     """A filter's value as it is said beside the figure: the comparison goes with it."""
+    if op == FILLED:
+        return get_message("CAT-FILLED")
     return value if op == "=" else f"{COMPARISONS[op]} {value}"
 TEXT_TYPES = _TEXT_TYPES = frozenset({"text", "varchar", "nvarchar", "char", "nchar", "ntext"})  # types that hold words
 _PLAN_ID = "plan_figure"
@@ -132,7 +137,7 @@ def read_plan(raw: Mapping[str, Any]) -> Plan:
     pairs, typed, compare = [], [], []
     for item in filters:
         if (not isinstance(item, Mapping) or not isinstance(item.get("column"), str) or not isinstance(item.get("value"), str)
-                or set(item) - _FILTER_KEYS or item.get("op", "=") not in tuple(COMPARISONS)):
+                or set(item) - _FILTER_KEYS or item.get("op", "=") not in (*COMPARISONS, FILLED)):
             raise Refused(BAD_FORM)  # a part that is not understood is never dropped: the whole form is refused
         pairs.append((item["column"], item["value"]))
         if item.get("op", "=") != "=":
@@ -642,7 +647,9 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
             raise Refused(GROUP, name=other.name)
         base = str(other.column_type).split("(")[0].strip().lower()
         value, is_number = asked[name].strip(), base not in _TEXT_TYPES
-        if name in typed:
+        if op == FILLED:
+            value, is_number = "", False
+        elif name in typed:
             value, kind = typed[name]
             if kind == _NUMBER and not is_number:
                 raise Refused(BAD_FORM)
@@ -665,7 +672,7 @@ def prepare(catalogue: Any, plan: Plan, *, operation_words: str = "") -> Prepare
                 needed.append((other.table, other.column))
         if is_number:
             literal[found] = (value, True)
-        elif name in typed:
+        elif name in typed or op == FILLED:  # named by its column, never looked up as a member
             literal[found] = (value, False)
         topic = getattr(catalogue, "topic", None)
         places = topic.scales.get((other.table, other.column), 0) if topic else 0

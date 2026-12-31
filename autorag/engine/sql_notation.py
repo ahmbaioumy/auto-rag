@@ -450,6 +450,7 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     if len(figures) != 1:
         raise _Reject("unsupported_shape")
     figure = used(figures[0])
+    counted_filled = ""
     if table == relation_of(""):
         rows_of, row_grain = card.table_id or card.name, card.row_grain
     else:
@@ -485,11 +486,11 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
             operation, column_id = ("rows", rows_of) if far else ("different", selected.id)
         elif isinstance(argument, exp.Column):
             selected = bind(argument)
-            if selected.nullable:
-                raise _Reject("nullable_count")
             if not row_grain:
                 raise _Reject("bad_type")
             operation, column_id = "rows", rows_of
+            if selected.nullable:
+                counted_filled = selected.id  # COUNT(column): the rows that have a value in it
         else:
             raise _Reject("unsupported_shape")
     else:
@@ -649,6 +650,8 @@ def _translate(text: str, card: Relation, max_chars: int) -> tuple[cg.Plan, tupl
     if where:
         used(where)
         comparison(where.this)
+    if counted_filled and not any(item["column"] == counted_filled for item in filters):  # a condition on it says so already
+        filters.append({"column": counted_filled, "value": "", "op": cg.FILLED})
     year, month = periods.get(exp.Year, 0), periods.get(exp.Month, 0)
     months: tuple[str, str] | None = None
     day = periods.get(exp.Day, 0)

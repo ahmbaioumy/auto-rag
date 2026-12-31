@@ -105,7 +105,7 @@ def planted(pages: Pages, url: str, work: Path, fixture) -> None:
     expect("wrong condition limit", "quick calls", "Differs from your report")
     expect("wrong column", "caller talk time", "Differs from your report")
     expect("old saved result", "waiting seconds", "Differs from your report")
-    expect("a count the app cannot calculate is said on its card", "talk entries", "cannot count")
+    expect("wrong saved count", "talk entries", "Differs from your report")
     groups = [text for text in said if "number of rows" in text.casefold() and "Answer" in text]
     print(f"QUESTIONS for the 200 equal formulas: {len(groups)}", flush=True)
     if len(groups) != 1:

@@ -197,6 +197,8 @@ def _combined(rule, values: list):
         def arithmetic(tree):
             if "part" in tree:
                 return values[tree["part"]]
+            if "const" in tree:  # a number written in the formula
+                return Decimal(tree["const"])
             left, right = arithmetic(tree["left"]), arithmetic(tree["right"])
             if left is None or right is None:
                 return None
