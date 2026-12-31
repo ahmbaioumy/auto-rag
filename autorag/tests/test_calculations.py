@@ -98,12 +98,17 @@ def test_a_ratio_over_month_tables_and_over_a_link(tmp_path_factory):
     try:
         _check(app, "SELECT SUM(amount) * 1.0 / COUNT(DISTINCT order_id) FROM orders WHERE YEAR(order_date) = 2024",
                "SELECT SUM(amount) * 1.0 / COUNT(DISTINCT order_id) FROM every_order WHERE order_date >= '2024-01-01'")
-        _check(app, "SELECT SUM(o.amount) * 1.0 / COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id "
-                    "WHERE c.town = 'Corvale'",
-               "SELECT SUM(o.amount) * 1.0 / COUNT(*) FROM every_order o JOIN customers c ON o.customer_id = c.customer_id "
-               "WHERE c.town = 'Corvale'")
+        # persons' amounts over month tables, kept by a column of the persons: the plain way refuses, so does this one
+        _refused(app, "SELECT SUM(o.amount) * 1.0 / COUNT(*) FROM orders o JOIN customers c ON o.customer_id = c.customer_id "
+                      "WHERE c.town = 'Corvale'", "CAT-REFUSE-TOO-FEW")
     finally:
         world.close()
+
+
+def test_a_ratio_over_a_link(phones):
+    _check(phones, "SELECT SUM(c.talk_seconds) * 1.0 / COUNT(*) FROM calls c JOIN teams t ON c.team_id = t.team_id "
+                   "WHERE t.team_name = 'Birch'",
+           "SELECT SUM(talk_seconds) * 1.0 / COUNT(*) FROM calls WHERE team_id = 2")
 
 
 def test_a_closed_column_closes_the_calculation(phones):

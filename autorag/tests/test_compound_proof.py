@@ -65,6 +65,12 @@ def _ran(bakery, statement: str):
     if made[0] != "plan":
         return None, made[1]
     kind, statements = made[1], made[2]
+    if kind == "calc":  # several figures put together
+        formula = made[3]
+        form, joins = confirm_way._pairs(made)[0]  # noqa: SLF001
+        out, rows = way.figures(confirm_way.Reading(form, tuple(joins), "", (), kind, tuple(statements), formula.top,
+                                                    formula.low, formula), user)
+        return (None, out.message_id) if out.message_id else (rows, "")
     top, low = statements[0][0].get("top", 0), bool(statements[0][0].get("low"))
     forms = [{k: v for k, v in f.items() if k != "low"} for f, _ in statements]
     if kind in ("share", "parts"):
@@ -152,13 +158,24 @@ def test_an_id_is_shown_with_its_name(bakery):
     assert {labels[0]: int(value) for labels, value in rows} == expected
 
 
+@pytest.mark.parametrize("statement, by_hand", [  # calculations of several figures, worked out again by the database
+    ("SELECT COUNT(CASE WHEN b.kind = 'rye' OR b.kind = 'oat' THEN 1 END) / COUNT(*) FROM north_bakes b",
+     "SELECT AVG(kind IN ('rye', 'oat')) FROM north_bakes"),
+    ("SELECT SUM(CASE WHEN b.kind = 'rye' THEN 2 ELSE 0 END) / COUNT(*) FROM north_bakes b",
+     "SELECT AVG(CASE WHEN kind = 'rye' THEN 2.0 ELSE 0 END) FROM north_bakes"),
+    ("SELECT COUNT(CASE WHEN b.kind = 'rye' THEN 1 END) / COUNT(b.loaves) FROM north_bakes b",
+     "SELECT AVG(kind = 'rye') FROM north_bakes"),
+])
+def test_a_calculation_of_several_figures_is_the_database_s(bakery, statement, by_hand):
+    rows, why = _ran(bakery, statement)
+    assert rows is not None, (statement, why)
+    assert float(rows[0][1]) == pytest.approx(float(_database(bakery[0], by_hand)[0][0])), statement
+
+
 @pytest.mark.parametrize("statement", [
     "SELECT COUNT(*) FROM north_bakes b UNION ALL SELECT SUM(b.loaves) FROM north_bakes b",
     "SELECT COUNT(*) FROM north_bakes b WHERE b.kind = 'rye' UNION ALL SELECT COUNT(*) FROM north_bakes b "
     "WHERE b.loaves > 3",
-    "SELECT COUNT(CASE WHEN b.kind = 'rye' OR b.kind = 'oat' THEN 1 END) / COUNT(*) FROM north_bakes b",
-    "SELECT SUM(CASE WHEN b.kind = 'rye' THEN 2 ELSE 0 END) / COUNT(*) FROM north_bakes b",
-    "SELECT COUNT(CASE WHEN b.kind = 'rye' THEN 1 END) / COUNT(b.loaves) FROM north_bakes b",
     "SELECT COUNT(*) FROM north_bakes b UNION ALL SELECT COUNT(*) FROM south_bakes b UNION ALL SELECT COUNT(*) FROM shops s",
 ])
 def test_a_broken_statement_gives_no_figure(bakery, statement):
