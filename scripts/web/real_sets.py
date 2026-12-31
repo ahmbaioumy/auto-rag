@@ -5,12 +5,17 @@ in real_flow.py. Then the app's own start runs once more in this process with a 
 engine, the published layer and the AI are the app's, the judging is scripts/bench/chatmeasure.py's.
 
     python scripts/web/real_sets.py car_retails|beer_factory|books|superstore|topic|third OUTPUT-FOLDER 8b SQLITE-DIR
+    python scripts/web/real_sets.py cc_a|cc_b|telecom|food|fintech|market OUTPUT-FOLDER 8b ANY-DIR
+
+The last line are the invented companies of scripts/fields; scripts/fields/report.py adds their results up PER FIELD.
+SETS_LIMIT=N asks only the first N questions (a proof that data, keys and walk work, never a score).
 """
 from __future__ import annotations
 
 import collections
 import json
 import os
+import re
 import shutil
 import sqlite3
 import statistics
@@ -28,7 +33,12 @@ sys.path[:0] = [str(rf.ROOT), str(rf.ROOT / "scripts" / "bench")]
 
 def question_set(name: str, sqlite_dir: Path, work: Path) -> tuple[list[dict], list[Path]]:
     """(questions, the database files the app connects)."""
+    from scripts.fields import sets as fields
+
     bench = rf.ROOT / "scripts" / "bench"
+    if name in fields.COMPANIES:
+        rows, path = fields.build(name, work)
+        return rows, [path]
     if name == "third":
         import chatmeasure as C
 
@@ -59,6 +69,21 @@ def question_set(name: str, sqlite_dir: Path, work: Path) -> tuple[list[dict], l
 
 class Sets(rf.Flow):
     most_questions = 400
+    company = None  # a module of scripts/fields: the walk then answers identity and "state" questions as is true of its data
+
+    def own_pick(self, page, title: str) -> str | None:
+        if self.company is None:
+            return None
+        said = page.locator("main article").first.inner_text()
+        named = [t for t in self.company_tables if re.search(rf"\b{t}\b", said)]
+        column = re.match(r'Can "([^"]+)" tell', title)
+        if column and page.locator("button[name=choice][value=no]").count():
+            true_key = bool(named) and all(self.company.KEYS.get(t) == column[1] for t in named)
+            print(f"IDENTITY {column[1]} in {named}: {'yes' if true_key else 'no'}", flush=True)
+            return f"button[name=choice][value={'yes' if true_key else 'no'}]"
+        if page.locator("button[name=choice][value=snapshot]").count() and named and set(named) <= set(self.company.STATES):
+            return "button[name=choice][value=snapshot]"
+        return None
 
     def __init__(self, out: Path, size: str, files: list[Path]) -> None:
         super().__init__(out, size)
@@ -163,13 +188,14 @@ def measure(parts, rows: list[dict], files: list[Path], name: str, out: Path) ->
         return str(row["id"])
 
     records = []
-    for row in rows:
+    for row in rows[:int(os.environ.get("SETS_LIMIT") or len(rows))]:
         try:
             if name == "topic":
                 kind, key, doubt = row["kind"], row["key"], ""
             else:
                 kind = R._sql_kind(row)  # noqa: SLF001
                 key, doubt = R._key(files[0], row)  # noqa: SLF001
+            doubt = row.get("doubtful_key") or doubt
             if doubt:
                 raise RuntimeError(f"doubtful key: {doubt}")
             if name != "topic" and kind == "answer":
@@ -205,10 +231,14 @@ def _keep_log(out: Path) -> None:
 def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
     from playwright.sync_api import sync_playwright
 
+    from scripts.fields import sets as fields
+
     work = out / "work"
     work.mkdir(parents=True, exist_ok=True)
     rows, files = question_set(name, sqlite_dir, work)
     flow = Sets(out, size, files)
+    if name in fields.COMPANIES:
+        flow.company, flow.company_tables = fields.company(name), list(fields.generate(name))
     try:
         flow.install()
         with sync_playwright() as pw:
@@ -221,6 +251,8 @@ def main(name: str, out: Path, size: str, sqlite_dir: Path) -> int:
         flow.run.write()
         _keep_log(out)  # also when the layer could not be made: the reason is in it
     red = [s["step"] for s in flow.run.steps if not s["works"]]
+    if name in fields.COMPANIES:  # that check names a column of the walk's own database
+        red = [step for step in red if step != "the personal column is listed as private"]
     print("SETUP RED " + json.dumps(red), flush=True)
     if not flow.published:
         print(f"SET {name}: the app could not carry it: no published figures (see the steps above)", flush=True)

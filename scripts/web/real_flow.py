@@ -460,6 +460,7 @@ class Flow:
                     pick = "button[name=choice][value=same]"
                 elif page.locator("button[name=choice][value=both]").count():  # no line replaces another one
                     pick = "button[name=choice][value=both]"
+                pick = self.own_pick(page, title) or pick
                 self.press(page, pick, 120_000)
             clicks += 1
             if page.locator("input[name=confirmed]").count():
@@ -494,6 +495,10 @@ class Flow:
         body = self.go(page, REVIEW + "/private")
         self.shot(page, "33-private-columns")
         self.ok("the personal column is listed as private", "contact_email" in body, body[:400])
+
+    def own_pick(self, page, title: str) -> str | None:
+        """A walk on other data says here what is true of it; None: the choice above."""
+        return None
 
     def why_no_figures(self) -> None:
         """For the log only: the app's own reason (its log line) and, for counts, what did not add up (invented data)."""
