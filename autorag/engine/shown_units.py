@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
+from datetime import timedelta
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
@@ -12,7 +13,7 @@ from autorag.engine import language
 
 _FIGURE = r"-?\d[\d,]*(?:\.\d+)?"
 _LINE = re.compile(rf"(.*: )?({_FIGURE})")  # a percentage, a date or a text is no line of a figure
-_MINUTE = 60
+_SECOND, _MINUTE, _HOUR = timedelta(seconds=1), timedelta(minutes=1), timedelta(hours=1)
 
 
 def confirmed(group: Any, mappings: Any, listed: Mapping[str, str]) -> dict[str, str]:
@@ -49,11 +50,11 @@ def same(units: Any) -> str:
 def _clock(figure: str) -> str:
     seconds = Decimal(figure.replace(",", ""))
     whole = int(abs(seconds).to_integral_value(rounding=ROUND_HALF_UP))
-    if abs(seconds) < _MINUTE:
+    if abs(seconds) < _MINUTE // _SECOND:
         return ""
-    hours, rest = divmod(whole, _MINUTE * _MINUTE)
+    hours, rest = divmod(timedelta(seconds=whole), _HOUR)
     minutes, left = divmod(rest, _MINUTE)
-    return f" ({'-' if seconds < 0 else ''}{hours}:{minutes:02}:{left:02})"
+    return f" ({'-' if seconds < 0 else ''}{hours}:{minutes:02}:{left // _SECOND:02})"
 
 
 def beside(figure: str, unit: str) -> str:

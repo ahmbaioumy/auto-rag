@@ -66,7 +66,7 @@ def test_a_published_column_answers_with_the_confirmed_unit_and_the_same_figure(
         for operation, column in ((gm.OP_SUM, "calls.wait_seconds"), (gm.ROWS, "calls")):
             answers[name, operation] = engine.calculate(
                 {"operation": operation, "column": column, "filters": [], "split": [], "top": 0, "year": 2025,
-                 "month": 0}, "ann")
+                 "month": 1}, "ann")
     case.doCleanups()
     for operation in (gm.OP_SUM, gm.ROWS):
         plain, united = answers["without", operation], answers["with", operation]
@@ -89,9 +89,9 @@ def test_the_card_the_list_how_i_got_this_and_the_copy_carry_the_unit():
 def test_a_changed_unit_asks_again_only_that_row(tmp_path):
     service = review(tmp_path)
     entries = (entry("Wait", value_type="int", description=None), entry("Price", value_type="int", description=None))
-    service.stage_upload(csv_rows("item,unit\nWait,seconds\nPrice,AED\n"), entries, actor_id="a")
+    service.stage_upload(csv_rows("item,description,example,unit\nWait,,,seconds\nPrice,,,AED\n"), entries, actor_id="a")
     service.submit({n: ("take", seen(service, entries, n)) for n in (1, 2)}, entries, actor_id="a")
-    service.stage_upload(csv_rows("item,unit\nWait,minutes\nPrice,AED\n"), entries, actor_id="a", replace=True)
+    service.stage_upload(csv_rows("item,description,example,unit\nWait,,,minutes\nPrice,,,AED\n"), entries, actor_id="a", replace=True)
     current, compared, _chosen = service.review(entries)
     assert [row.group for row in compared.rows] == ["changed", "unchanged"]
     assert [e.unit for e in current] == [MetadataField(value=v, approved=True) for v in ("seconds", "AED")]
