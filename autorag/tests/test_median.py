@@ -2,14 +2,15 @@
 out a second time by sorting the rows SQL returns."""
 from __future__ import annotations
 
+import datetime as _dt
 import sqlite3
 from contextlib import closing
 from decimal import Decimal
 
-from autorag.engine import calc
+from autorag.engine import calc, shapes
 from autorag.tests.test_confirm_way import _ask, _click, _figures
 from autorag.tests.test_calculations import bakery, phones  # noqa: F401
-from autorag.tests.test_shapes import _closed, _database, _ran
+from autorag.tests.test_shapes import _check, _closed, _database, _ran
 
 
 def _by_hand(app, sql: str, share: int = 50) -> dict:
@@ -87,3 +88,35 @@ def test_the_answer_says_that_it_is_the_middle_value_and_of_what(bakery):
         got = _figures(last)
     want = _by_hand(bakery, "SELECT sold FROM bakes WHERE shop = 'Hill'", 90)[()]
     assert round(Decimal(str(got[0])), 2) == round(want, 2)
+
+
+# ---- what the model writes besides the taught forms (seen in run 52882544648) -------------------------------------------------
+
+def test_a_condition_that_is_true_of_every_row_changes_nothing(bakery):
+    _check(bakery, "SELECT SUM(CASE WHEN sold >= 100 THEN 1 ELSE 0 END) * 100.0 / NULLIF(SUM(CASE WHEN sold IS NOT NULL "
+                   "THEN 1 ELSE 0 END), 0) FROM bakes", "SELECT SUM(sold >= 100) * 100.0 / COUNT(*) FROM bakes")
+
+
+def test_over_after_the_running_total_and_months_kept_as_first_days(tmp_path_factory):
+    def costs(db):
+        db.execute("CREATE TABLE cost_lines (line_id INTEGER PRIMARY KEY, month DATE NOT NULL, amount INTEGER NOT NULL)")
+        db.executemany("INSERT INTO cost_lines VALUES (?,?,?)",
+                       [(i, f"2025-{(i - 1) % 12 + 1:02d}-01", 100 + i * 7 % 53) for i in range(1, 37)])
+
+    world, app = _database(tmp_path_factory, "costs", costs)
+    try:
+        running = "SELECT m, SUM(s) OVER (ORDER BY m) FROM (SELECT month AS m, SUM(amount) AS s FROM cost_lines GROUP BY 1)"
+        _check(app, "SELECT RUNNING_TOTAL(SUM(amount)) OVER (ORDER BY month) FROM cost_lines GROUP BY month", running)
+        three = ("WITH d AS (SELECT month, SUM(amount) AS s FROM cost_lines GROUP BY 1) SELECT a.month, AVG(b.s) FROM d a "
+                 "JOIN d b ON b.month BETWEEN date(a.month, '-2 months') AND a.month GROUP BY a.month HAVING COUNT(*) = 3")
+        _check(app, "SELECT DATE_OF(month), ROLLING_AVG(SUM(amount), 3) FROM cost_lines GROUP BY DATE_OF(month)", three)
+        got, why, _ = _ran(app, "SELECT RUNNING_TOTAL(SUM(amount)) OVER (ORDER BY month DESC) FROM cost_lines GROUP BY month")
+        assert got is None, got
+    finally:
+        world.close()
+
+
+def test_today_less_an_interval_is_the_day_counted_by_the_program():
+    today = _dt.date(2026, 3, 20)
+    said = shapes.marked("SELECT COUNT(*) FROM t WHERE d >= CURRENT_DATE - INTERVAL '14 days'", today=today)
+    assert said.endswith("d >= '2026-03-06'"), said

@@ -214,9 +214,25 @@ class _Reader:
     def column(self, node: exp.Expression) -> Any:
         return self.columns.get(node.name.casefold()) if isinstance(node, exp.Column) else None
 
+    def said_empty_never(self, condition: exp.Expression | None) -> exp.Expression | None:
+        """`condition` without "x IS NOT NULL" for a column that is never empty (true of every row)."""
+        if isinstance(condition, exp.Paren):
+            inner = self.said_empty_never(condition.this)
+            return condition if inner is condition.this else inner
+        if isinstance(condition, exp.And):
+            left, right = self.said_empty_never(condition.this), self.said_empty_never(condition.expression)
+            if left is condition.this and right is condition.expression:
+                return condition
+            return right if left is None else left if right is None else exp.and_(left.copy(), right.copy(), wrap=True)
+        if isinstance(condition, exp.Not) and isinstance(condition.this, exp.Is) and isinstance(condition.this.this, exp.Column) \
+                and isinstance(condition.this.expression, exp.Null) and condition.this.this.name.casefold() in self.whole:
+            return None
+        return condition
+
     def leaf(self, figure: exp.Expression, own: exp.Expression | None = None, value: exp.Expression | None = None,
              rank: Decimal | None = None) -> tuple:
-        conditions = [c for c in (self.where, own) if c is not None]
+        own = self.said_empty_never(own)
+        conditions = [c for c in (self.said_empty_never(self.where), own) if c is not None]
         alternatives = _alternatives(exp.and_(*(c.copy() for c in conditions), wrap=True)) if conditions else [[]]
         terms = _terms(alternatives, self.whole) if conditions else [(1, [])]
         if (len(alternatives) > 1 or len(terms) != 1) and not isinstance(figure, (exp.Count, exp.Sum)):
@@ -235,6 +251,8 @@ class _Reader:
             one.set("limit", None)
             made.append((sign, compound._written(one)))  # noqa: SLF001
         said = own if own is not None else (self.where if self.special else None)
+        if said is not None:
+            said = self.said_empty_never(said)
         if own is not None and self.special:
             said = exp.and_(self.where.copy(), own.copy(), wrap=True)
         leaf = Leaf(tuple(made), own is not None, said.sql() if said is not None else "", rank)
@@ -419,7 +437,7 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
     if len(figures) != 1:
         return None
     figure = _unwrapped(figures[0])
-    window, figure = _window(tree, figure)
+    window, figure = _window(tree, figure, columns)
     reader = _Reader(tree, columns)
     plain = isinstance(figure, _AGGREGATES)
     if plain and not reader.special and window is None:
@@ -444,12 +462,32 @@ def take(sql: str, columns: Mapping[str, Any]) -> Formula | None:
     return Formula(made, tuple(reader.leaves), percent, top, low, tuple(reader.empties), window)
 
 
-def _window(select: exp.Select, figure: exp.Expression) -> tuple[int | None, exp.Expression]:
+def _in_order(window: exp.Window) -> bool:
+    """A window over the whole result in rising order, from the first row to this one: nothing that changes the figure."""
+    said, spec = window.args.get("order"), window.args.get("spec")
+    if window.args.get("partition_by") or said is None or any(o.args.get("desc") for o in said.expressions):
+        return False
+    return spec is None or str(spec.args.get("start")).upper() == "UNBOUNDED" \
+        and str(spec.args.get("end")).upper().replace(" ", "") == "CURRENTROW"
+
+
+def _window(select: exp.Select, figure: exp.Expression, columns: Mapping[str, Any]) -> tuple[int | None, exp.Expression]:
     """RUNNING_TOTAL(figure) or ROLLING_AVG(figure, n) of figures by day, week or month."""
+    if isinstance(figure, exp.Window) and _in_order(figure):  # "OVER (ORDER BY the period)" says what the two words say
+        figure = figure.this
     if not isinstance(figure, exp.Anonymous) or str(figure.this).upper() not in ("RUNNING_TOTAL", "ROLLING_AVG"):
         return None, figure
     running, said = str(figure.this).upper() == "RUNNING_TOTAL", figure.expressions
     group = select.args.get("group")
+    if group and len(group.expressions) == 1 and isinstance(group.expressions[0], exp.Column):  # grouped by the date itself
+        date = columns.get(group.expressions[0].name.casefold())
+        if date is not None and date.date:
+            day = _derived("dayof_0_0", group.expressions[0], group.expressions[0])
+            for item in list(select.expressions):
+                if isinstance(item, exp.Column) and item.name.casefold() == date.name.casefold():
+                    item.replace(day.copy())
+            group.set("expressions", [day])
+            select.set("order", None)
     pieces = [g for g in (group.expressions if group else ()) if isinstance(g, exp.Anonymous) and str(g.this) == mg.GAP
               and g.expressions[0].name.split("_")[0] in ("dayof", "weekof", "monthof")]
     if len(said) != (1 if running else 2) or len(pieces) != 1 or len(group.expressions) != 1:
@@ -470,6 +508,8 @@ def windowed(rows: list, window: int, piece: str) -> tuple[list, int]:
             made.append((labels, total))
         return made, 0
     found = {_dt.date.fromisoformat(labels[0]): value for labels, value in ordered}
+    if piece == "dayof" and _monthly(found):  # figures kept by month, written as the first day of each
+        piece = "monthof"
 
     def back(day: _dt.date, steps: int) -> _dt.date:
         if piece == "monthof":
@@ -484,6 +524,10 @@ def windowed(rows: list, window: int, piece: str) -> tuple[list, int]:
         if all(v is not None for v in values):
             made.append((labels, sum(values, Decimal(0)) / window))
     return made, len(ordered) - len(made)
+
+
+def _monthly(days: Any) -> bool:
+    return len(days) > 1 and all(day.day == 1 for day in days)
 
 
 def _ranking(select: exp.Select, figure: exp.Expression) -> tuple[int, bool]:
@@ -755,6 +799,8 @@ def days_named(reading: Any, rows: tuple, answer: Any, service: Any) -> Any:
     try:
         found = {_dt.date.fromisoformat(str(labels[0])) for labels, _ in rows}
     except ValueError:
+        return answer
+    if _monthly(found):
         return answer
     first, last = min(found), max(found)
     if reading.form.get("from"):  # the period asked for, its end not included
