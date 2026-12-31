@@ -647,6 +647,17 @@ def _majority(word: OCRWord) -> str:
     return ""
 
 
+def _pieces(words: tuple[OCRWord, ...], *, line_tolerance: int, gap_ratio: float) -> set[int]:
+    """The words with another number close beside them on their line: each may be one part of a printed number."""
+    found: set[int] = set()
+    for line in group_lines(words, line_tolerance=line_tolerance):
+        for left, right in zip(line, line[1:]):
+            if right.left - (left.left + left.width) <= gap_ratio * max(left.height, right.height) \
+                    and all(any(ch.isdigit() for ch in word.text) for word in (left, right)):
+                found.update((id(left), id(right)))
+    return found
+
+
 def cut_reading(image, word: OCRWord, *, svc, percent: int, border: int,
                 stop: Callable[[], bool] | None = None) -> str:
     """One number cut out of the page, made larger and read once more as a single line."""
@@ -664,16 +675,18 @@ def cut_reading(image, word: OCRWord, *, svc, percent: int, border: int,
 
 def propose(image, words: Iterable[OCRWord], *, svc, stop: Callable[[], bool] | None = None) -> tuple[OCRWord, ...]:
     """Where the page readings differ in one of them only, the number is cut out and read once more. Only when that
-    reading gives the same number, and no unread mark stands beside it, is it offered to the admin filled in. The word
+    reading gives the same number, no unread mark stands beside it and no other number stands close by, is it offered to the admin filled in. The word
     stays unsure: the admin looks at the picture and decides."""
     words = tuple(words)
     percent = int(_setting(svc, "ocr_cut_reading_percent"))
     if not percent:
         return words
     border = int(_setting(svc, "ocr_cut_reading_border_px"))
+    pieces = _pieces(words, line_tolerance=int(_setting(svc, "ocr_line_tolerance_px")),
+                     gap_ratio=float(_setting(svc, "ocr_split_gap_ratio")))
     found: dict[int, str] = {}
     for index, word in enumerate(words):
-        value = _majority(word) if word.unsure == "readings_differ" else ""
+        value = _majority(word) if word.unsure == "readings_differ" and id(word) not in pieces else ""
         if not value:
             continue
         again = cut_reading(image, word, svc=svc, percent=percent, border=border, stop=stop)

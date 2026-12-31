@@ -252,7 +252,7 @@ def proposals(words, truth) -> tuple[int, list[tuple[str, str]]]:
 
 
 # The rule for proposals was chosen on the pages of QUALITIES. These were not looked at before it was fixed.
-UNSEEN = {"clean": (20000, 400), "medium": (21000, 200), "bad": (22000, 200)}
+UNSEEN = {"clean": (30000, 400), "medium": (31000, 200), "bad": (32000, 200), "dense": (33000, 10)}
 CUTS = (150, 250)  # one number cut out of the page and read once more, at these sizes (percent)
 
 
@@ -344,7 +344,8 @@ def measure_classes(output: Path, part: str) -> None:
     reach = float(svc.engine_setting("sources_admin", "ocr_ink_reach_ratio"))
     further = ocr_reader.parse_readings(str(svc.engine_setting("sources_admin", "ocr_extra_readings")))
     if part == "dense":
-        pages = [(index, None) for index in range(23000, 23010)]
+        first_page, count = UNSEEN[part]
+        pages = [(index, None) for index in range(first_page, first_page + count)]
     else:
         kind = next(q for q in QUALITIES if q[0].startswith(part))[0]
         first_page, count = UNSEEN[part]
@@ -359,7 +360,9 @@ def measure_classes(output: Path, part: str) -> None:
         first = ocr_reader.read_scaled(image, svc=svc, percent=percent_first, page_mode=mode)
         others = [ocr_reader.read_scaled(image, svc=svc, percent=size, page_mode=m) for size, m in further]
         judged = ocr_reader.mark_ink_beside(image, ocr_reader.judge_words(first, others, **settings), reach=reach)
-        wrong_sure += len(score(judged, truth, settings["minimum_confidence"])[0])
+        for expected, got in score(judged, truth, settings["minimum_confidence"])[0]:
+            wrong_sure += 1
+            print(f"WRONGSURE [{part}] page {index}: printed {expected!r} read {got!r}")
         count, wrong = proposals(ocr_reader.propose(image, judged, svc=svc), truth)
         proposed += count
         proposed_wrong += [(index, *item) for item in wrong]

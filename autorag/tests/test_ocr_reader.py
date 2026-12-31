@@ -599,7 +599,8 @@ def test_a_value_is_proposed_only_when_one_reading_differs_and_the_cut_out_confi
 
     class Settings:
         def engine_setting(self, _section, key):
-            return {"ocr_cut_reading_percent": 150, "ocr_cut_reading_border_px": 30, "ocr_ink_reach_ratio": 0}[key]
+            return {"ocr_cut_reading_percent": 150, "ocr_cut_reading_border_px": 30, "ocr_ink_reach_ratio": 0,
+                    "ocr_line_tolerance_px": 3, "ocr_split_gap_ratio": 2.0}[key]
 
     def word(text, others, why="readings_differ"):
         return ocr_reader.OCRWord(text, 10, 10, 40, 20, 95.0, unsure=why, other_texts=others)
@@ -619,6 +620,13 @@ def test_a_value_is_proposed_only_when_one_reading_differs_and_the_cut_out_confi
     assert proposal(word("18", ("", ""))) == ""  # only one reading
     assert proposal(word("18", ("18", "13"), "split_number")) == ""
     assert proposal(word("“18", ("“18", "13"))) == ""  # a mark the program could not name
+    def beside(gap):  # "18 136" is one printed number read as two words: neither part is offered
+        pair = [ocr_reader.OCRWord(text, left, 10, 40, 20, 95.0, unsure="readings_differ", other_texts=(text, "13"))
+                for text, left in (("18", 10), ("18", 50 + gap))]
+        return [item.proposal for item in ocr_reader.propose(Image.new("L", (300, 50), 255), pair, svc=Settings())]
+
+    assert beside(10) == ["", ""]
+    assert beside(100) == ["18", "18"]
     seen["again"] = "~18"
     assert proposal(word("18", ("18", "13"))) == ""
     seen["again"] = "13"
