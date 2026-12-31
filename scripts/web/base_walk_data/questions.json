@@ -1,0 +1,177 @@
+[
+ {
+  "id": "q01",
+  "kind": "value",
+  "question": "What was our service level in November 2026?",
+  "sql": [
+   "SELECT 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026_11} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q02",
+  "kind": "value",
+  "question": "And for the Sales queue only?",
+  "sql": [
+   "SELECT 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026_11} a JOIN queues u USING(queue_id) WHERE queue_name='Sales'"
+  ],
+  "follow": true
+ },
+ {
+  "id": "q03",
+  "kind": "value",
+  "question": "How many calls did we get in December 2026?",
+  "sql": [
+   "SELECT SUM(offered) FROM {acd:2026_12} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q04",
+  "kind": "value",
+  "question": "How many callers hung up on us in December 2026?",
+  "sql": [
+   "SELECT SUM(abandoned) FROM {acd:2026_12} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q05",
+  "kind": "value",
+  "question": "What share of callers gave up before we answered in 2026?",
+  "sql": [
+   "SELECT 100.0*(SUM(abandoned)-SUM(abandoned_short))/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q06",
+  "kind": "value",
+  "question": "What was our average handling time in June 2026, in seconds?",
+  "sql": [
+   "SELECT 1.0*SUM(talk_sec+hold_sec+wrap_sec)/SUM(answered) FROM {acd:2026_06} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q07",
+  "kind": "value",
+  "question": "How long did people wait on average before Tech Support picked up in 2026?",
+  "sql": [
+   "SELECT 1.0*SUM(wait_sec)/SUM(answered) FROM {acd:2026} a JOIN queues u USING(queue_id) WHERE queue_name='Tech Support'"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q08",
+  "kind": "value",
+  "question": "How many calls did Billing answer in March 2026?",
+  "sql": [
+   "SELECT SUM(answered) FROM {acd:2026_03} a JOIN queues u USING(queue_id) WHERE queue_name='Billing'"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q09",
+  "kind": "top",
+  "question": "Which queue had the worst service level in 2026?",
+  "sql": [
+   "SELECT queue_name, 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026} a JOIN queues u USING(queue_id) WHERE 1 GROUP BY 1 ORDER BY 2 LIMIT 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q10",
+  "kind": "top",
+  "question": "Which queue did best on service level in October 2026?",
+  "sql": [
+   "SELECT queue_name, 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026_10} a JOIN queues u USING(queue_id) WHERE 1 GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q11",
+  "kind": "groups",
+  "question": "How many calls did each queue get in November 2026?",
+  "sql": [
+   "SELECT queue_name, SUM(offered) FROM {acd:2026_11} a JOIN queues u USING(queue_id) WHERE 1 GROUP BY 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q12",
+  "kind": "both",
+  "question": "How did the calls we got in November 2026 compare with the forecast?",
+  "sql": [
+   "SELECT SUM(offered) FROM {acd:2026_11} a JOIN queues u USING(queue_id) WHERE 1",
+   "SELECT SUM(forecast_calls) FROM forecast WHERE queue_name<>'TOTAL' AND forecast_date LIKE '2026-11%'"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q13",
+  "kind": "value",
+  "question": "What call volume did we forecast for Billing in December 2026?",
+  "sql": [
+   "SELECT SUM(forecast_calls) FROM forecast WHERE queue_name='Billing' AND forecast_date LIKE '2026-12%'"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q14",
+  "kind": "both",
+  "question": "Did we get more calls in December 2026 than in November 2026?",
+  "sql": [
+   "SELECT SUM(offered) FROM {acd:2026_12} a JOIN queues u USING(queue_id) WHERE 1",
+   "SELECT SUM(offered) FROM {acd:2026_11} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q15",
+  "kind": "both",
+  "question": "How does our service level in December 2026 compare with December 2025?",
+  "sql": [
+   "SELECT 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2026_12} a JOIN queues u USING(queue_id) WHERE 1",
+   "SELECT 100.0*SUM(answered_in_sl)/(SUM(offered)-SUM(abandoned_short)) FROM {acd:2025_12} a JOIN queues u USING(queue_id) WHERE 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q16",
+  "kind": "topday",
+  "question": "What was our busiest day for calls in December 2026?",
+  "sql": [
+   "SELECT interval_date, SUM(offered) FROM {acd:2026_12} a JOIN queues u USING(queue_id) WHERE 1 GROUP BY 1 ORDER BY 2 DESC LIMIT 1"
+  ],
+  "follow": false
+ },
+ {
+  "id": "q17",
+  "kind": "cannot",
+  "question": "What did each call cost us in 2026?",
+  "sql": [],
+  "follow": false
+ },
+ {
+  "id": "q18",
+  "kind": "cannot",
+  "question": "How many calls will we get in January 2027?",
+  "sql": [],
+  "follow": false
+ },
+ {
+  "id": "q19",
+  "kind": "vague",
+  "question": "How did we do last month?",
+  "sql": [],
+  "follow": false
+ },
+ {
+  "id": "q20",
+  "kind": "vague",
+  "question": "Compare the queues.",
+  "sql": [],
+  "follow": false
+ }
+]
