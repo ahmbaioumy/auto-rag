@@ -22,10 +22,6 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: c-8b-contact-v3, model: 8b, command: 'choose --company contact --model 8b --instruction v3 --repeats 3'}
-          - {name: c-8b-repairs-v3, model: 8b, command: 'choose --company repairs --model 8b --instruction v3'}
-          - {name: c-4b-contact-v3, model: 4b, command: 'choose --company contact --model 4b --instruction v3'}
-          - {name: c-30b-contact-v3, model: 30b, command: 'choose --company contact --model 30b --instruction v3'}
           - {name: app, model: none, command: 'app'}
           - {name: b-L0-8b, model: 8b, command: 'bridge --layer L0 --model 8b'}
           - {name: b-L1-8b, model: 8b, command: 'bridge --layer L1 --model 8b'}

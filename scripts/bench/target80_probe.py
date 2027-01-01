@@ -373,6 +373,10 @@ def admin_decisions(database: Any) -> None:
 
     world = database.bench.w
     page = app_main.AdminKnowledge(world.store, database.bench.src, world.svc)
+    # the "Confirm data" button: the Build's proposal for the source's columns, accepted as a whole
+    review = page.review("admin")
+    got = page.confirm(review["fingerprint"])
+    print(f"ADMIN source review: {len(review['columns'])} columns offered, {len(review['undecided'])} undecided: {got}", flush=True)
     # the walk's admin also said "Use" for the name columns at Build review; they have no proposal while hidden
     from autorag.engine import answer_model as am
     from autorag.engine import knowledge_build as kb
