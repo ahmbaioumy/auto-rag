@@ -149,3 +149,29 @@ def test_a_link_that_cannot_be_kept_is_listed_with_its_reason(tmp_path):
 def test_the_ai_is_handed_the_names_of_a_small_list(shop):
     app, folder = shop
     assert '"queue_name"' in (folder / "cards.txt").read_text(encoding="utf-8")
+
+
+# ---- 4: computed columns ------------------------------------------------------------------------------------------------
+
+GENERATED = [
+    "CREATE TABLE job (job_id INTEGER PRIMARY KEY, job_date DATE NOT NULL, ring INTEGER NOT NULL, talk INTEGER NOT NULL, "
+    "total_seconds INTEGER GENERATED ALWAYS AS (ring + talk) STORED, long_job INTEGER GENERATED ALWAYS AS (talk > 100) VIRTUAL)",
+    *(f"INSERT INTO job (job_id, job_date, ring, talk) VALUES ({n}, '2025-{n % 6 + 1:02d}-10', {n % 9}, {n % 200})"
+      for n in range(1, 301)),
+    "CREATE VIEW v_ring AS SELECT SUM(ring) AS all_ring FROM job",
+    "CREATE TRIGGER tr_job AFTER INSERT ON job WHEN NEW.talk < 0 BEGIN DELETE FROM job WHERE job_id = NEW.job_id; END",
+]
+
+
+@pytest.fixture(scope="module")
+def generated(tmp_path_factory):
+    work = tmp_path_factory.mktemp("generated")
+    app = built(work / "app", small_database(work / "jobs.sqlite", GENERATED))
+    return app, published_folder(app, work)
+
+
+def test_computed_columns_of_a_database_file_come_in(generated):
+    _app, folder = generated
+    with closing(sqlite3.connect(folder / "topic.sqlite")) as db:
+        assert db.execute("SELECT SUM(total_seconds), SUM(long_job) FROM job").fetchone() == (
+            sum(n % 9 + n % 200 for n in range(1, 301)), sum(n % 200 > 100 for n in range(1, 301)))

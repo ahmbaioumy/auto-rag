@@ -344,7 +344,7 @@ class SqliteCatalogReaderTests(unittest.TestCase):
         self.assertEqual(len(self.reader.list_columns("child")), 2)
 
     def test_other_pragma_raises(self) -> None:
-        for name in ("writable_schema", "journal_mode", "user_version", "table_xinfo"):
+        for name in ("writable_schema", "journal_mode", "user_version", "function_list"):
             with self.assertRaises(ConnectorSecurityError):
                 self.reader._pragma(name, "main", "child")  # noqa: SLF001
 

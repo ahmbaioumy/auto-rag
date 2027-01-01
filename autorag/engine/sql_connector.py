@@ -1474,7 +1474,8 @@ class SqliteCatalogReader:
         return [CatalogObject(schema, str(r["name"]), str(r["type"]), r["sql"]) for r in rows]
 
     def list_columns(self, table: str, schema: str = "main") -> list[CatalogColumn]:
-        rows = self._pragma("table_info", schema, table)
+        # table_xinfo also names the computed (generated) columns; `hidden` 1 is a virtual table's own inner column
+        rows = [r for r in self._pragma("table_xinfo", schema, table) if int(r.get("hidden") or 0) != 1]
         return [
             CatalogColumn(
                 str(r["name"]),
