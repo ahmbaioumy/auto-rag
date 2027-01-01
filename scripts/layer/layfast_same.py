@@ -81,6 +81,20 @@ def database(path: Path) -> dict:
     return out
 
 
+def without_program(value):
+    if isinstance(value, dict):
+        return {k: "<program>" if k == "version" and v == kl.program_version() else without_program(v)
+                for k, v in value.items()}
+    return [without_program(v) for v in value] if isinstance(value, list) else value
+
+
+def without_stamped_hashes(item: dict) -> dict:
+    """An admin decision holds the time it was given (`at`), and both hashes of the item are taken over it."""
+    if item["kind"] != "admin_confirmation" or "at" not in item["content"]:
+        return item
+    return {**item, "content_sha256": "<of a time>", "provenance": {**item["provenance"], "item_sha256": "<of a time>"}}
+
+
 def generation_files(store: KnowledgeStore) -> dict:
     folder, out = store.gen_dir(store.active_generation()), {}
     for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name != ks.MANIFEST_NAME):
@@ -89,8 +103,11 @@ def generation_files(store: KnowledgeStore) -> dict:
             out[name] = database(path)
         elif path.suffix == ".json":
             held = json.loads(path.read_text(encoding="utf-8"))
-            if name == kl.FILE:  # `version` is a digest of the program and `key` holds it: both differ between trees
+            if name == kl.FILE:  # `key` and each entry's `version` are digests of the program: they differ between trees
                 held = {ident: plain(kl.decode(one["build"])) for ident, one in held["sources"].items()}
+                held = without_program(held)
+            elif name == ks.ITEMS_FILE_NAME:
+                held = [without_stamped_hashes(item) for item in held]
             out[name] = held
         else:
             out[name] = path.read_bytes().hex()
