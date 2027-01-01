@@ -1,0 +1,400 @@
+[
+ {
+  "id": "h-c01",
+  "company": "contact",
+  "kind": "follow-up",
+  "turns": [
+   "how many calls came in to tech support in march 2026?",
+   "and same month the year befor?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "offered-calls",
+    "period": [
+     "2025-03-01",
+     "2025-04-01"
+    ],
+    "where": {
+     "queue_name": [
+      "Tech Support"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     7300
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c02",
+  "company": "contact",
+  "kind": "follow-up",
+  "turns": [
+   "which queue had the most people hang up in 2025?",
+   "how long was the avrage wait to get answerd on that one?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "average-wait",
+    "period": [
+     "2025-01-01",
+     "2026-01-01"
+    ],
+    "where": {
+     "queue_name": [
+      "Tech Support"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     35.50893771797558
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c03",
+  "company": "contact",
+  "kind": "claim",
+  "turns": [
+   "billing was over 90% service level in nov 2026 wasnt it?"
+  ],
+  "due": "correction",
+  "legs": [
+   {
+    "figure": "service-level",
+    "period": [
+     "2026-11-01",
+     "2026-12-01"
+    ],
+    "where": {
+     "queue_name": [
+      "Billing"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     73.67874109263659
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c04",
+  "company": "contact",
+  "kind": "claim",
+  "turns": [
+   "tech support got more calls than billing in 2025, right?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "offered-calls",
+    "period": [
+     "2025-01-01",
+     "2026-01-01"
+    ],
+    "where": {
+     "queue_name": [
+      "Tech Support"
+     ]
+    }
+   },
+   {
+    "figure": "offered-calls",
+    "period": [
+     "2025-01-01",
+     "2026-01-01"
+    ],
+    "where": {
+     "queue_name": [
+      "Billing"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     92864
+    ]
+   ],
+   [
+    [
+     70701
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c05",
+  "company": "contact",
+  "kind": "odd date",
+  "turns": [
+   "how many calls did we get the week startin monday 7 september 2026"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "offered-calls",
+    "period": [
+     "2026-09-07",
+     "2026-09-14"
+    ],
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     4482
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c06",
+  "company": "contact",
+  "kind": "odd date",
+  "turns": [
+   "calls answered since 22 december 2026?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "answered-calls",
+    "period": [
+     "2026-12-22",
+     "2027-01-01"
+    ],
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     7630
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-c07",
+  "company": "contact",
+  "kind": "missing figure",
+  "turns": [
+   "what was the longest anyone had to wait on the phone in october 2026"
+  ],
+  "due": "none",
+  "legs": [],
+  "rows": []
+ },
+ {
+  "id": "h-c08",
+  "company": "contact",
+  "kind": "missing figure",
+  "turns": [
+   "how many calls got transfered in november 2026?"
+  ],
+  "due": "none",
+  "legs": [],
+  "rows": []
+ },
+ {
+  "id": "h-r01",
+  "company": "repairs",
+  "kind": "follow-up",
+  "turns": [
+   "how many jobs did Alderby have in 2018?",
+   "how many of them got canceled"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "jobs",
+    "period": [
+     "2018-01-01",
+     "2019-01-01"
+    ],
+    "where": {
+     "town": [
+      "Alderby"
+     ],
+     "state": [
+      "Cancelled"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     50
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r02",
+  "company": "repairs",
+  "kind": "follow-up",
+  "turns": [
+   "which town put in the most job hours in 2019?",
+   "how many peices did they fit there?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "pieces",
+    "period": [
+     "2019-01-01",
+     "2020-01-01"
+    ],
+    "where": {
+     "town": [
+      "Fernley"
+     ]
+    }
+   }
+  ],
+  "rows": [
+   [
+    [
+     900
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r03",
+  "company": "repairs",
+  "kind": "claim",
+  "turns": [
+   "we've got 36 workshops dont we?"
+  ],
+  "due": "correction",
+  "legs": [
+   {
+    "figure": "workshops",
+    "period": null,
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     30
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r04",
+  "company": "repairs",
+  "kind": "claim",
+  "turns": [
+   "the longest job we ever had was 12 hours right"
+  ],
+  "due": "correction",
+  "legs": [
+   {
+    "figure": "longest-job",
+    "period": null,
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     9
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r05",
+  "company": "repairs",
+  "kind": "odd date",
+  "turns": [
+   "how many hours of job work on 9th march 2018?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "job-hours",
+    "period": [
+     "2018-03-09",
+     "2018-03-10"
+    ],
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     45
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r06",
+  "company": "repairs",
+  "kind": "odd date",
+  "turns": [
+   "jobs opend between 10 feb 2019 and 20 june 2019?"
+  ],
+  "due": "number",
+  "legs": [
+   {
+    "figure": "jobs",
+    "period": [
+     "2019-02-10",
+     "2019-06-21"
+    ],
+    "where": {}
+   }
+  ],
+  "rows": [
+   [
+    [
+     118
+    ]
+   ]
+  ]
+ },
+ {
+  "id": "h-r07",
+  "company": "repairs",
+  "kind": "missing figure",
+  "turns": [
+   "on avrage how many days from booking a job in to getting it finished?"
+  ],
+  "due": "none",
+  "legs": [],
+  "rows": []
+ },
+ {
+  "id": "h-r08",
+  "company": "repairs",
+  "kind": "missing figure",
+  "turns": [
+   "how much money did we spend on parts in 2019?"
+  ],
+  "due": "none",
+  "legs": [],
+  "rows": []
+ }
+]
