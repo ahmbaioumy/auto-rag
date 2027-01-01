@@ -111,10 +111,18 @@ def _effective_pack(pack: Mapping[str, Any] | None, snapshot: Any, service: Conf
 
 def _key(files: Mapping[str, str], source_id: str, pack: Mapping[str, Any], hidden: Sequence[str], service: ConfigService,
          confirm_groups: bool) -> str:
+    settings = json.loads(json.dumps(service.load().to_dict(), default=str))
+    # A published layer is a source of its own and names the file of the generation in use: another path after every
+    # publish, although nothing changed. What is in that file stands in `files`, so the path is left out of the key.
+    own = getattr(service, "_ident", None)  # `layer_publish.LayerSettings` only
+    if own:
+        for connection in settings["sources"]["sql_connections"]:
+            if connection.get("id") == own:
+                connection["database"] = ""
     return km.sha256_hex(km.canonical_json({
         "version": program_version(), "files": {n: s for n, s in files.items() if n != FILE}, "source": source_id,
         "pack": km.sha256_hex(km.canonical_json(json.loads(json.dumps(pack, default=str)))), "hidden": sorted(set(hidden)),
-        "settings": km.sha256_hex(km.canonical_json(json.loads(json.dumps(service.load().to_dict(), default=str)))),
+        "settings": km.sha256_hex(km.canonical_json(settings)),
         "groups": bool(confirm_groups)}))
 
 
