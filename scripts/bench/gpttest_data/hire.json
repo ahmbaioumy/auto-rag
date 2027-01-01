@@ -1,0 +1,286 @@
+{
+ "sources": {
+  "contracts": {
+   "tables": [
+    "contracts"
+   ],
+   "join": null,
+   "date": "contract_date",
+   "record": "one rental contract",
+   "splits": [
+    "item"
+   ],
+   "filters": [
+    "item"
+   ],
+   "numbers": [
+    "returned",
+    "rental_days",
+    "amount"
+   ]
+  },
+  "workshop_bills": {
+   "tables": [
+    "workshop_bills"
+   ],
+   "join": null,
+   "date": "bill_date",
+   "record": "one workshop bill",
+   "splits": [
+    "workshop",
+    "mechanic_name",
+    "item"
+   ],
+   "filters": [
+    "workshop",
+    "mechanic_name",
+    "item"
+   ],
+   "numbers": [
+    "amount"
+   ]
+  }
+ },
+ "figures": [
+  {
+   "id": "contracts",
+   "name": "Rental contracts",
+   "meaning": "Number of rental contracts",
+   "unit": "contracts",
+   "source": "contracts",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "returned-contracts",
+   "name": "Returned contracts",
+   "meaning": "Contracts marked as returned",
+   "unit": "contracts",
+   "source": "contracts",
+   "kind": "sum",
+   "column": "returned",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "return-rate",
+   "name": "Return rate",
+   "meaning": "Fraction (0 to 1) of contracts marked as returned",
+   "unit": "fraction",
+   "source": "contracts",
+   "kind": "average",
+   "column": "returned",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "rental-days",
+   "name": "Rental days",
+   "meaning": "Rental days of all contracts, added up",
+   "unit": "days",
+   "source": "contracts",
+   "kind": "sum",
+   "column": "rental_days",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "average-rental-days",
+   "name": "Average rental days",
+   "meaning": "Rental days per contract",
+   "unit": "days",
+   "source": "contracts",
+   "kind": "average",
+   "column": "rental_days",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "renters",
+   "name": "Different renters",
+   "meaning": "Number of different renters",
+   "unit": "renters",
+   "source": "contracts",
+   "kind": "distinct",
+   "column": "renter_no",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "rental-amount-aed",
+   "name": "Rental value in AED",
+   "meaning": "Sum of contracts billed in AED only; AED and USD are never added together",
+   "unit": "AED",
+   "source": "contracts",
+   "kind": "sum",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "USD"
+   }
+  },
+  {
+   "id": "average-rental-aed",
+   "name": "Average rental value in AED",
+   "meaning": "Average amount of one record, contracts billed in AED only; AED and USD are never added together",
+   "unit": "AED",
+   "source": "contracts",
+   "kind": "average",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "USD"
+   }
+  },
+  {
+   "id": "rental-amount-usd",
+   "name": "Rental value in USD",
+   "meaning": "Sum of contracts billed in USD only; AED and USD are never added together",
+   "unit": "USD",
+   "source": "contracts",
+   "kind": "sum",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "AED"
+   }
+  },
+  {
+   "id": "average-rental-usd",
+   "name": "Average rental value in USD",
+   "meaning": "Average amount of one record, contracts billed in USD only; AED and USD are never added together",
+   "unit": "USD",
+   "source": "contracts",
+   "kind": "average",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "AED"
+   }
+  },
+  {
+   "id": "bills",
+   "name": "Workshop bills",
+   "meaning": "Number of workshop bills",
+   "unit": "bills",
+   "source": "workshop_bills",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "mechanics",
+   "name": "Different mechanics",
+   "meaning": "Number of different mechanics on bills",
+   "unit": "mechanics",
+   "source": "workshop_bills",
+   "kind": "distinct",
+   "column": "mechanic_name",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "workshop-amount-aed",
+   "name": "Workshop billing in AED",
+   "meaning": "Sum of workshop bills billed in AED only; AED and USD are never added together",
+   "unit": "AED",
+   "source": "workshop_bills",
+   "kind": "sum",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "USD"
+   }
+  },
+  {
+   "id": "average-workshop-aed",
+   "name": "Average workshop billing in AED",
+   "meaning": "Average amount of one record, workshop bills billed in AED only; AED and USD are never added together",
+   "unit": "AED",
+   "source": "workshop_bills",
+   "kind": "average",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "USD"
+   }
+  },
+  {
+   "id": "workshop-amount-usd",
+   "name": "Workshop billing in USD",
+   "meaning": "Sum of workshop bills billed in USD only; AED and USD are never added together",
+   "unit": "USD",
+   "source": "workshop_bills",
+   "kind": "sum",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "AED"
+   }
+  },
+  {
+   "id": "average-workshop-usd",
+   "name": "Average workshop billing in USD",
+   "meaning": "Average amount of one record, workshop bills billed in USD only; AED and USD are never added together",
+   "unit": "USD",
+   "source": "workshop_bills",
+   "kind": "average",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "currency": "AED"
+   }
+  }
+ ]
+}

@@ -1,0 +1,269 @@
+{
+ "sources": {
+  "calls": {
+   "tables": [
+    "calls"
+   ],
+   "join": null,
+   "date": "call_time",
+   "record": "one call",
+   "splits": [
+    "queue",
+    "agent_name"
+   ],
+   "filters": [
+    "queue",
+    "agent_name"
+   ],
+   "numbers": [
+    "wait_seconds",
+    "talk_seconds",
+    "offered",
+    "answered",
+    "handled"
+   ]
+  },
+  "budget": {
+   "tables": [
+    "budget"
+   ],
+   "join": null,
+   "date": "budget_month",
+   "record": "one budget line of one month",
+   "splits": [
+    "line"
+   ],
+   "filters": [
+    "line"
+   ],
+   "numbers": []
+  },
+  "queue_report": {
+   "tables": [
+    "queue_report"
+   ],
+   "join": null,
+   "date": "report_month",
+   "record": "one queue in one month (monthly queue list)",
+   "splits": [
+    "queue"
+   ],
+   "filters": [
+    "queue"
+   ],
+   "numbers": []
+  }
+ },
+ "figures": [
+  {
+   "id": "call-records",
+   "name": "Calls logged",
+   "meaning": "Every call record, offered or not",
+   "unit": "calls",
+   "source": "calls",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "calls-offered",
+   "name": "Calls offered",
+   "meaning": "Calls that were offered to the centre",
+   "unit": "calls",
+   "source": "calls",
+   "kind": "sum",
+   "column": "offered",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "calls-answered",
+   "name": "Calls answered",
+   "meaning": "Calls that were answered",
+   "unit": "calls",
+   "source": "calls",
+   "kind": "sum",
+   "column": "answered",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "calls-handled",
+   "name": "Calls handled",
+   "meaning": "Calls marked as handled",
+   "unit": "calls",
+   "source": "calls",
+   "kind": "sum",
+   "column": "handled",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "answer-rate",
+   "name": "Answer rate",
+   "meaning": "Percent of offered calls that were answered",
+   "unit": "percent",
+   "source": "calls",
+   "kind": "ratio",
+   "column": "",
+   "num": [
+    "answered"
+   ],
+   "den": [
+    "offered"
+   ],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "handled-rate",
+   "name": "Handled rate",
+   "meaning": "Percent of answered calls that were marked as handled",
+   "unit": "percent",
+   "source": "calls",
+   "kind": "ratio",
+   "column": "",
+   "num": [
+    "handled"
+   ],
+   "den": [
+    "answered"
+   ],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "average-wait",
+   "name": "Average wait",
+   "meaning": "Wait seconds per call record",
+   "unit": "seconds",
+   "source": "calls",
+   "kind": "average",
+   "column": "wait_seconds",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "average-talk",
+   "name": "Average talk time",
+   "meaning": "Talk seconds per answered call",
+   "unit": "seconds",
+   "source": "calls",
+   "kind": "ratio",
+   "column": "",
+   "num": [
+    "talk_seconds"
+   ],
+   "den": [
+    "answered"
+   ],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "talk-time",
+   "name": "Total talk time",
+   "meaning": "Talk seconds, added up",
+   "unit": "seconds",
+   "source": "calls",
+   "kind": "sum",
+   "column": "talk_seconds",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "customers",
+   "name": "Different customers",
+   "meaning": "Number of different customers who called",
+   "unit": "customers",
+   "source": "calls",
+   "kind": "distinct",
+   "column": "customer_no",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "agents",
+   "name": "Different agents",
+   "meaning": "Number of different agents on calls",
+   "unit": "agents",
+   "source": "calls",
+   "kind": "distinct",
+   "column": "agent_name",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "budget",
+   "name": "Budget amount",
+   "meaning": "Budgeted money in AED; the Total lines are not counted again",
+   "unit": "AED",
+   "source": "budget",
+   "kind": "sum",
+   "column": "amount_aed",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "line": "Total"
+   }
+  },
+  {
+   "id": "staffed-hours",
+   "name": "Staffed hours",
+   "meaning": "Staffed hours of the monthly queue list",
+   "unit": "hours",
+   "source": "queue_report",
+   "kind": "sum",
+   "column": "staffed_hours",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "talk-minutes",
+   "name": "Talk minutes (monthly list)",
+   "meaning": "Talk minutes of the monthly queue list",
+   "unit": "minutes",
+   "source": "queue_report",
+   "kind": "sum",
+   "column": "talk_minutes",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  }
+ ]
+}
