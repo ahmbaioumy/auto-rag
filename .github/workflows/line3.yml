@@ -1,4 +1,4 @@
-# The daily update, a changed column list and safe revisions (orders line3-update, saferev), on a database file and on SQL Server.
+# The daily update, a changed column list and safe revisions (orders line3-update, saferev, filesupd), on a database file and on SQL Server.
 name: Line 3 update
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
       matrix:
         mode: [sqlite, sqlserver]
         # a branch with "-red" in its name runs only the new tests (to show them failing on the old code)
-        part: ${{ fromJSON(contains(github.ref_name, '-red') && '["safe"]' || '["safe","columns","chain1","chain2","chain3","chain4","chain5","topic","service","review"]') }}
+        part: ${{ fromJSON(contains(github.ref_name, '-red') && '["sources"]' || '["sources","safe","columns","chain1","chain2","chain3","chain4","chain5","topic","service","review"]') }}
         exclude:
           - {mode: sqlserver, part: service}
           - {mode: sqlserver, part: review}
@@ -52,6 +52,7 @@ jobs:
           $wire = "autorag/tests/test_refresh_wire.py"
           $later = "test_04 or test_05 or test_06 or test_07 or test_08 or test_09 or test_10"
           $chosen = switch ("${{ matrix.part }}") {
+            "sources" { @("autorag/tests/test_update_sources.py") }
             "safe"    { @("autorag/tests/test_update_saferev.py") }
             "columns" { @("autorag/tests/test_day_update_columns.py") }
             "chain1"  { @("-k", "not ($later or second_topic or time_and_memory or walk2_workflow)", $wire) }
@@ -60,7 +61,7 @@ jobs:
             "chain4"  { @("-k", "test_09 or test_10", $wire) }
             "chain5"  { @("-k", "test_08", $wire) }
             "topic"   { @("-k", "second_topic or time_and_memory", $wire) }
-            "service" { @("-k", "not walk2_workflow") + (Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | Where-Object { $_.Filename -notin "test_update_saferev.py", "test_day_update_columns.py" } | ForEach-Object { $_.Path }) }
+            "service" { @("-k", "not walk2_workflow") + (Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | Where-Object { $_.Filename -notin "test_update_saferev.py", "test_day_update_columns.py", "test_update_sources.py" } | ForEach-Object { $_.Path }) }
             "review"  { Get-ChildItem autorag/tests/test_build_*.py, autorag/tests/test_second_build.py, autorag/tests/test_run_update2*.py, autorag/tests/test_excel_totals.py, autorag/tests/test_live_stop.py, autorag/tests/test_live_switch_filter.py | ForEach-Object { $_.FullName } }
           }
           python -m pytest -q -rs --durations=0 -p no:cacheprovider $chosen
