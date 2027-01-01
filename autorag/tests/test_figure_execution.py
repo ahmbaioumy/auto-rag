@@ -272,6 +272,58 @@ class Execution(unittest.TestCase):
         plan = self.plan(self.choice("Offered", _split(dim), self.compare("difference", "Planned")))
         self.assertEqual(plan.message_id, fc.SCOPE)
 
+    def test_two_figures_are_set_against_each_other_only_over_the_same_scope(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        line = self.dimension("plan_lines", "line_name")
+        for op in ("difference", "percent_change", "percent_of"):
+            for mine, theirs in (((), (MAR,)), ((MAR,), (FEB,)), ((_filter(dim, "in", "Amber"),), ()),
+                                 ((_filter(dim, "in", "Amber"),), (_filter(line, "in", "Birch"),))):
+                plan = self.plan(self.choice("Offered", *mine, self.compare(op, "Planned", *theirs)))
+                self.assertEqual(getattr(plan, "message_id", ""), fc.SCOPE, (op, mine, theirs))
+        self.assertNotIsInstance(self.plan(self.choice("Offered", MAR, self.compare("values", "Planned", FEB))), fc.Refusal)
+
+    def test_two_conditions_that_exclude_each_other_are_said(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        for parts in ((_filter(dim, "in", "Amber"), _filter(dim, "in", "Birch")),
+                      (_filter(dim, "in", "Amber"), _filter(dim, "not_in", "Amber"))):
+            self.assertEqual(self.plan(self.choice("Offered", *parts)).message_id, fc.EMPTY, parts)
+        self.same(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Birch"), _filter(dim, "in", "Birch"))),
+                  "SELECT SUM(offered) FROM slots WHERE queue_name = 'Birch'")
+
+    def test_read_from_the_source_a_number_condition_is_not_in_the_layers_whole_units(self) -> None:
+        """The layer keeps decimals as whole numbers; the source holds the value itself."""
+        real = self.engine.catalogue_now()
+        topic = SimpleNamespace(scales={("slots", "offered"): 1}, refuse_private=lambda asked: None,
+                                require=lambda prepared, period: None)
+        catalogue = dataclasses.replace(real, topic=topic)
+        plan = self.plan(self.choice("Offered", _filter("slots.offered", ">", 20)))
+        for mode, said in (("live", "20"), ("layer_only", "200")):
+            engine = self.world.engine(self.auth)
+            engine.catalogue_now = lambda: catalogue  # type: ignore[method-assign]
+            engine.live = SimpleNamespace(mode=lambda mode=mode: mode)
+            prepared = fx._Run(engine, plan, "ann").prepared(  # noqa: SLF001
+                plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
+            self.assertEqual([value for _, _, value in prepared.numbers], [said], mode)
+
+    def test_a_walk_over_days_stays_inside_the_period_asked(self) -> None:
+        """The source names the first and last day of its lists, whatever period was asked."""
+        plan = self.plan(self.choice("Offered", _period("2026-03-02", "2026-03-04"), _split("day")))
+        prepared = fx._Run(self.engine, plan, "ann").prepared(  # noqa: SLF001
+            plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
+        self.assertTrue(prepared.walk)
+        asked: list = []
+
+        def one(found: Any, principal: str, period: Any) -> tuple:
+            if found.range_only:
+                return ae.Answer(ae.ar.REFUSAL), SimpleNamespace(date_range=(dt.date(2024, 1, 1), dt.date(2026, 4, 1)))
+            asked.append(period)
+            return ae.Answer(ae.ar.REFUSAL, message_id=ae.MSG_NO_DATA), None
+
+        stub = SimpleNamespace(_calculate_one=one, _worded=lambda answer: answer,
+                               _service=SimpleNamespace(engine_setting=lambda *a: 10))
+        ae.AnswerEngine._over_time(stub, prepared, "ann", "day")  # noqa: SLF001
+        self.assertEqual([p[0].isoformat() for p in asked], ["2026-03-02", "2026-03-03"])
+
     def test_a_period_without_data_and_an_unfinished_period(self) -> None:
         self.refused(self.run_choice(self.choice("Offered", _period("2025-01-01", "2025-02-01"))), ae.MSG_NO_DATA)
         april = self.run_choice(self.choice("Offered", _period("2026-04-01", "2026-05-01")))
@@ -356,6 +408,24 @@ class Changes(unittest.TestCase):
         self.assertIsNotNone(answer.message_id)
         self.assertFalse(answer.text)
         self.assertIsNotNone(fx.execute_figure_plan(self.plan("Offered"), "bob", self.engine).message_id)
+
+    def test_two_figures_whose_data_do_not_start_and_end_alike_are_not_compared(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.world.db)) as conn, conn:
+            conn.execute("DELETE FROM plan_lines WHERE day > '2026-03-20'")
+
+        def choice(op: str, *parts: dict[str, Any]) -> Any:
+            other = {"figure": self.figures["Planned"].id, "e": [], "parts": list(parts)}
+            return fc.compile_choice(
+                {"action": "answer", "figure": self.figures["Offered"].id, "e": [],
+                 "parts": [*parts, {"t": "compare", "op": op, "other": other, "e": []}]},
+                list(self.figures.values()), fx.binding_of(self.engine, TODAY))
+
+        for parts in ((), (MAR,)):
+            for op in ("difference", "percent_of"):
+                found = fx.execute_rows(choice(op, *parts), "ann", self.engine)
+                self.assertEqual(found.answer.message_id, fc.SCOPE, (op, parts, found.answer.text))
+                self.assertEqual(found.rows, ())
+        self.assertIsNone(fx.execute_rows(choice("percent_of", FEB), "ann", self.engine).answer.message_id)
 
     def test_an_approval_changed_after_the_choice_gives_no_number(self) -> None:
         plan = self.plan("Offered")

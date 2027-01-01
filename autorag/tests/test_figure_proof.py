@@ -130,13 +130,21 @@ def _admin_decisions(world: Any) -> None:
 class App:
     """The app's Build of one file with every column confirmed and the bench's figures confirmed as business figures."""
 
-    def __init__(self, path: Path, figures: list[dict], sources: dict[str, dict]) -> None:
+    def __init__(self, path: Path, figures: list[dict], sources: dict[str, dict], rebuild: bool = False) -> None:
         import world as cat_world
 
         self.world, auth = cat_world.start(path)
         cat_world.confirm(self.world, everything=True)
         _admin_decisions(self.world)
         cat_world.confirm(self.world, everything=True)  # the links of the columns that are open now
+        if rebuild:  # what the bench did not do: one more Build after the admin's "use"
+            print("HIDDEN before the second Build",
+                  sorted(kb.read_hidden_names(self.world.store, self.world.store.active_generation())))
+            self.world.build()
+            cat_world.confirm(self.world, everything=True)
+        for proposal in gm.list_proposals(self.world.model()):
+            if proposal.column in ("queue_name", "queue_id", "team"):
+                print("CARD", proposal.subject, proposal.kind, "decision:", proposal.decision or "-")
         for entry in self.world.model().entries:  # the evidence of what the app's Build offers of the queue names
             if entry.column in ("queue_name", "queue_id"):
                 print("COLUMN", entry.id, entry.role, entry.operations)
@@ -311,7 +319,7 @@ def _report(name: str, lines: list[str], wrong: list[str], right: int) -> None:
         print(line, flush=True)
 
 
-@pytest.mark.parametrize("variant", ["contact", "contact-lookup"])
+@pytest.mark.parametrize("variant", ["contact", "contact-rebuilt", "contact-lookup"])
 def test_the_sixteen_contact_choices(variant, tmp_path):
     with _bench() as plain:
         from scripts.fields import base as fields_base
@@ -321,7 +329,8 @@ def test_the_sixteen_contact_choices(variant, tmp_path):
         fields_base.write_sqlite(original, sets.generate("cc_a"))
         company = plain.Company("contact", original)  # the truth is calculated on the monthly lists as they are
         hand = plain.read_data("hand_choices.json")
-        app = App(_contact_file(tmp_path, variant == "contact-lookup"), list(company.figures.values()), company.sources)
+        app = App(_contact_file(tmp_path, variant == "contact-lookup"), list(company.figures.values()), company.sources,
+                  rebuild=variant == "contact-rebuilt")
         refused, wrong, right = [], [], 0
         try:
             for item in hand:

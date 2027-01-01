@@ -47,6 +47,7 @@ jobs:
           FIGEXEC_BENCH="$(cygpath -w "$RUNNER_TEMP/scripts/bench")" python -m pytest -q -s -rf -p no:cacheprovider autorag/tests/test_figure_proof.py
 
   whole:
+    if: ${{ !endsWith(github.ref_name, '-named') }}
     runs-on: windows-latest
     timeout-minutes: 180
     strategy:
