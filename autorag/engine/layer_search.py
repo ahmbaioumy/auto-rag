@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass
 from functools import cache
 from importlib.resources import files
@@ -135,6 +136,7 @@ class Layer:
         for name, value in (settings or {}).items():
             self.settings[name] = _checked(name, value)
         self._ready: _Prepared | None = None
+        self._lock = threading.RLock()  # one search at a time: the indexes and vectors are shared
         self._asked: dict[str, Any] = {}  # vectors of turns already searched, the last used last (memory only)
 
     # ---- preparing ----------------------------------------------------------------------------------------------------
@@ -171,7 +173,8 @@ class Layer:
 
     def prepare(self) -> Any:
         """Reads the published generation now (otherwise the first search does); returns its name."""
-        return self._prepared().generation
+        with self._lock:
+            return self._prepared().generation
 
     def _index(self, ready: _Prepared, visible: Sequence[int]) -> sqlite3.Connection:
         """Word and letter-group indexes over the visible entries only, one pair of tables per kind."""
@@ -249,7 +252,12 @@ class Layer:
                 done[at] += places[at]
         return list(out)
 
-    def search(self, turns: Sequence[str], allowed: Callable[[Sequence[str]], bool], *, way: str | None = None,
+    def search(self, turns: Sequence[str], allowed: Callable[[Sequence[str]], bool], **asked: Any) -> Result:
+        """The list for a conversation; see `_search`. Safe to call from several requests."""
+        with self._lock:
+            return self._search(turns, allowed, **asked)
+
+    def _search(self, turns: Sequence[str], allowed: Callable[[Sequence[str]], bool], *, way: str | None = None,
                limit: int | None = None, keep: Sequence[str] = (), documents: Sequence[Any] | None = None) -> Result:
         """The list for a conversation.
 
