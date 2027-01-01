@@ -111,7 +111,10 @@ def right(kind: str, figure: str, truth: list, names: tuple = (QUEUES,)) -> bool
         winners, value = [row[0] for row in truth[0]], truth[0][0][1]
         pool = next((group for group in names if winners[0] in group), [])
         others = [n for n in pool if n not in winners and n in figure]
-        return any(w in figure for w in winners) and not others and (not figures(figure) or has(figure, value))
+        rest = figure
+        for name_ in pool:  # a name may itself hold a number ("Yard 05"): it is no figure
+            rest = rest.replace(name_, " ")
+        return any(w in figure for w in winners) and not others and (not figures(rest) or has(rest, value))
     if kind == "topday":  # a day, or a month written as 2019-06
         day, value = truth[0][0]
         month = len(day) == 7

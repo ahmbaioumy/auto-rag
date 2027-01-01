@@ -187,7 +187,8 @@ class Repairs(unittest.TestCase):
         names = self.business["names"](self.sql)
         kind, truth = self.truth("r14")  # two workshops have the same hours: either of them is right, another is not
         self.assertEqual(len(truth[0]), 2)
-        for name, want in (("Yard Fernley 05", "right"), ("Yard Fernley 23", "right"), ("Yard Fernley 17", "refused")):
+        for name, want in (("Yard Fernley 05", "right"), ("Yard Fernley 23", "right"), ("Yard Fernley 05: 123", "right"),
+                           ("Yard Fernley 17", "wrong"), ("Yard Fernley 05: 99", "wrong")):
             self.assertEqual(bw.verdict(kind, {"refused": False, "figure": name}, truth, names), want, name)
         kind, truth = self.truth("r33")
         self.assertEqual(bw.verdict(kind, {"refused": False, "figure": "June 2019: 303"}, truth, names), "right")
