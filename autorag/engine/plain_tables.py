@@ -91,6 +91,19 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
         for mapping in group.mappings:
             if mapping.table_id == members[0] and mapping.scale in ("1", "1.0") and not mapping.codes:
                 where.setdefault(mapping.source_column_id, (name, str(canonical[mapping.canonical_column_id])))
+    names = {column.resource.id: f"{p.payload.table.name}.{column.resource.name}"
+             for p in tables.values() for column in p.payload.columns}
+    topic_keys: dict[str, list[tuple[str, list[str]]]] = {}  # the source's keys of a topic of one list, under the topic's names
+    for one in maps:
+        group = one.map.group
+        members = [m.table_id for m in group.members if m.state == "approved"]
+        name = topic_names.get(group.id)
+        if len(members) != 1 or name is None or (package := tables.get(members[0])) is None:
+            continue
+        for key in package.payload.keys:
+            if all(where.get(c, ("",))[0] == name for c in key.columns):
+                topic_keys.setdefault(name, []).append(
+                    (_key_said(package, key, names), [where[c][1] for c in key.columns]))
     about_topics: dict[str, dict[str, Any]] = {}
     for one in maps:  # a topic's table says what its source tables and columns say
         group = one.map.group
@@ -106,15 +119,12 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
                 held_about["columns"].setdefault(str(canonical[mapping.canonical_column_id]),
                                                  said[mapping.table_id, mapping.source_column_id])
     topic_links: dict[str, list] = {}
-    names = {column.resource.id: f"{p.payload.table.name}.{column.resource.name}"
-             for p in tables.values() for column in p.payload.columns}
     in_parts = {m.source_column_id for one in maps for m in one.map.group.mappings} - set(where)
     texts = ConfigService().engine_setting("topic_table", "texts")
     left_out = [("column", names[column.resource.id], str(column.comment or column.privacy))
                 for p in tables.values() for column in p.payload.columns if column.privacy != "public"]
     merged = {m.table_id for one in maps for m in one.map.group.members if m.state == "approved"}
-    left_out += [("key", f"{p.payload.table.name}({','.join(names[c].rpartition('.')[2] for c in key.columns)})",
-                  str(texts["key_of_topic"]))
+    left_out += [("key", _key_said(p, key, names), str(texts["key_of_topic"]))
                  for table_id, p in tables.items() if table_id in merged for key in p.payload.keys]
     for table_id, package in tables.items():
         for link in package.payload.links:
@@ -147,7 +157,12 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
             elif left[0][0] in topic_names.values():
                 topic_links.setdefault(left[0][0], []).append(found)
     return [*made.values(), *({"name": name, "links": links, "topic": True} for name, links in topic_links.items()),
-            {"name": None, "links": [], "topic": True, "left_out": left_out, "about_topics": about_topics}]
+            {"name": None, "links": [], "topic": True, "left_out": left_out, "about_topics": about_topics,
+             "topic_keys": topic_keys}]
+
+
+def _key_said(package: Any, key: Any, names: dict[str, str]) -> str:
+    return f"{package.payload.table.name}({','.join(names[c].rpartition('.')[2] for c in key.columns)})"
 
 
 def about_mark(about: Any) -> str:

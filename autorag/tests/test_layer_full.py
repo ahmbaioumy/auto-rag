@@ -152,6 +152,37 @@ def test_the_ai_is_handed_the_names_of_a_small_list(shop):
     assert '"queue_name"' in (folder / "cards.txt").read_text(encoding="utf-8")
 
 
+def unique_keys(folder: Path) -> set[tuple[str, ...]]:
+    with closing(sqlite3.connect(folder / "topic.sqlite")) as db:
+        return {tuple(row[2] for row in db.execute(f'PRAGMA index_info("{index[1]}")'))
+                for name, in db.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+                for index in db.execute(f'PRAGMA index_list("{name}")').fetchall() if index[2]}
+
+
+def test_a_key_is_declared_only_where_every_published_line_proves_it():
+    from autorag.engine import topic_answers
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE job (own INTEGER, twice INTEGER, gap INTEGER, blank TEXT)")
+        db.executemany("INSERT INTO job VALUES(?,?,?,?)", [(1, 1, 1, "a"), (2, 1, None, ""), (3, 2, 3, "c")])
+        keys = [["own"], ["twice"], ["gap"], ["blank"], ["twice", "own"]]
+        assert topic_answers.declare_keys(db, "job", keys) == [["own"], ["twice", "own"]]
+        assert len(db.execute('PRAGMA index_list("job")').fetchall()) == 2
+
+
+def test_a_topic_of_one_list_keeps_the_lists_own_key(tmp_path):
+    """Without it the number of its lines can not be confirmed as a figure."""
+    from autorag.tests.test_confirm_way import _make
+
+    path = (tmp_path / "repairs.sqlite").resolve()
+    _make(path)
+    folder = published_folder(built(tmp_path / "app", path), tmp_path)
+    keys = unique_keys(folder)
+    assert ("job_id",) in keys, keys
+    left = {name for kind, name, _reason in checker.left_out(folder) if kind == "key"}
+    assert "jobs(job_id)" not in left, left
+
+
 # ---- 4: computed columns ------------------------------------------------------------------------------------------------
 
 GENERATED = [

@@ -7,7 +7,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -191,6 +191,7 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
             db.execute(found[0])
             db.execute(f"INSERT INTO main.{name} SELECT * FROM src.{name}")
         db.commit()
+    declared: set[tuple[str, str]] = set()  # the source's keys the topic's table holds: not "left out"
     with closing(sqlite3.connect(topic)) as db:
         db.execute("PRAGMA journal_mode=OFF")
         db.execute("ATTACH ? AS src", (str(copy_path),))
@@ -211,13 +212,16 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
             for statement, in db.execute("SELECT sql FROM src.sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
                                          (table,)).fetchall():
                 db.execute(statement)
+            keys = next((e["topic_keys"].get(table, ()) for e in plain if "topic_keys" in e), ())
+            held_keys = declare_keys(db, table, [key for _said, key in keys])  # the list's own number
+            declared.update(("key", said) for said, key in keys if key in held_keys)
         described = plain_tables.write(db, plain)
         db.commit()
     if described:
         with closing(sqlite3.connect(held)) as db, db:
             db.execute("CREATE TABLE topic_plain (table_name TEXT,column_name TEXT,scale INTEGER)")
             db.executemany("INSERT INTO topic_plain VALUES(?,?,?)", described)
-    write_left_out(held, copy_path, plain)
+    write_left_out(held, copy_path, plain, declared)
     write_rules(held, copy_path)
     return topic, held
 
@@ -240,9 +244,23 @@ def write_rules(held: Path, copy_path: str | Path) -> None:
             db.execute("SELECT kind,object,body FROM src.copy_rules").fetchall()])
 
 
-def write_left_out(held: Path, copy_path: str | Path, plain: Any) -> None:
+def declare_keys(db: sqlite3.Connection, table: str, keys: list[list[str]]) -> list[list[str]]:
+    """Declare as unique each key that every published line proves: no empty part and no line twice. -> those declared."""
+    proven = []
+    for number, key in enumerate(keys):
+        empty = " OR ".join(f"{_quote(name)} IS NULL OR {_quote(name)}=''" for name in key)
+        if db.execute(f"SELECT 1 FROM {_quote(table)} WHERE {empty} LIMIT 1").fetchone():
+            continue
+        with suppress(sqlite3.IntegrityError):
+            db.execute(f"CREATE UNIQUE INDEX {_quote(f'{table} key {number}')} ON {_quote(table)} "
+                       f"({','.join(map(_quote, key))})")
+            proven.append(key)
+    return proven
+
+
+def write_left_out(held: Path, copy_path: str | Path, plain: Any, declared: set[tuple[str, str]] = frozenset()) -> None:
     """The layer says what of the source is not in it and why: what was not copied, and what was not carried over."""
-    found = [tuple(item) for entry in plain for item in entry.get("left_out", ())]
+    found = [tuple(item) for entry in plain for item in entry.get("left_out", ()) if tuple(item[:2]) not in declared]
     with closing(sqlite3.connect(held)) as db, db:
         db.execute("ATTACH ? AS src", (str(copy_path),))
         if db.execute("SELECT 1 FROM src.sqlite_master WHERE name='copy_not_copied'").fetchone():
