@@ -262,7 +262,7 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
         out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-ANSWERED"))
     if error:
         out += '<p class="error-card">{}</p>'.format(_t(ctx, error["key"], **error.get("values", {})))
-    if status in ("waiting", "ready"):
+    if status in ("waiting", "ready") or layer.get("open_questions"):  # published, and the new still waits
         out += '<p><a href="{}">{}</a></p>'.format(build_review_view.PATH, _t(ctx, "UI-UPDATE-WAITING-LINK"))
     if layer.get("question"):
         choices = '<option value="" selected>{}</option>'.format(_t(ctx, "UI-UPDATE-ANSWER-PROMPT")) + "".join('<option value="{}">{}</option>'.format(

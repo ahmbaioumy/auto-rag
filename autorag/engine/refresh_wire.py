@@ -160,7 +160,8 @@ def _remember_answers(root: Path, svc: Any, approved: Sequence[Any]) -> int:
             answers[q.id] = {key: record[key] for key in ("actor_id", "choice_id", "verbatim", "confirmed_patch_hash")}
             answers[q.id]["time"] = record["time"].isoformat()
     links = {json.dumps([list(r.vias), r.target]): [c.name for c in r.columns] for m in approved for r in m.lookups}
-    _write_json(root / build_run.PUBLISHED, {"answers": answers, "links": links})
+    tables = [table for table, _name, role, _why in build_run.used_tables(root, svc) if role != "left"]
+    _write_json(root / build_run.PUBLISHED, {"answers": answers, "links": links, "tables": tables})
     return sum(states[q.id] in ("open", "waiting") for q in asked)
 
 
@@ -181,7 +182,12 @@ def _holds(root: Path, svc: Any, asked: Sequence[Question], added: Set[str], inf
         maps = build_run.approve_all(root, svc)[2]
     except build_run.RunError:
         return True
-    return not set(info["confirmed"]) <= confirmed_things(maps)
+    now, before = confirmed_things(maps), set(info["confirmed"])
+    months = {p.resource_id for p in packages if p.payload_kind == "TABLE"
+              and any(c.resource.id in added for c in p.payload.columns)}
+    # a further table counted into a topic changes what its figures are made of
+    return not before <= now or any(line[0] == "member" and line[1] not in months
+                                    for line in map(json.loads, now - before))
 
 
 def answer_missing(data_root: Path, choice: str) -> bool:

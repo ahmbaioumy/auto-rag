@@ -14,6 +14,7 @@ import unittest
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -223,7 +224,7 @@ class Shop(Chain):
             return {r[0] for r in db.execute("SELECT column_name FROM copy_layout")}
 
     def confirmed(self) -> set[str]:
-        return set(json.loads((self.data / rw.BASE_INFO).read_text(encoding="utf-8"))["confirmed"])
+        return set(json.loads((self.data / rw.BASE_INFO).read_text(encoding="utf-8")).get("confirmed", ()))
 
     def settle(self) -> rw.Update:
         """One update; what the Build asks about the new layout is answered. Never a question about deleted rows."""
@@ -320,11 +321,13 @@ def test_new_column_rows_and_values_are_published_and_only_the_new_waits(make_sh
     shop.world.add_site()
     shop.run(*NEW_ROWS)
     made = shop.update()  # "Update now"
+    assert shop.totals() == (calls + 2, talk + 2500), made  # the published figure is the new one
     assert made.result == "published", made
-    assert shop.totals() == (calls + 2, talk + 2500)
     assert before <= shop.confirmed(), before - shop.confirmed()  # same ids, same definitions
     assert [q.kind for q in shop.open_questions()] == ["relationship"]
     assert shop.links() == {} and shop.state()["open_questions"] == 1
+    said = update_pages._layer_part(SimpleNamespace(config=shop.svc), None, shop.state(), "t")  # noqa: SLF001
+    assert f'href="{build_review_view.PATH}"' in said  # published, and the page still leads to the question
     assert "site_name" not in shop.offered()  # never offered to the chat while its question is open
     assert any(name.endswith("queues.site_name") for name in shop.state()["held_columns"])
     for number, ident in enumerate((9003, 9004), 1):  # the daily and the weekly run
@@ -339,6 +342,30 @@ def test_new_column_rows_and_values_are_published_and_only_the_new_waits(make_sh
     assert not shop.open_questions() and shop.state()["open_questions"] == 0
     assert not any(name.endswith("site_name") for name in build_run.held_columns(shop.data).values())
     assert before <= shop.confirmed() and shop.totals() == (calls + 4, talk + 2700)
+
+
+@pytest.mark.skipif(bool(SQL_SERVER), reason="a new table of a SQL Server is read only after the admin chose it")
+def test_a_new_table_that_is_asked_about_waits_and_the_rest_is_published(make_shop):
+    shop = make_shop()
+    shop.confirm_the_figures()
+    calls, talk = shop.totals()
+    before = shop.confirmed()
+
+    def offered_tables() -> set[str]:
+        return {name for _id, name, role, _why in build_run.used_tables(shop.data, shop.svc) if role != "left"}
+
+    shop.run("CREATE TABLE surveys (survey_id INTEGER PRIMARY KEY, survey_date DATE, queue_id INTEGER, score INTEGER)",
+             "INSERT INTO surveys VALUES " + ",".join(f"({n},'2025-0{1 + n % 9}-1{n % 9}',{1 + n % 4},{n % 5})"
+                                                     for n in range(1, 60)), *NEW_ROWS)
+    made = shop.daily_run()
+    assert made.result == "published", made
+    assert shop.totals() == (calls + 2, talk + 2500) and before <= shop.confirmed()
+    assert offered_tables() == {"calls", "queues"}
+    assert shop.state()["open_questions"] > 0
+    shop.run("INSERT INTO calls VALUES (9003,'2025-07-01',1,100)")
+    assert shop.daily_run().result == "published" and offered_tables() == {"calls", "queues"}  # still, the next time
+    shop.answer_and_publish()
+    assert "surveys" in offered_tables() and shop.state()["open_questions"] == 0
 
 
 def test_a_confirmed_link_stays_when_its_list_gets_a_column_and_holds_when_it_loses_one(make_shop):

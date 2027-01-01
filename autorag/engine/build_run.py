@@ -459,7 +459,16 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     reasons = {table: text(svc, "readings_do_not_fit") for tables in failed for table in tables}
     blocks: list[str] = [text(svc, "list_left_out", name=names.get(t, t), reason=why) for t, why in reasons.items()]
     used, as_they_are = [], set()
-    for approved in maps:
+    answered = {key: record["choice_id"] for key, record in records.items()}
+    states = question_states(_outcome.questions, answered)
+    open_ = "open" in states.values()
+    known = set(_published(root).get("tables") or ())  # a whole new table that is asked about waits too
+    asked = {i for q in _outcome.questions if states[q.id] in ("open", "waiting")
+             for c in q.choices for i in c.effect.target_ids}
+    waiting = {p.resource_id for p in packages if open_ and known and p.payload_kind == "TABLE"
+               and p.resource_id not in known and asked & {p.resource_id, *(c.resource.id for c in p.payload.columns)}}
+    reasons.update({table: text(svc, "not_taken_in") for table in waiting})
+    for approved in (m for m in maps if not waiting & {member.table_id for member in m.map.group.members}):
         result = materialize(ready, approved, service=svc)
         scan_answers.block(ready, approved, unread, result.readiness, svc)
         checked = reconcile(ready, approved, service=svc)
@@ -478,8 +487,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
         for member in approved.map.group.members:
             reasons[member.table_id] = why
             blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
-    answered = {key: record["choice_id"] for key, record in records.items()}
-    if "open" in question_states(_outcome.questions, answered).values():  # what is new and waits is in no table
+    if open_:  # what is new and waits is in no table
         with closing(sqlite3.connect(ready)) as db, db:
             db.executemany("DELETE FROM copy_layout WHERE column_id=?", [(i,) for i in held_columns(root)])
     copies = frozenset(i for q in _outcome.questions for c in q.choices
