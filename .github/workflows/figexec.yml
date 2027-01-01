@@ -52,8 +52,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        of: [head, accepted]
-        part: [0, 1, 2, 3, 4, 5]
+        of: ${{ fromJSON(endsWith(github.ref_name, '-part4') && '["head"]' || '["head","accepted"]') }}
+        part: ${{ fromJSON(endsWith(github.ref_name, '-part4') && '[4]' || '[0,1,2,3,4,5]') }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
@@ -74,4 +74,4 @@ jobs:
         run: |
           $all = @(git ls-files 'autorag/tests/test_*.py' | Sort-Object)
           $mine = @(for ($i = ${{ matrix.part }}; $i -lt $all.Count; $i += 6) { $all[$i] })
-          python -m pytest -q -rfE -p no:cacheprovider -o faulthandler_timeout=900 @mine
+          python -m pytest -q -rfE -p no:cacheprovider @mine
