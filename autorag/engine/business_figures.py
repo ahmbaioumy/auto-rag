@@ -125,7 +125,10 @@ class ApprovedFigure:
     blocked: str = ""  # why it can not be confirmed
     dates: tuple[str, ...] = ()  # date columns the admin may choose from
     extra: bool = False  # a side suggestion: kept and listed apart, the admin need not decide it
-    alone: bool = False  # needs its own tick: a count of lines, or a figure that changed since it was confirmed
+    alone: bool = False  # needs its own tick: a count of lines, a date to pick, or a figure changed since it was confirmed
+    # number columns of the figure's own list that take a number condition ("more than 5"), "table.column" as the layer's
+    # entry ids; `filter_ids` are the groups that take "is" / "is not" one of the stored values
+    number_ids: tuple[str, ...] = ()
 
 
 Say = Callable[..., str]  # text catalogue: say(key, **values)
@@ -185,6 +188,12 @@ class Layer:
 
     def date_columns(self, table: str) -> tuple[str, ...]:
         return tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
+
+    def number_columns(self, table: str) -> tuple[str, ...]:
+        """Entry ids of the list's amounts: a number of a line, a link or a date is never compared as an amount."""
+        return tuple(e.id for e in self.columns.get(table, {}).values()
+                     if gm.base_type(e.column_type) in mg._NUMERIC_TYPES  # noqa: SLF001
+                     and e.role not in (gm.R_ID, gm.R_LINK, gm.R_DATE, gm.R_PERSONAL))
 
     def usual_date(self, table: str) -> str:
         dated = self.date_columns(table)
@@ -346,7 +355,9 @@ def formula_of(spec: Spec, layer: Layer) -> tuple[str, str | None]:
 
 def model_for(build: Any, specs: Sequence[Spec]) -> mg.Model:
     """The model with the columns of these figures open for adding up, and each figure's list dated by its date column.
-    The Build holds a measure only for a column the admin has said yes to: the others are made here, under the same names."""
+    The Build holds a measure only for a column the admin has said yes to: the others are made here, under the same names.
+    This model is for calculating these figures only. It holds one date per list: figures of one list with different dates
+    are calculated one at a time."""
     model = build.model
     types = {(e.table, e.column): e.column_type for e in build.entries if e.kind == gm.COLUMN}
     held = {m.id: m for m in model.measures}
@@ -362,7 +373,10 @@ def model_for(build: Any, specs: Sequence[Spec]) -> mg.Model:
                 else:
                     held[ident] = mg.Measure(ident, spec.table, column, additivity="additive",
                                              column_type=types.get((spec.table, column)), generated=True)
-    dated = {s.table: s.date for s in specs if s.date}
+    dated: dict[str, str] = {}
+    for spec in specs:
+        if spec.date and dated.setdefault(spec.table, spec.date) != spec.date:
+            raise ValueError(f"two dates for one list: {spec.table}")
     tables = tuple(dataclasses.replace(t, time_column=dated[t.name], time_unit=t.time_unit or "day", date_via=None)
                    if dated.get(t.name, t.time_column) != t.time_column else t for t in model.tables)
     return dataclasses.replace(model, measures=tuple(held.values()), tables=tables)
@@ -379,6 +393,8 @@ def question_of(spec: Spec, layer: Layer, say: Say) -> str:
     if spec.kind == ROWS:
         return say("BF-ASK-ROWS", one=layer.one(spec.table), name=spec.name)
     dated = layer.date_columns(spec.table)
+    if len(dated) > 1 and not spec.date:
+        return say("BF-ASK-WHICH-DATE")
     if len(dated) > 1 and spec.date != layer.usual_date(spec.table):
         return say("BF-ASK-DATE", date=_text_of(layer, spec.table, spec.date or dated[0]))
     # what is more than a plain total, and no company document or admin says it, is not something the app is sure of
@@ -406,8 +422,10 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
     for record in records:
         spec = record.spec
         dated = layer.date_columns(spec.table)
-        if not spec.date and dated:
-            spec = dataclasses.replace(spec, date=layer.usual_date(spec.table) or dated[0])
+        if not spec.date:  # "" stays "" when none is the usual one: the admin picks, the first is never taken silently
+            spec = dataclasses.replace(spec, date=layer.usual_date(spec.table))
+        undated = not spec.date and len(dated) > 1
+        guessed = len(dated) > 1 and not layer.usual_date(spec.table) and spec.source != ADMIN
         now = dict(_marks(spec, layer))
         changed = [place for place, kind in record.marks if now.get(place) != kind]
         changed += [f"{spec.table}.{c}" for c in spec.columns
@@ -424,7 +442,7 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             except KeyError:
                 blocked = say("BF-CANNOT")
         state, question = record.state, ""
-        if state == APPROVED and (blocked or changed):
+        if state == APPROVED and (blocked or changed or undated):
             state = WAITING
             if changed:
                 question = say("BF-CHANGED", column=", ".join(dict.fromkeys(c.rsplit(".", 1)[-1] for c in changed)))
@@ -437,7 +455,8 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             f"{spec.table}.{spec.date}" if spec.date else "", splits, splits,
             tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated,
             state == WAITING and not blocked and _side(spec, layer, averaged),
-            spec.kind == ROWS or bool(changed and record.state == APPROVED)))
+            spec.kind == ROWS or guessed or bool(changed and record.state == APPROVED),
+            layer.number_columns(spec.table)))
     return tuple(out)
 
 
@@ -808,7 +827,8 @@ def records_from(confirmations: Sequence[am.Confirmation]) -> list[Record]:
 
 def confirmations_of(records: Sequence[Record], build: Any, *, by: str, now: dt.datetime | None = None,
                      read: Read | None = None) -> list[am.Confirmation]:
-    """The decisions as the store keeps them, and for a confirmed figure the column choices it rests on."""
+    """The decisions as the store keeps them. A yes to a figure is a yes to that figure only: no column is opened for adding
+    up elsewhere, where the figure's fixed exclusions would not hold (`model_for` opens them for its own calculation)."""
     layer = Layer(build, read)
     at = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     out: dict[str, am.Confirmation] = {}
@@ -818,17 +838,6 @@ def confirmations_of(records: Sequence[Record], build: Any, *, by: str, now: dt.
         body = json.dumps({"spec": spec.record(), "version": record.version, "marks": marks}, ensure_ascii=False)
         out[record.ident] = am.Confirmation(Q_FIGURE, record.ident, record.state, table=spec.table, name=spec.name,
                                             words=(body,), by=by, at=at)
-        if record.state != APPROVED or spec.kind not in (TOTAL, RATIO, AVERAGE):
-            continue
-        choice = gm.AVG if spec.kind == AVERAGE else gm.SUM
-        for column in spec.columns:
-            subject = f"{spec.table}.{column}"
-            proposal = layer.proposals.get(subject)
-            if proposal is None or proposal.decision or choice not in proposal.allowed or subject in out:
-                continue
-            out[subject] = gm.decision(subject, choice, by=by, table=spec.table, column=column,
-                                       column_type=proposal.column_type, time_column=spec.date
-                                       if spec.date in proposal.date_columns else "")
     return list(out.values())
 
 
@@ -847,6 +856,12 @@ def stored_records(store: Any) -> list[Record]:
         return records_from(kb.confirmations_from_items(reader.read_items()))
 
 
+def _path(place: str) -> str:
+    """"table.column" of the layer as the rights name it: "schema.table/column" of the source."""
+    table, _, column = place.rpartition(".")
+    return f"{table if '.' in table else 'main.' + table}/{column}"
+
+
 def figures_for(knowledge: Any, principal: str, say: Say) -> list[ApprovedFigure]:
     """THE public function: the confirmed figures this person may use, checked against the layer as it is now.
     `knowledge`: app_main.AdminKnowledge. A figure with one column the person may not see is not handed out."""
@@ -857,10 +872,11 @@ def figures_for(knowledge: Any, principal: str, say: Say) -> list[ApprovedFigure
     out = []
     read = reader(knowledge.store.gen_dir(knowledge.store.active_generation()) / "topic.sqlite")
     for figure in compile_figures(build, records, say, read=read):
-        paths = [f"{p.rpartition('.')[0]}/{p.rpartition('.')[2]}" for p in figure.dependencies]
-        paths = [p if "." in p.split("/")[0] else "main." + p for p in paths]  # "schema.table/column" of the source
+        paths = [_path(place) for place in figure.dependencies]
         if figure.state == APPROVED and paths and all(knowledge._may_see(principal, p) for p in paths):  # noqa: SLF001
-            out.append(figure)
+            seen = tuple(n for n in figure.number_ids
+                         if knowledge._may_see(principal, _path(n)))  # noqa: SLF001
+            out.append(dataclasses.replace(figure, number_ids=seen))
     return out
 
 

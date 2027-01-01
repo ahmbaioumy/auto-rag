@@ -486,9 +486,13 @@ def _decide_figures(ctx: AdminContext, admin: str, action: str, data: dict[str, 
             why = bf.refusal(spec, bf.Layer(found.build, found.read), found.say, found.words, found.values)
             if why:
                 return why, ""
+            if not spec.date and len(figure.dates) > 1 and not bf.Layer(found.build, found.read).usual_date(spec.table):
+                return found.say("BF-CHOOSE-DATE"), ""
         else:
             if state == bf.APPROVED and figure.blocked:
                 return "UI-ADMIN-DATA-CHANGED", ""
+            if state == bf.APPROVED and not spec.date and len(figure.dates) > 1 and data.get("date") not in figure.dates:
+                return found.say("BF-CHOOSE-DATE"), ""
             if data.get("date") in figure.dates and data.get("date") != spec.date:
                 spec = dataclasses.replace(spec, date=data["date"], source=bf.ADMIN)
         chosen += bf.decide([dataclasses.replace(record, spec=spec)], ident, state)

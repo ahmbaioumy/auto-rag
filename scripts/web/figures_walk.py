@@ -363,13 +363,19 @@ class Figures(rf.Flow):
         """Cross what is wrong, tick the counts of lines that are right, then the rest in one go."""
         self.bucket = "figures"
         page = self.admin
-        counted = rs.text("BF-CALC-ROWS").split("{")[0]
+        together = "section#figures form[action='/admin/data/figures/all'] input[name='i:{}']"
+        # wrong ones are crossed; a right one "tick all" leaves out (a count of lines, a date to pick) is ticked by itself
+        alone = [c["id"] for c in cards if not page.locator(together.format(c["id"])).count()]
         for card in [c for c in cards if c["standing"] != "blocked" and not c["extra"]
-                     and (c["verdict"] == "wrong" or c["facts"].get(rs.text("BF-HOW"), "").startswith(counted))]:
+                     and (c["verdict"] == "wrong" or c["id"] in alone)]:
             state = "closed" if card["verdict"] == "wrong" else "approved"
             form = page.locator(f"article#{card['id']} form[action='/admin/data/figures/decide']").filter(
                 has=page.locator(f"input[name=state][value='{state}']"))
             self.unfold(f"article#{card['id']}")
+            dates = form.locator("select[name=date]")
+            if dates.count() and not dates.input_value():  # the reference names no date: the first one offered
+                self.count("click", "pick a date " + card["name"])
+                dates.select_option(index=1)
             self.hit(form.locator("button[type=submit]"), f"{state} {card['name']}", 300_000)
         every = page.locator("section#figures form[action='/admin/data/figures/all']").filter(
             has=page.locator("input[name=state][value='approved']"))
@@ -381,10 +387,10 @@ class Figures(rf.Flow):
         fold = page.locator("section#figures > details:not(.bf-extra) > summary")
         self.ok("the ticked figures stand as confirmed", fold.count() > 0, " | ".join(fold.all_inner_texts()) + str(len(left)))
         if fold.count():
-            fold.first.click()
+            self.touch(fold.first, "open the confirmed figures")  # every section the walk opens is a click
             change = page.locator("section#figures > details:not(.bf-extra) article details > summary")
             if change.count():
-                change.first.click()
+                self.touch(change.first, "open a line")
             self.picture("5-list-opened")
 
     def users_and_publish(self) -> None:

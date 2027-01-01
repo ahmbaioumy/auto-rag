@@ -228,7 +228,8 @@ def _figure(row: Mapping[str, Any], say: Callable[..., str], plain: Callable[...
     pick = ""
     if row["question"] and len(row["dates"]) > 1 and not row["blocked"]:
         pick = '<label for="{0}-pick">{1}</label><select id="{0}-pick" name="date">{2}</select>'.format(
-            escape(row["id"]), say("BF-DATE"), _options(row["dates"], row["date_column"]))
+            escape(row["id"]), say("BF-DATE"), _options(
+                [*([] if row["date_column"] else [("", plain("BF-DATE-CHOOSE"))]), *row["dates"]], row["date_column"]))
     buttons = ""
     if row["state"] != "approved" and not row["blocked"]:
         buttons += _button("decide", guard, {**ident, "state": "approved"}, _TICK, say("BF-TICK"), False, pick)
