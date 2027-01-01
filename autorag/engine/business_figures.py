@@ -413,7 +413,7 @@ def model_for(build: Any, specs: Sequence[Spec]) -> mg.Model:
     dated: dict[str, str] = {}
     for spec in specs:
         if spec.date and dated.setdefault(spec.table, spec.date) != spec.date:
-            raise ValueError(f"two dates for one list: {spec.table}")
+            raise ValueError(spec.table)  # two dates for one list
     tables = tuple(dataclasses.replace(t, time_column=dated[t.name], time_unit=t.time_unit or "day", date_via=None)
                    if dated.get(t.name, t.time_column) != t.time_column else t for t in model.tables)
     return dataclasses.replace(model, measures=tuple(held.values()), tables=tables)
