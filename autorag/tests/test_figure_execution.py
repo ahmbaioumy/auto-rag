@@ -1,0 +1,364 @@
+"""figexec: a typed choice of a confirmed figure calculated through the app's guarded path, every expected number from SQL
+on the same small invented file. The names are invented and the code under test holds none of them."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import datetime as dt
+import sqlite3
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from autorag.engine import business_figures as bf
+from autorag.engine import figure_choice as fc
+from autorag.engine import figure_execution as fx
+from autorag.engine import knowledge_build as kb
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as rm
+
+setUpModule = tr.setUpModule  # noqa: N816
+tearDownModule = tr.tearDownModule  # noqa: N816
+
+TODAY = dt.date(2026, 4, 15)
+QUEUES = ("Amber", "Birch", "Cedar")
+
+
+def _db(path: Path) -> Path:
+    """Deliveries of two months and one day of April (an unfinished month), one day without a line, a queue whose lines
+    of one day divide by nothing, and a plan with a stored TOTAL row."""
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE slots (day DATE NOT NULL, queue_name TEXT NOT NULL, offered INTEGER NOT NULL, "
+                     "in_time INTEGER NOT NULL, short INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE plan_lines (day DATE NOT NULL, queue_name TEXT NOT NULL, planned INTEGER NOT NULL)")
+        rows, plan = [], []
+        start = dt.date(2026, 2, 1)
+        for number in range((dt.date(2026, 4, 2) - start).days):
+            day = start + dt.timedelta(days=number)
+            if day == dt.date(2026, 3, 9):
+                continue
+            total = 0
+            for at, queue in enumerate(QUEUES):
+                for slot in range(1 + at):
+                    offered = 10 + (number * 7 + at * 13 + slot) % 40
+                    short = (number + at) % 3
+                    if day == dt.date(2026, 2, 14) and queue == "Cedar":
+                        offered = short = 2  # nothing is left to divide by
+                    rows.append((day.isoformat(), queue, offered, max(0, offered - short - 3), short))
+                plan.append((day.isoformat(), queue, 20 + at + number % 5))
+                total += 20 + at + number % 5
+            plan.append((day.isoformat(), "TOTAL", total))
+        conn.executemany("INSERT INTO slots VALUES (?,?,?,?,?)", rows)
+        conn.executemany("INSERT INTO plan_lines VALUES (?,?,?)", plan)
+    return path
+
+
+class _World(rm._World):  # noqa: SLF001 - the same real Build and engine parts, another file
+    def __init__(self, case: unittest.TestCase) -> None:
+        original = rm._db  # noqa: SLF001
+        rm._db = _db  # noqa: SLF001
+        try:
+            super().__init__(case)
+        finally:
+            rm._db = original  # noqa: SLF001
+        self.hidden = ()
+        self.build()
+
+
+SPECS = (
+    bf.Spec("Service level", "share answered in time", bf.RATIO, "slots", add=("in_time",), over_add=("offered",),
+            over_subtract=("short",), unit=bf.PERCENT, date="day", source=bf.ADMIN),
+    bf.Spec("Offered", "calls offered", bf.TOTAL, "slots", add=("offered",), date="day", source=bf.ADMIN),
+    bf.Spec("Served", "offered less short", bf.TOTAL, "slots", add=("offered",), subtract=("short",), date="day",
+            source=bf.ADMIN),
+    bf.Spec("Planned", "planned work", bf.TOTAL, "plan_lines", add=("planned",), date="day",
+            leave_out=(("queue_name", "TOTAL"),), source=bf.ADMIN),
+)
+
+
+def _approve(world: _World) -> tuple[Any, list[bf.ApprovedFigure]]:
+    build = world.model()
+    records = bf.merge([], SPECS)
+    chosen = [r for record in records for r in bf.decide(records, record.ident, bf.APPROVED)]
+    kb.save_confirmations(world.store, bf.confirmations_of(chosen, build, by="admin"))
+    build = world.model()
+    figures = bf.compile_figures(build, bf.stored_records(world.store), lambda key, **values: key)
+    return build, [f for f in figures if f.state == bf.APPROVED]
+
+
+def _period(start: str, until: str) -> dict[str, Any]:
+    return {"t": "period", "from": start, "until": until, "e": []}
+
+
+def _filter(dimension: str, op: str, *values: Any) -> dict[str, Any]:
+    return {"t": "filter", "dimension": dimension, "op": op, "values": list(values), "e": []}
+
+
+def _split(*names: str) -> dict[str, Any]:
+    return {"t": "split", "dimensions": list(names), "e": []}
+
+
+def _rank(direction: str, n: int = 1) -> dict[str, Any]:
+    return {"t": "rank", "direction": direction, "n": n, "ties": "all", "e": []}
+
+
+LEVEL = "100.0 * SUM(in_time) / (SUM(offered) - SUM(short))"
+FEB = _period("2026-02-01", "2026-03-01")
+MAR = _period("2026-03-01", "2026-04-01")
+
+
+class Execution(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.case = unittest.TestCase()
+        cls.world = _World(cls.case)
+        cls.auth = tr._auth(cls.case)  # noqa: SLF001
+        cls.auth.grant_resource("analyst", [rm.SRC])
+        _, figures = _approve(cls.world)
+        cls.figures = {f.name: f for f in figures}
+        cls.engine = cls.world.engine(cls.auth)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.case.doCleanups()
+
+    # ------------------------------------------------------------------------------------------------ helpers
+    def dimension(self, table: str, column: str) -> str:
+        return next(d.id for d in self.engine.catalogue_now().model.dimensions if (d.table, d.column) == (table, column))
+
+    def choice(self, name: str, *parts: dict[str, Any]) -> dict[str, Any]:
+        return {"action": "answer", "figure": self.figures[name].id, "e": [], "parts": list(parts)}
+
+    def compare(self, op: str, name: str, *parts: dict[str, Any]) -> dict[str, Any]:
+        return {"t": "compare", "op": op, "other": {"figure": self.figures[name].id, "e": [], "parts": list(parts)}, "e": []}
+
+    def plan(self, choice: dict[str, Any]) -> Any:
+        return fc.compile_choice(choice, list(self.figures.values()), fx.binding_of(self.engine, TODAY))
+
+    def run_choice(self, choice: dict[str, Any], who: str = "ann") -> Any:
+        plan = self.plan(choice)
+        self.assertNotIsInstance(plan, fc.Refusal, getattr(plan, "message", ""))
+        return fx.execute_rows(plan, who, self.engine)
+
+    def sql(self, statement: str) -> list[tuple]:
+        with contextlib.closing(sqlite3.connect(self.world.db)) as conn:
+            return conn.execute(statement).fetchall()
+
+    def same(self, result: Any, statement: str) -> None:
+        """The rows as (labels, value) equal to the rows of the statement (last column the value), in any order."""
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        want = sorted((tuple(str(c) for c in row[:-1]), Decimal(str(row[-1]))) for row in self.sql(statement))
+        got = sorted((tuple(labels), Decimal(str(value))) for labels, value in result.rows)
+        self.assertEqual([g[0] for g in got], [w[0] for w in want])
+        for (_, value), (_, true) in zip(got, want):
+            self.assertAlmostEqual(float(value), float(true), places=7)
+
+    def refused(self, result: Any, message_id: str) -> None:
+        self.assertEqual(result.answer.message_id, message_id, result.answer.message or result.answer.text)
+        self.assertEqual(result.rows, ())
+
+    # ------------------------------------------------------------------------------------------------ numbers
+    def test_ratio_of_sums_for_a_period_and_a_queue(self) -> None:
+        where = "WHERE day >= '2026-02-01' AND day < '2026-03-01'"
+        self.same(self.run_choice(self.choice("Service level", FEB)), f"SELECT {LEVEL} FROM slots {where}")
+        queue = _filter(self.dimension("slots", "queue_name"), "in", "Birch")
+        self.same(self.run_choice(self.choice("Service level", MAR, queue)),
+                  f"SELECT {LEVEL} FROM slots WHERE day >= '2026-03-01' AND day < '2026-04-01' AND queue_name = 'Birch'")
+
+    def test_no_period_means_all_the_data_and_the_end_of_a_range_is_not_in_it(self) -> None:
+        self.same(self.run_choice(self.choice("Offered")), "SELECT SUM(offered) FROM slots")
+        self.same(self.run_choice(self.choice("Offered", _period("2026-02-03", "2026-02-05"))),
+                  "SELECT SUM(offered) FROM slots WHERE day IN ('2026-02-03', '2026-02-04')")
+
+    def test_relative_periods_are_counted_from_the_given_clock(self) -> None:
+        last = {"t": "relative", "unit": "month", "offset": -1, "count": 1, "e": []}
+        self.same(self.run_choice(self.choice("Offered", last)),
+                  "SELECT SUM(offered) FROM slots WHERE day >= '2026-03-01' AND day < '2026-04-01'")
+        year = {"t": "relative", "unit": "year", "offset": 0, "count": 1, "e": []}
+        self.same(self.run_choice(self.choice("Offered", year)), "SELECT SUM(offered) FROM slots")
+
+    def test_one_value_or_another_and_all_but_some(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        self.same(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Cedar"))),
+                  "SELECT SUM(offered) FROM slots WHERE queue_name IN ('Amber', 'Cedar')")
+        self.same(self.run_choice(self.choice("Service level", MAR, _filter(dim, "not_in", "Amber", "Cedar"))),
+                  f"SELECT {LEVEL} FROM slots WHERE day LIKE '2026-03%' AND queue_name NOT IN ('Amber', 'Cedar')")
+        plan = self.dimension("plan_lines", "queue_name")
+        self.same(self.run_choice(self.choice("Planned", _filter(plan, "not_in", "Amber"))),
+                  "SELECT SUM(planned) FROM plan_lines WHERE queue_name NOT IN ('Amber', 'TOTAL')")
+        self.refused(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Nowhere"))), "CAT-VALUE")
+
+    def test_number_conditions_and_two_of_them_on_one_column(self) -> None:
+        self.same(self.run_choice(self.choice("Offered", _filter("slots.offered", ">", 20), _filter("slots.offered", "<=", 30))),
+                  "SELECT SUM(offered) FROM slots WHERE offered > 20 AND offered <= 30")
+
+    def test_day_month_year_and_two_splits(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        self.same(self.run_choice(self.choice("Offered", _split("month"))),
+                  "SELECT substr(day, 1, 7), SUM(offered) FROM slots GROUP BY 1")
+        self.same(self.run_choice(self.choice("Offered", _split("year"))),
+                  "SELECT substr(day, 1, 4), SUM(offered) FROM slots GROUP BY 1")
+        self.same(self.run_choice(self.choice("Offered", _period("2026-03-07", "2026-03-12"), _split("day"))),
+                  "SELECT day, SUM(offered) FROM slots WHERE day >= '2026-03-07' AND day < '2026-03-12' GROUP BY 1")
+        self.same(self.run_choice(self.choice("Service level", MAR, _split(dim, "month"))),
+                  f"SELECT queue_name, substr(day, 1, 7), {LEVEL} FROM slots WHERE day LIKE '2026-03%' GROUP BY 1, 2")
+
+    def test_busiest_day_and_lowest_queue(self) -> None:
+        self.same(self.run_choice(self.choice("Offered", FEB, _split("day"), _rank("desc"))),
+                  "WITH t AS (SELECT day, SUM(offered) AS v FROM slots WHERE day LIKE '2026-02%' GROUP BY day) "
+                  "SELECT day, v FROM t WHERE v = (SELECT MAX(v) FROM t)")
+        dim = self.dimension("slots", "queue_name")
+        self.same(self.run_choice(self.choice("Service level", MAR, _split(dim), _rank("asc"))),
+                  f"SELECT queue_name, {LEVEL} FROM slots WHERE day LIKE '2026-03%' GROUP BY 1 ORDER BY 2 LIMIT 1")
+
+    def test_ties_at_the_last_place_are_all_shown(self) -> None:
+        plan = self.dimension("plan_lines", "queue_name")
+        result = self.run_choice(self.choice("Planned", _period("2026-02-01", "2026-02-11"), _split("day"), _rank("desc", 2)))
+        true = self.sql("SELECT day, SUM(planned) FROM plan_lines WHERE day < '2026-02-11' AND queue_name <> 'TOTAL' "
+                        "GROUP BY day ORDER BY 2 DESC")
+        cut = true[1][1]
+        self.assertGreater(len([r for r in true if r[1] >= cut]), 2)  # the data has a tie
+        self.assertEqual(sorted(labels[0] for labels, _ in result.rows), sorted(r[0] for r in true if r[1] >= cut))
+        del plan
+
+    def test_values_difference_change_and_percent_of_another_figure(self) -> None:
+        offered = "SELECT SUM(offered) FROM slots WHERE day LIKE '2026-03%'"
+        planned = "SELECT SUM(planned) FROM plan_lines WHERE day LIKE '2026-03%' AND queue_name <> 'TOTAL'"
+        (a,), = self.sql(offered)
+        (b,), = self.sql(planned)
+        for op, true in (("difference", a - b), ("percent_change", 100 * (a - b) / b), ("percent_of", 100 * a / b)):
+            result = self.run_choice(self.choice("Offered", MAR, self.compare(op, "Planned", MAR)))
+            self.assertIsNone(result.answer.message_id, result.answer.message)
+            self.assertAlmostEqual(float(result.rows[0][1]), true, places=7, msg=op)
+        both = self.run_choice(self.choice("Offered", MAR, self.compare("values", "Offered", FEB)))
+        (feb,), = self.sql("SELECT SUM(offered) FROM slots WHERE day LIKE '2026-02%'")
+        self.assertEqual([float(v) for _, v in both.rows], [a, feb])
+        self.assertIn("2026-02-01..2026-02-28", both.answer.text)
+
+    def test_a_percent_of_with_a_split_and_a_part_that_has_no_line(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        narrow = _filter("slots.offered", ">", 45)
+        result = self.run_choice(self.choice("Offered", _split(dim), narrow, self.compare("percent_of", "Offered", _split(dim))))
+        self.same(result, "SELECT queue_name, 100.0 * SUM(CASE WHEN offered > 45 THEN offered ELSE 0 END) / SUM(offered) "
+                          "FROM slots GROUP BY 1")
+
+    # ------------------------------------------------------------------------------------------------ refusals
+    def test_zero_below_the_line_is_said_and_never_a_number(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        day = _period("2026-02-14", "2026-02-15")
+        self.refused(self.run_choice(self.choice("Service level", day, _filter(dim, "in", "Cedar"))), fc.ZERO)
+        self.refused(self.run_choice(self.choice("Service level", day, _split(dim))), fc.ZERO)
+        self.refused(self.run_choice(self.choice("Service level", _period("2026-02-13", "2026-02-16"),
+                                                 _filter(dim, "in", "Cedar"), _split("day"))), fc.ZERO)
+        self.refused(self.run_choice(self.choice(
+            "Offered", MAR, self.compare("percent_of", "Offered", MAR, _filter("slots.offered", ">", 10000)))),
+            "MSG-SEM-04")
+
+    def test_sides_that_do_not_cover_the_same_items_are_not_compared(self) -> None:
+        self.refused(self.run_choice(self.choice(
+            "Offered", _split("month"), self.compare("difference", "Offered", MAR, _split("month")))), fc.SCOPE)
+        dim = self.dimension("slots", "queue_name")
+        plan = self.plan(self.choice("Offered", _split(dim), self.compare("difference", "Planned")))
+        self.assertEqual(plan.message_id, fc.SCOPE)
+
+    def test_a_period_without_data_and_an_unfinished_period(self) -> None:
+        self.refused(self.run_choice(self.choice("Offered", _period("2025-01-01", "2025-02-01"))), "MSG-SEM-04")
+        april = self.run_choice(self.choice("Offered", _period("2026-04-01", "2026-05-01")))
+        self.same(april, "SELECT SUM(offered) FROM slots WHERE day >= '2026-04-01'")
+        self.assertIn("partial_data_range", {n.kind for n in april.answer.answer_notes})
+
+    def test_the_form_is_strict_and_only_listed_things_are_taken(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        cases = (
+            ({**self.choice("Offered"), "sql": "SELECT 1"}, fc.BAD_CHOICE),
+            (self.choice("Offered", {**FEB, "month": 2}), fc.BAD_CHOICE),
+            (self.choice("Offered", *[FEB] * 9), fc.BAD_CHOICE),
+            (self.choice("Offered", FEB, MAR), fc.TWO_PERIODS),
+            (self.choice("Offered", _period("2026-03-01", "2026-03-01")), fc.BAD_PERIOD),
+            (self.choice("Offered", _split("weekday")), fc.TIME_UNSUPPORTED),
+            (self.choice("Offered", _split("hour")), fc.TIME_UNSUPPORTED),
+            (self.choice("Offered", _split("day", "month")), fc.BAD_SPLIT),
+            (self.choice("Offered", _split(self.dimension("plan_lines", "queue_name"))), fc.BAD_SPLIT),
+            (self.choice("Offered", _filter(dim, ">", 1)), fc.BAD_FILTER),
+            (self.choice("Offered", _filter("plan_lines.planned", ">", 1)), fc.BAD_FILTER),
+            (self.choice("Offered", _rank("desc")), fc.BAD_RANK),
+            ({**self.choice("Offered"), "figure": "bf_unknown"}, fc.NOT_APPROVED),
+            ({"action": "ask", "issue": "which queue?"}, fc.OPEN),
+        )
+        for choice, expected in cases:
+            found = self.plan(choice)
+            self.assertIsInstance(found, fc.Refusal, choice)
+            self.assertEqual(found.message_id, expected, choice)
+        waiting = [dataclasses.replace(f, state=bf.WAITING) for f in self.figures.values()]
+        found = fc.compile_choice(self.choice("Offered"), waiting, fx.binding_of(self.engine, TODAY))
+        self.assertEqual(found.message_id, fc.NOT_APPROVED)
+
+    def test_the_legs_read_from_the_source_give_what_one_statement_gives(self) -> None:
+        """The switch adds every column up on its own (the source statement has one measure): the same plan, the same rows."""
+        dim = self.dimension("slots", "queue_name")
+        for name, parts in (("Service level", (MAR, _split(dim))), ("Served", (FEB,)),
+                            ("Planned", (_split("month"),)), ("Service level", (_split(dim, "month"), _rank("desc", 2)))):
+            plan = self.plan(self.choice(name, *parts))
+            run = fx._Run(self.engine, plan, "ann")  # noqa: SLF001
+            self.engine._tls.part_resources = []  # noqa: SLF001
+            legs = run.added_up(plan.primary, plan.top)
+            one = fx.execute_rows(plan, "ann", self.engine)
+            self.assertIsNone(legs.answer.message_id, legs.answer.message)
+            self.assertEqual({tuple(k): round(float(v), 7) for k, v in legs.rows},
+                             {tuple(k): round(float(v), 7) for k, v in one.rows}, (name, parts))
+
+    def test_a_statement_of_the_source_never_takes_a_figure_of_several_sums(self) -> None:
+        plan = self.plan(self.choice("Service level"))
+        prepared = fx._Run(self.engine, plan, "ann").prepared(  # noqa: SLF001
+            plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
+        self.assertTrue(prepared.composite)
+        call = SimpleNamespace(plan=prepared, latest_forced=False)
+        stub = SimpleNamespace(_row_rules=lambda builds, principal: {}, _crowd_columns=set, _state_of=lambda builds: None,
+                               _live_refusal=lambda code: SimpleNamespace(code=code))
+        with self.assertRaises(Exception) as raised:
+            type(self.engine)._live_possible(stub, None, "how many", "ann",  # noqa: SLF001
+                                             [(None, SimpleNamespace(row_limited=False))], call)
+        self.assertEqual(raised.exception.answer.code, "PLAN_UNSUPPORTED")
+
+
+class Changes(unittest.TestCase):
+    """Each on a world of its own: rights and approvals are changed."""
+
+    def setUp(self) -> None:
+        self.world = _World(self)
+        self.auth = tr._auth(self)  # noqa: SLF001
+        self.auth.grant_resource("analyst", [rm.SRC])
+        _, figures = _approve(self.world)
+        self.figures = {f.name: f for f in figures}
+        self.engine = self.world.engine(self.auth)
+
+    def plan(self, name: str) -> Any:
+        return fc.compile_choice({"action": "answer", "figure": self.figures[name].id, "e": [], "parts": []},
+                                 list(self.figures.values()), fx.binding_of(self.engine, TODAY))
+
+    def test_a_right_taken_away_gives_no_number(self) -> None:
+        plan = self.plan("Service level")
+        self.assertIsNone(fx.execute_figure_plan(plan, "ann", self.engine).message_id)
+        self.auth.revoke_resource("analyst", [rm.SRC])
+        self.engine = self.world.engine(self.auth)
+        answer = fx.execute_figure_plan(plan, "ann", self.engine)
+        self.assertIsNotNone(answer.message_id)
+        self.assertFalse(answer.text)
+        self.assertIsNotNone(fx.execute_figure_plan(self.plan("Offered"), "bob", self.engine).message_id)
+
+    def test_an_approval_changed_after_the_choice_gives_no_number(self) -> None:
+        plan = self.plan("Offered")
+        records = bf.stored_records(self.world.store)
+        closed = bf.decide(records, self.figures["Offered"].id, bf.CLOSED)
+        kb.save_confirmations(self.world.store, bf.confirmations_of(closed, self.world.model(), by="admin"))
+        self.engine = self.world.engine(self.auth)
+        answer = fx.execute_figure_plan(plan, "ann", self.engine)
+        self.assertEqual(answer.message_id, fc.STALE)
+        self.assertFalse(answer.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
