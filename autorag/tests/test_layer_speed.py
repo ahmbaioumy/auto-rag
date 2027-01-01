@@ -185,3 +185,31 @@ def test_only_one_items_file_is_kept(published, monkeypatch):
     calls = _validated(monkeypatch)
     ks.Reader(store, older).read_items()
     assert calls, "the older file was still held beside the newest one"
+
+
+# ---- the same result as before -----------------------------------------------------------------------------------------
+
+def _differences(before, after, place=""):
+    if isinstance(before, dict) and isinstance(after, dict):
+        for name in sorted({*before, *after}):
+            if name not in before or name not in after:
+                yield f"{place}/{name}: only {'before' if name in before else 'after'}"
+            else:
+                yield from _differences(before[name], after[name], f"{place}/{name}")
+    elif isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        for number, (one, other) in enumerate(zip(before, after)):
+            yield from _differences(one, other, f"{place}[{number}]")
+    elif before != after:
+        yield f"{place}: {str(before)[:80]} -> {str(after)[:80]}"
+
+
+@pytest.mark.skipif(not os.environ.get("LAYFAST_BEFORE"), reason="needs the two dumps of the workflow layfast")
+def test_the_published_layer_is_the_same_as_before():
+    """Written by scripts/layer/layfast_same.py from the same prepared data, once by each tree."""
+    before, after = (json.loads(open(os.environ[name], encoding="utf-8").read())
+                     for name in ("LAYFAST_BEFORE", "LAYFAST_AFTER"))
+    held = next(name for name in before["files"] if name.endswith("items.json"))
+    assert before["files"][held] and before["page"]["tables"] and "layer.json" in before["files"]
+    found = list(_differences(before, after))
+    print(f"compared: {len(before['files'])} files, {len(before['page']['tables'])} tables on the page")
+    assert not found, (len(found), found[:40])

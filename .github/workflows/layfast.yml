@@ -2,7 +2,7 @@
 name: Layer fast
 on:
   push:
-    branches: ['ci/layfast-n*']
+    branches: ['ci/layfast-m*', 'ci/layfast-s*']
 permissions:
   contents: read
 concurrency:
@@ -14,15 +14,10 @@ env:
   BASE: "15d58d744e9a587c77d4cf5725a0140f56de6499"
   HEAD_BEFORE: "c6f92d8d"
 jobs:
-  measure:
-    name: measure ${{ matrix.what }}
+  same:
+    name: the same published layer
     runs-on: windows-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 8
-      matrix:
-        what: [clicks, update]
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false, fetch-depth: 0}
@@ -39,33 +34,95 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
           $site = python -c "import oletools,pathlib;print(pathlib.Path(oletools.__file__).parent)"
           Remove-Item -Recurse -Force "$site/thirdparty/xxxswf", "$site/pyxswf.py"
-      - name: The two trees and the measuring plugin
+      - name: The trees before and after, and the measuring files
         shell: bash
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          git worktree add --detach "$RUNNER_TEMP/head" "$HEAD_BEFORE"
+          git worktree add --detach "$RUNNER_TEMP/before" "$HEAD_BEFORE"
+          git worktree add --detach "$RUNNER_TEMP/after" "$GITHUB_SHA"
           mkdir -p "$RUNNER_TEMP/plug" out
-          cp scripts/layer/layfast_timing.py "$RUNNER_TEMP/plug/"
+          cp scripts/layer/layfast_timing.py scripts/layer/layfast_same.py "$RUNNER_TEMP/plug/"
       - name: htmx in both trees
         shell: pwsh
         run: |
-          foreach ($side in "base","head") { Push-Location "$env:RUNNER_TEMP/$side"; ./scripts/web/fetch_htmx.ps1; Pop-Location }
-      - name: The head only (${{ matrix.what }})
+          foreach ($side in "before","after") { Push-Location "$env:RUNNER_TEMP/$side"; ./scripts/web/fetch_htmx.ps1; Pop-Location }
+      - name: Prepare once, publish with each tree, compare
         shell: pwsh
-        env:
-          LAYFAST_SHORT: "1"
+        run: |
+          $work = "$env:RUNNER_TEMP/work"; $kept = "$env:RUNNER_TEMP/prepared"; $out = "$env:GITHUB_WORKSPACE/out"
+          $env:PYTHONPATH = "$env:RUNNER_TEMP/before"
+          python "$env:RUNNER_TEMP/plug/layfast_same.py" prepare $work
+          if ($LASTEXITCODE -ne 0) { throw "prepare failed" }
+          Copy-Item -Recurse $work $kept
+          foreach ($side in "before","after") {
+            Remove-Item -Recurse -Force $work; Copy-Item -Recurse $kept $work
+            $env:PYTHONPATH = "$env:RUNNER_TEMP/$side"
+            python "$env:RUNNER_TEMP/plug/layfast_same.py" publish $work "$out/$side.json"
+            if ($LASTEXITCODE -ne 0) { throw "publish $side failed" }
+          }
+          $env:PYTHONPATH = "$env:RUNNER_TEMP/after"; $env:LAYFAST_BEFORE = "$out/before.json"; $env:LAYFAST_AFTER = "$out/after.json"
+          Push-Location "$env:RUNNER_TEMP/after"
+          python -m pytest -v -s -rfE -p no:cacheprovider --log-level=CRITICAL autorag/tests/test_layer_speed.py -k same_as_before
+          if ($LASTEXITCODE -ne 0) { throw "the published layer differs" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: layfast-same
+          path: out/**
+          retention-days: 7
+  measure:
+    if: startsWith(github.ref_name, 'ci/layfast-m')
+    name: before and after ${{ matrix.run }}
+    runs-on: windows-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        run: [1]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-rules.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          $site = python -c "import oletools,pathlib;print(pathlib.Path(oletools.__file__).parent)"
+          Remove-Item -Recurse -Force "$site/thirdparty/xxxswf", "$site/pyxswf.py"
+      - name: The trees before and after, and the measuring files
+        shell: bash
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/before" "$HEAD_BEFORE"
+          git worktree add --detach "$RUNNER_TEMP/after" "$GITHUB_SHA"
+          mkdir -p "$RUNNER_TEMP/plug" out
+          cp scripts/layer/layfast_timing.py scripts/layer/layfast_same.py "$RUNNER_TEMP/plug/"
+      - name: htmx in both trees
+        shell: pwsh
+        run: |
+          foreach ($side in "before","after") { Push-Location "$env:RUNNER_TEMP/$side"; ./scripts/web/fetch_htmx.ps1; Pop-Location }
+      - name: Before, then after, on this machine
+        shell: pwsh
         run: |
           $out = "$env:GITHUB_WORKSPACE/out"
-          $env:PYTHONPATH = "$env:RUNNER_TEMP/head;$env:RUNNER_TEMP/plug"
-          $env:LAYFAST_OUT = "$out/head-${{ matrix.what }}.txt"
-          Push-Location "$env:RUNNER_TEMP/head"
-          if ("${{ matrix.what }}" -eq "clicks") { $file = "autorag/tests/test_build_publish.py"; $select = "data_page" }
-          else { $file = "autorag/tests/test_refresh_wire.py"; $select = "test_01 or test_02" }
-          python -u -m pytest -v -s -rfE --durations=0 -p no:cacheprovider -p layfast_timing --log-level=CRITICAL $file -k $select 2>&1 | Tee-Object "$out/head-${{ matrix.what }}.log"
+          foreach ($side in "before","after") {
+            $env:PYTHONPATH = "$env:RUNNER_TEMP/$side;$env:RUNNER_TEMP/plug"
+            $env:LAYFAST_OUT = "$out/$side.txt"
+            $env:TMP = "$env:RUNNER_TEMP/tmp-$side"; $env:TEMP = $env:TMP
+            New-Item -ItemType Directory -Force $env:TMP | Out-Null
+            Push-Location "$env:RUNNER_TEMP/$side"
+            python -u -m pytest -v -s -rfE --durations=0 -p no:cacheprovider -p layfast_timing --log-level=CRITICAL autorag/tests/test_build_publish.py -k data_page 2>&1 | Tee-Object "$out/$side.log"
+            Pop-Location
+          }
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: layfast-${{ matrix.what }}
+          name: layfast-times-${{ matrix.run }}
           path: out/**
           retention-days: 7
