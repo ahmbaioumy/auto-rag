@@ -46,6 +46,7 @@ from autorag import app_main
 from autorag.engine import answer_factory as af
 from autorag.engine import answer_model as am
 from autorag.engine import config as cfg_mod
+from autorag.engine import core_options
 from autorag.engine.config import SETTINGS_LOCK
 from autorag.engine import discovery
 from autorag.engine import join_evidence as je
@@ -125,6 +126,11 @@ def _settings(root: Path, db: Path) -> cfg_mod.ConfigService:
 def _mask(svc: cfg_mod.ConfigService, enabled: bool) -> None:
     """An admin saving the mask switch (ConfigService.save takes the settings lock the release step holds)."""
     svc.save({"privacy": {"mask_customer_data": enabled}})
+
+
+def _old_way(svc: cfg_mod.ConfigService) -> None:
+    """The reading that stays as the fallback; the new Build is the delivered default."""
+    core_options.write(core_options.options_file(svc.settings_file()), {"build_route.new_build": False})
 
 
 class _App:
@@ -407,6 +413,7 @@ class IntegratedApp(unittest.TestCase):
                 release_commit.wait(timeout=120)
                 raise SystemExit("simulated process loss")
             real_save(updates)
+        _old_way(self.app.svc)
         with mock.patch.object(self.app.svc, "save", side_effect=interrupt_after_generation):
             controller.start_build()
             self.assertTrue(at_settings_commit.wait(timeout=120))
@@ -450,6 +457,7 @@ class IntegratedApp(unittest.TestCase):
         web = TestClient(client, base_url="http://127.0.0.1:8000", follow_redirects=False)
         _sign_in(self, web, "ann")
         request_done, request_result = threading.Event(), []
+        _old_way(self.app.svc)
         with mock.patch.object(self.app.svc, "save", side_effect=delayed_settings_commit):
             controller.start_build()
             self.assertTrue(at_settings_commit.wait(timeout=120))

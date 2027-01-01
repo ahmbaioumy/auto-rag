@@ -552,7 +552,7 @@ def _data_body(ctx: AdminContext, request: Request, principal: str, ai: Any = No
     quiet = "questions" in source_state
 
     def page(html: str) -> str:
-        if not quiet:
+        if not quiet or 'id="figures"' in html:  # the figures decide: see _one_red
             return html
         head, _, rest = html.partition(build)
         return head + build + rest.replace("button-link source-primary", "button-link secondary").replace(
@@ -607,6 +607,21 @@ def _data_body(ctx: AdminContext, request: Request, principal: str, ai: Any = No
     return page('<div class="admin-data-page">{}<section id="understood-review">{}<p>{}</p><h2>{}</h2>{}<h2>{}</h2><ul>{}</ul>{}{}{}{}</section></div>'.format(
         build, head, _t(ctx, "UI-ADMIN-DATA-WHY"), _t(ctx, "UI-ADMIN-COLUMNS"), columns, _t(ctx, "UI-ADMIN-BINDINGS"),
         bindings, button, doubtful, undecided, details))
+
+
+def _one_red(body: str) -> str:
+    """Where the list of figures has the page's red button, every other button of the page is quiet."""
+    start = body.find('<section id="figures">')
+    end = body.find("</section>", start) + len("</section>")
+    if start < 0 or "source-primary" not in body[start:end]:
+        return body
+
+    def quiet(part: str) -> str:
+        return (part.replace("button-link source-primary", "button-link secondary").replace(' class="source-primary"', "")
+                .replace('class="button-link"', 'class="button-link secondary"')
+                .replace('<button type="submit">', '<button type="submit" class="secondary">')
+                .replace("<button>", '<button class="secondary">'))
+    return quiet(body[:start]) + body[start:end] + quiet(body[end:])
 
 
 def _csv_users(ctx: AdminContext, text: str) -> tuple[list[tuple[str, str, str]], list[str]]:
@@ -873,7 +888,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
         ai = getattr(getattr(app.state, "layer_learner", None), "_ai", None)  # the chosen AI, as the learning asks it
         body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal, ai)
-        body += layer
+        body = _one_red(body + layer)
         if request.query_params.get("published") == "1":
             body = '<p class="works" role="status">{}</p>{}'.format(_t(ctx, "BUILD-REVIEW-PUBLISHED"), body)
         result = ctx.page(body, 200)

@@ -864,7 +864,7 @@ class WebUiTests(unittest.TestCase):
             ("GET", "/words"), ("POST", "/words/forget"),
             ("POST", "/chat/rename"), ("POST", "/chat/delete"), ("POST", "/feedback"),
         }
-        admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
+        admin_posts = ("/admin/users/first", "/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
                        "/admin/data/recommended", "/admin/data/figures/decide", "/admin/data/figures/all",
                        "/admin/data/figures/change", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/update/run",

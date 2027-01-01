@@ -131,7 +131,8 @@ class Figures(rf.Flow):
         for width in (1100, 360):
             page.set_viewport_size({"width": width, "height": 800})
             page.screenshot(path=str(self.pictures / f"{self.business}-{name}-{width}.png"), full_page=True)
-            found = page.evaluate(wb.LAYOUT)
+            found = page.evaluate(wb.LAYOUT.replace(  # what a closed fold hides is not on the screen
+                "el.closest('.sr-only')", "el.closest('.sr-only') || !el.checkVisibility()"))
             red = wb.Pages.red(types.SimpleNamespace(page=page))
             tall = page.evaluate("document.documentElement.scrollHeight")
             print(f"PAGE {name} {width}: height {tall}, red {red}, findings {found[:6]}", flush=True)
