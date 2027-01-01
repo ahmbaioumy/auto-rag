@@ -4,7 +4,8 @@
 
 cc: the invented contact centre (scripts/fields/cc_a.py) with figures_walk_data/MEANINGS.md (a copy of branch app-base2,
 scripts/web/base_walk_data) uploaded as the company's PDF document; from sign-in to publish by the ordinary way, every
-click counted, opened sections included. repair: the repair business of the bench, no document, up to the list.
+click counted, opened sections included. Every page is pictured at 1100 and 360 px and looked over
+by walk_build's rules (16 px, nothing cut off, one red button). repair: the repair business of the bench, no document, up to the list.
 The proposed figures are scored against figures_walk_data/reference.json, written from the descriptions before the walk.
 No question file is read. Way to the app: real_flow.py. Exit 0 = the walk ran to its end.
 """
@@ -19,6 +20,7 @@ import sqlite3
 import sys
 import textwrap
 import time
+import types
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,16 +32,12 @@ import walk_build as wb  # noqa: E402
 
 DATA = HERE / "figures_walk_data"
 NOVEMBER = "How many calls did we get in November 2026?"
-CARDS = """() => [...document.querySelectorAll('section#figures article.card')].map(a => {
-  const note = a.querySelector(':scope > p.notice');
-  const facts = {};
-  a.querySelectorAll(':scope > dl > dt').forEach(t => facts[t.textContent] = t.nextElementSibling.textContent);
-  const value = a.querySelector(':scope > p > strong');
-  return {id: a.id, extra: !!a.closest('details.bf-extra'), name: a.querySelector('h3').textContent, meaning: a.querySelector(':scope > p').textContent,
-          standing: !note ? 'sure' : note.querySelector('strong') ? 'asked' : 'blocked',
-          note: note ? note.textContent : '', example: value ? value.parentElement.textContent : '', facts};
+CARDS = """() => [...document.querySelectorAll('section#figures article.bf-row')].map(a => {
+  const text = css => { const found = a.querySelector(css); return found ? found.textContent : ''; };
+  return {id: a.id, extra: !!a.closest('details.bf-extra'), name: text('h3'), meaning: text('.bf-meaning'),
+          standing: a.dataset.standing, note: text('.bf-note'), example: text('.bf-value'),
+          facts: {how: text('.bf-how'), unit: text('.bf-unit'), date: text('.bf-date')}};
 })"""
-
 
 class Figures(rf.Flow):
     most_questions = 120
@@ -128,7 +126,19 @@ class Figures(rf.Flow):
             self.go(self.admin, path)
 
     def picture(self, name: str) -> None:
-        self.admin.screenshot(path=str(self.pictures / f"{self.business}-{name}.png"), full_page=True)
+        """At 1100 and 360 px, with what a person would see wrong printed: small text, cut off, not one red button."""
+        page = self.admin
+        for width in (1100, 360):
+            page.set_viewport_size({"width": width, "height": 800})
+            page.screenshot(path=str(self.pictures / f"{self.business}-{name}-{width}.png"), full_page=True)
+            found = page.evaluate(wb.LAYOUT)
+            red = wb.Pages.red(types.SimpleNamespace(page=page))
+            tall = page.evaluate("document.documentElement.scrollHeight")
+            print(f"PAGE {name} {width}: height {tall}, red {red}, findings {found[:6]}", flush=True)
+            if not name.startswith("error"):
+                self.ok(f"{name} at {width} px: one red button, nothing cut off, text 16 px", len(red) == 1 and not found,
+                        f"red {red} | " + " | ".join(found[:6]))
+        page.set_viewport_size({"width": 1100, "height": 800})
 
     def note(self, **values) -> None:
         self.result.update(values)
@@ -149,70 +159,60 @@ class Figures(rf.Flow):
         self.count("click", "sign in")
         self.sign_in(page, rs.ADMIN_USER, self.passwords["admin"])
         self.nav("/admin/model")
-        self.pick("select[name=model_file]", self.model)
+        if page.locator("select[name=model_file]").input_value() != self.model:
+            self.pick("select[name=model_file]", self.model)
+        self.picture("0-model")
         self.hit("form[action='/admin/model/test'] button", "test the model", rf.SLOW)
         status = self.model_status()
         self.ok("the model is ready", rs.text("UI-ADMIN-MODEL-STATE-READY") in status, status)
 
-    def switch_on(self) -> None:
-        """Only while the new Build is not the delivered way: counted on its own."""
-        self.bucket = "switch the new Build on"
-        page = self.admin
-        self.nav("/admin/core-settings")
-        self.nav("/admin/core-settings/group/reading")
-        box = page.locator("input[name='v:build_route.new_build']")
-        self.unfold("input[name='v:build_route.new_build']")
-        self.touch(box, "new Build")
-        self.hit("form.core-form button[type=submit]", "save settings")
-        if page.locator("form[action='/admin/core-settings/confirm']").count():
-            self.hit("form[action='/admin/core-settings/confirm'] button[type=submit]", "confirm settings")
-        self.bucket = "setup"
-
     def connect(self) -> None:
         page = self.admin
-        self.nav("/admin/sources")
-        for href in ("kind=database", "kind=sqlite"):
-            link = page.locator(f"a[href*='{href}']")
-            if link.count() and not page.locator("#sqlite-source-form").count():
-                self.unfold(f"a[href*='{href}']")
-                self.hit(link.first, href)
+        if "/admin/sources" not in page.url:  # after the model test the next step comes by itself
+            self.nav("/admin/sources")
+        if not page.locator("#sqlite-source-form").count():
+            self.hit(page.locator("a[href*='kind=sqlite']").first, "database file")
         self.type("#sqlite-name", "larkspur" if self.business == "cc" else "repairs")
         self.type("#sqlite-database", str(self.database))
+        self.picture("1-connect")
         self.hit("#sqlite-source-form button[type=submit]", "test and save", 120_000)
-        self.picture("1-connected")
         boxes = page.locator("form[action='/admin/sources/choice'] input[type=checkbox]")
-        every = page.locator("a[href*='select=all']:visible")
-        if every.count() and not all(box.is_checked() for box in boxes.all()):
-            self.hit(every.first, "select all tables")
-        for box in boxes.all():
-            if not box.is_checked():
-                self.touch(box, "table")
-        self.ok("every table is chosen", boxes.count() == self.tables, f"{boxes.count()} of {self.tables}")
-        self.hit(self.button(page, "UI-SOURCE-SAVE-TABLES"), "save tables")
+        self.ok("every table found is marked", boxes.count() == self.tables and all(b.is_checked() for b in boxes.all()),
+                f"{boxes.count()} of {self.tables}")
         if self.business == "cc":
-            self.nav("/admin/sources")
-            self.unfold("#pdf-folder")
-            self.type("#pdf-folder", str(self.documents))
-            self.hit("form:has(#pdf-folder) button", "show the documents")
-            self.unfold("form[action='/admin/sources/pdfs']")
-            for box in page.locator("form[action='/admin/sources/pdfs'] input[type=checkbox]").all():
-                if not box.is_checked():
-                    self.touch(box, "document")
-            self.hit("form[action='/admin/sources/pdfs'] button", "save documents", 120_000)
+            self.type("#documents-folder", str(self.documents))
+        self.picture("1-tables")
+        self.hit(self.button(page, "UI-SOURCE-SAVE-TABLES"), "save tables and documents", 300_000)
 
     def build_it(self) -> None:
         self.bucket = "build"
         page = self.admin
-        self.nav("/admin/data")
         if not page.locator("form[action='/admin/sources/storage-consent'] button, "
                             "form[action='/admin/sources/build'] button").count():
-            self.nav("/admin/sources")
+            self.nav("/admin/data")
+        self.picture("1-read")
         consent = page.locator("form[action='/admin/sources/storage-consent'] button")
         target = consent if consent.count() else page.locator("form[action='/admin/sources/build'] button")
-        self.unfold("form[action='/admin/sources/build'] button")
         self.hit(target.first, "read my data", 120_000)
         state = self.wait_build("build", 3 * 3600)
         self.ok("the Build ends ready", state == "ready", f"{state} after {self.run.timing['build']} s")
+
+    def answer_rows(self, seen: list[str]) -> None:
+        """The page of all questions: every suggestion is marked; only what is wrong is changed (cross, then choose)."""
+        for row in self.admin.locator("form[action='/admin/build-review/rows'] tbody tr[data-row]").all():
+            ident, proposed = row.get_attribute("data-row"), row.get_attribute("data-proposed")
+            radios = row.locator("input[name^='v:']")
+            values = [radios.nth(n).get_attribute("value") or "" for n in range(radios.count())]
+            values = ["dont_know" if v == "__later" else v for v in [proposed, *values]]
+            title = row.locator("th").inner_text().split("\n")[0]
+            wanted = self.decide(title, title + " " + row.inner_text(), values)
+            seen.append(ident)
+            print(f"ADMINQ {len(seen)} suggested={proposed} chosen={wanted} | {' '.join(row.inner_text().split())[:220]}",
+                  flush=True)
+            if wanted != proposed:
+                self.touch(row.locator("input[name^='d:'][value=cross]"), "not correct")
+                value = "__later" if wanted == "dont_know" else wanted
+                self.touch(row.locator(f"input[name^='v:'][value='{value}']"), "right answer")
 
     def decide(self, title: str, said: str, choices: list[str]) -> str:
         """The answers of one who knows the descriptions (the same rules as the base walk's admin)."""
@@ -236,20 +236,16 @@ class Figures(rf.Flow):
 
     def answer_and_publish_figures(self) -> None:
         page = self.admin
-        self.nav("/admin/data")
+        if not page.locator(f"main a[href='{rf.REVIEW}']").count():
+            self.go(page, "/admin/data")  # the page updates itself while the app reads; no click of the administrator
         self.hit(f"main a[href='{rf.REVIEW}']", "answer the questions", 60_000)
         self.picture("2-questions")
         seen: list[str] = []
         review = "input[name=question_id], form[action='/admin/build-review/rows']"
         while page.locator(review).count() and len(seen) < self.most_questions:
             if page.locator("form[action='/admin/build-review/rows']").count():
-                def choose(ident, title, text, values):
-                    seen.append(ident)
-                    return self.decide(title, title + " " + text, values)
-
-                for _ in range(wb.answer_rows(page, choose)):
-                    self.count("click", "row answer")
-                self.hit("form[action='/admin/build-review/rows'] button[name=save]", "save rows", 300_000)
+                self.answer_rows(seen)
+                self.hit("form[action='/admin/build-review/rows'] button[name=save]", "save answers", 600_000)
                 continue
             ident = page.locator("input[name=question_id]").first.get_attribute("value")
             title = " ".join(page.locator("main article h2").first.inner_text().split())
@@ -272,6 +268,7 @@ class Figures(rf.Flow):
         publish = self.button(page, "BUILD-REVIEW-PUBLISH")
         if not publish.count():
             raise RuntimeError("nothing can be published: " + page.locator("main").inner_text()[:900])
+        self.picture("2-ready")
         for box in page.locator("input[name=without]").all():
             self.touch(box, "publish without")
         self.hit(publish, "publish the figures", rf.SLOW)
@@ -280,7 +277,8 @@ class Figures(rf.Flow):
 
     def wait_list(self) -> None:
         page, began = self.admin, time.monotonic()
-        self.nav("/admin/data")
+        if "/admin/data" not in page.url:  # Publish leads to the list by itself
+            self.nav("/admin/data")
         while time.monotonic() - began < 3 * 3600:
             if page.locator("section#figures").count() and not page.locator("section#figures meta").count():
                 break
@@ -327,8 +325,8 @@ class Figures(rf.Flow):
                 card["verdict"] + ("_asked" if card["standing"] == "asked" else "")
             row[key] += 1
             print("FIGURE {verdict} {standing} | {name} | {how} | {unit} | {date} | {example} | {origin} | {note}".format(
-                how=card["facts"].get(rs.text("BF-HOW"), ""), unit=card["facts"].get(rs.text("BF-UNIT"), ""),
-                date=card["facts"].get(rs.text("BF-DATE"), ""), origin=(card["spec"] or {}).get("source", "?"),
+                how=card["facts"]["how"], unit=card["facts"]["unit"],
+                date=card["facts"]["date"], origin=(card["spec"] or {}).get("source", "?"),
                 **{k: card[k] for k in ("verdict", "standing", "name", "example", "note")}), flush=True)
         main = [e["name"] for e in reference["main"]]
         print("SCORE " + json.dumps({"by_source": table, "missed": missed,
@@ -373,7 +371,7 @@ class Figures(rf.Flow):
             state = "closed" if card["verdict"] == "wrong" else "approved"
             form = page.locator(f"article#{card['id']} form[action='/admin/data/figures/decide']").filter(
                 has=page.locator(f"input[name=state][value='{state}']"))
-            self.unfold(f"article#{card['id']}")
+            self.unfold(f"article#{card['id']}")  # only where the row itself is inside a folded group
             dates = form.locator("select[name=date]")
             if dates.count() and not dates.input_value():  # the reference names no date: the first one offered
                 self.count("click", "pick a date " + card["name"])
@@ -386,91 +384,55 @@ class Figures(rf.Flow):
         self.picture("4-list-decided")
         self.go(page, "/admin/data")
         left = [c["name"] for c in page.evaluate(CARDS) if c["standing"] != "blocked"]
-        fold = page.locator("section#figures > details:not(.bf-extra) > summary")
-        self.ok("the ticked figures stand as confirmed", fold.count() > 0, " | ".join(fold.all_inner_texts()) + str(len(left)))
-        if fold.count():
-            self.touch(fold.first, "open the confirmed figures")  # every section the walk opens is a click
-            change = page.locator("section#figures > details:not(.bf-extra) article details > summary")
-            if change.count():
-                self.touch(change.first, "open a line")
+        confirmed = page.locator("section#figures > details.bf-confirmed > summary")
+        self.ok("the ticked figures stand as confirmed", confirmed.count() == 1, str(len(left)))
+        if confirmed.count():  # looked at for the proof only: nothing is done in there, so no click of the path
+            confirmed.click()
+            page.locator("section#figures > details.bf-confirmed article > details > summary").first.click()
             self.picture("5-list-opened")
 
     def users_and_publish(self) -> None:
         self.bucket = "users and rights"
         page = self.admin
         self.nav("/admin/users")
-        own = page.locator("tr#my-account td").nth(1).inner_text().split(",")[0].strip()
-
-        def rights(role: str):
-            form = page.locator("form[action='/admin/rights']").filter(has=page.locator(f"input[name=role][value='{role}']"))
-            self.unfold(f"input[name=role][value='{role}']")
-            return form
-
-        def grant(role: str) -> None:
-            form = rights(role)
-            every = form.locator("button[name=all_source]")
-            if every.count():
-                self.hit(every.first, "all tables for " + role)
-                return
-            for box in form.locator("input[type=checkbox][name^='r:']").all():
-                if not box.is_checked():
-                    self.touch(box, "right")
-            self.hit(form.locator("button[type=submit]"), "save rights")
-
-        grant(own)
-        self.unfold("form[action='/admin/roles/create']")
-        self.type("form[action='/admin/roles/create'] input[name=role]", rs.ROLE)
-        self.hit("form[action='/admin/roles/create'] button", "create role")
-        self.unfold("form[action='/admin/users/create']")
-        self.type("form[action='/admin/users/create'] input[name=username]", rs.PLAIN_USER)
-        self.pick("form[action='/admin/users/create'] select[name=role]", rs.ROLE)
-        self.type("form[action='/admin/users/create'] input[name=temporary_password]", self.passwords["first"])
-        self.hit("form[action='/admin/users/create'] button", "create user")
-        grant(rs.ROLE)
+        form = "form[action='/admin/users/first'] "
+        boxes = page.locator(form + "input[type=checkbox][name^='table:']")
+        self.ok("one form, every table marked, and what the user will see is said",
+                boxes.count() >= self.tables and all(b.is_checked() for b in boxes.all())
+                and page.locator(form + "fieldset p").count() == 1, str(boxes.count()))
+        self.type(form + "input[name=username]", rs.PLAIN_USER)
+        self.type(form + "input[name=temporary_password]", self.passwords["first"])
+        self.picture("6-user")
+        self.hit(form + "button[type=submit]", "create user", rf.SLOW)  # Publish comes by itself, with the check
         self.bucket = "check and publish"
-        self.nav("/admin/setup/publish")
-        for _ in range(6):
-            button = page.locator("form[action='/admin/publish'] button")
-            if button.count() and button.is_enabled():
-                self.hit(button, "publish", 300_000)
-                break
-            missing = page.locator("main li[data-step-state] a")
-            if not missing.count():
-                break
-            href = missing.first.get_attribute("href")
-            print("MISSING BEFORE PUBLISH " + " | ".join(page.locator("main li[data-step-state]").all_inner_texts()), flush=True)
-            self.nav(href)
-            self.do_missing(href)
+        if "/admin/setup/publish" not in page.url:
             self.nav("/admin/setup/publish")
+        self.picture("7-publish")
+        print("CHECK " + " ".join(page.locator("main").inner_text().split())[:900], flush=True)
+        known = self.sql("SELECT SUM(offered) FROM (" + " UNION ALL ".join(
+            f"SELECT offered FROM {t}" for t in self.company_tables if t.startswith("acd_2026_11")) + ")")[0][0]
+        self.type("#setup-question", NOVEMBER)
+        self.type("#known-number", str(known))
+        self.type("#known-unit", "count")
+        self.hit("form[action='/admin/setup/own-number'] button", "try the question", rf.SLOW)
+        offered = page.locator("input[name=reading_question]")
+        if offered.count():
+            labels = [offered.nth(n).get_attribute("value") or "" for n in range(offered.count())]
+            meant = [n for n, v in enumerate(labels) if "offered" in v.lower() and "November 2026" in v]
+            if meant:
+                self.touch(offered.nth(meant[0]), "reading")
+                self.hit("form[action='/admin/setup/own-number']:has(input[name=reading_question]) button", "compare", rf.SLOW)
+        print("OWN NUMBER " + " ".join(page.locator("main").inner_text().split())[:900], flush=True)
+        self.picture("8-tried")
+        button = page.locator("form[action='/admin/publish'] button")
+        if button.count() and button.is_enabled():
+            self.hit(button, "publish", 300_000)
+        else:
+            print("MISSING BEFORE PUBLISH " + " | ".join(page.locator("main li[data-step-state]").all_inner_texts()), flush=True)
         self.go(page, "/admin/setup/publish")
         self.ok("the app is published", page.locator("form[action='/admin/publish']").count() == 0,
                 page.locator("main").inner_text()[:600])
-        self.picture("6-published")
-
-    def do_missing(self, href: str) -> None:
-        page = self.admin
-        if href == "/admin/setup/check":
-            self.hit("form[action='/admin/setup/check'] button", "check the connection", rf.SLOW)
-            known = self.sql("SELECT SUM(offered) FROM (" + " UNION ALL ".join(
-                f"SELECT offered FROM {t}" for t in self.company_tables if t.startswith("acd_2026_11")) + ")")[0][0]
-            if not page.locator("#setup-question").count():
-                self.nav("/admin/setup/check")  # the page after the check shows its result only
-            self.unfold("#setup-question")
-            self.type("#setup-question", NOVEMBER)
-            self.type("#known-number", str(known))
-            self.type("#known-unit", "count")
-            self.hit("form[action='/admin/setup/own-number'] button:not([name=reading_question])", "own number", rf.SLOW)
-            offered = page.locator("input[name=reading_question]")
-            if offered.count():
-                labels = [offered.nth(n).get_attribute("value") or "" for n in range(offered.count())]
-                meant = [n for n, v in enumerate(labels) if "offered" in v.lower() and "November 2026" in v]
-                if meant:
-                    self.touch(offered.nth(meant[0]), "reading")
-                    self.hit("form[action='/admin/setup/own-number'] button", "compare", rf.SLOW)
-            print("OWN NUMBER " + " ".join(page.locator("main").inner_text().split())[:600], flush=True)
-        elif href == "/admin/update":
-            self.count("click", "update now")
-            self.update_now("update-now", 1800)
+        self.picture("9-published")
 
     # ---- the walk ------------------------------------------------------------------------------------------------------------
     def go_walk(self) -> int:
@@ -483,7 +445,6 @@ class Figures(rf.Flow):
                 self.browser = pw.chromium.launch()
                 self.admin = self.new_page()
                 self.enter()
-                self.switch_on()
                 self.connect()
                 self.build_it()
                 self.answer_and_publish_figures()
