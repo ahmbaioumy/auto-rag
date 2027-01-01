@@ -435,20 +435,28 @@ def example_value(figure: ApprovedFigure, build: Any, read: Read) -> tuple[str, 
         return "", ""
     spec = figure.spec
     model = model_for(build, (spec,))
-    period = None
+    period, first = None, None
     try:
         if spec.date:
             _, rows = read('SELECT MIN("{0}"), MAX("{0}") FROM "{1}"'.format(spec.date, spec.table.replace(".", '"."')))
-            period = latest_full_month(rows[0][0], rows[0][1]) if rows and rows[0][0] is not None else None
-        built = mb.build(figure.metric, model, period=period)
-        if not built.decision.allowed:
-            return "", ""
-        names, rows = read(built.decision.sql("sqlite"))
-    except Exception:  # noqa: BLE001 - an example is never needed to confirm
+            if rows and rows[0][0] is not None:
+                period, first = latest_full_month(rows[0][0], rows[0][1]), str(rows[0][0])[:10]
+        while True:
+            built = mb.build(figure.metric, model, period=period)
+            if not built.decision.allowed:
+                return "", ""
+            names, rows = read(built.decision.sql("sqlite"))
+            at = list(names).index(mg.VALUE_COLUMN) if mg.VALUE_COLUMN in names else len(names) - 1
+            value = rows[0][at] if len(rows) == 1 else None
+            if value is not None or period is None or period[0].isoformat() <= first:
+                break
+            # a month without one line: the month before it
+            period = ((period[0] - dt.timedelta(days=1)).replace(day=1), period[0])
+    except Exception as exc:  # noqa: BLE001 - an example is never needed to confirm
+        _LOG.warning("business_figures_no_example kind=%s", type(exc).__name__)
         return "", ""
     month = period[0].strftime("%Y-%m") if period else ""
-    at = list(names).index(mg.VALUE_COLUMN) if mg.VALUE_COLUMN in names else len(names) - 1
-    return (_shown(rows[0][at], spec.unit), month) if len(rows) == 1 and rows[0][at] is not None else ("", month)
+    return (_shown(value, spec.unit), month) if value is not None else ("", month)
 
 
 def _shown(value: Any, unit: str) -> str:

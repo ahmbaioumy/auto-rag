@@ -130,6 +130,18 @@ class Figures(unittest.TestCase):
         self.assertIn("level_pct", figures["Average stored level"].spec.add)
         self.assertTrue(figures["Average stored level"].blocked)  # never a mean of stored percentages
 
+    def test_the_example_is_the_last_month_that_has_a_line(self) -> None:
+        world = _World(self)
+        build, _records, figures = _proposed(world)
+
+        def read(statement: str) -> tuple[list[str], list[tuple]]:
+            if statement.startswith("SELECT MIN("):  # the dates of the table reach further than this figure's lines
+                return ["a", "b"], [("2026-03-01", "2026-05-31")]
+            return world.read(statement)
+
+        shown, month = bf.example_value(figures["Hours"], build, read)
+        self.assertEqual((month, Decimal(shown)), ("2026-03", world.sql("SELECT SUM(hours) FROM jobs")))
+
     def test_a_total_line_is_not_counted_twice(self) -> None:
         world = _World(self)
         build, _records, figures = _proposed(world)
