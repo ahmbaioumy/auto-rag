@@ -236,3 +236,22 @@ def test_the_page_after_publishing_text_only_says_documents_and_offers_no_figure
     words = lambda key, **values: str(rig.svc.get_message(key, **values))  # noqa: E731
     page = build_review_view.page(service.overview(), words, "token")
     assert "answered from these documents" in page and "/admin/data\"" not in page, page
+
+
+def test_a_second_formula_of_a_column_is_kept_too(tmp_path):
+    from openpyxl import Workbook
+
+    from autorag.engine import excel_source
+    from autorag.engine.file_package_adapter import note_sections
+
+    book = Workbook()
+    sheet = book.active
+    sheet.title = "Sales"
+    sheet.append(["Units", "Unit Price", "Line Total"])
+    for n in range(2, 12):
+        sheet.append([n, 10, f"=A{n}*B{n}" if n != 7 else f"=A{n}*B{n}*0.9"])
+    book.save(tmp_path / "shop.xlsx")
+    notes = excel_source.sheet_notes((tmp_path / "shop.xlsx").read_bytes())["Sales"]
+    said = " | ".join(text for _place, text in note_sections("Sales", notes, ConfigService()))
+    assert "=A2*B2" in said and "=A7*B7*0.9" in said and "C7" in said, said
+    assert "=A3*B3" not in said, "the same formula of a later line is not repeated"

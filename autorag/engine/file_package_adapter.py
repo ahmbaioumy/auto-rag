@@ -283,6 +283,8 @@ def note_sections(sheet: str, notes: Mapping[str, Any], svc: ConfigService, *, a
     for column, formula in (notes.get("formulas") or {}).items():
         key = "UI-NOTE-FORMULA-OTHERS" if column in (notes.get("others") or ()) else "UI-NOTE-FORMULA"
         lines.append(svc.get_message(key, column=column, formula=formula))
+    lines += [svc.get_message("UI-NOTE-FORMULA-AT", cell=cell, column=column, formula=formula)
+              for cell, column, formula in notes.get("further") or ()]
     lines += [svc.get_message("UI-NOTE-COMMENT", cell=cell, column=column, text=text)
               for cell, column, text in notes.get("comments") or ()]
     return [(place, line) for line in lines if str(line).strip()]

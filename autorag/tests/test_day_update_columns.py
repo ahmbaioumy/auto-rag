@@ -255,7 +255,8 @@ def shop(tmp_path_factory):
 
 
 def test_1_an_added_column_is_named_and_deletes_nothing(shop):
-    assert shop.queues()[0] == {"queue_id": "code", "queue_name": "code", "sl_seconds": "code"}
+    # a small list is no reason to close a column (layerfull ruling): it is stored as what it is
+    assert shop.queues()[0] == {"queue_id": "int", "queue_name": "text", "sl_seconds": "int"}
     shop.world.add_site()
     made = shop.update()
     assert made.result in ("waiting", "published"), made
@@ -325,7 +326,8 @@ def test_new_column_rows_and_values_are_published_and_only_the_new_waits(make_sh
     assert made.result == "published", made
     assert before <= shop.confirmed(), before - shop.confirmed()  # same ids, same definitions
     assert [q.kind for q in shop.open_questions()] == ["relationship"]
-    assert shop.links() == {} and shop.state()["open_questions"] == 1
+    # what was linked stays linked; only the new column waits
+    assert shop.links() == {"queues": ["queue_name", "sl_seconds"]} and shop.state()["open_questions"] == 1
     said = update_pages._layer_part(SimpleNamespace(config=shop.svc), None, shop.state(), "t")  # noqa: SLF001
     assert f'href="{build_review_view.PATH}"' in said  # published, and the page still leads to the question
     assert "site_name" not in shop.offered()  # never offered to the chat while its question is open

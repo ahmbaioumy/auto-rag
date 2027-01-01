@@ -563,8 +563,8 @@ def _title(rows: Sequence[Sequence[Any]], header_row: int, hidden: Collection[in
 
 def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
     """What a sheet says beside its values, per visible sheet: {"above": [title lines], "formulas": {column: the formula as
-    written}, "others": [columns with more than one shape of formula], "comments": [(cell, column, text)]}. Nothing is
-    calculated: a formula is text."""
+    written}, "others": [columns with more than one shape of formula], "further": [(cell, column, formula) once for every
+    further shape], "comments": [(cell, column, text)]}. Nothing is calculated: a formula is text."""
     from openpyxl import load_workbook
 
     book = load_workbook(io.BytesIO(content), data_only=False, keep_vba=False)
@@ -587,8 +587,8 @@ def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
 
         notes: dict[str, Any] = {"above": [" ".join(str(v).strip() for v in row if _filled(v))
                                            for number, row in populated if number < header_row],
-                                 "formulas": {}, "others": [], "comments": []}
-        shapes: dict[str, str] = {}
+                                 "formulas": {}, "others": [], "further": [], "comments": []}
+        shapes: dict[str, set[str]] = {}
         for cells in sheet.iter_rows():
             for cell in cells:
                 if cell.row in hidden or getattr(cell, "column_letter", None) in shut:
@@ -602,10 +602,13 @@ def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
                     continue
                 name, shape = column_of(cell), re.sub(r"(?<=[A-Z])\d+", "#", value)
                 if name not in shapes:
-                    shapes[name] = shape
+                    shapes[name] = {shape}
                     notes["formulas"][name] = value
-                elif shapes[name] != shape and name not in notes["others"]:
-                    notes["others"].append(name)
+                elif shape not in shapes[name]:
+                    shapes[name].add(shape)
+                    notes["further"].append((cell.coordinate, name, value))
+                    if name not in notes["others"]:
+                        notes["others"].append(name)
         found[sheet.title] = notes
     return found
 
