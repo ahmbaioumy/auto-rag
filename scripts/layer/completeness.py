@@ -590,8 +590,8 @@ class App:
         self.audit = AuditStore(work / "audit.sqlite")
         self.store = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(self.svc),
                                                         store_folder=str(work / "store")))
-        case = unittest.TestCase()
-        self.auth = rights._auth(case)  # noqa: SLF001 - two invented accounts
+        self.case = unittest.TestCase()  # holds the folder of the accounts
+        self.auth = rights._auth(self.case)  # noqa: SLF001 - two invented accounts
         self.visible: dict[str, str] = {}
         self.notes: list[str] = []
         self.served: tuple | None = None
@@ -699,7 +699,7 @@ def database_source(app: App, entry: dict) -> Any:
 
 
 def sqlite_entry(path: Path) -> dict:
-    return {"id": "source", "name": "source", "dialect": "sqlite", "database": str(path)}
+    return {"id": "source", "name": "source", "dialect": "sqlite", "server": "local", "database": str(path)}
 
 
 def import_workbook(app: App, path: Path) -> Path:
