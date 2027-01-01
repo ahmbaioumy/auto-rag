@@ -374,7 +374,7 @@ def admin_decisions(database: Any) -> None:
     world = database.bench.w
     page = app_main.AdminKnowledge(world.store, database.bench.src, world.svc)
     # the walk's admin also said "Use" for the name columns at Build review; they have no proposal while hidden
-    from autorag.engine import activation as am
+    from autorag.engine import answer_model as am
     from autorag.engine import knowledge_build as kb
     snapshot = kb.read_structure(world.store, world.store.active_generation(), database.bench.src)
     for table in snapshot.tables:
