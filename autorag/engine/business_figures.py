@@ -702,6 +702,11 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
             spec = dataclasses.replace(spec, over_add=(), over_subtract=())
         if kind == TOTAL and set(spec.add) & set(spec.subtract):
             spec = dataclasses.replace(spec, subtract=())  # "x less x" says nothing: the model filled the list with everything
+        known = layer.columns.get(table, {})
+        numbers = set(layer.number_columns(table))
+        if kind == TOTAL and any(c in known and known[c].id not in numbers for c in spec.subtract):
+            # a date or a name can not be taken away: the model put the list's other columns there
+            spec = dataclasses.replace(spec, subtract=())
         # a written ratio is read by the app itself (written_figures); how many different ones is never a formula line
         if kind in (TOTAL, AVERAGE):
             spec = dataclasses.replace(spec, source=source_of(spec.quoted, spec.columns, documents,

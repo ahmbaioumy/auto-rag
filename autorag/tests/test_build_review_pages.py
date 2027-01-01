@@ -113,7 +113,8 @@ class BuildReviewRoutes(unittest.TestCase):
                     self.assertNotIn(ident, seen)
                     seen.append(ident)
                     choice = admin.answer(by_id[ident])
-                    if choice == "yes" and 'name="d:%s"' % ident in page.text:
+                    proposed = re.search(r'<tr data-row="%s"[^>]* data-proposed="([^"]+)"' % re.escape(ident), page.text)
+                    if proposed and choice == unescape(proposed[1]):
                         marks["d:" + ident] = "accept"
                     else:
                         marks["d:" + ident] = "cross" if 'name="d:%s"' % ident in page.text else ""

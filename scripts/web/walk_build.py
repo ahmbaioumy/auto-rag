@@ -202,11 +202,12 @@ def answer_rows(page, choose) -> int:
         radios = row.locator("input[name^='v:']")
         values = [radios.nth(i).get_attribute("value") for i in range(radios.count())]
         proposed = row.locator("input[name^='d:'][value=accept]").count()
-        values = ["yes", *values] if proposed else values
+        suggestion = (row.get_attribute("data-proposed") or "yes") if proposed else None
+        values = [suggestion, *values] if proposed else values
         values = ["dont_know" if v == "__later" else v for v in values]
         wanted = choose(ident, row.locator("th").inner_text().split("\n")[0], row.inner_text(), values)
         value = "__later" if wanted == "dont_know" else wanted
-        if proposed and wanted == "yes":
+        if proposed and wanted == suggestion:
             row.locator("input[name^='d:'][value=accept]").check()
             clicks += 1
             continue

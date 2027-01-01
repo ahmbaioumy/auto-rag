@@ -19,7 +19,9 @@ class FirstUser(unittest.TestCase):
 
     def test_one_form_with_every_table_marked_says_what_the_user_will_see(self) -> None:
         self.assertNotIn('action="/admin/users/first"', self._users())  # ann is a user already
-        self.world.app.auth.disable_user("ann")
+        for name, *_ in self.world.app.auth.policy_snapshot()[1]:  # nobody but the administrator is left
+            if name != "ada":
+                self.world.app.auth.disable_user(name)
         page = self._users()
         form = page[page.index('action="/admin/users/first"'):]
         form = form[:form.index("</form>")]

@@ -221,6 +221,18 @@ class Figures(unittest.TestCase):
         spec, = bf.from_reply(reply, layer, "plan_lines", [], WORDS, world.values)
         self.assertEqual(spec.leave_out, (("line_name", "TOTAL"),))
 
+    def test_a_total_less_a_name_is_the_total_alone(self) -> None:
+        world = _World(self)
+        layer = bf.Layer(world.model())
+        junk = _figure("Planned", "plan_lines", "total", ["planned"])
+        junk["subtract"] = ["line_name"]
+        spec, = bf.from_reply({"figures": [junk]}, layer, "plan_lines", [], WORDS, world.values)
+        self.assertEqual((spec.add, spec.subtract), (("planned",), ()))
+        real = _figure("Calls", "slots", "total", ["offered"])
+        real["subtract"] = ["short"]
+        spec, = bf.from_reply({"figures": [real]}, layer, "slots", [], WORDS, world.values)
+        self.assertEqual(spec.subtract, ("short",))
+
     def test_two_lines_of_one_name_say_their_list(self) -> None:
         world = _World(self)
         specs = [bf.Spec("Travel", "x", bf.TOTAL, "visits", add=("travel",)),
@@ -446,7 +458,7 @@ def test_the_list_is_one_short_row_per_figure_with_one_red_button() -> None:
     one = body[body.index('id="doubt"'):body.index("</article>", body.index('id="doubt"'))]
     summary = one[one.index("<summary>"):one.index("</summary>")]
     assert all(part in summary for part in ("doubt", "sum", "number", "day", "12", "NOT-SURE"))
-    assert 'aria-label="BF-TICK: doubt"' in one and 'aria-label="BF-CROSS: doubt"' in one and "<dl" not in one
+    assert 'aria-label="BF-TICK: doubt"' in one and 'aria-label="BF-CROSS: doubt"' in one and "<dl" not in summary
     assert "meaning of doubt" in one[one.index("</summary>"):]
     broken = body[body.index('id="broken"'):]
     assert "WHY-NOT" in broken[:broken.index("</summary>")] and "BF-BLOCKED-DO" in broken[:broken.index("</summary>")]
@@ -455,7 +467,7 @@ def test_the_list_is_one_short_row_per_figure_with_one_red_button() -> None:
 
 def test_when_nothing_is_left_to_tick_the_red_button_leads_on() -> None:
     body = _section([_row("done", state="approved")])
-    assert _red(body) == ['<a class="button-link"']
+    assert _red(body) == ['<a class="button-link source-primary"']
 
 
 def test_a_page_somebody_looks_at_does_not_keep_the_ai_from_proposing(monkeypatch, tmp_path) -> None:

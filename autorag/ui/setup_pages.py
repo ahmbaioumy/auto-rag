@@ -28,7 +28,7 @@ def connection_result(config: Any, result: dict[str, Any], form: dict[str, str] 
         return message + '<p><a class="button-link" href="/admin/users#my-account">{}</a></p>'.format(
             _escape(_text(config, "UI-FLOW-OWN-RIGHTS-LINK")))
     if result.get("status") == "choose_reading":
-        choices = "".join('<label><input type="radio" name="reading_question" value="{}" required>{}</label>'.format(
+        choices = "".join('<label class="check"><input type="radio" name="reading_question" value="{}" required><span>{}</span></label>'.format(
             _escape(choice), _escape(choice)) for choice in result.get("choices", ()))
         form = form or {}
         hidden = "".join('<input type="hidden" name="{}" value="{}">'.format(key, _escape(form.get(key, "")))

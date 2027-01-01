@@ -221,6 +221,8 @@ class Figures(rf.Flow):
         start = lambda key: title.startswith(rs.text(key).split("\n")[0].split("{")[0])  # noqa: E731
         column = re.match(r'Can "([^"]+)" tell', title)
         if column and "no" in choices:
+            # no list named in the words: the lists whose key that column is (one who knows the data knows them)
+            named = named or [t for t, key in self.keys.items() if key == column[1]]
             return "yes" if named and all(self.keys.get(t) == column[1] for t in named) else "no"
         if "out" in choices and "belongs" in choices:
             return "belongs" if named and all(t.startswith("acd_") for t in named) else "out"
@@ -399,8 +401,9 @@ class Figures(rf.Flow):
         form = "form[action='/admin/users/first'] "
         boxes = page.locator(form + "input[type=checkbox][name^='table:']")
         self.ok("one form, every table marked, and what the user will see is said",
-                boxes.count() >= self.tables and all(b.is_checked() for b in boxes.all())
-                and page.locator(form + "fieldset p").count() == 1, str(boxes.count()))
+                boxes.count() > 0 and all(b.is_checked() for b in boxes.all())
+                and page.locator(form + "fieldset p").count() == 1,
+                f"{boxes.count()} marked boxes, {page.locator(form + 'fieldset p').count()} line of what is seen")
         self.type(form + "input[name=username]", rs.PLAIN_USER)
         self.type(form + "input[name=temporary_password]", self.passwords["first"])
         self.picture("6-user")

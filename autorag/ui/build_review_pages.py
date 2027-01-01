@@ -117,11 +117,14 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if result != "saved":
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
         ctx.auth.audit_admin_action(admin, "build_review_rows", str(len(choices)))
-        # nothing left to ask: the figures are prepared at once; the admin's Publish stays its own button
+        await finish_when_answered(service, admin)
+        return done(ctx, token, PATH)
+
+    async def finish_when_answered(service: Any, admin: str) -> None:
+        """Nothing left to ask: the figures are prepared at once; the admin's Publish stays its own button."""
         if (await run_in_threadpool(service.overview))["screen"] == "finish":
             if await run_in_threadpool(service.finish, admin) == "saved":
                 ctx.auth.audit_admin_action(admin, "build_review_finish", "build")
-        return done(ctx, token, PATH)
 
     @app.get(PATH + "/private")
     async def private_page(request: Request) -> Response:
@@ -162,6 +165,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         ctx.auth.audit_admin_action(admin, name, form.get("question_id") or form.get("column_id") or "build")
         if name == "build_review_publish":  # on to the next step by itself
             return done(ctx, token, "/admin/data?published=1#figures")
+        if name in ("build_review_answer", "build_review_batch"):  # the last answer needs no second press
+            await finish_when_answered(service, admin)
         return done(ctx, token, PATH + ("/private" if name == "build_review_private" else ""))
 
     def answer(service: Any, admin: str, form: dict[str, str]):
