@@ -49,6 +49,7 @@ jobs:
           TMP: ${{ runner.temp }}
           TEMP: ${{ runner.temp }}
         run: |
+          set +e  # a red test is the result, not the end of the job
           mkdir -p out
           files=$( { grep -lE "report_rules|sql_package_adapter|build_decide|build_facts|CopyFacts|copy_writer|plain_tables|topic_answers|sql_connector|engine\.discovery|import.*discovery|source_registry|build_layer|layer_publish|g1_config" autorag/tests/test_*.py; ls autorag/tests/test_literal_scan.py autorag/tests/test_g9_literal.py autorag/tests/test_core_purity.py 2>/dev/null; } | sort -u )
           n=0
