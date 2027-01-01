@@ -105,7 +105,8 @@ jobs:
       - id: pick
         shell: bash
         run: |
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
           python -u $B pick --runs all
   second:
     needs: [check, pick]
@@ -134,7 +135,8 @@ jobs:
         with: {path: all, pattern: run-*}
       - shell: bash
         run: |
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
           python -u $B report --runs all --out target80b-report
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

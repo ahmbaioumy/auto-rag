@@ -86,7 +86,7 @@ class Repairs(unittest.TestCase):
     def test_a_period_that_covers_only_part_of_the_asked_one_is_wrong(self) -> None:
         key = {"legs": [{"figure": "jobs", "period": ["2019-01-01", "2020-01-01"]}]}
         self.assertEqual(self.verdict(answer("jobs", period("2019-01-01", "2020-01-01")), key, [[[3]]]), "right")
-        self.assertEqual(self.verdict(answer("jobs", period("2019-03-01", "2019-03-03")), key, [[[3]]]), "wrong")
+        self.assertEqual(self.verdict(answer("jobs", period("2019-03-01", "2019-03-04")), key, [[[3]]]), "wrong")
 
     def test_two_contradicting_equalities_give_no_number_and_are_named(self) -> None:
         choice = answer("jobs", only("state", "Waiting"), only("state", "Finished"))
