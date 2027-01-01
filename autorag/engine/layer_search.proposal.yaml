@@ -1,6 +1,6 @@
 # Settings of the search in the layer (layer_search.py). Proposal: they move to the app's settings when the search is
 # joined (run-core/laysearch/JOIN.md).
-list_length: {name: Entries of each kind in the list, default: 20, recommended: 20, range: [1, 500], topic: AI model}
+list_length: {name: Entries of each kind in the list, default: 20, recommended: 20, range: [1, 5000], topic: AI model}
 way:
   {name: How the list is found, default: joined, recommended: joined, range: [words, meaning, joined], topic: AI model}
 newest_turn_places:

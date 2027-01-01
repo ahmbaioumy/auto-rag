@@ -34,3 +34,37 @@ jobs:
         run: |
           python -m unittest -v autorag.tests.test_layer_search autorag.tests.test_literal_scan \
             autorag.tests.test_core_purity autorag.tests.test_engine_import_guard autorag.tests.test_engine_static_names
+  measure:
+    needs: tests
+    if: ${{ contains(github.ref_name, 'measure') }}
+    name: measure-${{ matrix.model }}
+    runs-on: windows-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        model: [minilm, bge-m3]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - name: Install pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Measure
+        shell: bash
+        run: python -u scripts/bench/layer_search_measure.py run --model ${{ matrix.model }} --out laysearch-out
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: laysearch-${{ matrix.model }}
+          path: |
+            laysearch-out/*.json
+            laysearch-out/*.md
+          retention-days: 30
