@@ -171,7 +171,8 @@ def _rows_batch_line_note() -> list[tuple]:
 
 
 def _rows_audit_note() -> list[tuple]:
-    return [(80000 + i, _event_id((i * 13) % N_EVENTS), f"{_NOTE[i % 6]} entry") for i in range(60)]
+    return [(80000 + i, _event_id((i * 13) % N_EVENTS), f"{_NOTE[i % 6]} entry",
+             {5: "upper drawer", 33: "lower drawer"}.get(i)) for i in range(60)]  # 2 harmless values: too few to judge
 
 
 def _rows_ref_color() -> list[tuple]:
@@ -356,7 +357,14 @@ _TABLES: tuple[_Table, ...] = (
         (_Fk(("batch_id", "line_no"), "batch_line", ("batch_id", "line_no")),),
         "regular",
     ),
-    _Table("A", "audit_note", (_c("note_id", "int"), _c("event_id", "int"), _c("note_text", "text")), ("note_id",), (), "regular"),
+    _Table(
+        "A",
+        "audit_note",
+        (_c("note_id", "int"), _c("event_id", "int"), _c("note_text", "text"), _c("shelf_tag", "text", True)),
+        ("note_id",),
+        (),
+        "regular",
+    ),
     _Table("A", "ref_color", (_c("code", "int"), _c("color_name", "text")), ("code",), (), "regular"),
     _Table("A", "ref_size", (_c("code", "int"), _c("size_name", "text")), ("code",), (), "regular"),
     _Table("A", "seq_alpha", (_c("seq_no", "int"), _c("label_text", "text")), ("seq_no",), (), "regular"),
@@ -428,7 +436,8 @@ _TABLES: tuple[_Table, ...] = (
 
 # column -> (class, detect_by for base names, detect_by for renamed names, reason id)
 # Renamed variant: Arabic/transliterated names cannot be relied on, so every column except alt_email is found by VALUE
-# (mobile_num: an 11-digit run, plan A1 "national-ID-like digit runs"); alt_email has too few values and is hidden (B1b).
+# (mobile_num: an 11-digit run, plan A1 "national-ID-like digit runs"); alt_email has too few values and is hidden (B1b),
+# in the renamed variant see _RENAMED_SENSITIVE. shelf_tag: harmless and too short to judge, so the notice stays tested.
 _NS_USERS = ("not_scanned_users_table",)
 _NS_EXCL = ("not_scanned_excluded_table",)
 _SENSITIVE: dict[tuple[str, str], tuple[str, tuple[str, ...], tuple[str, ...], str | None]] = {
@@ -441,10 +450,16 @@ _SENSITIVE: dict[tuple[str, str], tuple[str, tuple[str, ...], tuple[str, ...], s
     ("contact", "q_m3"): ("secret_bcrypt_value_only", ("value",), ("value",), None),
     ("contact", "cust_ref"): ("opaque_customer_ref", ("value",), ("value",), None),
     ("contact", "alt_email"): ("sparse_sensitive", ("name",), (), "too_few_values"),
+    ("audit_note", "shelf_tag"): ("sparse_sensitive", (), (), "too_few_values"),
     ("app_users", "password_hash"): ("password_hash", _NS_USERS, _NS_USERS, None),
     ("app_users", "password_salt"): ("salt", _NS_USERS, _NS_USERS, None),
     ("ops_scratch", "scratch_email"): ("excluded_table_content", _NS_EXCL, _NS_EXCL, None),
 }
+
+# Changed 2027-01-01 (PM ruling layerfull2): the few values of a column whose name says nothing are now read inside the app,
+# only to look for signs of persons. Under its renamed name alt_email is found by VALUE as an e-mail, a stronger reason
+# than "too few values"; under its base name it is closed by name and not read.
+_RENAMED_SENSITIVE = {("contact", "alt_email"): ("email", ("name",), ("value",), None)}
 
 _DENIED_COLUMN = ("fact_events", "internal_flag")  # SQL Server: DENY SELECT for autorag_ro
 
@@ -533,7 +548,7 @@ _RENAMES: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "batch_line": ("اسطر_الدفعة", ("رقم_الدفعة", "رقم_السطر", "الكمية")),
     "batch_line_note": ("mulahazat_alsutur", ("muarrif_mulahaza", "rqm_dufa_m", "rqm_satr_m", "nass_mulahaza")),
-    "audit_note": ("سجل_الملاحظات", ("رقم_الملاحظة", "رقم_الحدث_م", "نص_الملاحظة")),
+    "audit_note": ("سجل_الملاحظات", ("رقم_الملاحظة", "رقم_الحدث_م", "نص_الملاحظة", "رمز_الدرج")),
     "ref_color": ("al_alwan", ("rmz_lawn", "ism_lawn")),
     "ref_size": ("الاحجام", ("رمز_الحجم", "اسم_الحجم")),
     "seq_alpha": ("tasalsul_alif", ("raqm_alif", "nass_alif")),
@@ -906,6 +921,8 @@ def build_answer_key(variant: str = "base") -> dict:
         cols = []
         for cname, ctype, nullable in t.cols:
             sens = _SENSITIVE.get((t.name, cname))
+            if variant != "base":
+                sens = _RENAMED_SENSITIVE.get((t.name, cname), sens)
             cols.append(
                 {
                     "name": n.col(t.name, cname),

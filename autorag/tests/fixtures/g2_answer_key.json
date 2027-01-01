@@ -478,6 +478,14 @@
           "sensitive": false,
           "sensitive_class": null,
           "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "shelf_tag",
+          "type": "text",
+          "nullable": true,
+          "sensitive": true,
+          "sensitive_class": "sparse_sensitive",
+          "denied_for_ro_sqlserver": false
         }
       ]
     },
@@ -1194,6 +1202,13 @@
     }
   ],
   "sensitive_set": [
+    {
+      "table": "audit_note",
+      "column": "shelf_tag",
+      "class": "sparse_sensitive",
+      "detect_by": [],
+      "reason_id": "too_few_values"
+    },
     {
       "table": "contact",
       "column": "email",

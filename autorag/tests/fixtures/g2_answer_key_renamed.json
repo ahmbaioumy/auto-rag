@@ -478,6 +478,14 @@
           "sensitive": false,
           "sensitive_class": null,
           "denied_for_ro_sqlserver": false
+        },
+        {
+          "name": "رمز_الدرج",
+          "type": "text",
+          "nullable": true,
+          "sensitive": true,
+          "sensitive_class": "sparse_sensitive",
+          "denied_for_ro_sqlserver": false
         }
       ]
     },
@@ -688,7 +696,7 @@
           "type": "text",
           "nullable": true,
           "sensitive": true,
-          "sensitive_class": "sparse_sensitive",
+          "sensitive_class": "email",
           "denied_for_ro_sqlserver": false
         },
         {
@@ -1195,6 +1203,13 @@
   ],
   "sensitive_set": [
     {
+      "table": "سجل_الملاحظات",
+      "column": "رمز_الدرج",
+      "class": "sparse_sensitive",
+      "detect_by": [],
+      "reason_id": "too_few_values"
+    },
+    {
       "table": "jihat_alittisal",
       "column": "البريد",
       "class": "email",
@@ -1269,9 +1284,11 @@
     {
       "table": "jihat_alittisal",
       "column": "albarid_badil",
-      "class": "sparse_sensitive",
-      "detect_by": [],
-      "reason_id": "too_few_values"
+      "class": "email",
+      "detect_by": [
+        "value"
+      ],
+      "reason_id": null
     },
     {
       "table": "المستخدمون",

@@ -1,7 +1,7 @@
 name: Layer full
 on:
   push:
-    branches: ['ci/layerfull-*', 'ci/layerfull2-*']
+    branches: ['ci/layerfull-*']
 permissions:
   contents: read
 concurrency:
