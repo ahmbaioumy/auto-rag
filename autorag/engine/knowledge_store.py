@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import pickle
 import re
 import shutil
 import sqlite3
@@ -212,8 +213,16 @@ class Reader:
     @_store_boundary
     def read_items(self) -> list[km.KnowledgeItem]:
         try:
-            docs = json.loads(self.read_file(ITEMS_FILE_NAME).decode("utf-8"))
-            return [km.KnowledgeItem.model_validate(doc) for doc in docs]
+            raw = self.read_file(ITEMS_FILE_NAME)  # read every time: a changed or swapped file has another digest
+            key = (str(self._store.gen_dir(self.gen_id)), self.gen_id, hashlib.sha256(raw).digest())
+            kept = getattr(self._store, "parsed_items", None)
+            if kept is not None and kept[0] == key:
+                return pickle.loads(kept[1])  # noqa: S301 - bytes this process made below, never read from disk
+            docs = json.loads(raw.decode("utf-8"))
+            items = [km.KnowledgeItem.model_validate(doc) for doc in docs]
+            if hasattr(self._store, "parsed_items"):  # one file only; each caller gets its own objects
+                self._store.parsed_items = (key, pickle.dumps(items, pickle.HIGHEST_PROTOCOL))
+            return items
         except km.KnowledgeRefusedError:
             raise
         except Exception as exc:
@@ -268,6 +277,7 @@ class KnowledgeStore:
     ) -> None:
         self.derive: Callable[[Path, int, Mapping[str, str]], dict[str, bytes]] | None = None  # knowledge_layer.attach
         self.layer_sources: dict[str, Any] = {}
+        self.parsed_items: tuple[tuple[str, int, bytes], bytes] | None = None  # `Reader.read_items`
         self._words_parent: dict[int, int] = {}  # generation -> the one it came from, when only learned words are new
         self.settings = settings
         self.root = resolve_store_root(settings)
