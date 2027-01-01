@@ -2,7 +2,7 @@
 name: Line 3 update
 on:
   push:
-    branches: ['ci/line3-*']
+    branches: ['ci/line3-*', 'ci/layerdocs-*']
 permissions:
   contents: read
 concurrency:
