@@ -3031,7 +3031,7 @@ business_figures:
   max_name: 80
   max_meaning: 240
   max_reply_tokens: 2500
-  seconds_per_list: 600
+  seconds_per_list: 1800
 
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
