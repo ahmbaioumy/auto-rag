@@ -1,0 +1,429 @@
+"""A compiled figure plan (`figure_choice`) calculated by the app's one guarded path.
+
+There is no second calculation engine here. A side of the plan is a `catalogue.Prepared` of the confirmed figure's own
+metric (the certified planner, `metric_builder.build`, writes its statement), run by `AnswerEngine._calculate_one`: rights,
+stale data, row rules, partial data, release and audit as for every other figure. What a plan needs more than one of these
+(a comparison, and a ratio read from the source) is added up side by side first and only then divided."""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime as _dt
+import hashlib
+import json
+import types
+from dataclasses import dataclass, replace
+from decimal import Decimal
+from typing import Any, Sequence
+
+from autorag.engine import answer_engine as ae
+from autorag.engine import answer_router as ar
+from autorag.engine import answer_verifier as av
+from autorag.engine import business_figures as bf
+from autorag.engine import catalogue as cg
+from autorag.engine import figure_choice as fc
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
+from autorag.engine import shapes
+from autorag.engine.config import get_message
+
+_DECIMAL = "DECIMAL(18,{})"  # as `catalogue.prepare` types a column kept as a whole number with decimals
+_NUMBER_DIMENSION = "figure_number_{}"
+
+
+def binding_of(engine: ae.AnswerEngine, today: Any = None) -> fc.LayerBinding:
+    """The state a choice is made on, as it is now."""
+    catalogue = engine.catalogue_now()
+    records = sorted((r.ident, r.version, r.state) for r in bf.stored_records(engine._store))  # noqa: SLF001
+    numbers = {e.id: fc.Column(e.table, e.column, True) for e in catalogue.entries
+               if e.kind == gm.COLUMN and str(e.column_type).split("(")[0].strip().lower() in mg._NUMERIC_TYPES  # noqa: SLF001
+               and e.role not in (gm.R_ID, gm.R_LINK, gm.R_DATE, gm.R_PERSONAL)}
+    dated = frozenset(t.name for t in catalogue.model.tables
+                      if not t.time_column and cg._parent_date(catalogue, t) is not None)  # noqa: SLF001
+    return fc.LayerBinding(
+        catalogue.source_id, engine._store.active_generation(), str(catalogue.read_at or ""),  # noqa: SLF001
+        hashlib.sha256(json.dumps(records).encode("utf-8")).hexdigest(), today or engine._today(),  # noqa: SLF001
+        {d.id: fc.Column(d.table, d.column) for d in catalogue.model.dimensions}, numbers, dated)
+
+
+@dataclass(frozen=True)
+class _Prepared(cg.Prepared):
+    """A confirmed figure as the guarded path reads it (see `Prepared`)."""
+
+    figure: Any = None  # business_figures.Spec
+    several: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, "=" | "!=", stored values asked)
+    numbers: tuple[tuple[str, str, str], ...] = ()  # (dimension, comparison, number as stored)
+    places: tuple[tuple[str, str, int], ...] = ()  # (table, column, decimals) of columns kept as whole numbers
+
+    @property
+    def asked(self) -> tuple[str, ...]:
+        return tuple(value for _, _, values in self.several for value in values)
+
+    @property
+    def composite(self) -> bool:
+        """More than one plain sum of one column: the source statement of the live switch cannot say it."""
+        return self.figure.kind == bf.RATIO or len(self.figure.columns) > 1 or bool(self.spec.where)
+
+    @property
+    def shown_filters(self) -> tuple[tuple[str, str], ...]:
+        return (*((d, cg.shown(", ".join(v), op)) for d, op, v in self.several),
+                *((d, cg.shown(v, op)) for d, op, v in self.numbers))
+
+    @property
+    def key(self) -> str:
+        return json.dumps([super().key, self.spec.formula, self.spec.where, self.several, self.numbers], ensure_ascii=False)
+
+    def extend(self, catalogue: Any) -> Any:
+        """The catalogue of this one answer: the figure's columns open for adding up (`business_figures.model_for`)."""
+        opened = bf.model_for(types.SimpleNamespace(model=catalogue.model, entries=catalogue.entries), (self.figure,))
+        places = {(table, column): number for table, column, number in self.places}
+        measures = tuple(replace(m, column_type=_DECIMAL.format(places[(m.table, m.column)]))
+                         if (m.table, m.column) in places else m for m in opened.measures)
+        tables = opened.tables
+        if self.dated is not None:
+            tables = tuple(self.dated if t.name == self.dated.name else t for t in tables)
+        model = replace(opened, tables=tables, measures=measures, dimensions=(*opened.dimensions, *self.extra))
+        return replace(catalogue, metrics=(*catalogue.metrics, self.spec), model=model)
+
+
+class _No(Exception):
+    def __init__(self, answer: ae.Answer) -> None:
+        self.answer = answer
+
+
+def _no(message_id: str) -> _No:
+    return _No(ae.Answer(ar.REFUSAL, message_id=message_id, message=get_message(message_id)))
+
+
+@dataclass(frozen=True)
+class _Side:
+    """The rows of one side: labels, value and which thing each is about."""
+
+    answer: ae.Answer
+    rows: tuple[tuple[tuple[str, ...], Any], ...]
+    who: tuple[Any, ...]
+    places: int | None = None
+
+
+class _Run:
+    def __init__(self, engine: ae.AnswerEngine, plan: fc.FigurePlan, principal_id: str) -> None:
+        self.engine, self.plan, self.principal = engine, plan, principal_id
+
+    # -------------------------------------------------------------------------------------------- one figure, prepared
+    def prepared(self, operand: fc.Operand, spec: bf.Spec, metric: mb.MetricSpec) -> _Prepared:
+        engine, binding = self.engine, self.plan.binding
+        catalogue = engine.catalogue_now()
+        entries = cg.entries_by_id(catalogue)
+        if any(getattr(entries.get(f"{spec.table}.{c}"), "role", "") == gm.R_STOCK for c in spec.columns):
+            raise _no(fc.STOCK)
+        column = f"{spec.table}.{spec.add[0]}" if spec.add else ""
+        operation = {bf.ROWS: gm.ROWS, bf.DIFFERENT: gm.DIFFERENT, bf.AVERAGE: gm.OP_AVG}.get(spec.kind, gm.OP_SUM)
+        if spec.kind == bf.ROWS:
+            column = spec.table
+        dims = binding.dimensions
+        split = tuple(f"{dims[d].table}.{dims[d].column}" for d in operand.splits if d not in fc.TIME_SPLITS)
+        asked = cg.Plan(operation, column, split=split, date_column=f"{spec.table}.{spec.date}" if spec.date else "",
+                        days=operand.period)
+        # rights first: without them nothing about the figure's columns is said
+        conditions = [binding.numbers.get(c.dimension) if c.op in fc.NUMBER_OPS else dims.get(c.dimension)
+                      for c in operand.conditions]
+        if any(found is None for found in conditions):
+            raise _no(fc.STALE)
+        used = tuple(dict.fromkeys([*((spec.table, c) for c in (*spec.columns, *(c for c, _ in spec.leave_out))),
+                                    *((c.table, c.column) for c in conditions)]))
+        paths = [f"{path}/{c}" for table, c in used for path in mb.table_paths((table,), catalogue.source_id)]
+        if paths and not engine._gate.check(self.principal, tuple(paths)).allowed:  # noqa: SLF001
+            raise cg.Refused(cg.UNKNOWN, name=operand.figure.name)
+        engine._plan_rights(catalogue, asked, self.principal)  # noqa: SLF001
+        if catalogue.topic is not None:
+            catalogue.topic.refuse_private(asked)
+        base = cg.prepare(catalogue, asked, operation_words=operation)
+        if base.operation != operation:  # rows that would be multiplied through a link table: another figure than asked
+            raise _no(fc.BAD_SPLIT)
+        shapes.proven(engine, catalogue, base, self.principal)
+        if catalogue.topic is not None:
+            catalogue.topic.require(base, engine._ending_today(operand.period))  # noqa: SLF001
+        if (operand.period or set(operand.splits) & set(fc.TIME_SPLITS)) and not base.time_column:
+            base = self.dated_by_parent(catalogue, base, spec.table)
+
+        scales = catalogue.topic.scales if catalogue.topic is not None else {}
+        places = tuple((spec.table, c, scales[(spec.table, c)]) for c in spec.columns
+                       if operation not in (gm.ROWS, gm.DIFFERENT) and scales.get((spec.table, c)))
+        several, numbers, extra, literal = [], [], list(base.extra), {}
+        for at, (condition, found) in enumerate(zip(operand.conditions, conditions)):
+            if condition.op in fc.MEMBER_OPS:
+                several.append((condition.dimension, "=" if condition.op == fc.IN else "!=", condition.values))
+                literal[condition.dimension] = ("", False)  # looked up among the stored values by `_plan_filters`
+                continue
+            name = _NUMBER_DIMENSION.format(at)
+            value = Decimal(condition.values[0]).scaleb(scales.get((found.table, found.column), 0))
+            extra.append(mg.Dimension(name, found.table, found.column, entries[condition.dimension].column_type))
+            numbers.append((name, condition.op, format(value, "f")))
+            literal[name] = ("", True)
+        opened = bf.model_for(types.SimpleNamespace(model=catalogue.model, entries=catalogue.entries), (spec,))
+        measures = tuple(replace(m, column_type=_DECIMAL.format(p)) if p else m for m, p in (
+            (m, dict(((t, c), n) for t, c, n in places).get((m.table, m.column))) for m in opened.measures
+            if m.table == spec.table and m.column in spec.columns))
+        values = {f.name: getattr(base, f.name) for f in dataclasses.fields(cg.Prepared)}
+        values.update(
+            name=operand.figure.name, spec=metric, measures=measures or base.measures, filters=(), literal=literal,
+            compare={}, extra=tuple(extra), automatic=False, text=False,
+            columns=tuple(dict.fromkeys((*base.columns, *used))))
+        return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places)
+
+    @staticmethod
+    def dated_by_parent(catalogue: Any, base: cg.Prepared, name: str) -> cg.Prepared:
+        """A split over time of lines without a date of their own: `prepare` looks for the line they belong to only when it
+        is given the time itself."""
+        own = next((t for t in catalogue.model.tables if t.name == name), None)
+        dated = cg._parent_date(catalogue, own) if own is not None else None  # noqa: SLF001
+        if dated is None:
+            raise _no(fc.NO_DATE)
+        via = dated.date_via
+        columns = (*base.columns, (name, via[0]), (via[1], via[2]), (via[1], via[3]))
+        return replace(base, dated=dated, time_column=mg.ROW_DATE, columns=tuple(dict.fromkeys(columns)))
+
+    # -------------------------------------------------------------------------------------------- one side of the plan
+    def side(self, operand: fc.Operand, top: int = 0) -> _Side:
+        spec = operand.figure.spec
+        live = self.engine.live is not None and self.engine.live.mode() == "live" \
+            and self.engine.catalogue_now().topic is not None
+        if live and (spec.kind == bf.RATIO or len(spec.columns) > 1 or spec.leave_out):
+            return self.added_up(operand, top)
+        return self.calculated(operand, spec, operand.figure.metric, top)
+
+    def calculated(self, operand: fc.Operand, spec: bf.Spec, metric: mb.MetricSpec, top: int = 0,
+                   check_zero: bool = True) -> _Side:
+        engine = self.engine
+        prepared = self.prepared(operand, spec, metric)
+        prepared = replace(prepared, plan=replace(prepared.plan, top=top, low=self.plan.low))
+        time = next((s for s in operand.splits if s in fc.TIME_SPLITS), "")
+
+        def lower_is_zero(period: Any) -> ae.Answer | None:
+            if not check_zero or spec.kind != bf.RATIO:
+                return None
+            return self.zero(replace(operand, period=period, splits=tuple(s for s in operand.splits if s != time)))
+
+        places = self.places(operand, [m.column_type for m in prepared.measures])
+        if time:
+            try:
+                found = engine._over_time(prepared, self.principal, time, operand.splits.index(time), lower_is_zero)  # noqa: SLF001
+            except _No as no:
+                return _Side(no.answer, (), ())
+            return _Side(found.answer, found.rows, found.who, places)
+        out, call = engine._calculate_one(prepared, self.principal, prepared.plan.period())  # noqa: SLF001
+        if out.message_id:
+            if out.message_id == ae.MSG_NO_DATA:
+                out = lower_is_zero(operand.period) or out
+            return _Side(out, (), ())
+        return _Side(out, tuple(call.rows), tuple(call.who), places)
+
+    def column_sum(self, operand: fc.Operand, column: str) -> _Side:
+        """One column of the figure added up under the same scope, the fixed exclusions as conditions."""
+        spec = operand.figure.spec
+        leg = replace(spec, kind=bf.TOTAL, add=(column,), subtract=(), over_add=(), over_subtract=(), leave_out=())
+        metric = replace(operand.figure.metric, formula=f"SUM({bf.measure_id(spec.table, column)})", where=None, unit="")
+        return self.calculated(self.without(operand), leg, metric, check_zero=False)
+
+    def without(self, operand: fc.Operand) -> fc.Operand:
+        """The figure's fixed exclusions as conditions of the question."""
+        spec, dims = operand.figure.spec, self.plan.binding.dimensions
+        left = []
+        for column, value in spec.leave_out:
+            name = next((d for d, c in dims.items() if (c.table, c.column) == (spec.table, column)), None)
+            if name is None:
+                raise _no(fc.STALE)
+            left.append(fc.Condition(name, fc.NOT_IN, (value,)))
+        return replace(operand, conditions=(*operand.conditions, *left))
+
+    def zero(self, operand: fc.Operand) -> ae.Answer | None:
+        """A ratio without a number: the true reason when rows are there and the lower side adds up to nothing."""
+        spec = operand.figure.spec
+        totals: dict[Any, Decimal] = {}
+        for column, sign in (*((c, 1) for c in spec.over_add), *((c, -1) for c in spec.over_subtract)):
+            side = self.column_sum(operand, column)
+            if side.answer.message_id:
+                return None
+            for thing, (_, value) in zip(side.who, side.rows):
+                if ae._is_number(value):  # noqa: SLF001
+                    totals[thing.match] = totals.get(thing.match, Decimal()) + sign * av.exact_number(value)
+        if any(total == 0 for total in totals.values()):
+            return _no(fc.ZERO).answer
+        return None
+
+    def added_up(self, operand: fc.Operand, top: int) -> _Side:
+        """Read from the source: every column is one sum of its own; the sides are added up first and then divided."""
+        spec = operand.figure.spec
+        if spec.kind not in (bf.TOTAL, bf.RATIO):  # one calculation, the exclusions as conditions
+            metric = replace(operand.figure.metric, where=None)
+            return self.calculated(self.without(operand), replace(spec, leave_out=()), metric, top)
+        sides = {column: self.column_sum(operand, column) for column in spec.columns}
+        for side in sides.values():
+            if side.answer.message_id:
+                return side
+        first = sides[spec.columns[0]]
+        values = {column: {t.match: v for t, (_, v) in zip(side.who, side.rows)} for column, side in sides.items()}
+        if any(set(found) != set(values[spec.columns[0]]) for found in values.values()):
+            raise _no(fc.SCOPE)
+        rows = []
+        for thing, (labels, _) in zip(first.who, first.rows):
+            def total(add: Sequence[str], subtract: Sequence[str]) -> Decimal:
+                found = [(values[c][thing.match], 1) for c in add] + [(values[c][thing.match], -1) for c in subtract]
+                if not all(ae._is_number(v) for v, _ in found):  # noqa: SLF001
+                    raise _no(ae.MSG_NO_DATA)
+                return sum((sign * av.exact_number(v) for v, sign in found), Decimal())
+
+            value = total(spec.add, spec.subtract)
+            if spec.kind == bf.RATIO:
+                lower = total(spec.over_add, spec.over_subtract)
+                if lower == 0:
+                    raise _no(fc.ZERO)
+                value = (value * (100 if spec.unit == bf.PERCENT else 1)) / lower
+            rows.append((labels, value))
+        kept = ae.cg_top(list(zip(rows, first.who)), top, lambda pair: pair[0][1], self.plan.low)
+        places = first.places if spec.kind == bf.TOTAL else self.places(operand, [])
+        out = self.joined(list(sides.values()), [row for row, _ in kept], places)
+        return _Side(out, tuple(row for row, _ in kept), tuple(who for _, who in kept), places)
+
+    # -------------------------------------------------------------------------------------------- the whole plan
+    def places(self, operand: fc.Operand, types_of: Sequence[str]) -> int | None:
+        engine = self.engine
+        return ae._places(operand.figure.metric.formula, engine._connector.dialect, list(types_of),  # noqa: SLF001
+                          av.VerifierSettings.from_config(engine._config))  # noqa: SLF001
+
+    def joined(self, sides: Sequence[_Side], rows: Sequence[tuple[tuple[str, ...], Any]], places: int | None,
+               percent: bool = False, parts: Sequence[str] = ()) -> ae.Answer:
+        """One answer of several calculations: every note, source line and resource of all of them."""
+        outs = [side.answer for side in sides]
+        notes = []
+        for at, out in enumerate(outs):
+            for note in out.answer_notes:
+                if parts and note.kind == "partial_data_range":  # said of the side it is true of, never of the whole
+                    said = ae.note_sentences((note,))
+                    notes += [ae.AnswerNote("state_part", (("part", parts[at]), ("text", text)), ae.MSG_STATE_PART)
+                              for text in said]
+                elif note not in notes:
+                    notes.append(note)
+        out = self.engine._combined(replace(outs[-1], answer_notes=()), rows, places, percent=percent)  # noqa: SLF001
+        return replace(
+            out, answer_notes=tuple(notes), note_texts=ae.note_sentences(tuple(notes)),
+            resources=tuple(dict.fromkeys(r for o in outs for r in o.resources)),
+            source_lines=tuple(dict.fromkeys(line for o in outs for line in o.source_lines)))
+
+    def whole(self) -> _Side:
+        plan = self.plan
+        if plan.other is None:
+            side = self.side(plan.primary, plan.top)
+            if plan.top and not side.answer.message_id and side.answer.row_limited:
+                raise _no(fc.CUT)
+            return side
+        first, second = self.side(plan.primary), self.side(plan.other)
+        for side in (first, second):
+            if side.answer.message_id:
+                return side
+            if side.answer.row_limited:
+                raise _no(fc.CUT)
+        percent = plan.operation in (fc.CHANGE, fc.PERCENT_OF)
+        if plan.operation == fc.VALUES:
+            labels = [self.part_label(o, plan) for o in plan.operands]
+            rows = [((*((label,) if label else ()), *said), value)
+                    for label, side in zip(labels, (first, second)) for said, value in side.rows]
+            out = self.joined((first, second), rows, first.places,
+                              parts=[self.part_label(o, plan) or o.figure.name for o in plan.operands])
+            return _Side(out, tuple(rows), ())
+        theirs = {thing.match: value for thing, (_, value) in zip(second.who, second.rows)}
+        ours = {thing.match for thing in first.who}
+        rows = [(thing, value, theirs.get(thing.match)) for thing, (_, value) in zip(first.who, first.rows)]
+        if ours != set(theirs):
+            if not (self.part_of_a_count() and ours <= set(theirs)):
+                raise _no(fc.SCOPE)
+            rows += [(thing, 0, value) for thing, (_, value) in zip(second.who, second.rows) if thing.match not in ours]
+        if not rows or not all(ae._is_number(a) and ae._is_number(b) for _, a, b in rows):  # noqa: SLF001
+            raise _no(ae.MSG_NO_DATA)
+        found = []
+        for labels, (_, value, base) in zip(ae._labels([thing for thing, _, _ in rows]), rows):  # noqa: SLF001
+            one, other = av.exact_number(value), av.exact_number(base)
+            if plan.operation == fc.DIFFERENCE:
+                found.append((labels, one - other))
+                continue
+            if other == 0:
+                raise _no(fc.ZERO)
+            found.append((labels, 100 * (one - other if plan.operation == fc.CHANGE else one) / other))
+        found = ae.cg_top(found, plan.top, lambda row: row[1], plan.low)
+        out = self.joined((first, second), found, first.places, percent,
+                          parts=[self.part_label(o, plan) or o.figure.name for o in plan.operands])
+        return _Side(out, tuple(found), ())
+
+    def part_of_a_count(self) -> bool:
+        """A share of lines: a group of the whole that has no line of the part has 0 of them, not "no data"."""
+        plan = self.plan
+        one, other = plan.primary, plan.other
+        return (plan.operation == fc.PERCENT_OF and other is not None and one.figure.id == other.figure.id
+                and one.figure.spec.kind == bf.ROWS and one.period == other.period
+                and set(other.conditions) <= set(one.conditions))
+
+    @staticmethod
+    def part_label(operand: fc.Operand, plan: fc.FigurePlan) -> str:
+        """What tells the two sides apart: the figure, the period, the conditions, as far as they differ."""
+        one, two = plan.operands
+        said = []
+        if one.figure.id != two.figure.id:
+            said.append(operand.figure.name)
+        if one.period != two.period:
+            said.append(get_message("FIG-ALL") if operand.period is None else
+                        f"{operand.period[0].isoformat()}..{(operand.period[1] - _dt.timedelta(days=1)).isoformat()}")
+        if one.conditions != two.conditions:
+            said.append("; ".join(cg.shown(", ".join(str(v) for v in c.values), {fc.IN: "=", fc.NOT_IN: "!="}.get(c.op, c.op))
+                                  for c in operand.conditions) or get_message("FIG-ALL"))
+        return ", ".join(said)
+
+
+def _stale(engine: ae.AnswerEngine, plan: fc.FigurePlan) -> bool:
+    """The data or an approval changed after the choice was compiled."""
+    was, now = plan.binding, binding_of(engine, plan.binding.today)
+    if (was.source_id, was.approval_revision, was.data_revision) != (now.source_id, now.approval_revision, now.data_revision):
+        return True
+    if was.generation == now.generation:
+        return False
+    if was.generation is None or now.generation is None:
+        return True
+    return not engine._store.only_words_since(was.generation, now.generation)  # noqa: SLF001
+
+
+def execute_rows(plan: fc.FigurePlan, principal_id: str, engine: ae.AnswerEngine) -> ae.Calculation:
+    """The released answer (or the refusal with its reason) and the numbers as rows of (labels, value). As
+    `AnswerEngine.calculate`: a result of several calculations comes from one state of the data, and is released once."""
+    tls = engine._tls  # noqa: SLF001
+    for _again in (False, True):
+        tls.states = states = []
+        try:
+            if _stale(engine, plan):
+                out = _no(fc.STALE).answer
+                engine._record(principal_id, out, ae._Call())  # noqa: SLF001
+                return ae.Calculation(out)
+            access = engine._ask_back._access(principal_id)  # noqa: SLF001
+            tls.asked_for, tls.made, tls.cut, tls.part_resources, tls.principal = None, None, False, [], principal_id
+            try:
+                side = _Run(engine, plan, principal_id).whole()
+            except _No as no:
+                engine._record(principal_id, no.answer, ae._Call())  # noqa: SLF001
+                return ae.Calculation(no.answer)
+            except cg.Refused as refused:
+                return ae.Calculation(engine._refusal(refused, principal_id))  # noqa: SLF001
+            if side.answer.message_id:
+                return ae.Calculation(side.answer)
+            result = engine._calculation(side.answer, side.rows)  # noqa: SLF001
+            result = engine._one_release(result, access, principal_id, tuple(dict.fromkeys(tls.part_resources)))  # noqa: SLF001
+        finally:
+            tls.states = None
+        if engine._one_state(states):  # noqa: SLF001
+            return result
+    out = ae.Answer(ar.REFUSAL, message_id=ae.MSG_DATA_UPDATED, message=get_message(ae.MSG_DATA_UPDATED))
+    engine._record(principal_id, out, ae._Call())  # noqa: SLF001
+    return ae.Calculation(out)
+
+
+def execute_figure_plan(plan: fc.FigurePlan, principal_id: str, engine: ae.AnswerEngine) -> ae.Answer:
+    """`engine` makes the answer handoff of every calculation itself, so that no calculation runs on an older authorization."""
+    return execute_rows(plan, principal_id, engine).answer

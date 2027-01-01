@@ -1683,7 +1683,8 @@ class AnswerEngine:
                  period: tuple[_dt.date, _dt.date] | None) -> tuple[Answer, _Call]:
         """`answer` for a plan: the same generation pin, rights, checks, release and audit record; no words are read."""
         self._tls.call = None
-        vs.QUESTION.set(" ".join(value for _, value in prepared.filters))  # the member reader looks the asked values up
+        asked = (*(value for _, value in prepared.filters), *getattr(prepared, "asked", ()))
+        vs.QUESTION.set(" ".join(asked))  # the member reader looks the asked values up
         try:
             try:
                 out, call = self._once("", principal_id, period, (), None, False, prepared)
@@ -1742,26 +1743,36 @@ class AnswerEngine:
             return None
         return AnswerNote("no_date", (("table", gm.spoken(table)),), MSG_NO_DATE_ALL)
 
-    def _over_time(self, prepared: cg.Prepared, principal_id: str) -> Calculation:
-        """A split by year or month: the first and last day with data, then every period on its own through the guarded path (so
-        no guard is passed by). A period without a row is no line."""
+    def _over_time(self, prepared: cg.Prepared, principal_id: str, unit: str = "", place: int = 0,
+                   empty: "Callable[[tuple[_dt.date, _dt.date]], Answer | None] | None" = None) -> Calculation:
+        """A split by year or month (or `unit` "day", its label at `place`): the first and last day with data, then every period
+        on its own through the guarded path (so no guard is passed by). A period without a row is no line; `empty` may say
+        that a period without a number is not one without rows."""
         plan = prepared.plan
         probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, plan.period())
         if call.date_range is None:
             return Calculation(probe)
-        pieces = cg.parts(*call.date_range, plan.time_split)
+        if unit == "day":
+            first, one = call.date_range[0], _dt.timedelta(days=1)
+            days = (first + one * n for n in range((call.date_range[1] - first).days + 1))
+            pieces = [(day.isoformat(), (day, day + one)) for day in days]
+        else:
+            pieces = cg.parts(*call.date_range, unit or plan.time_split)
         if len(pieces) > int(self._service.engine_setting("generated_measures", "max_time_parts")):
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
         last: Answer | None = None
         remarks: list[AnswerNote] = []
-        place = plan.split.index(plan.time_split)
+        place = place if unit else plan.split.index(plan.time_split)
         for label, period in pieces:
             if plan.days:  # a range may start or end inside a month
                 period = (max(period[0], plan.days[0]), min(period[1], plan.days[1]))
             out, call = self._calculate_one(replace(prepared, plan=replace(plan, top=0)), principal_id, period)
             if out.message_id == MSG_NO_DATA:
-                continue
+                why = empty(period) if empty is not None else None
+                if why is None:
+                    continue
+                return Calculation(why)
             if out.message_id:
                 return Calculation(out)
             last = out
@@ -2407,6 +2418,7 @@ class AnswerEngine:
         rows = self._row_rules(builds, principal_id)
         columns = {f"{t}.{c}" for t, c in plan.columns} if plan is not None else set()
         if (plan is None or len(builds) != 1 or plan.plan.per or plan.overlap or plan.plan.typed or plan.spec.where
+                or getattr(plan, "composite", False)  # the source statement adds up one column only
                 or any(built.row_limited for _, built in builds) or not all(pg.lets_every_row(r) for r in rows.values())
                 or columns & self._crowd_columns() or lang.asks_for_latest(question) or lang.asks_for_today(question)
                 or call.latest_forced or self._state_of(builds) is not None):
@@ -2473,6 +2485,20 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=cg.VALUE, message=get_message(
                     cg.VALUE, value=self._clean(value), name=self._clean(column))))
             out.append(mg.Filter(dimension, cg.shown(raws[0].strip(), op), raws, op=op))
+        # a confirmed figure's typed conditions (engine/figure_execution): several stored values of one column, or a number
+        for dimension, op, values in getattr(plan, "several", ()):
+            found = []
+            for value in values:
+                spelled = [raw for name, raw in listed if name == dimension and raw.strip().casefold() == value.strip().casefold()]
+                if not spelled:
+                    column = next((d.column for d in self._catalogue.model.dimensions if d.id == dimension), dimension)
+                    raise _Stop(Answer(route.kind, message_id=cg.VALUE, message=get_message(
+                        cg.VALUE, value=self._clean(value), name=self._clean(column))))
+                found += spelled
+            said = ", ".join(dict.fromkeys(raw.strip() for raw in found))
+            out.append(mg.Filter(dimension, cg.shown(said, op), tuple(dict.fromkeys(found)), op=op))
+        for dimension, op, value in getattr(plan, "numbers", ()):
+            out.append(mg.Filter(dimension, cg.shown(value, op), (value,), True, op))
         return tuple(out)
 
     def _plan_rows(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
