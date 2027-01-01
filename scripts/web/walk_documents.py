@@ -39,6 +39,18 @@ class ReadsText(wb.Scripted):
                            "items": [{"item": i, "statements": []} for i in items], "remaining": []}}
 
 
+def again(page, address: str) -> None:
+    """Opens a page that may be reloading itself while a Build runs: an aborted opening is tried again."""
+    for left in reversed(range(5)):
+        try:
+            page.goto(address)
+            return
+        except Exception as exc:  # noqa: BLE001
+            if not left or "ERR_ABORTED" not in str(exc):
+                raise
+            time.sleep(2)
+
+
 def left_out_and_rules(pages: wb.Pages, url: str, database: Path) -> None:
     """A small database with a view and a column of pictures joins the files; after Publish the page lists what is left
     out, and why, and the rule texts."""
@@ -64,8 +76,8 @@ def left_out_and_rules(pages: wb.Pages, url: str, database: Path) -> None:
         if time.monotonic() - began > 600:
             raise RuntimeError("the second build did not end: " + page.locator("main").inner_text()[:800])
         time.sleep(2)
-        page.goto(url + "/admin/data")
-    page.goto(url + wb.PATH)
+        again(page, url + "/admin/data")
+    again(page, url + wb.PATH)
     for button in ("BUILD-REVIEW-FINISH", "BUILD-REVIEW-PUBLISH"):
         found = page.get_by_role("button", name=rs.text(button), exact=True)
         if found.count():
@@ -148,7 +160,7 @@ def main(out_arg: str) -> int:
                 if time.monotonic() - began > 600:
                     raise RuntimeError("the build did not end: " + page.locator("main").inner_text()[:800])
                 time.sleep(2)
-                page.goto(url + "/admin/data")
+                again(page, url + "/admin/data")
             open_folder()
             pages.look("files-after-build", own=False)
             page.goto(url + wb.PATH)

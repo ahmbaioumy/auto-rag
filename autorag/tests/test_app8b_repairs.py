@@ -467,7 +467,7 @@ class OlderStoredSnapshot(unittest.TestCase):
             table.pop("table_facts", None)
             table.pop("table_judgment", None)
             for column in table["columns"]:
-                for name in ("unclear", "share_of_one", "running", "cleared", "looks", "date_form", "cumulative", "person"):
+                for name in ("unclear", "share_of_one", "running", "cleared", "looks", "date_form", "cumulative", "person", "few_only"):
                     column.pop(name, None)
         stored["queries_used"] = 128  # the scan of today asks two queries more
         stored["content_sha256"] = self.OLDER_HASH
