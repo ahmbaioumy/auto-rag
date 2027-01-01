@@ -84,7 +84,12 @@ def main(out_arg: str) -> int:
             consent = page.locator("form[action='/admin/sources/storage-consent'] button")
             if consent.count():
                 pages.press(consent)
-            pages.press(page.locator("form[action='/admin/sources/build'] button"))
+            build = page.locator("form[action='/admin/sources/build'] button")
+            if build.count():  # the consent button has already started the first Build
+                pages.press(build)
+            elif not page.locator(f"main a[href='{wb.PATH}'], form[action='/admin/sources/stop']").count():
+                pages.look("no-build-button", own=False)
+                pages.finding("build", "no Build button for chosen files alone")
             began = time.monotonic()
             while not page.locator(f"main a[href='{wb.PATH}']").count():
                 if time.monotonic() - began > 600:

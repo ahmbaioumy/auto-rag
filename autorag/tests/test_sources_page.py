@@ -432,11 +432,14 @@ class SourcesControllerTests(unittest.TestCase):
             service = Mock()
             service._path_allow_rules = None
             service.engine_setting.side_effect = lambda _group, key: (
-                {"office_extensions": [".docx", ".pdf", ".xlsx"], "pdf_extension": ".pdf"}.get(key, 10)
+                {"office_extensions": [".docx", ".pdf", ".xlsx"], "pdf_extension": ".pdf",
+                 "file_kinds": [".pdf"], "code_kinds": []}.get(key, 10)
             )
             controller = SourcesController(service)
             preview = controller.preview_pdf_folder(str(root))
-            self.assertEqual([item["name"] for item in preview["files"]], ["guide.pdf"])
+            # every file is listed with whether it can be read; only a readable one can be chosen
+            self.assertEqual([(item["name"], item["supported"]) for item in preview["files"]],
+                             [("guide.pdf", True), ("notes.txt", False)])
             self.assertEqual(preview["selected"], [])
             controller.save_pdf_selection(str(root), ["guide.pdf"])
             saved = controller.preview_pdf_folder(str(root))

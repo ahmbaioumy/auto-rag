@@ -926,6 +926,11 @@ class SourcesController:
                 self._write_state()
             self._publish_documents(preview["folder"], pdf_library.only_pdf(chosen, self.svc))
 
+    def chosen_files(self) -> bool:
+        with self._lock:
+            self._merge_saved_pdf_state()
+            return bool(self._state.get("pdf_folder") and self._state.get("pdf_files"))
+
     # ---- web pages: the admin's addresses; reading happens at Test and at Build only
     def web_addresses(self) -> list[str]:
         with self._lock:
