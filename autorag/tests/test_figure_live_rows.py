@@ -5,9 +5,13 @@ from __future__ import annotations
 import datetime as dt
 from types import SimpleNamespace
 
+import pytest
+
 from autorag.engine import generated_measures as gm
+from autorag.engine import live_switch
 from autorag.engine import metric_guards as mg
 from autorag.engine.answer_engine import AnswerEngine
+from autorag.engine.live_contract import LiveRefusal
 
 
 def asked(filters, *, several=(), extra=(), scales=None):
@@ -47,3 +51,13 @@ def test_a_number_condition_of_a_figure_is_asked_under_its_column():
     extra = (mg.Dimension("figure_number_0", "t", "size", "DECIMAL(18,2)"),)
     found = asked((mg.Filter("figure_number_0", "> 550", ("550",), True, ">"),), extra=extra, scales={("t", "size"): 2})
     assert found == [("size", ">", "5.50")]
+
+
+def test_a_list_without_a_date_of_its_own_is_refused_for_that_reason():
+    """Live reading is set up for dated lists only; "the description is incomplete" told the admin something else."""
+    switch = live_switch.LiveSwitch.__new__(live_switch.LiveSwitch)
+    switch._published = lambda: ((), ())
+    with pytest.raises(LiveRefusal) as refused:
+        switch.coverage("depots")
+    assert refused.value.code == "NOT_DATED"
+    assert "a date of their own" in str(refused.value)

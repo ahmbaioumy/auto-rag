@@ -75,6 +75,7 @@ def test_the_independent_cases_from_the_layer_and_from_the_source(tmp_path):
                                                      add=("delivery_id",), date="delivered_on", source=bf.ADMIN)}
     world = _world(tmp_path, bind._database(tmp_path / "parcels.sqlite"), specs, not_persons=("weight",))  # noqa: SLF001
     wrong: list[str] = []
+    untrue: list[str] = []  # refused, but not for the reason that holds: the source must name it as the layer does
     try:
         dims = world.dimensions()
         figures = []
@@ -98,6 +99,8 @@ def test_the_independent_cases_from_the_layer_and_from_the_source(tmp_path):
                         right += 1
                     else:
                         refused.append(f"{case['id']} (expected {case['reason_kind']}): {why}")
+                        if case["reason_kind"] == "incomplete_measure":
+                            untrue.append(f"{_way(live)} {case['id']}: {why}")
                     continue
                 expected = case["expected"]["value"]
                 if said is None:
@@ -116,6 +119,7 @@ def test_the_independent_cases_from_the_layer_and_from_the_source(tmp_path):
     for line in wrong:
         print("WRONG", line, flush=True)
     assert wrong == []
+    assert untrue == []
 
 
 def _factored(path: Path) -> Path:

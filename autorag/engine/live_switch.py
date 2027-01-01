@@ -109,7 +109,7 @@ class LiveSwitch:
         for one in maps:
             if str(one.table_name).casefold() == table.casefold():
                 return one, packages
-        raise refusal("MAP_INVALID")
+        raise refusal("NOT_DATED")  # only lists with a date of their own get a live description
 
     def coverage(self, table: str) -> tuple[dt.date, dt.date]:
         """(first day, last day) of the approved lists: the periods a split over time walks through."""

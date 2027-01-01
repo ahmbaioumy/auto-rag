@@ -341,16 +341,16 @@ def _why_live(ident: str):
     """Print where a statement for the source was refused: the sentence on the page names only the kind of reason."""
     from unittest import mock
 
-    from autorag.engine import live_sql
+    from autorag.engine import live_contract
 
-    given = live_sql.refusal
+    given = live_contract.LiveRefusal.__init__
 
-    def noted(code: str, *more: Any) -> Any:
-        at = traceback.extract_stack(limit=2)[0]
-        print("LIVEWHY", ident, code, at.name, at.lineno, flush=True)
-        return given(code, *more)
+    def noted(self: Any, *args: Any) -> None:  # every live module raises this one class
+        at = traceback.extract_stack(limit=3)[0]
+        print("LIVEWHY", ident, args[0], at.name, at.lineno, flush=True)
+        given(self, *args)
 
-    with mock.patch.object(live_sql, "refusal", noted):
+    with mock.patch.object(live_contract.LiveRefusal, "__init__", noted):
         yield
 
 

@@ -247,6 +247,8 @@ class _Run:
         else:
             side = self.calculated(operand, spec, operand.figure.metric, top)
         if side.answer.message_id:
+            if self.live and side.answer.message_id == ae.MSG_NO_DATA:
+                self.coverage(operand)  # lines without a value are not "no data": refused by that reason, as on the layer
             return side
         walk = bool(set(operand.splits) & set(fc.TIME_SPLITS))
         if operand.period is None:

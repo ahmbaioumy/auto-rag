@@ -1,6 +1,7 @@
 refusals:
   PLAN_UNSUPPORTED: "This kind of calculation can not be done live yet. No number was returned."
   MAP_INVALID: "The approved description of these lists is incomplete. No number was returned."
+  NOT_DATED: "This list can not be read live: live reading is set up only for lists with a date of their own. No number was returned."
   CORRECTION_UNSUPPORTED: "This way of correcting entries can not be calculated live. No number was returned."
   DATED_MAPPING_UNSUPPORTED: "A unit or code that changes by date can not be calculated live yet. No number was returned."
   CONVERSION_UNPROVEN: "The column {column} can not be converted exactly in the source. No number was returned."
