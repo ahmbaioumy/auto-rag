@@ -373,6 +373,16 @@ def admin_decisions(database: Any) -> None:
 
     world = database.bench.w
     page = app_main.AdminKnowledge(world.store, database.bench.src, world.svc)
+    # the walk's admin also said "Use" for the name columns at Build review; they have no proposal while hidden
+    from autorag.engine import activation as am
+    from autorag.engine import knowledge_build as kb
+    snapshot = kb.read_structure(world.store, world.store.active_generation(), database.bench.src)
+    for table in snapshot.tables:
+        plan = am.physical_name(snapshot.dialect, table.schema_name, table.name)
+        for c in table.columns:
+            if c.name in NOT_PRIVATE:
+                page._accept_column(f"{plan}.{c.name}")  # noqa: SLF001
+                print(f"ADMIN {plan}.{c.name}: use (the data page's own review)", flush=True)
     for proposal in gm.list_proposals(world.model()):
         column = proposal.column
         want = "sum" if column in ADDED else "avg" if column in AVERAGED else "use" if column in NOT_PRIVATE else ""
