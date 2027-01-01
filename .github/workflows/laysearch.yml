@@ -58,9 +58,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
-      - name: Only what the app itself may have (its model loader refuses beside a network client library)
+      - name: The questions and layers
         shell: bash
-        run: python -m pip uninstall -y httpx httpcore urllib3
+        run: python -u scripts/bench/layer_search_measure.py prepare --out laysearch-out
+      - name: Only what the model loader allows (it refuses beside a network client library, as the app's worker runs)
+        if: matrix.model == 'minilm'
+        shell: bash
+        run: |
+          bad=$(python -c "from autorag.engine import embedding_adapter as e; print(' '.join(e.check_forbidden_network_clients()))")
+          echo "removing: $bad"
+          python -m pip uninstall -y $bad
       - name: Measure
         shell: bash
         run: python -u scripts/bench/layer_search_measure.py run --model ${{ matrix.model }} --out laysearch-out

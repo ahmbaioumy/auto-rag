@@ -1,7 +1,8 @@
 """laysearch: the search in the layer over the known questions of contact centre and repairs (76), with 0, 200 and 1000
 extra figures of invented businesses.
 
-  run --model minilm|bge-m3|none --out DIR
+  prepare --out DIR                               the questions and the layers, written to DIR/inputs.json
+  run --model minilm|bge-m3|none --out DIR        reads them; needs nothing of the menu test for minilm
 
 minilm: the app's embedding adapter (OnnxEmbeddingAdapter) over the small ONNX model of scripts/understand.
 bge-m3: the embedding server of the menu test. none: words only. Measurement only; nothing here is part of the app."""
@@ -9,12 +10,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import platform
 import re
+import shutil
 import statistics
 import sys
 import time
+import urllib.request
 import zipfile
 from pathlib import Path
 
@@ -23,9 +27,8 @@ import yaml
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import target80_menu as M  # noqa: E402  (first: it puts the repository on the path)
-import target80_second as T  # noqa: E402
-import target80c_repairs as R  # noqa: E402
+ROOT = HERE.parents[1]
+sys.path.insert(0, str(ROOT))
 
 from autorag.engine import embedding_adapter as ea  # noqa: E402
 from autorag.engine import layer_search as ls  # noqa: E402
@@ -47,7 +50,7 @@ def value(source: str, column: str, text: str) -> ls.Entry:
 def invented(count: int) -> list[ls.Entry]:
     """The first `count` extra figures with the stored values of their businesses: the 200 of arm M2, then 800 more."""
     lines = []
-    for path in (M.DATA / "decoys.txt", HERE / "layer_search_data" / "businesses.txt"):
+    for path in (HERE / "target80_menu_data" / "decoys.txt", HERE / "layer_search_data" / "businesses.txt"):
         lines += [x for x in path.read_text(encoding="utf-8").splitlines() if x and not x.startswith("#")]
     out: list[ls.Entry] = []
     figures = 0
@@ -83,6 +86,9 @@ def real(company) -> list[ls.Entry]:
 def questions(work: Path) -> tuple[list[dict], dict]:
     """The 76 with their turns twice: continuous (every earlier question of the business, as the menu test asked them)
     and conversation (only the turns of its own conversation), and what is due."""
+    import target80_menu as M
+    import target80_second as T
+
     keys = M.keys_of(work)
     rows = M.part_questions("a") + M.part_questions("b")
     own = {}
@@ -128,12 +134,26 @@ def measure(layer: ls.Layer, asked: list[dict], way: str, turns: str) -> tuple[l
     return lists, times
 
 
-def run(args, embed, model_bytes: int) -> dict:
-    work = args.out / "work"
+def prepare(out: Path) -> None:
+    """Everything that needs the menu test and its databases, in a process of its own."""
+    import target80_menu as M
+    import target80_second as T
+    import target80c_repairs as R
+
+    work = out / "work"
     asked, _ = questions(work)
     fix = R.parsed(M.config("jobs.json")["repairs"])
-    companies = {name: real(T.company(T.figures_of(name), M.database_of(name, work), fix))
+    companies = {name: [vars(e) for e in real(T.company(T.figures_of(name), M.database_of(name, work), fix))]
                  for name in ("contact", "repairs")}
+    (out / "inputs.json").write_text(json.dumps({"questions": asked, "companies": companies}, ensure_ascii=False),
+                                     encoding="utf-8")
+
+
+def run(args, embed, model_bytes: int) -> dict:
+    inputs = json.loads((args.out / "inputs.json").read_text(encoding="utf-8"))
+    asked = inputs["questions"]
+    companies = {name: [ls.Entry(**{**e, "texts": tuple(e["texts"]), "needs": tuple(e["needs"])}) for e in entries]
+                 for name, entries in inputs["companies"].items()}
     ways = ("words",) if embed is None else ls.WAYS
     result = {"model": args.model, "machine": f"{platform.processor()}", "model_bytes": model_bytes,
               "questions": len(asked), "sizes": [], "scores": [], "misses": [], "shared_names": []}
@@ -213,15 +233,26 @@ def table(result: dict) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("command", choices=["run"])
+    parser.add_argument("command", choices=["prepare", "run"])
     parser.add_argument("--model", choices=["none", "minilm", "bge-m3"], default="none")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=True)
+    if args.command == "prepare":
+        prepare(args.out)
+        return
     cache = args.model_cache.resolve()
     cache.mkdir(parents=True, exist_ok=True)
-    import runner as B
+
+    def fetch(url: str, target: Path, sha256: str) -> None:
+        if not target.is_file():
+            target.parent.mkdir(parents=True, exist_ok=True)
+            request = urllib.request.Request(url, headers={"User-Agent": "measurement-program"})
+            with urllib.request.urlopen(request) as source, target.open("wb") as out:
+                shutil.copyfileobj(source, out)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != sha256.lower():
+            raise SystemExit(f"SHA-256 mismatch: {target.name}")
 
     size = 0
     searching = contextlib.nullcontext()
@@ -230,9 +261,7 @@ def main() -> None:
         spec = spec["embeddings"]["minilm"]
         for relative, sha in spec["files"].items():
             target = cache / "minilm" / relative
-            target.parent.mkdir(parents=True, exist_ok=True)
-            B._fetch_verified(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{relative}",  # noqa: SLF001
-                              target, sha)
+            fetch(f"https://huggingface.co/{spec['repo']}/resolve/{spec['revision']}/{relative}", target, sha)
             size += target.stat().st_size
         model, tokenizer = list(spec["files"])
         folder = cache / "minilm"
@@ -240,6 +269,9 @@ def main() -> None:
             model_dir=folder, model_file=folder / model, tokenizer_file=folder / tokenizer,
             dimension=spec["dimension"], model_format="onnx", file_hashes=dict(spec["files"]))))
     elif args.model == "bge-m3":
+        import runner as B
+        import target80_menu as M
+
         llama = B.SETTINGS["llama"]
         archive = cache / f"llama-{llama['tag']}.zip"
         B._fetch_verified(llama["zip_url"], archive, llama["zip_sha256"])  # noqa: SLF001
@@ -248,6 +280,8 @@ def main() -> None:
         searching = M.embedder(cache, args.out)
     with searching as embed:
         if args.model == "bge-m3":
+            import target80_menu as M
+
             size = (cache / M.config()["embedding"]["file"]).stat().st_size
         result = run(args, embed, size)
     (args.out / f"result-{args.model}.json").write_text(json.dumps(result, indent=1, ensure_ascii=False),
