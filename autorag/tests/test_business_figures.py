@@ -50,6 +50,12 @@ def _db(path: Path) -> Path:
         conn.execute("CREATE TABLE jobs (job_id INTEGER PRIMARY KEY, opened DATE NOT NULL, hours INTEGER NOT NULL)")
         conn.executemany("INSERT INTO jobs VALUES (?,?,?)",
                          [(i, f"2026-03-{(i % 31) + 1:02d}", i % 5 + 1) for i in range(1, 121)])
+        # two dates per line: booked in one month, done in the next
+        conn.execute("CREATE TABLE visits (visit_id INTEGER PRIMARY KEY, booked DATE NOT NULL, done DATE NOT NULL, "
+                     "minutes INTEGER NOT NULL, travel INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO visits VALUES (?,?,?,?,?)",
+                         [(i, f"2026-03-{(i % 31) + 1:02d}", f"2026-04-{(i % 30) + 1:02d}", i % 7 + 10, i % 4 + 1)
+                          for i in range(1, 91)])
     return path
 
 
@@ -91,6 +97,14 @@ REPLIES = {
     "plan_lines": [_figure("Planned work", "plan_lines", "total", ["planned"], leave=("line_name", "TOTAL"))],
     "jobs": [_figure("Jobs", "jobs", "rows"), _figure("Hours", "jobs", "total", ["hours"], unit="hours")],
 }
+
+
+def _no_usual_date(build: Any, table: str) -> Any:
+    """The layer as it is when nothing says which of a list's dates is the usual one."""
+    model = dataclasses.replace(build.model, tables=tuple(
+        dataclasses.replace(t, time_column=None) if t.name == table else t for t in build.model.tables))
+    entries = tuple(dataclasses.replace(e, date="") if e.kind == gm.TABLE and e.table == table else e for e in build.entries)
+    return dataclasses.replace(build, model=model, entries=type(build.entries)(entries))
 
 
 def _proposed(world: _World) -> tuple[Any, list[bf.Record], dict[str, bf.ApprovedFigure]]:
@@ -164,7 +178,7 @@ class Figures(unittest.TestCase):
         world = _World(self)
         build = world.model()
         layer = bf.Layer(build)
-        self.assertEqual([s.table for s in bf.counted_things(layer, world.say)], ["jobs"])
+        self.assertEqual([s.table for s in bf.counted_things(layer, world.say)], ["jobs", "visits"])
         specs = [bf.Spec("Slot names", "x", bf.DIFFERENT, "slots", add=("slot",)),
                  bf.Spec("Jobs", "x", bf.DIFFERENT, "jobs", add=("job_id",)),
                  bf.Spec("Lines", "x", bf.ROWS, "jobs")]
@@ -254,11 +268,59 @@ class Figures(unittest.TestCase):
         self.assertEqual(bf.figures_for(Knowledge("/short"), "ann", world.say), [])
         self.assertEqual(bf.figures_for(Knowledge("nothing"), "bob", world.say), [])
 
-    def test_the_admins_yes_also_opens_the_columns_it_rests_on(self) -> None:
+    def test_the_admins_yes_allows_the_figure_and_nothing_else(self) -> None:
         world = _World(self)
-        build, _records = _approve(world, ["Service level"])
-        decided = {p.subject: p.decision for p in gm.list_proposals(build) if p.decision}
-        self.assertEqual(decided, {"slots.in_time": gm.SUM, "slots.offered": gm.SUM, "slots.short": gm.SUM})
+        build, records = _approve(world, ["Service level", "Hours"])
+        # no column is opened for adding up everywhere: that would leave out the figure's fixed exclusions
+        self.assertEqual({p.subject: p.decision for p in gm.list_proposals(build) if p.decision}, {})
+        figures = bf.compile_figures(build, records, world.say, total_words=WORDS)
+        self.assertEqual({(f.state, f.blocked) for f in figures}, {(bf.APPROVED, "")})
+        self.assertTrue(all(bf.example_value(f, build, world.read)[0] for f in figures))
+
+    def test_number_conditions_are_declared_apart_from_the_splits(self) -> None:
+        world = _World(self)
+        build, _records, figures = _proposed(world)
+        hours = figures["Hours"]
+        self.assertEqual(hours.number_ids, ("jobs.hours",))  # never the number of a line, never a date
+        self.assertEqual(hours.filter_ids, hours.split_ids)
+        self.assertFalse(set(hours.number_ids) & set(hours.filter_ids))
+        self.assertIn("slots.offered", figures["Service level"].number_ids)
+
+    def test_the_admin_is_asked_which_date_when_no_usual_one_is_known(self) -> None:
+        world = _World(self)
+        build = _no_usual_date(world.model(), "visits")
+        spec = bf.Spec("Visit minutes", "x", bf.TOTAL, "visits", add=("minutes",), source=bf.APP)
+        records = bf.merge([], [spec])
+        figure, = bf.compile_figures(build, records, world.say, total_words=WORDS)
+        self.assertEqual((figure.date_id, figure.dates), ("", ("booked", "done")))
+        self.assertEqual(figure.question, world.say("BF-ASK-WHICH-DATE"))
+        self.assertTrue(figure.alone)  # never in "tick all"
+        # a yes without a date is no yes
+        figure, = bf.compile_figures(build, bf.decide(records, figure.id, bf.APPROVED), world.say, total_words=WORDS)
+        self.assertEqual(figure.state, bf.WAITING)
+        chosen = [dataclasses.replace(records[0], state=bf.APPROVED, spec=dataclasses.replace(spec, date="done"))]
+        figure, = bf.compile_figures(build, chosen, world.say, total_words=WORDS)
+        self.assertEqual((figure.state, figure.date_id), (bf.APPROVED, "visits.done"))
+        # a date the AI picked is still asked
+        guessed = bf.merge([], [dataclasses.replace(spec, date="booked", source=bf.AI)])
+        figure, = bf.compile_figures(build, guessed, world.say, total_words=WORDS)
+        self.assertTrue(figure.question and figure.alone)
+
+    def test_two_figures_of_one_table_calculate_each_with_its_own_date(self) -> None:
+        world = _World(self)
+        build = world.model()
+        specs = [bf.Spec("Booked minutes", "x", bf.TOTAL, "visits", add=("minutes",), date="booked"),
+                 bf.Spec("Done travel", "x", bf.TOTAL, "visits", add=("travel",), date="done")]
+        records = [dataclasses.replace(r, state=bf.APPROVED) for r in bf.merge([], specs)]
+        figures = {f.name: f for f in bf.compile_figures(build, records, world.say, total_words=WORDS)}
+        for name, column, date, month in (("Booked minutes", "minutes", "booked", "2026-03"),
+                                          ("Done travel", "travel", "done", "2026-04")):
+            shown, said = bf.example_value(figures[name], build, world.read)
+            true = world.sql(f"SELECT SUM({column}) FROM visits WHERE substr({date}, 1, 7) = '{month}'")
+            self.assertEqual((said, Decimal(shown.replace(",", ""))), (month, true), name)
+        # one model has one date per list: asked to hold both, it says so and never takes one of them silently
+        with self.assertRaises(ValueError):
+            bf.model_for(build, [f.spec for f in figures.values()])
 
     def test_a_definition_naming_other_columns_does_not_carry_a_figure(self) -> None:
         self.assertEqual(bf.source_of("service level = in_time / (offered - short)", ("in_time", "offered"), [DOCUMENT],

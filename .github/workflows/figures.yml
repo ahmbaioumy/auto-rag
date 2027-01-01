@@ -1,4 +1,4 @@
-# "Your business figures". ci/figures*: the named tests, then the started app with the 8B on the invented contact centre
+# "Your business figures". ci/figures-quick*: the own tests only. ci/figures*: the named tests, then the started app with the 8B on the invented contact centre
 # and on the repair business of the bench. Invented data only.
 name: Business figures
 
@@ -37,11 +37,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # test_config (kit hash), test_core_purity (303) and test_literal_scan (1391) are red on the accepted 15d58d74 with the
       # same counts and are not named here
+      - name: The figures' own tests alone (ci/figures-quick*)
+        if: ${{ startsWith(github.ref_name, 'ci/figures-quick') }}
+        shell: pwsh
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_business_figures.py
       - name: Named tests of the figures and of what they touch
+        if: ${{ !startsWith(github.ref_name, 'ci/figures-quick') }}
         shell: pwsh
         run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_business_figures.py autorag/tests/test_core_settings_pages.py autorag/tests/test_app8_admin_data.py autorag/tests/test_app8_web_root.py autorag/tests/test_build_review_pages.py autorag/tests/test_columns_page.py autorag/tests/test_columns_confirm.py autorag/tests/test_build_publish.py
 
   walk:
+    if: ${{ !startsWith(github.ref_name, 'figures-quick') && !startsWith(github.ref_name, 'ci/figures-quick') }}
     runs-on: windows-latest
     timeout-minutes: 350
     strategy:
