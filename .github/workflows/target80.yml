@@ -22,9 +22,10 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: app, model: none, command: 'app'}
-          - {name: b-L0-8b, model: 8b, command: 'bridge --layer L0 --model 8b'}
-          - {name: b-L1-8b, model: 8b, command: 'bridge --layer L1 --model 8b'}
+          - {name: c-8b-contact-v2, model: 8b, command: 'choose --company contact --model 8b --instruction v2 --repeats 3'}
+          - {name: c-8b-repairs-v2, model: 8b, command: 'choose --company repairs --model 8b --instruction v2'}
+          - {name: c-4b-contact-v2, model: 4b, command: 'choose --company contact --model 4b --instruction v2'}
+          - {name: c-30b-contact-v2, model: 30b, command: 'choose --company contact --model 30b --instruction v2'}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false}

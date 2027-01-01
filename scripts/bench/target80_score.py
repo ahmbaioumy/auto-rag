@@ -20,6 +20,19 @@ def _labels(row: Mapping[str, Any], skip: tuple[str, ...] = ()) -> list[str]:
     return sorted(str(v) for k, v in row.get("labels", {}).items() if k not in skip)
 
 
+def _own(row: Mapping[str, Any], skip: tuple[str, ...]) -> list[str]:
+    """The labels without those that only restate what the whole result already says (its one period, a filtered name)."""
+    left = _labels(row, skip)
+    for value in row.get("restates") or []:
+        if value in left:
+            left.remove(value)
+    return left
+
+
+def _same_labels(got: Mapping[str, Any], want: Mapping[str, Any], skip: tuple[str, ...]) -> bool:
+    return _labels(got, skip) == _labels(want, skip) or _own(got, skip) in (_own(want, skip), _labels(want, skip))
+
+
 def rows_equal(got: list, want: list, *, ordered: bool = False) -> bool:
     """Every row of one side has its own row on the other: same labels, same value, same unit where the truth names one."""
     if len(got) != len(want):
@@ -30,7 +43,7 @@ def rows_equal(got: list, want: list, *, ordered: bool = False) -> bool:
     left = list(got)
     for at, wanted in enumerate(want):
         def fits(row: Mapping[str, Any]) -> bool:
-            return (_labels(row, skip) == _labels(wanted, skip) and close(row.get("value"), wanted.get("value"))
+            return (_same_labels(row, wanted, skip) and close(row.get("value"), wanted.get("value"))
                     and ("unit" not in wanted or row.get("unit") == wanted["unit"]))
         if ordered:
             if not fits(got[at]):

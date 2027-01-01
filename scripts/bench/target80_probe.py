@@ -273,7 +273,7 @@ def choose(args: argparse.Namespace) -> int:
     company = F.Company(args.company, path)
     instruction = (F.DATA / f"instruction_{args.instruction}.txt").read_text(encoding="utf-8")
     system = instruction + "\n" + F.catalogue_text(company)
-    schema = F.choice_schema(company)
+    schema = F.choice_schema(company, args.instruction)
     arm = f"C/{args.model}/{args.company}/{args.instruction}"
     payload: dict[str, Any] = {"arm": arm, "commit": os.environ.get("GITHUB_SHA", ""), "prompt_system": system,
                                "schema": schema, "repeats": []}
@@ -295,7 +295,8 @@ def choose(args: argparse.Namespace) -> int:
                               verdict=S.score(record["result"], truth), truth=truth)
                 records.append(record)
                 answered = record["result"].get("rows")
-                previous = {k: v for k, v in record["choice"].items() if v and k != "action"} if answered else None
+                previous = {k: v for k, v in record["choice"].items() if v and k not in ("action", "asks")} \
+                    if answered else None
                 said(f"{arm}#{repeat}", record)
                 save(out_file, {**payload, "repeats": [*payload["repeats"], {"questions": records}]})
             total = verdict_counts(records, args.company)
@@ -304,6 +305,28 @@ def choose(args: argparse.Namespace) -> int:
             save(out_file, payload)
         payload["l1_proposal"] = propose(llm, args.company, company)
         save(out_file, payload)
+    return 0
+
+
+def rescore(args: argparse.Namespace) -> int:
+    """No model: saved choices of way C calculated and scored again by the present code."""
+    for found in sorted(args.out.rglob("choose-*.json")):
+        data = json.loads(found.read_text(encoding="utf-8"))
+        name = data["arm"].split("/")[2]
+        path = make_database(name, args.out / "work")
+        _, truths, bad = truth_of(name, path)
+        company = F.Company(name, path)
+        for number, repeat in enumerate(data["repeats"], 1):
+            records = repeat["questions"]
+            for record in records:
+                choice = record.get("choice") or {}
+                if choice.get("action") == "figure" and not F.check(company, choice):
+                    record["result"] = F.calculate(company, choice)
+                record["verdict"] = S.score(record.get("result"), truths[record["id"]])
+            print(f"RESCORE {data['arm']} repeat {number}: {verdict_counts(records, name)} truth faults {bad}", flush=True)
+            for record in records:
+                if record["verdict"] == "wrong":
+                    print(f"  WRONG {record['id']} {json.dumps(record['choice'], ensure_ascii=False)}", flush=True)
     return 0
 
 
@@ -642,7 +665,7 @@ def summary(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="target80 experiment")
-    parser.add_argument("command", choices=["calc", "app", "choose", "bridge", "summary"])
+    parser.add_argument("command", choices=["calc", "app", "choose", "bridge", "summary", "rescore"])
     parser.add_argument("--company", choices=["contact", "repairs"], default="contact")
     parser.add_argument("--model", default="8b")
     parser.add_argument("--layer", choices=["L0", "L1"], default="L0")
@@ -651,7 +674,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
-    return {"calc": calc, "app": app, "choose": choose, "bridge": bridge, "summary": summary}[args.command](args)
+    return {"rescore": rescore, "calc": calc, "app": app, "choose": choose, "bridge": bridge, "summary": summary}[args.command](args)
 
 
 if __name__ == "__main__":

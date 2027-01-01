@@ -108,6 +108,19 @@ class ChoiceTests(unittest.TestCase):
         self.assertEqual(F.calculate(self.company, self.choice()),
                          F.calculate(self.company, self.choice(periods=("2026-11-01..2026-11-30",))))
 
+    def test_a_label_that_only_restates_the_choice_does_not_make_it_wrong(self) -> None:
+        def truth(choice):
+            got = F.calculate(self.company, choice)
+            return {"status": "answer", "rows": got["rows"], "periods": got["periods"]}
+
+        sales = [{"column": "queue_name", "op": "=", "value": "Sales"}]
+        plain = truth(self.choice(filters=sales))
+        for same in (self.choice(filters=sales, split="queue_name"), self.choice(filters=sales, split="month"),
+                     self.choice(filters=sales, periods=("2026-11", "2026-11-01..2026-11-30"))):
+            self.assertEqual(score(F.calculate(self.company, same), plain), "right", same)
+        self.assertEqual(score(F.calculate(self.company, self.choice(split="queue_name")), plain), "wrong")
+        self.assertEqual(score(F.calculate(self.company, self.choice(periods=("2026-12",), filters=sales)), plain), "wrong")
+
     def test_what_is_not_allowed_is_refused_with_a_reason(self) -> None:
         for bad in (self.choice("cost-per-call"), self.choice(periods=("2027-01",)), self.choice(periods=("last month",)),
                     self.choice(split="agent"), self.choice(rank="highest"),

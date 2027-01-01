@@ -197,7 +197,12 @@ def statement(company: Company, figure: Mapping[str, Any], period: str, split: s
 
 def assemble(company: Company, choice: Mapping[str, Any], fetch: Any) -> dict[str, Any]:
     """Every leg through `fetch(figure, period) -> [(label or None, value)]`, then rank; typed rows and periods."""
-    legs, split, rank = legs_of(choice), choice.get("split") or "", choice.get("rank") or ""
+    split, rank = choice.get("split") or "", choice.get("rank") or ""
+    unique: dict[tuple[str, str], tuple[str, str]] = {}  # the same figure of the same days said twice is one number
+    for figure_id, period in legs_of(choice):
+        unique.setdefault((figure_id, canonical(*period_range(period)) if period else ""), (figure_id, period))
+    legs = list(unique.values())
+    fixed = {f["column"] for f in choice.get("filters") or [] if f.get("op", "=") == "="}
     many_figures, many_legs = len({f for f, _ in legs}) > 1, len(legs) > 1
     rows: list[dict[str, Any]] = []
     periods: set[str] = set()
@@ -221,8 +226,13 @@ def assemble(company: Company, choice: Mapping[str, Any], fetch: Any) -> dict[st
                     labels["period"] = of
             if many_figures:
                 labels["figure"] = figure_id
-            rows.append({"labels": labels, "value": value, "unit": figure["unit"]})
+            restates = [labels[split]] if split in fixed and split in labels else []
+            rows.append({"labels": labels, "value": value, "unit": figure["unit"], "restates": restates})
             periods.add(of)
+    if len(periods) == 1:  # a label that only says the one period of the whole result says nothing of its own
+        for row in rows:
+            if "period" in row["labels"]:
+                row["restates"].append(row["labels"]["period"])
     return {"rows": rows, "periods": sorted(periods)}
 
 
@@ -258,7 +268,8 @@ def catalogue_text(company: Company) -> str:
     return "\n".join(lines)
 
 
-def choice_schema(company: Company) -> dict[str, Any]:
+def choice_schema(company: Company, version: str = "v1") -> dict[str, Any]:
+    """v1: "action" first. Later versions: first one sentence of what is asked, "action" last, after the settings."""
     ids = list(company.figures)
     splits = list(dict.fromkeys(s for f in company.figures.values() for s in company.splits(f["source"])))
     columns = list(dict.fromkeys(c for s in company.sources.values() for c in (*s["filters"], *s["numbers"])))
@@ -274,12 +285,17 @@ def choice_schema(company: Company) -> dict[str, Any]:
         return {"type": "object", "additionalProperties": False, "properties": dict(properties),
                 "required": list(properties)}
 
-    return record({"action": one(("figure", "ask", "missing")), "figure": one((*ids, "")),
+    action = one(("figure", "ask", "missing"))
+    form = record({"action": action, "figure": one((*ids, "")),
                    "periods": several(period, 4), "split": one(("", *splits)),
                    "filters": several(record({"column": one(columns), "op": one(OPS),
                                               "value": {"type": "string", "maxLength": 60}}), 4),
                    "rank": one(("", "highest", "lowest")),
                    "compare": several(record({"figure": one(ids), "period": period}), 3)})
+    if version == "v1":
+        return form
+    rest = {k: v for k, v in form["properties"].items() if k != "action"}
+    return record({"asks": {"type": "string", "maxLength": 200}, **rest, "action": action})
 
 
 # ---- L1: the figures the model proposes, without any question ----------------------------------------------------------
@@ -310,10 +326,14 @@ def schema_text(company: Company) -> str:
 
 def proposal_schema(company: Company) -> dict[str, Any]:
     text = {"type": "string", "maxLength": 80}
-    names = {"type": "array", "maxItems": 6, "items": text}
+    with read_only(company.path) as db:
+        columns = list(dict.fromkeys(row[1] for source in company.sources.values()
+                                     for row in db.execute(f"PRAGMA table_info({source['tables'][0]})")))
+    names = {"type": "array", "maxItems": 6, "items": {"type": "string", "enum": [*columns, *("-" + c for c in columns)]}}
     figure = {"id": text, "name": text, "meaning": {"type": "string", "maxLength": 200},
               "source": {"type": "string", "enum": list(company.sources)}, "kind": {"type": "string", "enum": list(KINDS)},
-              "column": text, "num": names, "den": names, "key": text, "part": names, "unit": text,
+              "column": {"type": "string", "enum": [*columns, ""]}, "num": names, "den": names,
+              "key": {"type": "string", "enum": [*columns, ""]}, "part": names, "unit": text,
               "exclude": {"type": "array", "maxItems": 3, "items": {
                   "type": "object", "additionalProperties": False, "required": ["column", "value"],
                   "properties": {"column": text, "value": text}}}}
