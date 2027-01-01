@@ -1,5 +1,5 @@
 {"arms": {"T8": "8b", "T14": "14b", "T30": "30b"},
- "chosen": "",
+ "chosen": "R3",
  "seconds": {"8b": 180, "14b": 180, "30b": 180, "gpt": 1800},
  "closing_tokens": 60, "context_per_slot": 12288, "parts": 4, "minutes": 150,
  "gpt_first_effort": "medium", "gpt_second_effort": "low", "gpt_max_used": 97, "smoke_questions": 3,
