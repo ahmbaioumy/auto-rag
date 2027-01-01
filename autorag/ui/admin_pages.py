@@ -824,6 +824,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         ai = getattr(getattr(app.state, "layer_learner", None), "_ai", None)  # the chosen AI, as the learning asks it
         body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal, ai)
         body += layer
+        if request.query_params.get("published") == "1":
+            body = '<p class="works" role="status">{}</p>{}'.format(_t(ctx, "BUILD-REVIEW-PUBLISHED"), body)
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result

@@ -113,9 +113,10 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
 
 def rows_page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
     """Several questions of one kind as rows, one Save."""
+    counted = _say(t, "BUILD-REVIEW-ALL-HELP", count=len(data["rows"])) if data.get("kind") == "all" else \
+        _say(t, "ADMIN-REVIEW-QUESTIONS", count=len(data["rows"]), total=data["left"])
     body = '<h1>{}</h1><p>{}<br><strong>{}</strong></p>'.format(
-        _say(t, "BUILD-REVIEW-HEADING"), _say(t, "BUILD-REVIEW-IN-STEP"),
-        _say(t, "ADMIN-REVIEW-QUESTIONS", count=len(data["rows"]), total=data["left"]))
+        _say(t, "BUILD-REVIEW-HEADING"), _say(t, "BUILD-REVIEW-IN-STEP"), counted)
     if data.get("unaligned"):
         body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
     body += "".join('<p class="notice" role="alert">{}</p>'.format(_e(note)) for note in data.get("notes", ()))

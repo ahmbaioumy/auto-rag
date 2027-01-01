@@ -11,6 +11,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from autorag.engine import admin_review as ar
+from autorag.engine import build_review_all
 from autorag.ui import build_review_view
 from autorag.ui.admin_pages import AdminContext, done, guard, refused
 from autorag.ui.server import _text
@@ -47,16 +48,20 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         _admin, token, service = checked
         wanted = request.query_params.get("at", "")
         if not wanted:
-            found = await run_in_threadpool(service.rows, say)
-            if found is not None:
-                return show_rows(request, token, found)
+            found = await run_in_threadpool(page_rows, service)
+            if found is not None:  # every suggestion is marked; nothing counts before Save
+                return show_rows(request, token, found, staged=build_review_all.suggested(found))
         data = await run_in_threadpool(service.page, int(wanted) if wanted.isdecimal() else None)
         return shown(request, token, build_review_view.page(data, say, request.cookies.get("csrf", "")))
 
+    def page_rows(service: Any) -> dict[str, Any] | None:
+        return build_review_all.rows(service, say) or service.rows(say)
+
     def show_rows(request: Request, token: str, found: dict[str, Any], *, wanted: int = 1, staged: Any = None,
                   changed: Any = (), notes: Any = (), status: int = 200) -> Response:
-        size = int(ctx.config.engine_setting("metadata_exchange", "items_per_metadata_list_page"))
         rows = found["rows"]
+        size = len(rows) if found.get("kind") == "all" else int(
+            ctx.config.engine_setting("metadata_exchange", "items_per_metadata_list_page"))
         pages = max(1, (len(rows) + size - 1) // size)
         number = min(max(wanted, 1), pages)
         data = {**found, "shown_ids": [r.item_id for r in rows[(number - 1) * size:number * size]], "page": number,
@@ -74,7 +79,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         service = getattr(app.state, "build_review", None)
         if service is None:
             return refused(ctx, request, token, "BUILD-REVIEW-NOT-READY", 503)
-        found = await run_in_threadpool(service.rows, say)
+        found = await run_in_threadpool(page_rows, service)
         if found is None:  # another admin or an update got there first: nothing of this page is saved
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
         rows = found["rows"]
@@ -106,12 +111,16 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if not choices:  # "not correct" alone saves nothing: the question stays open
             return show_rows(request, token, found, wanted=page_number, staged=staged,
                              notes=(say("ADMIN-REVIEW-NOTHING"),))
-        result = await run_in_threadpool(service.save_rows, admin, choices)
+        result = await run_in_threadpool(build_review_all.save, service, admin, choices)
         if result == "stale":
             return refused(ctx, request, token, "BUILD-REVIEW-STALE", 409)
         if result != "saved":
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
         ctx.auth.audit_admin_action(admin, "build_review_rows", str(len(choices)))
+        # nothing left to ask: the figures are prepared at once; the admin's Publish stays its own button
+        if (await run_in_threadpool(service.overview))["screen"] == "finish":
+            if await run_in_threadpool(service.finish, admin) == "saved":
+                ctx.auth.audit_admin_action(admin, "build_review_finish", "build")
         return done(ctx, token, PATH)
 
     @app.get(PATH + "/private")
@@ -151,6 +160,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if result != "saved":
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
         ctx.auth.audit_admin_action(admin, name, form.get("question_id") or form.get("column_id") or "build")
+        if name == "build_review_publish":  # on to the next step by itself
+            return done(ctx, token, "/admin/data?published=1#figures")
         return done(ctx, token, PATH + ("/private" if name == "build_review_private" else ""))
 
     def answer(service: Any, admin: str, form: dict[str, str]):
