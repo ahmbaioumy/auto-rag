@@ -341,6 +341,40 @@ class Execution(unittest.TestCase):
         self.same(april, "SELECT SUM(offered) FROM slots WHERE day >= '2026-04-01'")
         self.assertIn("partial_data_range", {n.kind for n in april.answer.answer_notes})
 
+    # ------------------------------------------------------------------------------------------------ what each number says
+    def claims(self, result: Any) -> list[dict[str, str]]:
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        found = [dict(n.values) for n in result.answer.answer_notes if n.kind == "claim"]
+        for claim in found:  # as data and readable: every part of it stands in one sentence of the answer
+            self.assertTrue(any(all(v in text for v in claim.values()) for text in result.answer.note_texts),
+                            (claim, result.answer.note_texts))
+        return found
+
+    def test_every_number_says_figure_days_filters_split_unit_and_version(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        version = str(fx.binding_of(self.engine, TODAY).generation)
+        one, = self.claims(self.run_choice(self.choice("Offered", MAR, _filter(dim, "not_in", "Amber"), _split("month"))))
+        self.assertIn("Offered", one["figure"])
+        self.assertEqual(one["period"], "2026-03-01 - 2026-03-31")
+        self.assertIn("queue name", one["filters"])
+        self.assertIn("Amber", one["filters"])
+        self.assertEqual(one["split"], "month")
+        self.assertEqual(one["version"], version)
+        self.assertTrue(one["unit"])
+        walk = self.run_choice(self.choice("Offered", _split("month")))
+        self.assertNotIn("2026-04-01 - ", " ".join(line.period for line in walk.answer.source_lines))
+
+    def test_each_side_of_a_comparison_says_its_own_days(self) -> None:
+        result = self.run_choice(self.choice("Offered", MAR, self.compare("percent_change", "Offered", FEB)))
+        first, second = self.claims(result)
+        self.assertEqual((first["period"], second["period"]), ("2026-03-01 - 2026-03-31", "2026-02-01 - 2026-02-28"))
+        self.assertIn("claim_result", {n.kind for n in result.answer.answer_notes})
+
+    def test_a_count_has_a_unit_and_what_a_figure_leaves_out_is_said(self) -> None:
+        one, = self.claims(self.run_choice(self.choice("Planned", FEB)))
+        self.assertIn("TOTAL", one["filters"])
+        self.assertTrue(one["unit"])
+
     def test_the_form_is_strict_and_only_listed_things_are_taken(self) -> None:
         dim = self.dimension("slots", "queue_name")
         cases = (

@@ -26,6 +26,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import metric_builder as mb
 from autorag.engine import metric_guards as mg
 from autorag.engine import shapes
+from autorag.engine import shown_units
 from autorag.engine.config import get_message
 
 _DECIMAL = "DECIMAL(18,{})"  # as `catalogue.prepare` types a column kept as a whole number with decimals
@@ -111,6 +112,7 @@ class _Side:
 class _Run:
     def __init__(self, engine: ae.AnswerEngine, plan: fc.FigurePlan, principal_id: str) -> None:
         self.engine, self.plan, self.principal = engine, plan, principal_id
+        self.periods: dict[fc.Operand, str] = {}  # the days each side was calculated over, both ends inside
 
     @property
     def live(self) -> bool:
@@ -207,8 +209,61 @@ class _Run:
     def side(self, operand: fc.Operand, top: int = 0) -> _Side:
         spec = operand.figure.spec
         if self.live and self.added_alone(spec):
-            return self.added_up(operand, top)
-        return self.calculated(operand, spec, operand.figure.metric, top)
+            side = self.added_up(operand, top)
+        else:
+            side = self.calculated(operand, spec, operand.figure.metric, top)
+        if side.answer.message_id:
+            return side
+        walk = bool(set(operand.splits) & set(fc.TIME_SPLITS))
+        if operand.period is None:
+            asked = get_message(ae._ALL_DATES)  # noqa: SLF001
+        else:
+            asked = f"{operand.period[0].isoformat()} - {(operand.period[1] - _dt.timedelta(days=1)).isoformat()}"
+        lines = side.answer.source_lines
+        # one calculation says the days its query applied; a walk's last source line knows only its own last piece
+        self.periods[operand] = asked if walk or not (lines and lines[0].period) else lines[0].period
+        if walk:
+            lines = tuple(dict.fromkeys(replace(line, period=asked) for line in lines))
+            side = replace(side, answer=replace(side.answer, source_lines=lines))
+        return side
+
+    # -------------------------------------------------------------------------------------- what each number says of itself
+    def unit(self, spec: bf.Spec) -> str:
+        """The figure's confirmed unit; a count says what it counts; never a guessed one."""
+        if spec.unit != bf.NUMBER:
+            return "%" if spec.unit == bf.PERCENT else spec.unit
+        if spec.kind in (bf.ROWS, bf.DIFFERENT):
+            return get_message("FIG-UNIT-ROWS" if spec.kind == bf.ROWS else "FIG-UNIT-DIFFERENT")
+        units = getattr(self.engine.catalogue_now().topic, "units", {})
+        return shown_units.same(units.get((spec.table, c), "") for c in spec.columns) or get_message("FIG-UNIT-NUMBER")
+
+    def claim(self, operand: fc.Operand) -> ae.AnswerNote:
+        """Figure, days, filters, split, unit and layer version of one side: as data and as one sentence."""
+        binding, clean = self.plan.binding, self.engine._clean  # noqa: SLF001
+        said = []
+        for name, op, values in (*((c.dimension, c.op, c.values) for c in operand.conditions), *operand.fixed_scope):
+            column = binding.numbers.get(name) or binding.dimensions.get(name)
+            word = gm.spoken(column.column if column else name.rpartition(".")[2])
+            value = ", ".join(str(v) for v in values)
+            op = {fc.IN: "=", fc.NOT_IN: "!="}.get(op, op)
+            said.append(get_message("UI-SOURCE-FILTER-IS", name=word, value=value) if op == "="
+                        else f"{word} {cg.shown(value, op)}")
+        split = ", ".join(s if s in fc.TIME_SPLITS else gm.spoken(binding.dimensions[s].column) for s in operand.splits)
+        values = (("figure", operand.figure.name), ("period", self.periods[operand]),
+                  ("filters", "; ".join(said) or get_message(ae._NO_FILTERS)),  # noqa: SLF001
+                  ("split", split or get_message("FIG-NONE")), ("unit", self.unit(operand.figure.spec)),
+                  ("version", str(binding.generation if binding.generation is not None else binding.data_revision)))
+        return ae.AnswerNote("claim", tuple((key, clean(value)) for key, value in values), "FIG-CLAIM")
+
+    def claimed(self, side: _Side) -> _Side:
+        notes = [*side.answer.answer_notes, *(self.claim(o) for o in self.plan.operands)]
+        if self.plan.operation in (fc.DIFFERENCE, fc.CHANGE, fc.PERCENT_OF):
+            unit = self.unit(self.plan.primary.figure.spec) if self.plan.operation == fc.DIFFERENCE else "%"
+            notes.append(ae.AnswerNote("claim_result", (
+                ("operation", get_message("FIG-OP-" + self.plan.operation.upper().replace("_", "-"))), ("unit", unit)),
+                "FIG-CLAIM-RESULT"))
+        return replace(side, answer=replace(side.answer, answer_notes=tuple(notes),
+                                            note_texts=ae.note_sentences(tuple(notes))))
 
     def calculated(self, operand: fc.Operand, spec: bf.Spec, metric: mb.MetricSpec, top: int = 0,
                    check_zero: bool = True) -> _Side:
@@ -446,7 +501,10 @@ def execute_rows(plan: fc.FigurePlan, principal_id: str, engine: ae.AnswerEngine
             access = engine._ask_back._access(principal_id)  # noqa: SLF001
             tls.asked_for, tls.made, tls.cut, tls.part_resources, tls.principal = None, None, False, [], principal_id
             try:
-                side = _Run(engine, plan, principal_id).whole()
+                run = _Run(engine, plan, principal_id)
+                side = run.whole()
+                if not side.answer.message_id:
+                    side = run.claimed(side)
             except _No as no:
                 engine._record(principal_id, no.answer, ae._Call())  # noqa: SLF001
                 return ae.Calculation(no.answer)
