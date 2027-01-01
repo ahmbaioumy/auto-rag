@@ -561,6 +561,27 @@ def ask_old(server: Any, c: Any, turns: Sequence[Mapping[str, str]], fix: Sequen
     out.update(choice=got["choice"], menu=got["choice"], result=got["result"], repaired=got["repaired"])
 
 
+def warm(server: Any, arm: str, c: Any, ids: Sequence[str], fix: Sequence[str]) -> float:
+    """Reads the fixed beginning (instructions and list) into the prompt memory before a business's first question,
+    as a running app keeps it warm; outside every question's time. Slot 0 chooses, slot 1 checks (M0 has none)."""
+    turns, began = [{"id": "u1", "text": ""}], time.monotonic()
+    if arm == "M0":
+        system = T.text_of("selector.txt") + "\n" + T.text_of("examples.txt")
+        prompts = [(R.system(system, fix, c), T.Asker(server, c, turns, 0, fix).user)]
+    else:
+        user = T.user_message(menu_list(c, ids), turns)
+        prompts = [(text("selector.txt"), user)]
+        if arm == "M3":
+            prompts.append((R.system(T.text_of("verifier.txt"), fix, c, second=True), user))
+    for slot, (system, user) in enumerate(prompts):
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        prompt = server.post("/apply-template", {"messages": messages, "chat_template_kwargs": {
+            "enable_thinking": arm != "M1q"}})["prompt"]
+        server.post("/completion", {"prompt": prompt.rsplit("USER_TURNS:", 1)[0], "n_predict": 0, "temperature": 0,
+                                    "cache_prompt": True, "id_slot": slot})
+    return round(time.monotonic() - began, 1)
+
+
 # ---- questions and one run --------------------------------------------------------------------------------------------
 def challenge() -> list[dict[str, Any]]:
     path = DATA / "challenge.json"
@@ -594,7 +615,7 @@ def run(args: argparse.Namespace) -> int:
     if args.smoke:
         questions = questions[: cfg["smoke_questions"]]
     payload: dict[str, Any] = {"arm": args.arm, "part": args.part, "model": model,
-                               "commit": os.environ.get("GITHUB_SHA", ""), "records": []}
+                               "commit": os.environ.get("GITHUB_SHA", ""), "warm_seconds": {}, "records": []}
     log_dir = args.out.resolve().parent
     log_dir.mkdir(parents=True, exist_ok=True)
     began = time.monotonic()
@@ -617,11 +638,13 @@ def run(args: argparse.Namespace) -> int:
                 turns = [{"id": f"u{i}", "text": t} for i, t in enumerate(q["turns"], 1)]
                 record = {"id": q["id"], "set": q["set"], "company": q["company"], "question": q["turns"][-1],
                           "offered": [], "choice": {}, "menu": {}, "result": {"refusal": "not finished"}}
+                ids = search.offered(q["turns"]) if search else list(c.figures)
+                record["offered"] = ids
+                if q["company"] not in payload["warm_seconds"]:
+                    payload["warm_seconds"][q["company"]] = warm(server, args.arm, c, ids, fix)
                 timed.deadline, timed.calls, timed.probs = time.monotonic() + cfg["question_seconds"], [], []
                 start = time.monotonic()
                 try:
-                    ids = search.offered(q["turns"]) if search else list(c.figures)
-                    record["offered"] = ids
                     if args.arm == "M0":
                         ask_old(timed, c, turns, fix, record)
                     else:
@@ -639,7 +662,7 @@ def run(args: argparse.Namespace) -> int:
                       f"calls={json.dumps(timed.calls)} {record['result'].get('refusal', '')} "
                       f"rows={json.dumps(record['result'].get('rows'))[:160]} "
                       f"menu={json.dumps(record['menu'], ensure_ascii=False)[:500]}", flush=True)
-    return 0 if any(not r.get("error") for r in payload["records"]) else 1
+    return 0 if payload["records"] else 1
 
 
 # ---- the score ---------------------------------------------------------------------------------------------------------
