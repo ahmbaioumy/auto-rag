@@ -17,6 +17,7 @@ from typing import Any
 from autorag.engine import business_figures as bf
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
+from autorag.engine import metric_guards as mg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 from autorag.tests.test_build_publish import built  # noqa: F401 - the published layer of 24 monthly lists
@@ -56,7 +57,16 @@ def _db(path: Path) -> Path:
         conn.executemany("INSERT INTO visits VALUES (?,?,?,?,?)",
                          [(i, f"2026-03-{(i % 31) + 1:02d}", f"2026-04-{(i % 30) + 1:02d}", i % 7 + 10, i % 4 + 1)
                           for i in range(1, 91)])
+    _more(path)
     return path
+
+
+def _more(path: Path) -> None:
+    with sqlite3.connect(path) as conn:  # "checks" repeats the date and the travel of its visit
+        conn.execute("CREATE TABLE checks (check_id INTEGER PRIMARY KEY, visit_id INTEGER NOT NULL REFERENCES visits, "
+                     "checked DATE NOT NULL, booked DATE NOT NULL, travel INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO checks VALUES (?,?,?,?,?)",
+                         [(i, i, "2026-05-02", f"2026-03-{(i % 31) + 1:02d}", i % 4 + 1) for i in range(1, 61)])
 
 
 class _World(rm._World):  # noqa: SLF001 - the same real Build and engine parts, another file
@@ -178,13 +188,40 @@ class Figures(unittest.TestCase):
         world = _World(self)
         build = world.model()
         layer = bf.Layer(build)
-        self.assertEqual([s.table for s in bf.counted_things(layer, world.say)], ["jobs", "visits"])
+        self.assertEqual({s.table for s in bf.counted_things(layer, world.say)}, {"jobs", "visits", "checks"})
         specs = [bf.Spec("Slot names", "x", bf.DIFFERENT, "slots", add=("slot",)),
                  bf.Spec("Jobs", "x", bf.DIFFERENT, "jobs", add=("job_id",)),
                  bf.Spec("Lines", "x", bf.ROWS, "jobs")]
         figures = {f.name: f for f in bf.compile_figures(build, bf.merge([], specs), world.say, total_words=WORDS)}
         self.assertEqual((figures["Slot names"].extra, figures["Jobs"].extra), (True, False))
         self.assertEqual((figures["Lines"].alone, figures["Jobs"].alone), (True, False))
+
+    def test_a_column_repeated_from_the_linked_line_is_no_own_date_or_amount(self) -> None:
+        world = _World(self)
+        build = world.model()
+        link = mg.Link("checks", "visit_id", "visits", "visit_id", True)
+        build = dataclasses.replace(build, model=dataclasses.replace(
+            build.model, links=(*(k for k in build.model.links if k.child_table != "checks"), link)))
+        layer = bf.Layer(build, world.read)
+        self.assertEqual(layer.copied("checks"), frozenset({"booked", "travel"}))
+        self.assertEqual(layer.date_columns("checks"), ("checked",))
+        spec = bf.Spec("Travel again", "x", bf.TOTAL, "checks", add=("travel",))
+        figure, = bf.compile_figures(build, bf.merge([], [spec]), world.say, total_words=WORDS, read=world.read)
+        self.assertEqual(figure.blocked, world.say("BF-OTHER-LIST", column=layer.column("checks", "travel").name))
+
+    def test_the_model_can_not_leave_out_lines_of_its_own_choosing(self) -> None:
+        world = _World(self)
+        layer = bf.Layer(world.model())
+        reply = {"figures": [_figure("Planned", "plan_lines", "total", ["planned"], leave=("line_name", "Red"))]}
+        spec, = bf.from_reply(reply, layer, "plan_lines", [], WORDS, world.values)
+        self.assertEqual(spec.leave_out, (("line_name", "TOTAL"),))
+
+    def test_two_lines_of_one_name_say_their_list(self) -> None:
+        world = _World(self)
+        specs = [bf.Spec("Travel", "x", bf.TOTAL, "visits", add=("travel",)),
+                 bf.Spec("Travel", "x", bf.TOTAL, "checks", add=("travel",))]
+        figures = bf.compile_figures(world.model(), bf.merge([], specs), world.say, total_words=WORDS)
+        self.assertEqual(sorted(f.name for f in figures), ["Travel (checks)", "Travel (visits)"])
 
     def test_unequal_half_hours_give_the_ratio_of_sums(self) -> None:
         world = _World(self)

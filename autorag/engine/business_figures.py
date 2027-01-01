@@ -141,6 +141,7 @@ class Layer:
     def __init__(self, build: Any, read: Read | None = None) -> None:
         self.build, self.read = build, read
         self._counted: dict[str, str] = {}
+        self._copied: dict[str, frozenset[str]] = {}
         self.entries = {e.id: e for e in build.entries}
         self.tables = {e.table: e for e in build.entries if e.kind == gm.TABLE}
         self.columns: dict[str, dict[str, Any]] = {}
@@ -186,8 +187,39 @@ class Layer:
                     break
         return self._counted[table]
 
+    def copied(self, table: str) -> frozenset[str]:
+        """Columns of the list that only repeat the line it belongs to (the Build writes another list's columns into this
+        one): the same name there and the same value on every linked line. Such a column is not this line's own amount or
+        date."""
+        if table not in self._copied:
+            found: set[str] = set()
+            quote = lambda name: '"{}"'.format(name.replace(".", '"."'))  # noqa: E731
+            for link in self.build.model.links:
+                if link.child_table != table or not getattr(link, "accepted", True) or self.read is None:
+                    continue
+                for name in self.columns.get(table, {}):
+                    theirs = name
+                    prefix = link.parent_table.split(".")[-1] + "_"
+                    if theirs not in self.columns.get(link.parent_table, {}) and name.startswith(prefix):
+                        theirs = name[len(prefix):]
+                    if theirs not in self.columns.get(link.parent_table, {}) or any(name == c for c, _ in link.pairs()):
+                        continue
+                    on = " AND ".join(f'c."{c}" = p."{q}"' for c, q in link.pairs())
+                    statement = (f'SELECT COUNT(*), SUM(c."{name}" IS NOT p."{theirs}") FROM {quote(table)} AS c '
+                                 f'JOIN {quote(link.parent_table)} AS p ON {on}')
+                    try:
+                        _, rows = self.read(statement)
+                    except sqlite3.Error:
+                        continue
+                    if rows and rows[0][0] and rows[0][1] == 0:
+                        found.add(name)
+            self._copied[table] = frozenset(found)
+        return self._copied[table]
+
     def date_columns(self, table: str) -> tuple[str, ...]:
-        return tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
+        """The dates a line can be counted by: its own; only a list with none of its own takes a linked line's date."""
+        dated = tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
+        return tuple(c for c in dated if c not in self.copied(table)) or dated
 
     def number_columns(self, table: str) -> tuple[str, ...]:
         """Entry ids of the list's amounts: a number of a line, a link or a date is never compared as an amount."""
@@ -265,6 +297,10 @@ def refusal(spec: Spec, layer: Layer, say: Say, total_words: Sequence[str] = (),
         entry = layer.column(spec.table, column)
         if entry is None or entry.role == gm.R_PERSONAL:
             return say("BF-NO-COLUMN", column=column, list=gm.spoken(spec.table.split(".")[-1]))
+    if spec.kind in (TOTAL, RATIO, AVERAGE):
+        for column in spec.columns:  # added up over these lines, the linked line's number would be counted once per line
+            if column in layer.copied(spec.table):
+                return say("BF-OTHER-LIST", column=_text_of(layer, spec.table, column))
     if spec.date and spec.date not in layer.date_columns(spec.table):
         return say("BF-NOT-A-DATE", column=_text_of(layer, spec.table, spec.date))
     if spec.kind == ROWS:
@@ -457,7 +493,9 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             state == WAITING and not blocked and _side(spec, layer, averaged),
             spec.kind == ROWS or guessed or bool(changed and record.state == APPROVED),
             layer.number_columns(spec.table)))
-    return tuple(out)
+    names = [f.name.casefold() for f in out]  # two lines of one name can not be told apart: their list is said
+    return tuple(dataclasses.replace(f, name=say("BF-NAME-OF", name=f.name, list=gm.spoken(f.spec.table.split(".")[-1])))
+                 if names.count(f.name.casefold()) > 1 else f for f in out)
 
 
 def _identifies(layer: Layer, table: str, column: str) -> bool:
@@ -637,7 +675,9 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
             if " " not in name:
                 name = " ".join(name.split("_")).strip()  # a model's column-like name, in words
             leave = []
-            if item.get("leave_out_column") and str(item.get("leave_out_value") or "").strip():
+            # an exclusion of the model's own would silently drop real lines: only a line of totals, named as one
+            if item.get("leave_out_column") and str(item.get("leave_out_value") or "").strip().casefold() in {
+                    w.casefold() for w in total_words}:
                 leave.append((str(item["leave_out_column"]), str(item["leave_out_value"]).strip()))
             spec = Spec(name, " ".join(str(item["meaning"]).split()), kind, table,
                         tuple(item.get("add") or ()), tuple(item.get("subtract") or ()),
@@ -791,6 +831,12 @@ def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str
             read: Read | None = None) -> list[Spec]:
     """One call of the chosen AI per list that holds something to count. `ask(system name, schema, text)` -> the reply."""
     layer = Layer(build, read)
+    for table in layer.table_names():  # TEMPORARY
+        _LOG.info("business_figures_list %s key=%s grain=%s dates=%s usual=%s copied=%s links=%s roles=%s", table,
+                  layer.own_key(table), layer.model_tables[table].grain, layer.date_columns(table), layer.usual_date(table),
+                  sorted(layer.copied(table)), [(k.child_column, k.parent_table, k.accepted) for k in build.model.links
+                                                if k.child_table == table],
+                  {n: (e.role, e.per_row if hasattr(e, "per_row") else "") for n, e in layer.columns.get(table, {}).items()})
     inputs = []
     for table in layer.table_names():
         lines = definition_lines(documents, layer, table, int(limits["max_definition_chars"]))

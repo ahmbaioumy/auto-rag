@@ -299,6 +299,8 @@ class Figures(rf.Flow):
     def score(self) -> list[dict]:
         """Right / wrong / missed / waiting against the reference."""
         cards = self.admin.evaluate(CARDS)
+        for select in self.admin.locator("section#figures select[id$='-pick']").all():
+            print("DATES {} {}".format(select.get_attribute("id"), select.locator("option").all_inner_texts()), flush=True)
         found = sorted(rf.DATA.rglob("business_figures_proposed.json"), key=lambda p: p.stat().st_mtime)
         specs = {f["ident"]: f["spec"] for f in json.loads(found[-1].read_text(encoding="utf-8"))["figures"]} if found else {}
         reference = json.loads((DATA / "reference.json").read_text(encoding="utf-8"))[self.business]
