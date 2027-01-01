@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,7 +58,7 @@ class FigureCapabilityCases(unittest.TestCase):
     def test_database_contains_the_deliberate_edge_facts(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             database = build_database(Path(folder) / "parcels.sqlite")
-            with sqlite3.connect(database) as conn:
+            with closing(sqlite3.connect(database)) as conn:
                 late_by_depot = dict(conn.execute("SELECT depot, SUM(late) FROM deliveries GROUP BY depot"))
                 days = {row[0] for row in conn.execute("SELECT DISTINCT delivered_on FROM deliveries")}
                 tied_counts = [row[0] for row in conn.execute(

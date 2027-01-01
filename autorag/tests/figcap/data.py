@@ -1,6 +1,7 @@
 ﻿from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 
@@ -8,7 +9,7 @@ def build_database(path: str | Path) -> Path:
     """Create the invented parcel fixture used by the independent figure cases."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(target) as conn:
+    with closing(sqlite3.connect(target)) as conn, conn:
         conn.executescript("""
             DROP TABLE IF EXISTS deliveries;
             DROP TABLE IF EXISTS daily_plan;

@@ -4,6 +4,7 @@ import calendar
 import json
 import math
 import sqlite3
+from contextlib import closing
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ CASE_FILE = Path(__file__).with_name("cases.json")
 
 
 def _rows(db: Path, table: str) -> list[dict[str, Any]]:
-    with sqlite3.connect(db) as conn:
+    with closing(sqlite3.connect(db)) as conn:
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(f'SELECT * FROM "{table}"')]
 
