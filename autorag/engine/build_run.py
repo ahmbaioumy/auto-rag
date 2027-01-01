@@ -30,7 +30,7 @@ from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, Stats, build_chain
 from autorag.engine.copy_writer import NOT_ONE_MOMENT
-from autorag.engine.execution_map import ALL, check_period, text
+from autorag.engine.execution_map import ALL, Block, check_period, text
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.mapped_reconcile import reconcile
 from autorag.engine.mapped_relation import materialize
@@ -454,7 +454,12 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
     unread = scan_answers.apply(ready, load_scans(root, svc), _outcome.questions, journal.answer_records())
-    summed = total_lines.remove(ready, packages, svc.engine_setting("sources_admin", "excel_total_words"))
+    totals = total_lines.read(root)
+    summed, left_rows, doubt = total_lines.remove(
+        ready, packages, svc.engine_setting("sources_admin", "excel_total_words"),
+        svc.engine_setting("generated_measures", "rate_words"), totals["answers"])
+    total_lines.save(root, {"answers": totals["answers"], "doubt": doubt, "left": left_rows})
+    undecided = {row["table_id"] for row in doubt}  # their totals give no number until the admin has answered
     names = {p_.resource_id: p_.payload.table.name for p_ in packages if p_.payload_kind == "TABLE"}
     reasons = {table: text(svc, "readings_do_not_fit") for tables in failed for table in tables}
     blocks: list[str] = [text(svc, "list_left_out", name=names.get(t, t), reason=why) for t, why in reasons.items()]
@@ -476,17 +481,21 @@ def finish(root: Path, svc: Any, actor: str) -> str:
             logging.getLogger("autorag.build").warning("topic_counts_do_not_match %s", " | ".join(checked.failures))
         why = _unanswerable(result.readiness, svc) if checked.ok else text(svc, "counts_do_not_match")
         if not why:
+            _close(ready, approved, undecided, result.readiness, svc)
             used.append(approved)
             blocks += [b.reason for b in result.readiness.blocks]
             continue
         with closing(sqlite3.connect(ready)) as db, db:
             db.execute("DELETE FROM topic_tables WHERE group_id=?", (approved.map.group.id,))
-        if _one_plain_list(approved):  # no topic table, but the list itself is there as the source holds it
+        if _one_plain_list(approved) and approved.map.group.members[0].table_id not in undecided:  # no topic table, but the list itself is there as the source holds it
             as_they_are.add(approved.map.group.members[0].table_id)
             continue
         for member in approved.map.group.members:
             reasons[member.table_id] = why
             blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
+    counted = {member.table_id for one in used for member in one.map.group.members}
+    reasons.update({table: text(svc, "total_rows_open") for table in undecided - counted})
+    as_they_are -= undecided
     if open_:  # what is new and waits is in no table
         with closing(sqlite3.connect(ready)) as db, db:
             db.executemany("DELETE FROM copy_layout WHERE column_id=?", [(i,) for i in held_columns(root)])
@@ -501,6 +510,23 @@ def finish(root: Path, svc: Any, actor: str) -> str:
         mark = NOTHING + combined_hash(maps)
     journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)
     return mark
+
+
+def _close(ready: Path, approved: Any, undecided: set, readiness: Any, svc: Any) -> None:
+    """A table with a line the admin has not decided about gives no figure for its own period (all, if it has none)."""
+    group = approved.map.group
+    rows = []
+    for member in group.members:
+        if member.table_id not in undecided or member.state != "approved":
+            continue
+        start, after = ((member.period_start.date(), member.period_end.date()) if member.period_start is not None
+                        else (None, None))
+        rows.append(Block(ALL, start, after, "total_rows_open", text(svc, "total_rows_open")))
+    readiness.blocks += rows
+    with closing(sqlite3.connect(ready)) as db, db:
+        db.executemany("INSERT INTO topic_blocks VALUES(?,?,?,?,?,?)",
+                       [(b.column_id, b.start and b.start.isoformat(), b.end and b.end.isoformat(), b.code, b.reason,
+                         group.id) for b in rows])
 
 
 def compare(parts: Sequence[Sequence[Any]], factor: str, facts: CopyFacts, svc: Any) -> dict[str, Any]:

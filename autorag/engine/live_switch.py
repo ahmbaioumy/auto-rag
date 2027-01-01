@@ -71,10 +71,7 @@ class LiveSwitch:
         record = layer_publish.served_record(self.store)
         if record is None:
             return False
-        used = [record["source_id"]]
-        if record["source_id"] == layer_publish.LAYER:
-            run = build_run.file_of(self.root, self.svc, "run_file")
-            used = json.loads(run.read_text(encoding="utf-8"))["sources"] if run.is_file() else []
+        used = self._used(record)
         entries = self._entries()
         # a source that was removed from the settings may have been a server: refused as well
         return any(n not in entries or readable_live(entries[n]) for n in used)
@@ -86,19 +83,28 @@ class LiveSwitch:
         record = layer_publish.served_record(self.store)
         if record is None:
             return OFF
-        entries = self._entries()
-        used = [record["source_id"]]
-        if record["source_id"] == layer_publish.LAYER:
-            run = build_run.file_of(self.root, self.svc, "run_file")
-            used = json.loads(run.read_text(encoding="utf-8"))["sources"] if run.is_file() else []
+        entries, used = self._entries(), self._used(record)
         return LIVE if used and all(n in entries and readable_live(entries[n]) for n in used) else LAYER_ONLY
+
+    def _used(self, record: Any) -> list[str]:
+        """The sources of the published layer; a Build that is not published yet has no say in them."""
+        if record["source_id"] != layer_publish.LAYER:
+            return [record["source_id"]]
+        if record.get("sources"):
+            return record["sources"]
+        run = build_run.file_of(self.root, self.svc, "run_file")  # a publication of before
+        return json.loads(run.read_text(encoding="utf-8"))["sources"] if run.is_file() else []
 
     def _published(self) -> tuple[tuple, tuple]:
         record = layer_publish.served_record(self.store)
         with self._lock:
             if self._held is None or self._held[0] != record["map"]:
-                _outcome, packages, maps = build_run.approve_all(self.root, self.svc)
-                maps = build_run.prepared(build_run.file_of(self.root, self.svc, "ready_file"), maps)
+                found = layer_publish.published_maps(self.store)
+                if found is not None:
+                    maps, packages = found
+                else:  # a publication of before kept no maps
+                    _outcome, packages, maps = build_run.approve_all(self.root, self.svc)
+                    maps = build_run.prepared(build_run.file_of(self.root, self.svc, "ready_file"), maps)
                 if not maps or build_run.combined_hash(maps) != record["map"]:
                     raise refusal("SOURCE_CHANGED", what="the data was built again and is not published yet")
                 self._held = (record["map"], maps, packages)

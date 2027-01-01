@@ -23,9 +23,12 @@ from autorag.engine import knowledge_layer
 from autorag.engine import package_publish, refresh_wire, topic_answers
 from autorag.engine.build_cards import make_cards
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine.execution_map import ApprovedMap, read_readiness
+from autorag.engine.build_contract import ExecutionMap
+from autorag.engine.execution_map import (AmountRule, ApprovedMap, LookupColumn, LookupRule, LookupTarget,
+                                          read_readiness)
 from autorag.engine.knowledge_build import KnowledgeSource
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.source_package import Decision, Envelope
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
 LAYER = "layer"  # the resource id of a layer fed by several sources
@@ -33,6 +36,43 @@ LAYER = "layer"  # the resource id of a layer fed by several sources
 STAGING = "layer_staging"
 WEB_PASSAGES = "web_passages.sqlite"  # the quotable text of the web pages of this publication
 RECORD = "topic_layer.json"  # in every generation of a layer: whose layer it is
+MAPS = "published_maps.json"  # the maps and table packages this publication was made with (the live way reads these)
+_PARTS = {c.__name__: c for c in (ApprovedMap, LookupRule, LookupTarget, LookupColumn, AmountRule, Decision,
+                                  ExecutionMap)}
+
+
+def _packed(value: Any) -> Any:
+    if dataclasses.is_dataclass(value):
+        return {"~d": type(value).__name__,
+                "v": {f.name: _packed(getattr(value, f.name)) for f in dataclasses.fields(value)}}
+    if isinstance(value, (Decision, ExecutionMap)):
+        return {"~m": type(value).__name__, "v": value.model_dump_json()}
+    if isinstance(value, frozenset):
+        return {"~s": sorted(value)}
+    return [_packed(v) for v in value] if isinstance(value, (tuple, list)) else value
+
+
+def _unpacked(value: Any) -> Any:
+    if isinstance(value, list):
+        return tuple(_unpacked(v) for v in value)
+    if not isinstance(value, dict):
+        return value
+    if "~s" in value:
+        return frozenset(value["~s"])
+    if "~m" in value:
+        return _PARTS[value["~m"]].model_validate_json(value["v"])
+    return _PARTS[value["~d"]](**{k: _unpacked(v) for k, v in value["v"].items()})
+
+
+def published_maps(store: KnowledgeStore) -> tuple[tuple[Any, ...], tuple[Any, ...]] | None:
+    """(maps, table packages) of the layer in use; None for a publication that did not keep them."""
+    generation = store.active_generation()
+    if generation is None or not (store.gen_dir(generation) / MAPS).is_file():
+        return None
+    with store.reader_for(generation) as reader:
+        held = json.loads(reader.read_file(MAPS).decode("utf-8"))
+    return (tuple(_unpacked(m) for m in held["maps"]),
+            tuple(Envelope.model_validate_json(p) for p in held["packages"]))
 
 
 def layer_id(source_ids: Sequence[str]) -> str:
@@ -121,7 +161,8 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                   extra: dict[str, bytes] | None = None,
                   passages: Path | None = None,
                   listed_names: frozenset[str] = frozenset(),
-                  listed_units: Mapping[str, str] | None = None) -> tuple[KnowledgeSource, LayerSettings]:
+                  listed_units: Mapping[str, str] | None = None,
+                  revision: str = "") -> tuple[KnowledgeSource, LayerSettings]:
     """The admin's Publish. `ready` is the copy with the one table, already reconciled. Returns the source the chat reads
     from and the settings it is read with. Anything that fails leaves the layer in use as it was."""
     ident = layer_id(source_ids)
@@ -162,7 +203,12 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         cards = json.dumps([card for one, ready_of in zip(maps, readiness) for card in make_cards(one, ready_of, statements)],
                            ensure_ascii=False)
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
-                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "map": build_run.layer_mark(maps, Path(ready))}).encode("utf-8"), **(extra or {})},
+                                extra={RECORD: json.dumps({"source_id": ident, "by": actor, "revision": revision,
+                                                           "sources": list(source_ids),
+                                                           "map": build_run.layer_mark(maps, Path(ready))}).encode("utf-8"),
+                                       MAPS: json.dumps({"maps": [_packed(m) for m in maps], "packages": [
+                                           p.model_dump_json() for p in packages if p.payload_kind == "TABLE"]},
+                                           ensure_ascii=False).encode("utf-8"), **(extra or {})},
                                 streamed={WEB_PASSAGES: passages} if passages else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
@@ -264,6 +310,7 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
                 audit: Any = None, extra: dict[str, bytes] | None = None) -> tuple[KnowledgeSource, LayerSettings]:
     """Publish what the last Build of the app prepared in `root`. build_run.RunError when it is not (or no longer) ready."""
     root = Path(root)
+    refresh_wire.recover_published(root, svc)
     outcome, packages, maps = build_run.approve_all(root, svc)
     ready = BuildJournal(build_run.file_of(root, svc, "journal_file")).ready()
     if ready is None or ready[0].startswith(build_run.NOTHING):
@@ -272,10 +319,12 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     if ready[0] != build_run.layer_mark(maps, build_run.file_of(root, svc, "ready_file")):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
-    served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), statements=outcome.statements,
+    # what the daily update compares with is set aside first, and becomes the baseline with this revision of the layer
+    revision = refresh_wire.remember_published(root, svc, maps, store_folder=str(store.settings.store_folder))
+    served = publish_layer(maps, build_run.file_of(root, svc, "ready_file"), revision=revision, statements=outcome.statements,
                          source_ids=record["sources"], svc=svc, data_root=root, store=store, egress=egress, actor=actor,
                          audit=audit, packages=packages, extra=extra,
                          passages=found if (found := root / str(svc.engine_setting("web_read", "passages_file"))).is_file()
                          else None, listed_names=_listed_names(record), listed_units=_listed_units(record))
-    refresh_wire.remember_published(root, svc, maps)  # the daily update compares with this
+    refresh_wire.keep_published(root)
     return served

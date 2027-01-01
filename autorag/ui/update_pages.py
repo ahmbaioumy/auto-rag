@@ -260,6 +260,11 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
         out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-DONE-" + status.upper()))
     if status == "answered":
         out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-ANSWERED"))
+    if status in ("published", "unchanged") and layer.get("open_questions"):
+        out += '<p class="notice">{}</p>'.format(_t(ctx, "UI-UPDATE-NEW-WAITING", count=layer["open_questions"]))
+    if layer.get("total_rows_open"):
+        out += '<p class="notice"><a href="{}">{}</a></p>'.format(
+            build_review_view.PATH, _t(ctx, "UI-UPDATE-TOTAL-ROWS", count=layer["total_rows_open"]))
     if error:
         out += '<p class="error-card">{}</p>'.format(_t(ctx, error["key"], **error.get("values", {})))
     if status in ("waiting", "ready") or layer.get("open_questions"):  # published, and the new still waits
@@ -337,8 +342,8 @@ async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> s
         _t(ctx, "UI-ADMIN-UPDATE-NEW-COLUMNS", count=waiting)) if waiting else ""
     held = (layer or {}).get("held_columns") or ()
     if held:
-        new_columns += '<p class="notice"><a href="/admin/data">{}</a></p>'.format(
-            _t(ctx, "UI-UPDATE-HELD-COLUMNS", names=", ".join(held)))
+        new_columns += '<p class="notice"><a href="{}">{}</a></p>'.format(
+            build_review_view.PATH, _t(ctx, "UI-UPDATE-HELD-COLUMNS", names=", ".join(held)))
     panel = panel.replace('</section>', new_columns + '</section>') if new_columns else panel
     panel = _pdf_notice(ctx) + panel
     tables = tuple(str(name) for name in (ctx.config.load().get("sources.selected_tables") or ()))

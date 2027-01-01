@@ -82,7 +82,7 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             _form("use-anyway", guard, _button(_say(t, "BUILD-REVIEW-COPY-USE"), False)))
     if data.get("unaligned"):
         body += '<p class="notice">{}</p>'.format(_say(t, "BUILD-REVIEW-COPY-KEPT-NOTE"))
-    body += _left_out(data, t)
+    body += _left_out(data, t) + _totals(data.get("totals") or {}, t, guard)
     if screen == "question":
         body += _question(data, t, guard) + _kept(data, t, guard)
     elif screen == "finish":
@@ -313,6 +313,30 @@ def _scan(item: Mapping[str, Any], t: Callable[..., str], guard: str, identity: 
         label = t({"right": "BUILD-REVIEW-SCAN-RIGHT", "other": "BUILD-REVIEW-SCAN-SAVE"}.get(
             item["answer"], "BUILD-REVIEW-SCAN-CANNOT"))
         body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-CURRENT", label=label))
+    return body
+
+
+def _total_table(columns: list, rows: list) -> str:
+    return '<div class="table-scroll"><table><thead><tr>{}</tr></thead><tbody>{}</tbody></table></div>'.format(
+        "".join('<th scope="col">{}</th>'.format(_e(c)) for c in columns),
+        "".join("<tr>{}</tr>".format("".join('<td dir="auto">{}</td>'.format(_e(v)) for v in row)) for row in rows))
+
+
+def _totals(found: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
+    """Lines that say total: the ones to decide with the line shown, and the ones left out, to be seen."""
+    body = ""
+    for row in found.get("doubt", ()):
+        buttons = "".join(_button(_say(t, "BUILD-REVIEW-TOTAL-" + choice.upper()), False, "choice", choice)
+                          for choice in ("total", "record"))
+        body += '<section class="notice"><p>{}</p>{}{}</section>'.format(
+            _say(t, "BUILD-REVIEW-TOTAL-ASK", table=row["table"], columns=", ".join(row["bad"])),
+            _total_table(row["columns"], [row["row"]]), _form("totals", guard, _hidden("key", row["key"]) + buttons))
+    left = found.get("left") or {}
+    if left:
+        body += '<details><summary>{}</summary>{}</details>'.format(
+            _say(t, "BUILD-REVIEW-TOTALS-LEFT", count=sum(len(one["rows"]) for one in left.values())),
+            "".join("<p><strong>{}</strong></p>{}".format(_e(name), _total_table(one["columns"], one["rows"]))
+                    for name, one in left.items()))
     return body
 
 

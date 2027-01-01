@@ -13,9 +13,10 @@ import logging
 import os
 import shutil
 import sqlite3
+import uuid
 from collections import Counter
 from contextlib import closing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import AbstractSet as Set, Any, Callable, Mapping, Sequence
@@ -23,6 +24,7 @@ from typing import AbstractSet as Set, Any, Callable, Mapping, Sequence
 from autorag.engine import build_layer as layer
 from autorag.engine import build_run
 from autorag.engine import private_codes
+from autorag.engine import total_lines
 from autorag.engine.build_contract import Question
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
@@ -36,6 +38,7 @@ _LOG = logging.getLogger(__name__)
 BASE = "update_base.sqlite"      # the copy the published layer was made from
 BASE_INFO = "update_base.json"   # which columns name a row and which one dates it
 STATE = "update_state.json"
+PENDING = "publish_pending"      # the baseline of a Publish under way, made the baseline once the layer is the new one
 MIRROR, RETAIN = "mirror_source", "retain_history"
 DELETED, KEPT = "deleted", "kept"  # the admin's two answers about rows that are gone
 
@@ -45,6 +48,7 @@ class UpdateStopped(Exception):
 
     def __init__(self, result: str, key: str = "", **values: Any) -> None:
         self.result, self.key, self.values = result, key, values
+        self.asked: dict[str, str] = {}  # table id -> the check value of the comparison the question is about
         super().__init__(key or result)
 
 
@@ -80,12 +84,14 @@ def _save(data_root: Path, **values: Any) -> None:
     _write_json(Path(data_root) / STATE, state)
 
 
-def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> None:
-    """Called by every Publish: the copy it was made from is what the next update is compared with."""
-    root = Path(data_root)
-    copy = build_run.file_of(root, svc, "copy_file")
-    shutil.copyfile(copy, root / (BASE + ".part"))
-    os.replace(root / (BASE + ".part"), root / BASE)
+def remember_published(data_root: Path, svc: Any, approved: Sequence[Any], *, store_folder: str = "") -> str:
+    """Called by every Publish BEFORE the layer changes: what the next update is compared with is set aside under the
+    publication's revision. `keep_published` makes it the baseline; a break-off in between is repaired by
+    `recover_published`. Returns the revision."""
+    root, pending = Path(data_root), Path(data_root) / PENDING
+    shutil.rmtree(pending, ignore_errors=True)
+    pending.mkdir(parents=True)
+    shutil.copyfile(build_run.file_of(root, svc, "copy_file"), pending / BASE)
     found: dict[str, Any] = {"identity": {}, "date": {}}
     for one in approved:  # one map for each group of like tables
         group, date = one.map.group, one.map.period_binding.canonical_date_column_id
@@ -97,8 +103,24 @@ def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> No
             if date in of:
                 found["date"][member.table_id] = of[date]
     found["confirmed"] = sorted(confirmed_things(approved))
-    _write_json(root / BASE_INFO, found)
-    still_open = _remember_answers(root, svc, approved)
+    _write_json(pending / BASE_INFO, found)
+    still_open = _remember_answers(root, pending, svc, approved)
+    revision = uuid.uuid4().hex
+    # written last: without it the set is incomplete and the layer was not touched
+    _write_json(pending / "revision.json", {"revision": revision, "store": store_folder, "open": still_open})
+    return revision
+
+
+def keep_published(data_root: Path) -> None:
+    """The set-aside files become the baseline. May be broken off and run again."""
+    root, pending = Path(data_root), Path(data_root) / PENDING
+    try:
+        meta = json.loads((pending / "revision.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    for name in (BASE, BASE_INFO, build_run.PUBLISHED):
+        if (pending / name).is_file():
+            os.replace(pending / name, root / name)
     state = read_state(root)
     removed = dict(state.get("removed") or {})
     for table, gone in (state.get("removing") or {}).items():
@@ -107,8 +129,31 @@ def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> No
     if state.get("answer"):  # the admin approved: counted from here on
         removed, state["full"] = {}, {}
     _write_json(root / STATE, {**state, "removed": removed, "removing": {}, "answer": "", "question": None,
-                               "status": "published", "error": None, "published_at": now,
-                               "open_questions": still_open, "data_read_at": state.get("read_at") or now})
+                               "consent": {}, "asked": {}, "status": "published", "error": None, "published_at": now,
+                               "open_questions": meta["open"], "data_read_at": state.get("read_at") or now})
+    shutil.rmtree(pending, ignore_errors=True)
+
+
+def recover_published(data_root: Path, svc: Any) -> None:
+    """After a break-off: the baseline set aside is kept if the layer in use is its revision, else dropped."""
+    pending = Path(data_root) / PENDING
+    if not pending.is_dir():
+        return
+    try:
+        meta = json.loads((pending / "revision.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        shutil.rmtree(pending, ignore_errors=True)
+        return
+    from autorag.engine import layer_publish  # late: that module imports this one
+    from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+
+    settings = StoreSettings.from_config(svc)
+    store = KnowledgeStore(replace(settings, store_folder=meta["store"]) if meta["store"] else settings)
+    record = layer_publish.served_record(store)
+    if record is not None and record.get("revision") == meta["revision"]:
+        keep_published(data_root)
+    else:
+        shutil.rmtree(pending, ignore_errors=True)
 
 
 def confirmed_things(maps: Sequence[Any]) -> set[str]:
@@ -143,7 +188,7 @@ def confirmed_things(maps: Sequence[Any]) -> set[str]:
     return {json.dumps(line, ensure_ascii=False) for line in found}
 
 
-def _remember_answers(root: Path, svc: Any, approved: Sequence[Any]) -> int:
+def _remember_answers(root: Path, pending: Path, svc: Any, approved: Sequence[Any]) -> int:
     """Keeps what `build_run` restores at a later update; returns how many questions are still open."""
     journal = BuildJournal(build_run.file_of(root, svc, "journal_file"))
     asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
@@ -161,7 +206,7 @@ def _remember_answers(root: Path, svc: Any, approved: Sequence[Any]) -> int:
             answers[q.id]["time"] = record["time"].isoformat()
     links = {json.dumps([list(r.vias), r.target]): [c.name for c in r.columns] for m in approved for r in m.lookups}
     tables = [table for table, _name, role, _why in build_run.used_tables(root, svc) if role != "left"]
-    _write_json(root / build_run.PUBLISHED, {"answers": answers, "links": links, "tables": tables})
+    _write_json(pending / build_run.PUBLISHED, {"answers": answers, "links": links, "tables": tables})
     return sum(states[q.id] in ("open", "waiting") for q in asked)
 
 
@@ -191,10 +236,14 @@ def _holds(root: Path, svc: Any, asked: Sequence[Question], added: Set[str], inf
 
 
 def answer_missing(data_root: Path, choice: str) -> bool:
-    """The admin's answer to the question about vanished rows; the next update acts on it."""
-    if choice not in (DELETED, KEPT) or not read_state(data_root).get("question"):
+    """The admin's answer to the question about vanished rows; the next update acts on it. It holds for exactly the
+    comparison that was shown: source, table, old version and the rows gone."""
+    state = read_state(data_root)
+    if choice not in (DELETED, KEPT) or not state.get("question"):
         return False
-    _save(data_root, answer=choice, question=None, status="answered")
+    consent = {**(state.get("consent") or {}),
+               **{table: [check, choice] for table, check in (state.get("asked") or {}).items()}}
+    _save(data_root, answer=choice, consent=consent, question=None, status="answered")
     return True
 
 
@@ -236,6 +285,7 @@ def keep_published_rows(data_root: Path, copy: Path, packages: Sequence[Any], sv
     """A manual Build follows the update's rule for vanished rows, with its marking; returns how many rows the new copy
     keeps. A table that is no longer part of the Build takes its kept rows with it only when the admin confirmed dropping."""
     root, copy = Path(data_root), Path(copy)
+    recover_published(root, svc)
     base = root / BASE
     if not base.is_file():
         return 0
@@ -256,7 +306,8 @@ def keep_published_rows(data_root: Path, copy: Path, packages: Sequence[Any], sv
 def record_build_question(data_root: Path, stopped: UpdateStopped, read_at: str) -> None:
     if stopped.result == "question":
         values = {"key": stopped.key, "values": dict(stopped.values)}
-        _save(Path(data_root), status="question", question=values, error=values, read_at=read_at)
+        _save(Path(data_root), status="question", question=values, error=values, read_at=read_at, answer="",
+              asked=stopped.asked)
 
 
 def _now() -> str:
@@ -347,13 +398,14 @@ def _how(svc: Any, source_name: str) -> tuple[str, int, tuple[str, ...]]:
 
 
 def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, state: Mapping[str, Any],
-                   today: dt.date, read_at: str, *, drop_kept: bool = False,
-                   manual: bool = False) -> tuple[list[str], dict[str, int]]:
+                   today: dt.date, read_at: str, *, drop_kept: bool = False, manual: bool = False,
+                   seen: dict[str, str] | None = None) -> tuple[list[str], dict[str, int]]:
     """(the tables that changed, {table id: rows that are really gone}). Rows that are kept (history, or the admin's
     "only cleaned up") are written into `new`. UpdateStopped: a table is missing, or the admin has to say something.
     `manual` (the Build button): the admin chose the tables, so one that is left out matters only if it holds kept rows.
-    `drop_kept`: the kept rows count as not there."""
-    answer = str(state.get("answer") or "")
+    `drop_kept`: the kept rows count as not there. `seen` takes the check value of every table that lost rows."""
+    consent = state.get("consent") or {}
+    tokens: dict[str, str] = {}
     once = float(svc.engine_setting("update", "removed_percent_once"))
     total = float(svc.engine_setting("update", "removed_percent_total"))
     changed: list[str] = []
@@ -423,22 +475,31 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
                 last = dt.date.fromisoformat(newest) if newest else today
                 keep += " OR day<=?"
                 values.append((last - dt.timedelta(days=days - 1)).isoformat())
-            if answer == KEPT:
-                keep = "1"
-                values = []
             db.execute(f"CREATE TEMP TABLE keep AS SELECT id FROM lost WHERE {keep}", values)
+            choice, token = "", ""
+            if fewer or _one(db, "SELECT COUNT(*) FROM lost WHERE id NOT IN (SELECT id FROM keep)"):
+                token = _comparison(db, source_name, table_id, bool(identity))
+                held = consent.get(table_id)
+                choice = held[1] if held and held[0] == token else ""
+                if seen is not None:
+                    seen[table_id] = token
+            if choice == KEPT:
+                db.execute("INSERT INTO temp.keep SELECT id FROM lost WHERE id NOT IN (SELECT id FROM temp.keep)")
             removed = _one(db, "SELECT COUNT(*) FROM lost WHERE id NOT IN (SELECT id FROM keep)")
             _keep_rows(db, table_id, held_old, held_new, was_kept, read_at, code_old, code_new)
             if removed:
                 gone[table_id] = removed
-            if answer != DELETED and (removed or fewer):
+            if not choice and (removed or fewer):
                 period = "substr(day,1,7)" if date in held_old else "'all'"
                 lost_periods = [row[0] for row in db.execute(
                     f"SELECT {period} FROM o WHERE id NOT IN (SELECT id FROM keep) GROUP BY 1 EXCEPT "
                     f"SELECT {period} FROM n GROUP BY 1")]
                 full = (state.get("full") or {}).get(table_id) or before
                 so_far = (state.get("removed") or {}).get(table_id, 0) + removed
-                if fewer or lost_periods or removed * 100 > once * before or so_far * 100 > total * full:
+                # a table the admin has answered about reads differently now: asked again, whatever the size
+                if (table_id in consent or fewer or lost_periods or removed * 100 > once * before
+                        or so_far * 100 > total * full):
+                    tokens[table_id] = token
                     asks.append({"table": source_name, "rows": removed or fewer,
                                  "period": ", ".join(str(p) for p in lost_periods if p and p != "all")})
             _fill(db, "n", "main", held_new, columns, identity, date, code_new)  # with the rows that are kept
@@ -448,10 +509,27 @@ def compare_copies(base: Path, new: Path, info: Mapping[str, Any], svc: Any, sta
             db.execute("DROP TABLE temp.keep")
         db.commit()
     if asks:
-        raise UpdateStopped("question", "UI-UPDATE-QUESTION-ROWS", table=", ".join(a["table"] for a in asks),
-                            rows=sum(a["rows"] for a in asks),
-                            period=", ".join(sorted({a["period"] for a in asks if a["period"]})) or "-")
+        stop = UpdateStopped("question", "UI-UPDATE-QUESTION-ROWS", table=", ".join(a["table"] for a in asks),
+                             rows=sum(a["rows"] for a in asks),
+                             period=", ".join(sorted({a["period"] for a in asks if a["period"]})) or "-")
+        stop.asked = tokens
+        raise stop
     return changed, gone
+
+
+def _comparison(db: sqlite3.Connection, source_name: str, table_id: str, named: bool) -> str:
+    """The check value of one comparison: the source and table, the old version (temp.o) and the rows gone from it."""
+    found = hashlib.sha256(json.dumps([source_name, table_id]).encode("utf-8"))
+    queries = ["SELECT r FROM o ORDER BY r",
+               "SELECT r FROM o WHERE id IN (SELECT id FROM lost) AND id NOT IN (SELECT id FROM keep) ORDER BY r"]
+    if named:  # a row name that now stands fewer times
+        queries.append("SELECT a.k||'#'||(a.c-IFNULL(b.c,0)) FROM (SELECT k,COUNT(*) c FROM o GROUP BY k) a LEFT JOIN "
+                       "(SELECT k,COUNT(*) c FROM n GROUP BY k) b USING(k) WHERE IFNULL(b.c,0)<a.c ORDER BY a.k")
+    for query in queries:
+        found.update(b"\x00part")
+        for (line,) in db.execute(query):
+            found.update(b"\x00" + str(line).encode("utf-8"))
+    return found.hexdigest()
 
 
 def _same_rows(db: sqlite3.Connection) -> bool:
@@ -638,11 +716,15 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
     Stop or a full disk: the result says it, and the published layer goes on answering."""
     root, today = Path(data_root), today or dt.date.today()
     last_status = read_state(root).get("status")
-    _save(root, status="running", last_run_at=_now(), error=None)
     try:
+        recover_published(root, svc)
+        last_status = read_state(root).get("status")
+        _save(root, status="running", last_run_at=_now(), error=None)
         made = _update(root, svc, sources, adapter, publish, cancelled, tuple(map(Path, files)), config, audit, actor,
                        today, last_status)
     except UpdateStopped as stop:
+        if stop.result == "question":
+            _save(root, asked=stop.asked, answer="")
         made = Update(stop.result, stop.key, stop.values)
     except ModelFailure as failure:
         made = (Update("stopped", "UI-UPDATE-STOPPED") if cancelled() or failure.reason == "cancelled"
@@ -665,7 +747,7 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
         if made.result == "question" and base.is_file():  # the question pages go on with the published data
             shutil.copyfile(base, build_run.file_of(root, svc, "copy_file"))
         _save(root, status=made.result, removing=read_state(root).get("removing") if made.result in
-              ("waiting", "ready") else {}, error={"key": made.key, "values": dict(made.values)} if made.key else None,
+              ("waiting", "ready") or (root / PENDING).is_dir() else {}, error={"key": made.key, "values": dict(made.values)} if made.key else None,
               question=({"key": made.key, "values": dict(made.values)} if made.result == "question" else None))
     return made
 
@@ -725,8 +807,23 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
             _save(root, window_asked=True)
             span = looks_like_window(path, info, most, today)
             if span and svc.engine_setting("update", "missing_rows") != RETAIN:
-                raise UpdateStopped("question", "UI-UPDATE-QUESTION-WINDOW", days=span)
-        changed, gone = compare_copies(base, path, _with_declared_keys(info, packages), svc, state, today, read_at)
+                stop = UpdateStopped("question", "UI-UPDATE-QUESTION-WINDOW", days=span)
+                look = path.with_name(path.name + ".look")  # the comparison the answer will be about
+                shutil.copyfile(path, look)
+                try:
+                    compare_copies(base, look, _with_declared_keys(info, packages), svc, state, today, read_at,
+                                   seen=stop.asked)
+                except UpdateStopped as asking:
+                    if asking.result != "question":
+                        raise
+                finally:
+                    look.unlink(missing_ok=True)
+                raise stop
+        seen: dict[str, str] = {}
+        changed, gone = compare_copies(base, path, _with_declared_keys(info, packages), svc, state, today, read_at,
+                                       seen=seen)
+        if state.get("answer") and not any(seen.get(t) == check for t, (check, _c) in (state.get("consent") or {}).items()):
+            _save(root, answer="")  # the comparison the admin answered is gone: nothing counts as approved
         found["changed"] = changed
         with closing(sqlite3.connect(base)) as db:
             full = dict(db.execute("SELECT table_id,rows FROM copy_tables"))
@@ -802,7 +899,7 @@ class LayerUpdates:
         return str(record["source_id"]) if record else ""
 
     def status(self) -> dict[str, Any]:
-        return read_state(self.root)
+        return {**read_state(self.root), "total_rows_open": len(total_lines.open_rows(self.root))}
 
     def answer(self, choice: str) -> bool:
         return answer_missing(self.root, choice)

@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import admin_review as ar
-from autorag.engine import build_run, scan_answers
+from autorag.engine import build_run, scan_answers, total_lines
 from autorag.engine import generated_measures as gm
 from autorag.engine.build_contract import Question
 from autorag.engine.build_facts import CopyFacts
@@ -139,6 +139,7 @@ class BuildReviewService:
                   "left": left, "total": len(questions), "clicks": journal.clicks(),
                   "of": sum(1 for state in states.values() if state != "not_needed"),
                   "unaligned": build_run.not_one_moment(self.root, self.svc),
+                  "totals": {"left": total_lines.read(self.root)["left"], "doubt": total_lines.open_rows(self.root)},
                   "answered": [{"at": n, "title": q.wording.split("\n")[0],
                                 "answer": next((c.label for c in q.choices if c.id == answers.get(q.id)), "")}
                                for n, q in enumerate(questions) if states[q.id] in ("answered", "deferred")]}
@@ -608,6 +609,22 @@ class BuildReviewService:
             logging.getLogger(__name__).error("figures_failed reason=%s", exc)  # a reason code, no data
             return "stale" if str(exc) == "build_changed" else "failed"
         return "saved"
+
+    def total_answer(self, principal: str, key: str, choice: str) -> str:
+        """The admin says what a line that says total is. A layer in use is prepared and published again with it."""
+        journal = self.journal()
+        if journal is None or self.running() or not total_lines.answer(self.root, key, choice):
+            return "stale"
+        ready = journal.ready()
+        if ready is None:  # the next preparation takes the answer
+            return "saved"
+        published = self.served() == ready[0]
+        try:
+            build_run.finish(self.root, self.svc, principal)
+        except build_run.RunError as exc:
+            logging.getLogger(__name__).error("figures_failed reason=%s", exc)
+            return "failed"
+        return self.publish(principal) if published and self.publisher is not None else "saved"
 
     def publish(self, principal: str, without: bool = True) -> str:
         """The admin's Publish button: from now on the chat answers from what was prepared. `without` False: a table that

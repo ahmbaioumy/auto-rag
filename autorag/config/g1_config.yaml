@@ -215,6 +215,7 @@ topic_table:
     not_taken_in: "It has no date of its own and no used table points to it, or an answer leaves it out."
     readings_do_not_fit: "What was read about its columns does not fit together; start the build again or choose another model."
     total_lines_left: "{count} lines of totals are not added up with the other lines: each is the sum of lines already counted."
+    total_rows_open: "A line that says total does not add up in every column. Its figures stay closed until you have said what the line is."
     counts_do_not_match: "Its rows do not add up after preparing."
     rows_not_accounted: "The rows of {table} do not add up."
     rows_not_in_table: "{table}: {accepted} rows accepted but {found} in the table."
