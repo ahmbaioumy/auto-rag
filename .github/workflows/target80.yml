@@ -22,9 +22,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: app, model: none, command: 'app'}
-          - {name: b-L0-8b, model: 8b, command: 'bridge --layer L0 --model 8b'}
-          - {name: b-L1-8b, model: 8b, command: 'bridge --layer L1 --model 8b'}
+          - {name: calc, model: none, command: 'calc'}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with: {persist-credentials: false}
