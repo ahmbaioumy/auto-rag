@@ -13,7 +13,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from autorag.engine import answer_engine as ae
+from autorag.engine import answer_model as am
 from autorag.engine import business_figures as bf
+from autorag.engine import generated_measures as gm
 from autorag.engine import figure_choice as fc
 from autorag.engine import figure_execution as fx
 from autorag.engine import knowledge_build as kb
@@ -80,12 +83,18 @@ SPECS = (
 
 
 def _approve(world: _World) -> tuple[Any, list[bf.ApprovedFigure]]:
+    gm.confirm_all_clear(world.store, world.model(), by="admin")  # "Use the recommended choices"
+    am.accept_recommended(world.store, world.model, by="admin")
     build = world.model()
     records = bf.merge([], SPECS)
     chosen = [r for record in records for r in bf.decide(records, record.ident, bf.APPROVED)]
     kb.save_confirmations(world.store, bf.confirmations_of(chosen, build, by="admin"))
     build = world.model()
     figures = bf.compile_figures(build, bf.stored_records(world.store), lambda key, **values: key)
+    for figure in figures:
+        print("FIGURE", figure.name, figure.state, figure.blocked, figure.split_ids)
+    for entry in build.entries:
+        print("ENTRY", entry.id, entry.role, entry.operations)
     return build, [f for f in figures if f.state == bf.APPROVED]
 
 
@@ -255,7 +264,7 @@ class Execution(unittest.TestCase):
                                                  _filter(dim, "in", "Cedar"), _split("day"))), fc.ZERO)
         self.refused(self.run_choice(self.choice(
             "Offered", MAR, self.compare("percent_of", "Offered", MAR, _filter("slots.offered", ">", 10000)))),
-            "MSG-SEM-04")
+            ae.MSG_NO_DATA)
 
     def test_sides_that_do_not_cover_the_same_items_are_not_compared(self) -> None:
         self.refused(self.run_choice(self.choice(
@@ -265,7 +274,7 @@ class Execution(unittest.TestCase):
         self.assertEqual(plan.message_id, fc.SCOPE)
 
     def test_a_period_without_data_and_an_unfinished_period(self) -> None:
-        self.refused(self.run_choice(self.choice("Offered", _period("2025-01-01", "2025-02-01"))), "MSG-SEM-04")
+        self.refused(self.run_choice(self.choice("Offered", _period("2025-01-01", "2025-02-01"))), ae.MSG_NO_DATA)
         april = self.run_choice(self.choice("Offered", _period("2026-04-01", "2026-05-01")))
         self.same(april, "SELECT SUM(offered) FROM slots WHERE day >= '2026-04-01'")
         self.assertIn("partial_data_range", {n.kind for n in april.answer.answer_notes})
@@ -318,8 +327,8 @@ class Execution(unittest.TestCase):
         call = SimpleNamespace(plan=prepared, latest_forced=False)
         stub = SimpleNamespace(_row_rules=lambda builds, principal: {}, _crowd_columns=set, _state_of=lambda builds: None,
                                _live_refusal=lambda code: SimpleNamespace(code=code))
-        with self.assertRaises(Exception) as raised:
-            type(self.engine)._live_possible(stub, None, "how many", "ann",  # noqa: SLF001
+        with self.assertRaises(ae._Stop) as raised:  # noqa: SLF001
+            ae.AnswerEngine._live_possible(stub, None, "how many", "ann",  # noqa: SLF001
                                              [(None, SimpleNamespace(row_limited=False))], call)
         self.assertEqual(raised.exception.answer.code, "PLAN_UNSUPPORTED")
 

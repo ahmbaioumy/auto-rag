@@ -43,7 +43,7 @@ jobs:
         if: always()
         shell: bash
         run: |
-          git archive ce87c5a5 scripts/bench | tar -x -C "$RUNNER_TEMP"
+          git archive ce87c5a5 scripts/bench | tar -x -C "$(cygpath -u "$RUNNER_TEMP")"
           FIGEXEC_BENCH="$(cygpath -w "$RUNNER_TEMP/scripts/bench")" python -m pytest -q -s -rf -p no:cacheprovider autorag/tests/test_figure_proof.py
 
   whole:
