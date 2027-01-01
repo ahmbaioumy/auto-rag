@@ -83,8 +83,9 @@ def _row(row: ReviewRow, decision: ReviewDecision | None, t: Callable[..., str])
               '<input type="hidden" name="h:{0}" value="{3}">').format(
         _e(ident), _e(row.revision), _e(row.value[:SHOWN_KEPT]),
         mark if decision and decision.origin == "head" else "")
-    return '<tr data-row="{}" data-tick="{}" data-cross="{}" data-done="{}">{}{}{}<td class="ar-marks">{}{}</td></tr>'.format(
-        _e(ident), int(row.may_tick_from_head), int(row.may_cross_from_head), int(bool(row.done)), name, value,
+    return '<tr data-row="{}" data-tick="{}" data-cross="{}" data-done="{}"{}>{}{}{}<td class="ar-marks">{}{}</td></tr>'.format(
+        _e(ident), int(row.may_tick_from_head), int(row.may_cross_from_head), int(bool(row.done)),
+        "" if row.proposal is None else ' data-proposed="{}"'.format(_e(row.proposal)), name, value,
         evidence, icons, hidden)
 
 

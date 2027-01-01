@@ -78,6 +78,25 @@ class BuildReviewRoutes(unittest.TestCase):
         self.assertIn("There are no questions yet.", page.text)
         self.assertEqual(red_buttons(page.text), 1)
 
+    def test_every_suggestion_is_marked_and_nothing_is_kept_before_the_press(self):
+        self.sign_in("ada")
+        page = self.client.get(PATH, headers=_HOST).text
+        proposed = re.findall(r'<tr data-row="([^"]+)"[^>]* data-proposed="([^"]+)"', page)
+        self.assertGreaterEqual(len(proposed), 2)
+        for ident, _choice in proposed:
+            self.assertRegex(page, r'name="d:%s" value="accept"[^>]* checked' % re.escape(ident))
+        self.assertEqual(red_buttons(page), 1, page)
+        self.assertEqual(self.journal.answers(), {})
+        marks = {unescape(k): unescape(v) for k, v in
+                 re.findall(r'<input type="hidden" name="([rwh]:[^"]+)" value="([^"]*)">', page)}
+        marks.update({"d:" + ident: "accept" for ident, _choice in proposed})
+        sent = self.post("/rows", {**marks, "page": "1", "staged": "", "save": "yes"})
+        self.assertEqual(sent.status_code, 303, sent.text)
+        kept = self.journal.answers()
+        self.assertTrue(kept)
+        for ident, choice in proposed:  # what waited for an answer it did not get stays unasked
+            self.assertIn(kept.get(unescape(ident)), (None, unescape(choice)))
+
     def test_every_page_up_to_the_last_answer_by_its_own_forms(self):
         self.sign_in("ada")
         admin, by_id = scripted.ScriptedAdmin(self.world), {q.id: q for q in self.outcome.questions}
@@ -124,7 +143,8 @@ class BuildReviewRoutes(unittest.TestCase):
                     self.assertEqual(red_buttons(sent.text), 1, sent.text)
                     sent = self.post("/answer", {**identity, "choice": choice, "confirmed": "yes", **fields})
             self.assertEqual(sent.status_code, 303, sent.text)
-        self.assertIn('action="%s/finish"' % PATH, page.text)
+        # nothing left to ask prepares the figures by itself: the page then offers Publish, or still Finish
+        self.assertRegex(page.text, 'action="%s/(finish|publish)"' % PATH)
         for q in self.outcome.questions:
             self.assertNotIn(q.id, unescape(re.sub(r"<[^>]+>", " ", page.text)))
 

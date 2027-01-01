@@ -22,12 +22,15 @@ def rows(service: Any, words: Callable[..., str]) -> dict[str, Any] | None:
     _journal, questions, states, _answers = service._load()  # noqa: SLF001
     hashes, holding = service._hashes(), service.journal().answer_records()  # noqa: SLF001
     found: list[tuple[int, int, ar.ReviewRow]] = []
+    asked: set[str] = set()  # on this page; what waits is shown only where this page can answer all it waits for
     for at, question in enumerate(questions):
-        if states[question.id] not in _ASKED or question.kind == "scan":
+        if states[question.id] not in _ASKED or question.kind == "scan" or any(
+                states[d.id] != "answered" and d.id not in asked for d in question.dependencies):
             continue
         row = _row(service, words, at, questions, states, hashes, holding)
         if row is not None:
             found.append((*row[0], row[1]))
+            asked.add(question.id)
     if len(found) < 2:
         return None
     return {**data, "kind": "all", "rows": [row for _rank, _at, row in sorted(found, key=lambda f: f[:2])]}
