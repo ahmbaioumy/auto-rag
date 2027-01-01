@@ -13,6 +13,8 @@ env:
   PYTHONUTF8: "1"
 jobs:
   tests:
+    # a branch with "-walk" in its name runs the walk only
+    if: ${{ !contains(github.ref_name, '-walk') }}
     name: tests ${{ matrix.part }}
     runs-on: windows-2022
     timeout-minutes: 90
@@ -51,7 +53,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
 
   measure:
-    if: ${{ !contains(github.ref_name, '-red') }}
+    if: ${{ !contains(github.ref_name, '-red') && !contains(github.ref_name, '-walk') }}
     name: complete ${{ matrix.source }}
     runs-on: windows-2022
     timeout-minutes: 45
@@ -95,7 +97,7 @@ jobs:
           retention-days: 7
 
   table:
-    if: ${{ always() && !contains(github.ref_name, '-red') }}
+    if: ${{ always() && !contains(github.ref_name, '-red') && !contains(github.ref_name, '-walk') }}
     needs: [measure]
     runs-on: windows-latest
     timeout-minutes: 10

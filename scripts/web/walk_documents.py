@@ -26,6 +26,18 @@ ASKS = (("returns.docx", "Within how many days may a buyer return a kettle?", "3
         ("handbook.pdf", "What is the warranty period of the cobalt pump?", "18 months"))
 
 
+class ReadsText(wb.Scripted):
+    """The walk's scripted model, which also reads a piece of text: it finds nothing to say about it."""
+
+    def complete_json(self, user_prompt, required_keys, *, system_prompt, schema, cancel, **rest):
+        if schema["title"] != "TextReply":
+            return super().complete_json(user_prompt, required_keys, system_prompt=system_prompt, schema=schema,
+                                         cancel=cancel, **rest)
+        items = schema["$defs"]["TextItem"]["properties"]["item"]["enum"]
+        return {"parsed": {"version": "1.0", "slice": schema["properties"]["slice"]["enum"][0],
+                           "items": [{"item": i, "statements": []} for i in items], "remaining": []}}
+
+
 def main(out_arg: str) -> int:
     from playwright.sync_api import sync_playwright
 
@@ -52,7 +64,7 @@ def main(out_arg: str) -> int:
         root = app_main.app_root(svc)
         token_file = root / str(svc.engine_setting("app_main", "first_admin_token_file"))
         url = f"http://127.0.0.1:{int(cfg.get('network.engine_port'))}"
-        app = rs.App(work / "server.log", url, command=(str(Path(wb.__file__).resolve()), "serve"))
+        app = rs.App(work / "server.log", url, command=(str(Path(__file__).resolve()), "serve"))
         app.start()
         with sync_playwright() as pw:
             browser = pw.chromium.launch()
@@ -151,4 +163,7 @@ def main(out_arg: str) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "serve":
+        wb.Scripted = ReadsText
+        raise SystemExit(wb.serve())
     raise SystemExit(main(sys.argv[1]))
