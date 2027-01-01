@@ -1,0 +1,16 @@
+# Settings of the search in the layer (layer_search.py). Proposal: they move to the app's settings when the search is
+# joined (run-core/laysearch/JOIN.md).
+list_length: {name: Entries of each kind in the list, default: 20, recommended: 20, range: [1, 500], topic: AI model}
+way:
+  {name: How the list is found, default: joined, recommended: joined, range: [words, meaning, joined], topic: AI model}
+newest_turn_places:
+  {name: Places of the newest question beside one of each earlier part, default: 2, recommended: 2, range: [1, 10],
+   topic: AI model}
+rank_k: {name: Smoothing of joined rankings, default: 60, recommended: 60, range: [1, 1000], topic: AI model}
+word_tokenizer:
+  {name: Word splitting of the word search, default: porter unicode61 remove_diacritics 2,
+   recommended: porter unicode61 remove_diacritics 2,
+   range: [porter unicode61 remove_diacritics 2, unicode61 remove_diacritics 2], topic: AI model}
+passage_pool: {name: Document passages compared per search, default: 200, recommended: 200, range: [10, 2000], topic: AI model}
+prepared_rights: {name: Rights groups kept ready, default: 8, recommended: 8, range: [1, 100], topic: AI model}
+embed_batch: {name: Texts per call of the meaning model, default: 16, recommended: 16, range: [1, 256], topic: AI model}
