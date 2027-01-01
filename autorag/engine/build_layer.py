@@ -8,20 +8,20 @@ import datetime as dt
 import hashlib
 import uuid
 import json
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Callable, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 from autorag.engine import build_run, discovery, web_package_adapter
 from autorag.engine.build_sources import Ids
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, ModelReply
 from autorag.engine.copy_writer import CopyBuilder, CopyWriteError, copy_from_connector
-from autorag.engine.file_package_adapter import FilePackageContext, ingest_file
+from autorag.engine.file_package_adapter import FilePackageContext, file_state, ingest_file, note_sections
 from autorag.engine.knowledge_build import KnowledgeSource, allowed_tables
 from autorag.engine.model_adapter import CancelToken
 from autorag.engine.sensitive import build_policy
-from autorag.engine.source_package import Envelope, Rights
+from autorag.engine.source_package import Envelope, Rights, package_hash
 from autorag.engine.source_registry import SourceRegistry
 from autorag.engine.source_rows import Table
 from autorag.engine.sql_package_adapter import copy_columns, copy_template, package_snapshot
@@ -122,7 +122,8 @@ def _copy_file_table(copy: CopyBuilder, package: Envelope, table: Table, *, svc:
 
 def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry: SourceRegistry,
                       stopped: Callable[[], bool] = lambda: False, copy: CopyBuilder | None = None,
-                      scan_cells: list | None = None) -> tuple[tuple, list[str], list[dict[str, Any]]]:
+                      scan_cells: list | None = None,
+                      states: dict[str, Any] | None = None) -> tuple[tuple, list[str], list[dict[str, Any]]]:
     """(packages of the files that could be read, names of those that could not)."""
     context = FilePackageContext(
         config=config, svc=svc, rights=_rights("documents"), policy=build_policy(config, svc), total_words=(),
@@ -144,6 +145,8 @@ def document_packages(paths: Sequence[Path], *, svc: Any, config: Any, registry:
         if scan_cells is not None:
             scan_cells.extend(result.scan_cells)
         ocr_reviews.extend(dict(review, file=Path(path).name) for review in result.ocr_reviews)
+        if states is not None:
+            states[Path(path).name] = file_state(Path(path), result, svc)
         if not result.packages and not result.ocr_warnings:
             failed.append(Path(path).name)
         failed.extend(f"{Path(path).name}: {warning}" for warning in result.ocr_warnings)
@@ -158,6 +161,7 @@ class LayerBuild:
     unread_files: tuple[str, ...]
     ocr_reviews: tuple[dict[str, Any], ...] = ()
     web: Any = None  # web_package_adapter.WebPackageResult of the approved addresses
+    file_states: Mapping[str, Any] = field(default_factory=dict)  # name -> what was made of each chosen file
 
 
 def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, data_root: Path, adapter: Any,
@@ -177,6 +181,7 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     packages: list = []
     read = None
     scan_cells: list = []
+    states: dict[str, Any] = {}
     try:
         with CopyBuilder(build_run.file_of(data_root, svc, "copy_file"),
                          batch_size=int(svc.engine_setting("copy_writer", "batch_size")),
@@ -186,11 +191,13 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                 if stopped():
                     raise ModelFailure("cancelled")
                 with source.network():
-                    packages += source_packages(source, svc=svc, config=config, registry=registry, audit=audit,
-                                                copy=copy, accept_unaligned=accept_unaligned)
+                    packages += at_the_columns(source_packages(
+                        source, svc=svc, config=config, registry=registry, audit=audit, copy=copy,
+                        accept_unaligned=accept_unaligned), source, svc=svc, config=config)
             documents, unread, ocr_reviews = document_packages(files, svc=svc, config=config, registry=registry,
                                                                 stopped=stopped, copy=copy,
-                                                                scan_cells=scan_cells) if files else ((), [], [])
+                                                                scan_cells=scan_cells, states=states) \
+                if files else ((), [], [])
             if on_documents is not None:
                 on_documents(unread)
             if addresses:
@@ -225,7 +232,7 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     passages = data_root / str(svc.engine_setting("web_read", "passages_file"))
     # every text of this Build, each passage with its place: one revision with the tables when it is published
     web_package_adapter.write_passages(passages, read, config=config, svc=svc, policy=build_policy(config, svc),
-                                       documents=documents)
+                                       documents=documents, notes=workbook_notes(sources, svc))
     # the project keeps its name over all runs (the journal and the answers hang on it); each update run has its own
     project = "layer-" + hashlib.sha256("|".join(source_ids).encode("utf-8")).hexdigest()[:16]
     inputs = {"update_id": uuid.uuid4().hex, "sources": source_ids,
@@ -245,7 +252,47 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                                        inputs=inputs, scan_cells=scan_cells, metadata_entries=metadata_entries)
     journal = BuildJournal(build_run.file_of(data_root, svc, "journal_file"))
     journal.note_copy("copied", "build")
-    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(ocr_reviews), read)
+    return LayerBuild(outcome, len(stats.failed_units), model.calls, tuple(unread), tuple(ocr_reviews), read, states)
+
+
+def workbook_notes(sources: Sequence[KnowledgeSource], svc: Any) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """What the connected workbooks say beside their values (titles, formulas, comments), as passages."""
+    held = []
+    for source in sources:
+        book = getattr(source, "workbook", dict)() or {}
+        sections = [section for notes in (book.get("tables") or {}).values()
+                    for section in note_sections(str(notes.get("sheet") or ""), notes, svc)]
+        if sections:
+            held.append((source.source_id, f"{book.get('read_at')} {web_package_adapter.SOURCE_NOTE}{book.get('file_name')}",
+                         str(book.get("file_name")), sections))
+    return held
+
+
+def at_the_columns(packages: Sequence[Envelope], source: KnowledgeSource, *, svc: Any,
+                   config: Any) -> tuple[Envelope, ...]:
+    """The formula and the comments of a connected workbook's column stand at that column, as its description."""
+    sheets = (getattr(source, "workbook", dict)() or {}).get("tables") or {}
+    if not sheets:
+        return tuple(packages)
+    mask = build_policy(config, svc).mask_text
+    plain = lambda name: "".join(c for c in str(name).casefold() if c.isalnum())  # noqa: E731 - header as a column name
+    out = []
+    for package in packages:
+        notes = sheets.get(package.payload.table.name) if package.payload_kind == "TABLE" else None
+        said: dict[str, list[str]] = {}
+        for column, formula in ((notes or {}).get("formulas") or {}).items():
+            said.setdefault(plain(column), []).append(svc.get_message("UI-NOTE-FORMULA", column=column, formula=formula))
+        for cell, column, text in (notes or {}).get("comments") or ():
+            said.setdefault(plain(column), []).append(
+                svc.get_message("UI-NOTE-COMMENT", cell=cell, column=column, text=text))
+        if not said:
+            out.append(package)
+            continue
+        columns = tuple(c.model_copy(update={"comment": mask(" ".join(said[plain(c.resource.name)]))})
+                        if plain(c.resource.name) in said and c.privacy != "private" else c for c in package.payload.columns)
+        changed = package.model_copy(update={"payload": package.payload.model_copy(update={"columns": columns})})
+        out.append(changed.model_copy(update={"package_hash": package_hash(changed)}))
+    return tuple(out)
 
 
 def web_pages(reader: Any, addresses: Sequence[str], *, svc: Any, config: Any, data_root: Path,

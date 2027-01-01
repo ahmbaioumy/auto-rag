@@ -72,6 +72,12 @@ def pdf_selection(store_root: Path, svc: ConfigService) -> PdfSelection | None:
                         frozenset((Path(folder) / name).resolve(strict=False) for name in names), _problem(state))
 
 
+def only_pdf(names: Sequence[Any], svc: ConfigService) -> list[str]:
+    """The PDF files among the chosen files: the others are read at Build, not by the PDF reading."""
+    ending = str(svc.engine_setting("doc_ingest", "pdf_extension")).casefold()
+    return [str(name) for name in names if Path(str(name)).suffix.casefold() == ending]
+
+
 def pdf_resource(folder: str) -> str:
     return "pdf-files/" + hashlib.sha256(folder.casefold().encode("utf-8")).hexdigest()
 
@@ -459,6 +465,7 @@ class PdfDailyUpdater:
             state = self._read()
             folder = str(state.get("pdf_folder") or "")
             names = state.get("pdf_files", [])
+            names = only_pdf(names, self.config_service) if isinstance(names, list) else names
             if not folder or not isinstance(names, list) or not names:
                 return ok
             try:

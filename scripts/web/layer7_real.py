@@ -121,7 +121,7 @@ def run(out: Path) -> None:
         body += " ".join(listed.all_text_contents())  # one line per file; the rest is folded
         check(listed.count() == 3, f"{when}: three PDF files in a list of their own", str(listed.count()))
         for text in ("Ladder safety rules | Before climbing | Storage", "PDF file with 2 pages",
-                     "No readable text: not used.", "Right needed: PDF files: "):
+                     "No readable text: not used.", "Right needed: Files: "):
             check(text in body, f"{when}: the list says '{text}'", body[-1500:])
         check("checked in spring" not in body, f"{when}: no running text of a PDF on the page")
 

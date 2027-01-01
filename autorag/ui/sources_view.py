@@ -25,6 +25,33 @@ def total_rows_text(messages: Callable[..., str], rows: Sequence[int]) -> str:
                     count=len(rows), rows=", ".join(map(str, rows)))
 
 
+_WHY = {"file_kind_not_read": "KIND", "table_kept_as_text": "TABLE-TEXT", "table_not_taken": "TABLE-LEFT",
+        "hidden_sheet_not_included_until_chosen": "HIDDEN", "hidden_row_not_selected": "HIDDEN",
+        "hidden_column_not_selected": "HIDDEN", "sensitive_column_metadata_hidden": "PRIVATE-NAME",
+        "pdf_page_has_no_readable_text": "PAGES", "uncached_formula_has_no_value": "FORMULA",
+        "encoding_uncertain": "ENCODING", "separator_uncertain": "SEPARATOR", "size_limit_exceeded": "TOO-LARGE",
+        "file_has_no_table": "NO-TABLE", "file_has_no_text": "NO-TEXT", "source_locked": "LOCKED",
+        "source_missing": "MISSING", "source_unreadable": "UNREADABLE"}
+_STATES = {"read": "UI-FILE-READ", "partly": "UI-FILE-PARTLY", "not": "UI-FILE-NOT"}
+
+
+def _file_row(item: Mapping[str, Any], chosen: set[str], t: Callable[..., str]) -> str:
+    """One file of the folder: its box (none for a kind that is not read) and what the last Build made of it."""
+    name = escape(str(item.get("name") or ""))
+    found = item.get("state")
+    said = ""
+    if found:
+        why = " ".join(t("UI-FILE-WHY-" + _WHY[reason]) if reason in _WHY else
+                       escape(str(reason)) if " " in str(reason) else t("UI-FILE-WHY-OTHER", code=str(reason))
+                       for reason in found.get("why", ()))
+        said = '<span> — {}{}</span>'.format(t(_STATES[found["state"]]), " " + why if why else "")
+    if not item.get("supported", True):
+        return '<p class="check"><span>{} ({})</span>{}</p>'.format(name, escape(str(item.get("size_bytes") or "")), said)
+    return ('<label class="check"><input type="hidden" name="pdf_visible:{0}" value="1">'
+            '<input type="checkbox" name="pdf_chosen:{0}" value="1"{1}><span>{0} ({2})</span>{3}</label>').format(
+        name, " checked" if str(item.get("name") or "") in chosen else "", escape(str(item.get("size_bytes") or "")), said)
+
+
 def _excel_panel(state: Mapping[str, Any], csrf: str, t: Callable[..., str],
                  messages_text: Callable[..., str]) -> str:
     proposal = state.get("excel_preview")
@@ -372,14 +399,7 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
     choice_count = t("UI-SOURCE-CHOSEN-COUNT", chosen=chosen_count, total=total_count)
     edit_field = '<input type="hidden" name="edit_tables" value="1">' if edit_tables else ""
     pdf_selection = set(str(name) for name in pdf_selected)
-    pdf_rows = "".join(
-        '<label class="check"><input type="hidden" name="pdf_visible:{}" value="1">'
-        '<input type="checkbox" name="pdf_chosen:{}" value="1"{}><span>{} ({})</span></label>'.format(
-            escape(str(item.get("name") or "")), escape(str(item.get("name") or "")),
-            " checked" if str(item.get("name") or "") in pdf_selection else "",
-            escape(str(item.get("name") or "")), escape(str(item.get("size_bytes") or "")))
-        for item in pdf_files
-    )
+    pdf_rows = "".join(_file_row(item, pdf_selection, t) for item in pdf_files)
     pdf_notice = '<p role="alert">{}</p>'.format(t(pdf_error)) if pdf_error else ""
     pdf_controls = (
         '<form method="get" action="/admin/sources">'

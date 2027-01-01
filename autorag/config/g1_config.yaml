@@ -733,6 +733,41 @@ sources_admin:
     recommended: 200000
     range: [1, 1000000]
     topic: source_admin
+  file_kinds:
+    type: list
+    name: "Kinds of files that can be chosen as documents"
+    default: [".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".tsv", ".xlsx", ".xlsm"]
+    recommended: [".pdf", ".docx", ".txt", ".md", ".markdown", ".csv", ".tsv", ".xlsx", ".xlsm"]
+    range: list of file endings
+    topic: source_admin
+  code_kinds:
+    type: list
+    name: "Kinds of program files that are kept as text and never calculated"
+    default: [".sql", ".bas", ".cls", ".vba", ".py", ".ps1", ".js", ".ts", ".cs", ".java", ".r", ".m", ".dax", ".pq"]
+    recommended: [".sql", ".bas", ".cls", ".vba", ".py", ".ps1", ".js", ".ts", ".cs", ".java", ".r", ".m", ".dax", ".pq"]
+    range: list of file endings
+    topic: source_admin
+  code_starts:
+    type: str
+    name: "Where a function or procedure begins in a program file"
+    default: "(?:export\\s+)?(?:(?:public|private|friend|protected|internal|static|async)\\s+)*(?:def|class|sub|function|property|create|alter)\\b\\s*(?:or\\s+(?:replace|alter)\\s+)?(?:(?:view|procedure|proc|function|trigger|table|get|let|set)\\s+)?(?P<name>[\\w.\\[\\]]*)"
+    recommended: "(?:export\\s+)?(?:(?:public|private|friend|protected|internal|static|async)\\s+)*(?:def|class|sub|function|property|create|alter)\\b\\s*(?:or\\s+(?:replace|alter)\\s+)?(?:(?:view|procedure|proc|function|trigger|table|get|let|set)\\s+)?(?P<name>[\\w.\\[\\]]*)"
+    range: regular expression
+    topic: source_admin
+  code_comment_marks:
+    type: list
+    name: "Signs that begin a comment line above a function"
+    default: ["#", "--", "'", "//", "/*", "*", "@"]
+    recommended: ["#", "--", "'", "//", "/*", "*", "@"]
+    range: list of signs
+    topic: source_admin
+  pdf_table_like_lines:
+    type: int
+    name: "Lines in a row ending with a figure that the admin is told may be a table kept as text"
+    default: 5
+    recommended: 5
+    range: [2, 1000]
+    topic: source_admin
   # words that mark a total row; they only support what the figures of the row already say
   excel_total_words:
     default: [total, totals, subtotal, sub total, grand total, sum]

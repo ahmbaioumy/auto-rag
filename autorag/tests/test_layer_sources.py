@@ -255,7 +255,7 @@ class PdfDocumentsTest(_Case):
         page = understood_view.page(data, self.say, "token")
         self.assertIn("<h2>PDF files</h2>", page)
         for text in ("Ladder safety rules", "PDF file with 2 pages", "Pages that could not be read: 2.", "Not yet read.",
-                     "No readable text: not used.", "Right needed: PDF files: "):
+                     "No readable text: not used.", "Right needed: Files: "):
             self.assertIn(text, page)
 
 

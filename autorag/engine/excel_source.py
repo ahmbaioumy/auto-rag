@@ -561,6 +561,55 @@ def _title(rows: Sequence[Sequence[Any]], header_row: int, hidden: Collection[in
     return ""
 
 
+def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
+    """What a sheet says beside its values, per visible sheet: {"above": [title lines], "formulas": {column: the formula as
+    written}, "others": [columns with more than one shape of formula], "comments": [(cell, column, text)]}. Nothing is
+    calculated: a formula is text."""
+    from openpyxl import load_workbook
+
+    book = load_workbook(io.BytesIO(content), data_only=False, keep_vba=False)
+    found: dict[str, dict[str, Any]] = {}
+    for sheet in book.worksheets:
+        if sheet.sheet_state != "visible":
+            continue
+        hidden = {number for number, size in sheet.row_dimensions.items() if size.hidden}
+        shut = {letter for letter, size in sheet.column_dimensions.items() if size.hidden}
+        populated = [(cells[0].row, [cell.value for cell in cells]) for cells in sheet.iter_rows()
+                     if cells and cells[0].row not in hidden and any(_filled(cell.value) for cell in cells)]
+        if not populated:
+            continue
+        header_row, header = populated[_header_index(populated)]
+
+        def column_of(cell: Any) -> str:
+            at = cell.column - 1
+            name = header[at] if at < len(header) else None
+            return str(name).strip() if _filled(name) else cell.column_letter
+
+        notes: dict[str, Any] = {"above": [" ".join(str(v).strip() for v in row if _filled(v))
+                                           for number, row in populated if number < header_row],
+                                 "formulas": {}, "others": [], "comments": []}
+        shapes: dict[str, str] = {}
+        for cells in sheet.iter_rows():
+            for cell in cells:
+                if cell.row in hidden or getattr(cell, "column_letter", None) in shut:
+                    continue
+                if cell.comment is not None:
+                    notes["comments"].append((cell.coordinate, column_of(cell), str(cell.comment.text).strip()))
+                value = cell.value
+                if cell.row <= header_row or not isinstance(value, str) or not value.startswith("="):
+                    continue
+                if _SUM_DOWN.match(value):  # a total line of the column itself, not how the column is calculated
+                    continue
+                name, shape = column_of(cell), re.sub(r"(?<=[A-Z])\d+", "#", value)
+                if name not in shapes:
+                    shapes[name] = shape
+                    notes["formulas"][name] = value
+                elif shapes[name] != shape and name not in notes["others"]:
+                    notes["others"].append(name)
+        found[sheet.title] = notes
+    return found
+
+
 def materialize_workbook(path: str | Path, destination: str | Path, proposal: Mapping[str, Any],
                          choices: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
     """Write confirmed tables to a sibling temporary database and replace the managed file atomically."""
@@ -590,7 +639,8 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                 book.close()
         with contextlib.closing(sqlite3.connect(temporary)) as db:
             created_tables: set[str] = set()
-            sheets: dict[str, dict[str, str]] = {}
+            sheets: dict[str, dict[str, Any]] = {}
+            beside = {} if source.suffix.casefold() == ".csv" else sheet_notes(content)
             for table in proposal["tables"]:
                 source_name = str(table["name"])
                 if source_name not in choices:
@@ -653,7 +703,8 @@ def materialize_workbook(path: str | Path, destination: str | Path, proposal: Ma
                     sql_type = {"number": "INTEGER" if whole else "REAL", "date": "DATE"}.get(kind, "TEXT")
                     definitions.append('"' + names[position].replace('"', '""') + '" ' + sql_type)
                 sheets[name] = {"sheet": str(table["sheet"]),
-                                "title": _title(data_source, header_row, set(table.get("hidden_rows", ())))}
+                                "title": _title(data_source, header_row, set(table.get("hidden_rows", ()))),
+                                **beside.get(str(table["sheet"]), {})}
                 quoted_table = '"' + name.replace('"', '""') + '"'
                 db.execute(f"CREATE TABLE {quoted_table} ({','.join(definitions)})")
                 db.executemany(f"INSERT INTO {quoted_table} VALUES ({','.join('?' for _ in names)})", selected_rows)

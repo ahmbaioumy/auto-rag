@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 import tempfile
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -20,7 +21,8 @@ from autorag.engine.file_private import ColumnRule
 from autorag.engine.pdf_source import read_pdf
 from autorag.engine.sensitive import SensitivePolicy, build_floor_policy
 from autorag.engine.sheet_source import read_workbook
-from autorag.engine.source_rows import ReadError, Table, TextBlock, lexical, type_spec
+from autorag.engine.excel_source import sheet_notes
+from autorag.engine.source_rows import Place, ReadError, Table, TextBlock, lexical, type_spec
 from autorag.engine.text_source import read_delimited, read_text_file
 
 
@@ -217,6 +219,8 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
         return _workbook_file(source_path, registry=registry, context=context, confirmed_tables=tuple(confirmed_tables))
     if suffix in (".txt", ".md", ".markdown"):
         return _encoded_text_file(source_path, registry=registry, context=context)
+    if suffix in context.svc.engine_setting("sources_admin", "code_kinds"):
+        return _code_file(source_path, registry=registry, context=context)
     result = _text_file(source_path, registry=registry, context=context)
     if result.scan_tables:
         return _with_scan_tables(result, source_path, registry=registry, context=context,
@@ -226,6 +230,113 @@ def ingest_file(path: str | Path, *, registry: IdentityRegistry, context: FilePa
         return _with_pdf_tables(result, source_path, registry=registry, context=context,
                                 confirmed_tables=tuple(confirmed_tables))
     return result
+
+
+CODE = "code_not_calculated"  # the mark of a passage of program text
+
+
+def _looks_like_a_table(text: str, svc: ConfigService) -> bool:
+    """Whether many lines in a row end with a figure: a table the reader did not see as one."""
+    most = int(svc.engine_setting("sources_admin", "pdf_table_like_lines"))
+    run = 0
+    for line in text.splitlines():
+        words = line.split()
+        run = run + 1 if len(words) > 1 and words[-1].replace(".", "").replace(",", "").isdigit() else 0
+        if run >= most:
+            return True
+    return False
+
+
+_SHEETS = (".csv", ".tsv", ".xlsx", ".xlsm")
+
+
+def file_state(path: Path, result: FilePackageResult, svc: ConfigService) -> dict[str, Any]:
+    """What the Build made of one chosen file: {"state": "read" | "partly" | "not", "why": reason codes}."""
+    sheet = path.suffix.casefold() in _SHEETS
+    if not result.packages:
+        return {"state": "not", "why": list(dict.fromkeys([*result.limitations, *result.coverage.reasons]))
+                or ["file_has_no_text"]}
+    why: list[str] = [reason for unit in result.coverage.units if unit.state != "complete" and (reason := unit.reason)]
+    why += [reason for reason in (*result.limitations, *result.coverage.reasons)
+            if reason.startswith(("pdf_", "uncached_", "typed_table", "structured_table"))]
+    mapped = []
+    for reason in why:
+        if reason in ("typed_table_adapter_not_available_for_document_region",
+                      "structured_table_cells_not_returned_as_typed_table_by_document_reader"):
+            reason = "table_kept_as_text"
+        elif reason in ("awaiting_admin_answer", "awaiting_table_confirmation"):
+            reason = "table_not_taken" if sheet else "table_kept_as_text"
+        mapped.append(reason)
+    if path.suffix.casefold() == ".pdf" and not result.rows and not mapped and any(
+            _looks_like_a_table(span.text, svc) for package in result.packages if package.payload_kind == "TEXT"
+            for span in package.payload.spans):
+        mapped.append("table_kept_as_text")
+    mapped += list(result.ocr_warnings)
+    mapped = list(dict.fromkeys(mapped))
+    return {"state": "partly" if mapped else "read", "why": mapped}
+
+
+def note_sections(sheet: str, notes: Mapping[str, Any], svc: ConfigService, *, above: bool = True) -> list[tuple[str, str]]:
+    """(place, text) of what stands beside the values of a sheet: title lines, formulas and cell comments."""
+    place = svc.get_message("UI-PLACE-SHEET", sheet=sheet)
+    lines = list(notes.get("above") or ()) if above else []
+    for column, formula in (notes.get("formulas") or {}).items():
+        key = "UI-NOTE-FORMULA-OTHERS" if column in (notes.get("others") or ()) else "UI-NOTE-FORMULA"
+        lines.append(svc.get_message(key, column=column, formula=formula))
+    lines += [svc.get_message("UI-NOTE-COMMENT", cell=cell, column=column, text=text)
+              for cell, column, text in notes.get("comments") or ()]
+    return [(place, line) for line in lines if str(line).strip()]
+
+
+def code_blocks(text: str, svc: ConfigService) -> list[tuple[str, int, str]]:
+    """(name, first line, text) of every function or procedure, with the comments above it, and of what stands between
+    them; every line of the file is in exactly one block. The text is never run or calculated."""
+    start = re.compile(str(svc.engine_setting("sources_admin", "code_starts")), re.IGNORECASE)
+    marks = tuple(svc.engine_setting("sources_admin", "code_comment_marks"))
+    lines = text.splitlines()
+    cuts: dict[int, str] = {0: ""}
+    for number, line in enumerate(lines):
+        found = start.match(line)
+        if found is None:
+            continue
+        first = number
+        while first > 0 and lines[first - 1].strip().startswith(marks):
+            first -= 1
+        cuts[first] = found["name"] or line.strip()
+    ordered = sorted(cuts)
+    blocks = []
+    for first, after in zip(ordered, [*ordered[1:], len(lines)]):
+        body = "\n".join(lines[first:after]).strip("\n")
+        if body.strip():
+            blocks.append((cuts[first], first + 1, body))
+    return blocks
+
+
+def _code_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext) -> FilePackageResult:
+    """A program file as passages, one for every function or procedure, marked as code that is not calculated."""
+    try:
+        _proposal, text, _fingerprint = read_text_file(path, max_bytes=context.max_unpacked_bytes,
+                                                       preview_lines=context.preview_rows,
+                                                       encoding=str(context.choices.get("encoding") or ""))
+    except ReadError as exc:
+        return _failure(path, registry, context, exc.reason)
+    if text is None:
+        return _failure(path, registry, context, "encoding_uncertain")
+    blocks = [(name or path.name, line, context.policy.mask_text(body))
+              for name, line, body in code_blocks(text, context.svc)]
+    if not blocks:
+        return _failure(path, registry, context, "file_has_no_text")
+    source_id = _id(registry, "source", *_path_key(path))
+    coverage = _coverage((CoverageUnit(resource_id=source_id, locator=_loc(path, context), selected=True, state="complete",
+                                       reason=None, exclusion_decision_id=None),),
+                         inventory_complete=True, schema_complete=True, reasons=())
+    pieces = tuple(body for _name, _line, body in blocks)
+    package, artifact = _text_package(
+        path=path, registry=registry, context=context, source_id=source_id, text="\n\n".join(pieces), text_parts=pieces,
+        title=_safe_text(context, path.stem), locators=tuple(_loc(path, context, row=line) for _n, line, _b in blocks),
+        headings=tuple((context.svc.get_message("UI-PLACE-CODE", name=name),) for name, _l, _b in blocks),
+        coverage=coverage, package_suffix=("code",), limitations=tuple((CODE,) for _ in blocks))
+    return FilePackageResult(packages=(package,), coverage=coverage, artifacts=(artifact,), limitations=())
 
 
 def _encoded_text_file(path: Path, *, registry: IdentityRegistry, context: FilePackageContext) -> FilePackageResult:
@@ -635,6 +746,10 @@ def _workbook_file(path: Path, *, registry: IdentityRegistry, context: FilePacka
     by_sheet: dict[str | None, list[TextBlock]] = {}
     for block in texts:
         by_sheet.setdefault(block.place.sheet, []).append(block)
+    if path.suffix.casefold() in (".xlsx", ".xlsm"):
+        for sheet_name, notes in sheet_notes(path.read_bytes()).items():
+            for _place, line in note_sections(sheet_name, notes, context.svc, above=False):
+                by_sheet.setdefault(sheet_name, []).append(TextBlock(line, Place(sheet=sheet_name)))
     for sheet_name, blocks in by_sheet.items():
         blocks = [(context.policy.mask_text(block.text), block) for block in blocks]
         blocks = [(text, block) for text, block in blocks if text]

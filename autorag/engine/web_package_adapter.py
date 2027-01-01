@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Protocol, Sequence
 
 from autorag.engine.config import ConfigService
-from autorag.engine.file_package_adapter import _examples, _personal
+from autorag.engine.file_package_adapter import CODE, _examples, _personal
 from autorag.engine.file_private import ColumnRule
 from autorag.engine.knowledge_model import canonical_json, sha256_hex
 from autorag.engine.source_package import (
@@ -32,6 +32,7 @@ from autorag.engine.source_rows import Broken, ReadError, lexical, type_spec
 from autorag.engine.web_source import WebPage, WebReader, WebRules, normal_url
 
 SECTION = "web_read"
+SOURCE_NOTE = "source:"  # before the name of a connected file: its passages need the right of the layer
 HIDDEN = "..."  # stands for a key or a person's data inside an address
 _TOTALS = "possible_total_rows_need_confirmation"
 SAME_HEADINGS = "tables_with_the_same_heading_and_titles"  # taken, and the admin is asked to look
@@ -524,14 +525,14 @@ def _replace(path: Path, text: str) -> None:
 
 
 def write_passages(path: Path, result: WebPackageResult | None, *, config: Any, svc: Any, policy: SensitivePolicy,
-                   documents: Sequence[Envelope] = ()) -> bool:
+                   documents: Sequence[Envelope] = (), notes: Sequence[tuple] = ()) -> bool:
     """The text of the pages and of the files read at Build as an index of quotable passages (the same index as for
     documents), each passage with its place: heading, page or paragraph. False: no text, and no index."""
     from autorag.engine import doc_index, doc_ingest
 
     path = Path(path)
     path.unlink(missing_ok=True)
-    held = [*_page_places(result, svc), *_file_places(documents, svc)]
+    held = [*_page_places(result, svc), *_file_places(documents, svc), *notes]
     if not held:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -581,6 +582,9 @@ def _file_places(documents: Sequence[Envelope], svc: Any) -> list[tuple[str, str
             source = f"{package.data_time.read_finished.isoformat()} {name}"
             sections = found.setdefault(ident, (source, name, []))[2]
             above = "" if page else " / ".join(h for h in span.heading_path if h != payload.title)
+            if CODE in span.limitations:  # a whole function is one passage, its empty lines and all
+                sections.append((f"{above}, {svc.get_message('UI-PLACE-LINE', line=span.locator.row)}", span.text))
+                continue
             for paragraph in re.split(r"\r?\n[ \t]*\r?\n", span.text):
                 if not paragraph.strip():
                     continue

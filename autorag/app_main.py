@@ -468,7 +468,7 @@ class Answers:
         if denied is not None:  # no right to any data: said before anything is read
             out = denied
         elif search_documents or (engine is None and self._pdf_index_ready()):
-            out = self._pdf_answer(principal_id, question)
+            out = self._web_answer(principal_id, question) or self._pdf_answer(principal_id, question)
         elif engine is None:  # no usable source in the settings: never a number
             out = ae.Answer("refused", message_id=refusal)
         elif switched_off():
@@ -601,7 +601,7 @@ class Answers:
         """Passages of the published layer (web pages and the files read at Build), quoted with their place and read time;
         never calculated, never given to a model, and nothing is fetched here. A web passage needs the right of the layer, a
         file's the right of the chosen files, and a file that is no longer chosen is not quoted. None: no passage or no right."""
-        from autorag.engine import doc_index, layer_publish, pdf_library
+        from autorag.engine import doc_index, layer_publish, pdf_library, web_package_adapter
         from autorag.engine.sensitive import build_policy
 
         service, store = self._config_service, self._store
@@ -625,9 +625,12 @@ class Answers:
                 read_at, _, name = str(hit.source_path).partition(" ")
                 return read_at, name
 
+            def of_layer(name: str) -> bool:
+                return "://" in name or name.startswith(web_package_adapter.SOURCE_NOTE)
+
             def keep(hit: Any, _stamps: Any) -> bool:
                 name = source_of(hit)[1]
-                return web_allowed if "://" in name else files_allowed and name.casefold() in files
+                return web_allowed if of_layer(name) else files_allowed and name.casefold() in files
 
             hits = pdf_library.search_pdf_passages(index_path, question, svc=service, keep=keep,
                                                    principal=doc_index.Principal(principal_id, frozenset(), True))
@@ -638,7 +641,8 @@ class Answers:
                 read_at, name = source_of(hit)
                 read = pdf_library.date_time_text(read_at, service.get_message)
                 web.append("://" in name)
-                resources.append(layer if web[-1] else chosen.resource)
+                resources.append(layer if of_layer(name) else chosen.resource)
+                name = name.removeprefix(web_package_adapter.SOURCE_NOTE)
                 lines.append(service.get_message("UI-WEB-PASSAGE", address=name, passage=hit.text, read=read) if web[-1]
                              else service.get_message("UI-FILE-PASSAGE", file=name, place=hit.section_label,
                                                       passage=hit.text, read=read))

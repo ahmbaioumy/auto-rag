@@ -874,8 +874,6 @@ class SourcesController:
 
     def preview_pdf_folder(self, folder: str) -> dict[str, Any]:
         """List only direct PDF children of the administrator-selected local folder."""
-        from autorag.engine.doc_ingest import _setting as doc_setting
-
         from autorag.engine.pdf_library import is_linked
 
         typed = Path(folder.strip().strip('"')).expanduser()
@@ -886,25 +884,33 @@ class SourcesController:
         candidate = typed.resolve(strict=True)
         if not candidate.is_dir():
             raise SourceOperationError("UI-SOURCE-PDF-FOLDER-INVALID")
-        extensions = {str(ext).casefold() for ext in doc_setting(self.svc, "office_extensions")}
-        pdf_ext = str(doc_setting(self.svc, "pdf_extension")).casefold()
+        kinds = self._file_kinds()
         max_files = int(self.svc.engine_setting("sources_admin", "pdf_file_limit"))
         entries = []
+        states = self._state.get("file_states", {}) if self._state.get("pdf_folder") == str(candidate) else {}
         for path in sorted(candidate.iterdir(), key=lambda item: item.name.casefold()):
-            if path.suffix.casefold() != pdf_ext or path.suffix.casefold() not in extensions:
-                continue
             if path.is_file() and path.resolve(strict=True).parent == candidate:
-                entries.append({"name": path.name, "size_bytes": path.stat().st_size})
-        if len(entries) > max_files:
+                kind = path.suffix.casefold() in kinds
+                entries.append({"name": path.name, "size_bytes": path.stat().st_size, "supported": kind,
+                                "state": states.get(path.name) if kind else
+                                {"state": "not", "why": ["file_kind_not_read"]}})
+        if sum(entry["supported"] for entry in entries) > max_files:
             raise SourceOperationError("UI-SOURCE-PDF-TOO-MANY")
         selected = self._state.get("pdf_files", []) if self._state.get("pdf_folder") == str(candidate) else []
-        allowed = {str(item["name"]) for item in entries}
+        allowed = {str(item["name"]) for item in entries if item["supported"]}
         return {"folder": str(candidate), "files": entries,
                 "selected": [str(name) for name in selected if str(name) in allowed]}
 
+    def _file_kinds(self) -> frozenset[str]:
+        """The endings of the files that can be chosen: documents, tables and program text."""
+        return frozenset(str(kind).casefold() for key in ("file_kinds", "code_kinds")
+                         for kind in self.svc.engine_setting("sources_admin", key))
+
     def save_pdf_selection(self, folder: str, selected: Sequence[str]) -> None:
+        from autorag.engine import pdf_library
+
         preview = self.preview_pdf_folder(folder)
-        names = {str(item["name"]) for item in preview["files"]}
+        names = {str(item["name"]) for item in preview["files"] if item["supported"]}
         chosen = list(dict.fromkeys(str(name) for name in selected))
         if any(Path(name).name != name or name not in names for name in chosen):
             raise SourceOperationError("UI-SOURCE-PDF-CHOICE")
@@ -918,7 +924,7 @@ class SourcesController:
                 self._state["pdf_folder"] = preview["folder"]
                 self._state["pdf_files"] = chosen
                 self._write_state()
-            self._publish_documents(preview["folder"], chosen)
+            self._publish_documents(preview["folder"], pdf_library.only_pdf(chosen, self.svc))
 
     # ---- web pages: the admin's addresses; reading happens at Test and at Build only
     def web_addresses(self) -> list[str]:
@@ -1257,6 +1263,7 @@ class SourcesController:
                         reason="UI-SOURCE-BUILD-STOPPED-KEPT", elapsed_seconds=self._elapsed(self._state))
         finally:
             self._build_token = None
+        tell(file_states=dict(built.file_states))
         if built.failed_units and not built.calls:
             return failed("UI-SOURCE-BUILD-FAILED", pdf_warnings=list(built.unread_files),
                           ocr_reviews=list(getattr(built, "ocr_reviews", ())), failed_units=built.failed_units)
@@ -1272,6 +1279,8 @@ class SourcesController:
              elapsed_seconds=self._elapsed(self._state))
 
     def _run_build_locked(self) -> None:
+        from autorag.engine import pdf_library
+
         previous_generation = None
         settings_published = False
         pending_source: dict[str, Any] = {}
@@ -1347,7 +1356,7 @@ class SourcesController:
                     self._write_state()
             pdf_result: dict[str, list[str]] = {"indexed": [], "warnings": []}
             pdf_folder = str(self._state.get("pdf_folder") or "")
-            pdf_names = [str(name) for name in self._state.get("pdf_files", [])]
+            pdf_names = pdf_library.only_pdf(self._state.get("pdf_files", []), self.svc)
             if pdf_folder and pdf_names and not self._stop.is_set():
                 with self._lock:
                     self._state.update({"step": "pdf", "step_text": "UI-SOURCE-PDF-BUILD", "reason": ""})
