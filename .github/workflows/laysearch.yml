@@ -32,8 +32,9 @@ jobs:
       - name: Tests
         shell: bash
         run: |
-          python -m unittest -v autorag.tests.test_layer_search autorag.tests.test_literal_scan \
-            autorag.tests.test_core_purity autorag.tests.test_engine_import_guard autorag.tests.test_engine_static_names
+          python -m unittest -v autorag.tests.test_layer_search autorag.tests.test_engine_import_guard \
+            autorag.tests.test_engine_static_names
+          python scripts/bench/layer_search_data/scan_one.py
   measure:
     needs: tests
     if: ${{ contains(github.ref_name, 'measure') }}

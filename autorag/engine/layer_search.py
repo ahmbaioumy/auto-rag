@@ -253,13 +253,14 @@ class Layer:
         chosen = self.settings["way"] if way is None else _checked("way", way)
         if self.embed is None:
             if way in (MEANING, JOINED):
-                raise ValueError("way")
+                raise ValueError(way)
             chosen = WORDS
         ready = self._prepared()
         visible = [at for at, e in enumerate(ready.entries) if e.needs and allowed(e.needs)]
         index = self._index(ready, visible)
         turns = [str(t) for t in turns]
-        queries = [q for q in [*turns[-1:], *turns[-2:-1], "\n".join(turns[:-2])] if q.strip()]
+        older = turns[:-1]
+        queries = [q for q in [*turns[-1:], *older[-1:], "\n".join(older[:-1])] if q.strip()]
         scores = [None if chosen == WORDS else self._scores(ready, q) for q in queries]
         hits: list[Hit] = []
         left: dict[str, int] = {}
