@@ -3,6 +3,7 @@ plumbing; the real embedding models are measured by scripts/bench/layer_search_m
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import tempfile
 import unittest
@@ -233,6 +234,39 @@ class TestPassages(unittest.TestCase):
                 self.assertEqual(result.left_out[ls.PASSAGE], 1)
                 none = layer.search(["refund rule"], everything, documents=(index, nobody))
                 self.assertEqual((none.of(ls.PASSAGE), ls.PASSAGE in none.left_out), ([], False))
+            finally:
+                index.close()
+
+    def test_a_long_chat_with_the_meaning_model(self):
+        """The document index refuses a query longer than its passage size, so a long chat is asked in parts."""
+
+        class Model:
+            model_hash, max_seq_length = "m1", 512
+
+            def count_query_tokens(self, text):
+                return len(text.split())
+
+            def embed(self, texts):
+                return _embed(texts)
+
+        with tempfile.TemporaryDirectory() as folder:
+            svc, cfg = _config(Path(folder), documents={"folder_scopes": [{"folder": "pub", "roles": ["analyst"]}]})
+            index = doc_index.DocIndex(":memory:", svc=svc)
+            try:
+                text = "refund rule of the shop"
+                doc = doc_ingest.ExtractedDocument(
+                    source_path=Path(folder) / "d.md", format_name="md",
+                    sections=(doc_ingest.ExtractedSection(label="S", text=text),), text=text, raw_sha256="1" * 64)
+                cut = doc_ingest.cut_passages_and_pieces(_gate_doc(doc, svc=svc), doc_id="d", folder="pub", config=cfg,
+                                                         svc=svc)
+                index.add_passages_and_pieces(dataclasses.replace(cut, mode="tokens"), vectors=_embed([text]),
+                                              model_hash="m1", config=cfg)
+                analyst = doc_index.Principal(user="a", roles=frozenset({"analyst"}), is_admin=False)
+                turns = [" ".join(f"w{n}x{at}" for at in range(30)) for n in range(9)] + ["refund rule"]
+                turns[3] = " ".join(f"long{at}" for at in range(400))  # one turn alone above the passage size
+                model = Model()
+                result = _layer(FIGURES, embed=model).search(turns, everything, documents=(index, analyst, model))
+                self.assertEqual([h.source for h in result.of(ls.PASSAGE)], ["d"])
             finally:
                 index.close()
 

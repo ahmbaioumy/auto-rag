@@ -24,6 +24,7 @@ from typing import Any, Callable, Iterable, Mapping, Sequence
 import yaml
 
 from autorag.engine.doc_index import rrf_fuse
+from autorag.engine.doc_ingest import DocRefusal
 from autorag.engine.sensitive import normalize_digits
 
 FIGURE, VALUE, EXAMPLE, PASSAGE = "figure", "value", "example", "passage"
@@ -293,17 +294,32 @@ class Layer:
                 e = ready.entries[at]
                 hits.append(Hit(kind, e.ident, e.source, e.texts[0] if e.texts else "", e.table, e.column))
         if documents is not None:
-            found = self._passages(queries, *documents)
+            found = self._passages(groups, *documents)
             if found:
                 hits += found[:length]
                 left[PASSAGE] = len(found) - len(found[:length])
         return Result(tuple(hits), left, chosen, ready.generation)
 
-    def _passages(self, queries: Sequence[str], index: Any, principal: Any, provider: Any = None) -> list[Hit]:
-        """Document passages through the document index, which holds their rights and their own word search."""
-        lists, had = [], {}
-        for query in queries:
-            found = index.grouped_search(query, principal, limit=self.settings["passage_pool"], provider=provider)
+    def _passages(self, groups: Sequence[Sequence[str]], index: Any, principal: Any, provider: Any = None) -> list[Hit]:
+        """Document passages through the document index, which holds their rights and their own word search. Every
+        turn is asked apart, and one too long for the index in parts, so that nothing of a long chat is cut off."""
+        had: dict[str, Any] = {}
+
+        def ask(text: str) -> list[list[str]]:
+            try:
+                found = index.grouped_search(text, principal, limit=self.settings["passage_pool"], provider=provider)
+            except DocRefusal as why:
+                if why.message_id != "MSG-DOC-13" or len(text) < 2:  # the query is longer than a passage
+                    raise
+                middle = len(text) // 2
+                cut = text.rfind(" ", 1, middle + 1)
+                cut = cut if cut > 0 else middle
+                return [*ask(text[:cut]), *ask(text[cut:])]
             had.update({p.parent_id: p for p in found})
-            lists.append([p.parent_id for p in found])
+            return [[p.parent_id for p in found]]
+
+        lists = []
+        for group in groups:
+            ranked = [r for turn in group if turn.strip() for r in ask(turn)]
+            lists.append([i for i, _ in rrf_fuse(ranked, k=self.settings["rank_k"])])
         return [Hit(PASSAGE, i, had[i].doc_id, had[i].text) for i in self._turned(lists)]
