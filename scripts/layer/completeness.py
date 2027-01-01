@@ -67,7 +67,6 @@ PLACES = {
     "generated": ("autorag/engine/sql_connector.py", "rows = self._pragma(\"table_info\", schema, table)"),
     "decimal": ("autorag/engine/sql_package_adapter.py", "precision=precision, scale=meta.scale if precision is not None"),
     "topic_key": ("autorag/engine/topic_answers.py", "definitions = \",\".join(f\"{_quote(n)}"),
-    "crash": ("autorag/engine/report_rules.py", "\"build:\" + column_key("),
     "title": ("autorag/engine/layer_publish.py", "layer = dataclasses.replace(reading(ident"),
 }
 
@@ -806,15 +805,7 @@ def approve_rules(app: App, path: Path) -> list[dict]:
     if not rules.add({path.name: path.read_bytes()}):
         app.notes.append(f"the report-rules page does not take {path.suffix} files")
         return []
-    try:
-        overview = rules.overview("ann")
-    except NameError as error:  # measured as shipped first; the measurement then goes on to see what would be kept
-        from autorag.engine.sensitive import column_key
-
-        app.notes.append(f"AS SHIPPED THE REPORT-RULES PAGE CRASHES ({error}; {place('crash')}): no rule can be approved. "
-                         "The figures below were taken with the missing name supplied inside the checker only")
-        report_rules.column_key = column_key
-        overview = rules.overview("ann")
+    overview = rules.overview("ann")
     asked: set[str] = set()
     for _turn in range(5):
         links = [i["link"] for r in overview.get("reports", ()) for i in r["items"] if i["link"] and i["link"] not in asked]
