@@ -26,12 +26,16 @@ class FirstUser(unittest.TestCase):
         form = page[page.index('action="/admin/users/first"'):]
         form = form[:form.index("</form>")]
         boxes = re.findall(r'<input type="checkbox" name="table:([^"]+)" value="1" checked>', form)
-        self.assertEqual(len(boxes), len(self.world.knowledge.resources()))
+        source, *tables = [path for path, _label in self.world.knowledge.resources()]
+        self.assertEqual([unescape(box) for box in boxes], tables)  # never the source itself
         self.assertIn("This user will see these tables:", form)
-        self.assertEqual(review.red_buttons(page), 1, page)
+        shown = page
+        while re.search(r"<details[^>]*>(?:(?!<details).)*?</details>", shown, flags=re.S):  # folded until opened
+            shown = re.sub(r"<details[^>]*>(?:(?!<details).)*?</details>", "", shown, flags=re.S)
+        self.assertEqual(review.red_buttons(shown), 1, shown)
         sent = self.world.post(self.admin, "/admin/users/first", {
             "username": "neo", "role": "staff", "temporary_password": _TEMP, "me": "1",
-            **{"table:" + unescape(boxes[0]): "1"}})
+            **{"table:" + unescape(boxes[0]): "1", "table:" + source: "1"}})  # the source is not taken, even if sent
         self.assertEqual((sent.status_code, sent.headers.get("location")), (303, "/admin/setup/publish"), sent.text[:300])
         rules = {(role, resource) for role, resource, effect in self.world.app.auth.policy_snapshot()[2] if effect == "allow"}
         self.assertIn(("staff", unescape(boxes[0])), rules)

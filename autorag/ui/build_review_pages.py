@@ -4,6 +4,7 @@ The service is `app.state.build_review`. Its records are the persisted journal, 
 A GET changes nothing."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -122,9 +123,12 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     async def finish_when_answered(service: Any, admin: str) -> None:
         """Nothing left to ask: the figures are prepared at once; the admin's Publish stays its own button."""
-        if (await run_in_threadpool(service.overview))["screen"] == "finish":
-            if await run_in_threadpool(service.finish, admin) == "saved":
-                ctx.auth.audit_admin_action(admin, "build_review_finish", "build")
+        try:
+            if (await run_in_threadpool(service.overview))["screen"] == "finish":
+                if await run_in_threadpool(service.finish, admin) == "saved":
+                    ctx.auth.audit_admin_action(admin, "build_review_finish", "build")
+        except Exception as exc:  # the answer is kept and the page still offers Finish; only the kind of failure is logged
+            logging.getLogger(__name__).error("figures_not_prepared err=%s", type(exc).__name__)
 
     @app.get(PATH + "/private")
     async def private_page(request: Request) -> Response:

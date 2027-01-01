@@ -207,7 +207,7 @@ def _first_user_form(ctx: AdminContext, request: Request, admin: str) -> str:
     """While nobody but administrators exists: one form for one user, every table of the data already marked, and in one
     line what that user will see. Nothing is given that the page does not show."""
     users = ctx.auth.policy_snapshot()[1]
-    resources = _resources(ctx)
+    resources = _first_user_resources(ctx)
     if not resources or any(active and not ctx.auth.is_admin(user) for user, active, _roles in users):
         return ""
     boxes = "".join('<label class="check"><input type="checkbox" name="table:{}" value="1" checked><span>{}</span></label>'.format(
@@ -222,6 +222,12 @@ def _first_user_form(ctx: AdminContext, request: Request, admin: str) -> str:
         _t(ctx, "UI-FIRST-USER-ME", name=admin))
     return '<section id="first-user"><h2>{}</h2>{}</section>'.format(
         _t(ctx, "UI-FIRST-USER-HEADING"), form(ctx, request, "/admin/users/first", inner, "UI-ADMIN-CREATE-USER"))
+
+
+def _first_user_resources(ctx: AdminContext) -> list[tuple[str, str]]:
+    """Each table by its own box, then the PDF source. Never the data source itself: a right on it would give every table,
+    also an unticked one and one a later update adds."""
+    return _source_tables(ctx, _resources(ctx))[1] + _pdfs(ctx)
 
 
 def _resources(ctx: AdminContext) -> list[tuple[str, str]]:
@@ -754,7 +760,7 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         admin_roles = [r for name, _active, roles in ctx.auth.policy_snapshot()[1] if name == admin for r in roles]
         if not user or not role or role in admin_roles or len(password) < int(ctx.auth.cfg.get("auth.min_password_length")):
             return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
-        wanted = sorted({path for path, _label in _resources(ctx)} & {k[len("table:"):] for k in data if k.startswith("table:")})
+        wanted = sorted({path for path, _label in _first_user_resources(ctx)} & {k[len("table:"):] for k in data if k.startswith("table:")})
         try:
             await run_in_threadpool(ctx.auth.ensure_role, role)  # never an administrator role from this form
             await run_in_threadpool(lambda: ctx.auth.create_user(user, password, roles=(role,), must_change=True))
