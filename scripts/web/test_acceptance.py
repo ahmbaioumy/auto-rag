@@ -54,7 +54,7 @@ REPAIRS = MANIFEST["businesses"]["repairs"]
 def named(ident: str, figure: str, said: str = "", filters: dict | None = None, **more) -> tuple[str, str]:
     """The judge on one right value whose page names `figure`; the other parts are the expected ones."""
     want = copy.deepcopy(REPAIRS["expected"][ident])
-    got = {**want[0], "figure": figure, **more}
+    got = {**scope(REPAIRS, want)[0], "figure": figure, **more}
     if filters is not None:
         got["filters"] = filters
     found = {"at_once": "right", "after": "", "said": said, "scope": [got]}

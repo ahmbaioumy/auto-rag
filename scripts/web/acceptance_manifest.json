@@ -1,5 +1,5 @@
 {
- "about": "What must hold before the product counts as accepted. Expected scope: the hand-written keys of scripts/bench/target80_second_data/keys.json (commit 40348474); a period is [first day, day after the last day].",
+ "about": "What must hold before the product counts as accepted. Expected scope: the hand-written keys of scripts/bench/target80_second_data/keys.json (commit 40348474); a period is [first day, day after the last day]. A shown figure name that is not listed is not proven; the name of another figure is wrong unless the page's sentence starts with a \"calculation\" of the expected figure. \"tables\": a filter column shown with one of them in front is the same column.",
  "steps": [
   {"step": "1", "name": "connect", "required": true},
   {"step": "2", "name": "read", "required": true},
@@ -20,6 +20,7 @@
  "businesses": {
   "contact": {
    "walk": true,
+   "tables": ["queues", "agents", "acd_2025_01", "acd_2025_02", "acd_2025_03", "acd_2025_04", "acd_2025_05", "acd_2025_06", "acd_2025_07", "acd_2025_08", "acd_2025_09", "acd_2025_10", "acd_2025_11", "acd_2025_12", "acd_2026_01", "acd_2026_02", "acd_2026_03", "acd_2026_04", "acd_2026_05", "acd_2026_06", "acd_2026_07", "acd_2026_08", "acd_2026_09", "acd_2026_10", "acd_2026_11", "acd_2026_12", "agent_queue_intervals", "schedules", "forecast", "qa_forms", "surveys"],
    "sources": ["sqlite", "sqlserver"],
    "update_expected": [{"figure": "offered-calls", "period": ["2026-11-01", "2026-12-01"], "filters": {}, "split": []}],
    "bars": {"right": 16, "wrong": 0, "without_number": 4},
@@ -54,23 +55,25 @@
    }
   },
   "repairs": {
-   "walk": false,
-   "sources": [],
+   "walk": true,
+   "sources": ["sqlite"],
+   "tables": ["workshops", "jobs", "fittings"],
+   "update_expected": [{"figure": "jobs", "period": ["2019-01-01", "2020-01-01"], "filters": {}, "split": []}],
    "bars": {"right": 32, "wrong": 0},
    "questions": ["r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08", "r09", "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19", "r20", "r21", "r22", "r23", "r24", "r25", "r26", "r27", "r28", "r29", "r30", "r31", "r32", "r33", "r34", "r35", "r36", "r37", "r38", "r39", "r40"],
    "figures": {
-    "jobs": {"names": ["Number of jobs"], "unit": "jobs"},
-    "job-hours": {"names": ["Hours worked on jobs"], "unit": "hours"},
-    "average-job-hours": {"names": ["Average hours per job"], "unit": "hours"},
-    "longest-job": {"names": ["Longest job"], "unit": "hours"},
-    "shortest-job": {"names": ["Shortest job"], "unit": "hours"},
-    "job-share": {"names": ["Share of jobs in a state"], "unit": "percent"},
-    "workshops": {"names": ["Number of workshops"], "unit": "workshops"},
-    "workshops-with-jobs": {"names": ["Workshops with jobs"], "unit": "workshops"},
-    "pieces": {"names": ["Pieces fitted"], "unit": "pieces"},
-    "fitting-lines": {"names": ["Fitting lines"], "unit": "lines"},
-    "jobs-with-fittings": {"names": ["Jobs with a fitting"], "unit": "jobs"},
-    "pieces-per-job": {"names": ["Average pieces per job"], "unit": "pieces"}
+    "jobs": {"names": ["Number of jobs"], "unit": "jobs", "calculation": ["the number of jobs"]},
+    "job-hours": {"names": ["Hours worked on jobs"], "unit": "hours", "calculation": ["the sum of hours of jobs"]},
+    "average-job-hours": {"names": ["Average hours per job"], "unit": "hours", "calculation": ["the average of hours of jobs"]},
+    "longest-job": {"names": ["Longest job"], "unit": "hours", "calculation": ["the largest hours of jobs"]},
+    "shortest-job": {"names": ["Shortest job"], "unit": "hours", "calculation": ["the smallest hours of jobs"]},
+    "job-share": {"names": ["Share of jobs in a state"], "unit": "percent", "calculation": ["the share:"]},
+    "workshops": {"names": ["Number of workshops"], "unit": "workshops", "calculation": ["the number of workshops"]},
+    "workshops-with-jobs": {"names": ["Workshops with jobs"], "unit": "workshops", "calculation": ["the number of different values of workshop id of jobs"]},
+    "pieces": {"names": ["Pieces fitted"], "unit": "pieces", "calculation": ["the sum of pieces of fittings"]},
+    "fitting-lines": {"names": ["Fitting lines"], "unit": "lines", "calculation": ["the number of fittings"]},
+    "jobs-with-fittings": {"names": ["Jobs with a fitting"], "unit": "jobs", "calculation": ["the number of different values of job id of fittings"]},
+    "pieces-per-job": {"names": ["Average pieces per job"], "unit": "pieces", "calculation": ["the average of pieces of fittings, first added up for each job id"]}
    },
    "expected": {
     "r01": [{"figure": "jobs", "period": ["2019-01-01", "2020-01-01"], "filters": {}, "split": []}],

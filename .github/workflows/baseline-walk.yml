@@ -36,6 +36,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
       - name: Tests of the walk and of the judge
         shell: bash
         env:

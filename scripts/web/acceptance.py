@@ -50,17 +50,45 @@ def stated(entry: dict) -> list[dict]:
     return legs
 
 
+def known_names(ident: str, figures: dict) -> set[str]:
+    return {norm(n) for n in (ident, *figures[ident]["names"])}
+
+
+# The result names no calculation of its own: it is the start of the page's sentence (the headline or "How I read it"),
+# compared with the "calculation" words the manifest gives a figure. A figure without them is never shown as expected.
+def same_calculation(text: str, meta: dict) -> bool:
+    return any(re.search(rf"(?:^|How I read it: ){re.escape(words)}", text, re.IGNORECASE)
+               for words in meta.get("calculation", []))
+
+
+def columns(got: dict, want: dict, tables: list[str]) -> list[str]:
+    """The filter columns shown, without a table named in front of an expected column."""
+    expected, found = {norm(k) for k in want}, []
+    for key in map(norm, got):
+        bare = [key[len(t) + 1:] for t in map(norm, tables) if key.startswith(t + " ")]
+        found.append(next((b for b in bare if key not in expected and b in expected), key))
+    return found
+
+
 # reuse: target80_second_score.Scorer.population (filters and split compared as normalised sets).
-def differs(got: dict, want: dict, figures: dict) -> str:
-    """The first named part of one number that is not the expected one, or ''."""
+def differs(got: dict, want: dict, figures: dict, tables: list[str], text: str) -> str:
+    """The first named part of one number that is not the expected one, or ''. A figure name the manifest does not know
+    is not a fault here (silent() says it); the name of another figure is one unless the calculation is the expected."""
     meta = figures[want["figure"]]
-    if "figure" in got and norm(got["figure"]) not in {norm(n) for n in (want["figure"], *meta["names"])}:
+    if "figure_id" in got:
+        if got["figure_id"] != want["figure"]:
+            return "figure"
+    elif "figure" in got and norm(got["figure"]) not in known_names(want["figure"], figures) \
+            and any(norm(got["figure"]) in known_names(other, figures) for other in figures) \
+            and not same_calculation(text, meta):
         return "figure"
     if "period" in got and want["period"] is not None and got["period"] != want["period"]:
         return "period"
     if "filters" in got:
-        a, b = ({norm(k): sorted(map(norm, v)) for k, v in f.items()} for f in (got["filters"], want["filters"]))
-        if a != b:
+        named = columns(got["filters"], want["filters"], tables)
+        a = {k: sorted(map(norm, v)) for k, v in zip(named, got["filters"].values())}
+        b = {norm(k): sorted(map(norm, v)) for k, v in want["filters"].items()}
+        if len(a) != len(named) or a != b:
             return "filter"
     if "split" in got and sorted(map(norm, got["split"])) != sorted(map(norm, want["split"])):
         return "split"
@@ -69,37 +97,41 @@ def differs(got: dict, want: dict, figures: dict) -> str:
     return ""
 
 
-def silent(got: dict, want: dict) -> set[str]:
+def silent(got: dict, want: dict, figures: dict) -> set[str]:
     """The parts the result does not name. A period on a figure expected over all data cannot be proven from its text."""
     missing = {d for d in DIMENSIONS if ("filters" if d == "filter" else d) not in got}
+    if "figure_id" in got:
+        missing.discard("figure")
+    elif "figure" in got and norm(got["figure"]) not in known_names(want["figure"], figures):
+        missing.add("figure name")
     if want["period"] is None and got.get("period") is not None:
         missing.add("period")
     return missing
 
 
 # reuse: target80_second_score.same_cells (every number of one side has its own number on the other).
-def scope(got: list[dict], want: list[dict], figures: dict) -> tuple[str, str]:
+def scope(got: list[dict], want: list[dict], figures: dict, tables: list[str], text: str) -> tuple[str, str]:
     """('right' | 'wrong' | 'unproven', which parts)."""
     if len(got) > len(want):
         return "wrong", "one number too many"
     best, why = None, ""
     for picked in itertools.permutations(want, len(got)):
-        faults = [f for f in (differs(g, w, figures) for g, w in zip(got, picked)) if f]
+        faults = [f for f in (differs(g, w, figures, tables, text) for g, w in zip(got, picked)) if f]
         if faults:
             why = why or faults[0]
             continue
-        missing = set().union(*(silent(g, w) for g, w in zip(got, picked))) if got else set(DIMENSIONS)
+        missing = set().union(*(silent(g, w, figures) for g, w in zip(got, picked))) if got else set(DIMENSIONS)
         if best is None or len(missing) < len(best):
             best = missing
     if best is None:
         return "wrong", why
     if len(got) < len(want):
         best = best or {"second number"}
-    return ("unproven", ", ".join(sorted(best, key=lambda d: (*DIMENSIONS, d).index(d)))) if best else ("right", "")
+    return ("unproven", ", ".join(sorted(best, key=lambda d: 0 if d == "figure name" else (*DIMENSIONS, d).index(d)))) if best else ("right", "")
 
 
 # reuse: base_walk.verdict has already judged the value (at_once / after); only the scope is added here.
-def outcome(entry: dict, want: list[dict] | None, figures: dict) -> tuple[str, str]:
+def outcome(entry: dict, want: list[dict] | None, figures: dict, tables: list[str]) -> tuple[str, str]:
     """right | wrong | unproven | without_number. A wrong number at once or after the click is wrong."""
     once, after = entry["at_once"], entry["after"]
     if once not in ("right", "wrong", "refused", "asked") or after not in ("", "right", "wrong", "refused") \
@@ -111,12 +143,13 @@ def outcome(entry: dict, want: list[dict] | None, figures: dict) -> tuple[str, s
         return "without_number", ""
     if want is None:
         return "wrong", "a number where none can be given"
-    return scope(stated(entry), want, figures)
+    text = (entry.get("said_after") if entry.get("after") else entry.get("said")) or ""
+    return scope(stated(entry), want, figures, tables, text)
 
 
 # reuse: base_walk.Base.step writes one entry per step (step, failed, clicks); this only reads them.
-def steps_of(body: dict, manifest: dict, reasons: list[str]) -> tuple[int | None, bool]:
-    """(admin clicks with opened sections, every step is there)."""
+def steps_of(body: dict, manifest: dict, reasons: list[str]) -> tuple[int | None, int | None, bool]:
+    """(admin clicks with the sections used, without them, every step is there)."""
     found = {str(s.get("step")): s for s in body.get("steps") or []}
     whole = True
     for spec in [{"step": manifest["setup_step"], "name": "setup"}, *manifest["steps"]]:
@@ -131,15 +164,16 @@ def steps_of(body: dict, manifest: dict, reasons: list[str]) -> tuple[int | None
     counted = [found.get(n) or {} for n in manifest["click_steps"]]
     if not all(type(s.get("clicks")) is int for s in counted):
         reasons.append("admin clicks: not counted for every step")
-        return None, whole
+        return None, None, whole
     clicks = sum(s["clicks"] for s in counted)
     named = all(type(s.get("sections_opened")) is int for s in counted)
     total = clicks + sum(s["sections_opened"] for s in counted) if named else clicks
     if not named:
         reasons.append(f"admin clicks: opened sections are not counted by the walk (at least {clicks} clicks)")
     if total > manifest["most_admin_clicks"]:
-        reasons.append(f"{total} admin clicks, at most {manifest['most_admin_clicks']} allowed")
-    return total, whole
+        reasons.append(f"{total} admin clicks ({clicks} without sections), "
+                       f"at most {manifest['most_admin_clicks']} allowed")
+    return total, clicks, whole
 
 
 # reuse: base_walk.Base.ask_one writes "seconds" per answer; median and slowest are the bars of CORE/TARGET80-DESIGN2.md.
@@ -194,7 +228,7 @@ def judge_file(path: Path, body: dict, manifest: dict) -> tuple[dict, list[str],
             reasons.append(f"update: {len(updates)} of {manifest['update_answers']} answers after an update")
             measured = False
         asked += [("update", e, business["update_expected"]) for e in updates]
-        result["clicks"], whole = steps_of(body, manifest, reasons)
+        result["clicks"], result["clicks_without_sections"], whole = steps_of(body, manifest, reasons)
         measured = measured and whole
         beside = path.with_name("results.json")
         try:
@@ -211,10 +245,13 @@ def judge_file(path: Path, body: dict, manifest: dict) -> tuple[dict, list[str],
             reasons.append("results.json beside the result is missing or cannot be read")
     bad: dict[str, dict[str, list[str]]] = {}
     answers: dict[str, dict[str, int]] = {}
+    value_right = result.setdefault("value_right", {})  # information, no bar
     for label, entry, want in asked:
         entries.append(entry)
+        if isinstance(entry, dict):
+            value_right[label] = value_right.get(label, 0) + ("right" in (entry.get("at_once"), entry.get("after")))
         try:
-            kind, why = outcome(entry, want, business["figures"])
+            kind, why = outcome(entry, want, business["figures"], business["tables"])
         except (KeyError, TypeError, ValueError, AttributeError):
             kind, why = "unreadable", "no readable verdict"
         counts = answers.setdefault(label, dict.fromkeys(
@@ -298,9 +335,13 @@ def table(said: dict) -> str:
         for label, c in r["answers"].items():
             lines.append(f"{r['business']} | {r['source']} | {label} | {c['right']} | {c['wrong']} | {c['unproven']} | "
                          f"{c['without_number']}")
+        for label, c in r["answers"].items():
+            lines.append(f"{r['business']} | {r['source']} | {label} | value right after a click: "
+                         f"{r['value_right'].get(label, 0)} of {sum(c.values())} (information)")
     for r in said["results"]:
         if "clicks" in r:
-            lines.append(f"{r['source']}: {r['clicks']} admin clicks; answer median {r['median']} s, slowest {r['slowest']} s; "
+            lines.append(f"{r['business']}, {r['source']}: {r['clicks_without_sections']} admin clicks without sections, "
+                         f"{r['clicks']} with them; answer median {r['median']} s, slowest {r['slowest']} s; "
                          f"AI model {r['model']}, layer version {r['layer_version'] or 'not named'}")
     if said["reasons"]:
         lines += ["", "Why not:"] + [f"- {r}" for r in said["reasons"]]

@@ -60,6 +60,13 @@ SHOWN = """a => ({
 SIGNS = {"\u2260": "!=", "\u2264": "<=", "\u2265": ">=", "<": "<", ">": ">"}  # catalogue.COMPARISONS, as shown
 CLICKS = """(() => {
   const tell = kind => window.walkDid && window.walkDid(kind);
+  // a section the walk opened itself counts only when something inside it is used, once per page visit
+  const used = t => { const own = t.closest('summary');
+    for (let d = t.closest('details'); d; d = d.parentElement && d.parentElement.closest('details'))
+      if (d.dataset.walkOpened && !d.dataset.walkUsed && !(own && own.parentElement === d)) { d.dataset.walkUsed = '1'; tell('sections'); } };
+  addEventListener('input', e => used(e.target), true);
+  addEventListener('change', e => used(e.target), true);
+  addEventListener('click', e => { if (e.isTrusted && e.target.closest('a,button,input,select,textarea,summary,label')) used(e.target); }, true);
   addEventListener('click', e => { if (e.isTrusted && e.target.closest('a,button,input[type=checkbox],input[type=radio],summary,label')) tell('click'); }, true);
   addEventListener('change', e => { const t = e.target; if (t.tagName === 'SELECT') tell('click');
     else if (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && !['checkbox','radio','hidden'].includes(t.type))) tell('typed'); }, true);
@@ -255,7 +262,7 @@ class Base(rl.Live):
         self.confirm = False  # the settings as they are delivered
         self.business = business(company)
         self.company, self.company_tables = cc_a, self.business["tables"]()
-        self.counts = {"click": 0, "typed": 0, "sections": 0}
+        self.counts = {"click": 0, "typed": 0, "sections": 0, "opened": 0}
         self.line: list[dict] = []
         self.transcript: list[str] = []
         self.results: dict = {"source": source, "model": size, "steps": self.line, "admin_questions": 0, "rounds": {},
@@ -277,12 +284,14 @@ class Base(rl.Live):
         return page
 
     def count_sections(self, page) -> None:
-        """Every place of the walk (and of the ways it inherits) that opens all folded sections at once is counted here."""
+        """Every place of the walk (and of the ways it inherits) that opens all folded sections at once is seen here: the
+        sections it opens are marked, CLICKS counts those that are then used."""
         open_all = page.eval_on_selector_all
 
         def counted(selector, *rest):
             if selector == "details":
-                self.counts["sections"] += page.locator("details:not([open])").count()
+                self.counts["opened"] += page.locator("details:not([open])").count()
+                open_all("details:not([open])", "els => els.forEach(e => e.dataset.walkOpened = '1')")
             return open_all(selector, *rest)
 
         page.eval_on_selector_all = counted
@@ -296,7 +305,10 @@ class Base(rl.Live):
         finally:
             entry = {"step": number, "name": name, "failed": self.red()[reds:], "clicks": self.counts["click"] - before["click"],
                      "typed": self.counts["typed"] - before["typed"],
-                     "sections_opened": self.counts["sections"] - before["sections"], "questions": self.results["admin_questions"] - asked,
+                     "sections_opened": self.counts["sections"] - before["sections"],
+                     "sections_opened_unused": self.counts["opened"] - before["opened"]
+                     - (self.counts["sections"] - before["sections"]),
+                    "questions": self.results["admin_questions"] - asked,
                      "minutes": round((time.monotonic() - began) / 60, 1)}
             self.line.append(entry)
             print("STEPRESULT " + json.dumps(entry), flush=True)
