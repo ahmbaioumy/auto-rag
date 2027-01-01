@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "content_sha256": "7082f620b1f5589e2647397576c83c3591c1539faccfb31834f7dc762da12d27",
+  "content_sha256": "c1520a1284ece20bf546d7653787f104ed864ad576351bfed8f30a4eb8e10c8b",
   "hash_source": "scan",
   "dialect": "sqlite",
   "tables": [
@@ -4145,7 +4145,8 @@
           "declared_type_name": null,
           "type_inferred": false,
           "type_inference_mixed": false,
-          "type_inference_shares": {}
+          "type_inference_shares": {},
+          "few_only": true
         }
       ],
       "primary_key": [

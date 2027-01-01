@@ -118,14 +118,28 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
 
 
+def _once(found: Any, t: Callable[..., str]) -> list[tuple[str, str]]:
+    """(name, reason in plain words) of what is left out; what the copy and the layer both list stands once."""
+    held: list[tuple[str, str]] = []
+    for _kind, name, reason in found:
+        if any(name == other or name.endswith("." + other) for other, _why in held):
+            continue
+        if reason.endswith("binary_value"):
+            reason = t("BUILD-REVIEW-LEFT-BINARY")
+        elif reason.startswith("private:"):
+            reason = t("BUILD-REVIEW-LEFT-PRIVATE")
+        held.append((name, reason))
+    return held
+
+
 def _not_in_layer(found: Mapping[str, Any], t: Callable[..., str]) -> str:
     """What the published layer lists as left out, with the reason, and its rule texts; both closed until opened."""
     body = ""
-    if found.get("left_out"):
+    left = _once(found.get("left_out") or (), t)
+    if left:
         body += '<details><summary>{}</summary><ul>{}</ul></details>'.format(
-            _say(t, "BUILD-REVIEW-LAYER-LEFT-OUT", count=len(found["left_out"])),
-            "".join("<li><strong>{}</strong>: {}</li>".format(_e(name), _e(reason))
-                    for _kind, name, reason in found["left_out"]))
+            _say(t, "BUILD-REVIEW-LAYER-LEFT-OUT", count=len(left)),
+            "".join("<li><strong>{}</strong>: {}</li>".format(_e(name), _e(reason)) for name, reason in left))
     if found.get("rules"):
         body += '<details><summary>{}</summary>{}</details>'.format(
             _say(t, "BUILD-REVIEW-LAYER-RULES", count=len(found["rules"])),

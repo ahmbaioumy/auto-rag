@@ -2302,6 +2302,8 @@ BUILD-REVIEW-PUBLISHED: "Published. Questions in the chat are now answered from 
 BUILD-REVIEW-PUBLISHED-TEXT: "Published. Questions in the chat are now answered from these documents."
 BUILD-REVIEW-LAYER-LEFT-OUT: "Left out, and why ({count})"
 BUILD-REVIEW-LAYER-RULES: "Rules, not calculated ({count})"
+BUILD-REVIEW-LEFT-BINARY: "It holds files or pictures, not values."
+BUILD-REVIEW-LEFT-PRIVATE: "Kept private. See \"Columns kept private\"."
 BUILD-REVIEW-CONFIRM-FIGURES: "Confirm the figures"
 BUILD-REVIEW-MENU: "Questions"
 BUILD-REVIEW-OWN-CODE: "What \"{code}\" means"

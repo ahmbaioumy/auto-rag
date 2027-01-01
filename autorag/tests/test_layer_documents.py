@@ -218,9 +218,13 @@ def test_rule_texts_of_a_database_are_passages_and_what_is_left_out_is_listed(tm
 
     words = lambda key, **values: str(app.svc.get_message(key, **values))  # noqa: E731
     state = service.overview()
-    state["layer"]["left_out"] = [("column", "job.secret", "kept for the test")]
+    state["layer"]["left_out"] = [("column", "job.secret", "kept for the test"), ("column", "job.photo", "binary_value"),
+                                  ("column", "main.job.photo", "private: binary_value"),
+                                  ("column", "main.job.mail", "private: email")]
     page = build_review_view.page(state, words, "token")
-    assert "Left out, and why (1)" in page and "job.secret" in page and "kept for the test" in page, page
+    assert "Left out, and why (3)" in page and "job.secret" in page and "kept for the test" in page, page
+    assert "binary_value" not in page and "private:" not in page, page
+    assert "files or pictures" in page and "Kept private" in page, page
     assert "Rules, not calculated" in page and "SUM(ring)" in page, page
 
 

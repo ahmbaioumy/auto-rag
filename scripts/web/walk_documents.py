@@ -10,6 +10,7 @@ import json
 import os
 import secrets
 import shutil
+import sqlite3
 import sys
 import tempfile
 import time
@@ -36,6 +37,46 @@ class ReadsText(wb.Scripted):
         items = schema["$defs"]["TextItem"]["properties"]["item"]["enum"]
         return {"parsed": {"version": "1.0", "slice": schema["properties"]["slice"]["enum"][0],
                            "items": [{"item": i, "statements": []} for i in items], "remaining": []}}
+
+
+def left_out_and_rules(pages: wb.Pages, url: str, database: Path) -> None:
+    """A small database with a view and a column of pictures joins the files; after Publish the page lists what is left
+    out, and why, and the rule texts."""
+    with contextlib.closing(sqlite3.connect(database)) as db:
+        db.execute("CREATE TABLE tool (tool_id INTEGER PRIMARY KEY, tool_name TEXT NOT NULL, shelf TEXT NOT NULL, "
+                   "photo BLOB)")
+        db.executemany("INSERT INTO tool VALUES (?,?,?,?)",
+                       [(n, f"Tool {n}", f"Shelf {n % 4}", b"x") for n in range(1, 61)])
+        db.execute("CREATE VIEW v_tool_count AS SELECT COUNT(*) AS tools FROM tool")
+        db.commit()
+    page = pages.page
+    wb.connect(pages, url, "tools", database)
+    page.goto(url + "/admin/data")
+    consent = page.locator("form[action='/admin/sources/storage-consent'] button")
+    if consent.count():
+        pages.press(consent)
+    build = page.locator("form[action='/admin/sources/build'] button")
+    if build.count():
+        pages.press(build)
+    began = time.monotonic()
+    while page.locator("form[action='/admin/sources/stop']").count() or \
+            not page.locator(f"main a[href='{wb.PATH}']").count():
+        if time.monotonic() - began > 600:
+            raise RuntimeError("the second build did not end: " + page.locator("main").inner_text()[:800])
+        time.sleep(2)
+        page.goto(url + "/admin/data")
+    page.goto(url + wb.PATH)
+    for button in ("BUILD-REVIEW-FINISH", "BUILD-REVIEW-PUBLISH"):
+        found = page.get_by_role("button", name=rs.text(button), exact=True)
+        if found.count():
+            pages.press(found)
+    page.eval_on_selector_all("main details", "els => els.forEach(e => e.open = true)")
+    pages.look("left-out-and-rules", own=False)
+    said = page.locator("main").inner_text()
+    print("LEFT OUT PAGE " + " ".join(said.split())[:900], flush=True)
+    for wanted in ("Left out, and why", "tool.photo", "v_tool_count"):
+        if wanted not in said:
+            pages.finding("left-out", f"the published page does not show {wanted}")
 
 
 def main(out_arg: str) -> int:
@@ -143,6 +184,7 @@ def main(out_arg: str) -> int:
                 pages.look(f"chat-{name.split('.')[0]}", own=False)
                 if figure not in said or name not in said:
                     pages.finding(f"chat-{name}", "the passage with its file is not shown")
+            left_out_and_rules(pages, url, work / "tools.sqlite")
             browser.close()
         print(f"FINDINGS {len(pages.findings)}", flush=True)
         (out / "findings.txt").write_text("\n".join(pages.findings) + "\n", encoding="utf-8")
