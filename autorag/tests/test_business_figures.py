@@ -101,7 +101,8 @@ def _proposed(world: _World) -> tuple[Any, list[bf.Record], dict[str, bf.Approve
         asked.append(text)
         return {"figures": REPLIES.get(table, [])}
 
-    specs = bf.propose(build, [DOCUMENT], ask, world.say, limits=LIMITS, total_words=WORDS, values=world.values)
+    specs = bf.propose(build, [DOCUMENT], ask, world.say, limits=LIMITS, total_words=WORDS, values=world.values,
+                       read=world.read)
     records = bf.merge([], specs)
     figures = bf.compile_figures(build, records, world.say, total_words=WORDS, values=world.values)
     return build, records, {f.name: f for f in figures}
@@ -114,7 +115,47 @@ def _approve(world: _World, names: list[str]) -> tuple[Any, list[bf.Record]]:
     return world.model(), bf.stored_records(world.store)
 
 
+WRITTEN = ("handbook", "work per job = hours / job_id, ratio of sums, hours.\n"
+                       "share in time = in_time / (offered - short).\n"
+                       "Volume. Arrived = offered - short\n"
+                       "busy = sum of offered\n"
+                       "level = 100 * in_time\n"
+                       "odd = nothing_here / offered")
+
+
 class Figures(unittest.TestCase):
+    def test_a_formula_written_in_a_document_is_a_figure_without_the_ai(self) -> None:
+        world = _World(self)
+        layer = bf.Layer(world.model())
+        found = {s.name: s for s in bf.written_figures(layer, [WRITTEN], WORDS, world.values, world.read)}
+        self.assertEqual(set(found), {"Work per job", "Share in time", "Arrived"})  # no other form is guessed at
+        self.assertEqual({s.source for s in found.values()}, {"document:handbook"})
+        self.assertEqual((found["Share in time"].unit, found["Work per job"].unit), (bf.PERCENT, "hours"))
+        figures = {f.name: f for f in bf.compile_figures(world.model(), bf.merge([], list(found.values())), world.say,
+                                                           total_words=WORDS, values=world.values)}
+        true = {"Share in time": "SELECT 100.0 * SUM(in_time) / (SUM(offered) - SUM(short)) FROM slots",
+                "Arrived": "SELECT SUM(offered) - SUM(short) FROM slots",
+                "Work per job": "SELECT 1.0 * SUM(hours) / SUM(job_id) FROM jobs"}
+        if figures["Work per job"].blocked:  # a number of a line is never added up
+            true.pop("Work per job")
+        for name, statement in true.items():
+            self.assertEqual((figures[name].blocked, figures[name].question), ("", ""), name)
+            shown, _month = bf.example_value(figures[name], world.model(), world.read)
+            self.assertAlmostEqual(Decimal(shown.replace(" %", "").replace(",", "")), Decimal(str(world.sql(statement))),
+                                   delta=Decimal("0.01"), msg=name)
+
+    def test_things_are_offered_as_a_question_and_word_counts_stand_apart(self) -> None:
+        world = _World(self)
+        build = world.model()
+        layer = bf.Layer(build)
+        self.assertEqual([s.table for s in bf.counted_things(layer, world.say)], ["jobs"])
+        specs = [bf.Spec("Slot names", "x", bf.DIFFERENT, "slots", add=("slot",)),
+                 bf.Spec("Jobs", "x", bf.DIFFERENT, "jobs", add=("job_id",)),
+                 bf.Spec("Lines", "x", bf.ROWS, "jobs")]
+        figures = {f.name: f for f in bf.compile_figures(build, bf.merge([], specs), world.say, total_words=WORDS)}
+        self.assertEqual((figures["Slot names"].extra, figures["Jobs"].extra), (True, False))
+        self.assertEqual((figures["Lines"].alone, figures["Jobs"].alone), (True, False))
+
     def test_unequal_half_hours_give_the_ratio_of_sums(self) -> None:
         world = _World(self)
         build, _records, figures = _proposed(world)

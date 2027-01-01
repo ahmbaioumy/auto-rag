@@ -428,7 +428,7 @@ def _figure_row(found: _Figures, layer: Any, figure: Any) -> dict[str, Any]:
             "dates": [(c, title(c)) for c in figure.dates],
             "splits": list(dict.fromkeys(bf.gm.spoken(dimensions[i].column) for i in figure.split_ids)),
             "source": source, "value": value, "month": month, "state": figure.state, "question": figure.question,
-            "blocked": figure.blocked, "columns": columns, "kind": spec.kind, "kinds": list(bf.KINDS),
+            "blocked": figure.blocked, "extra": figure.extra, "alone": figure.alone, "columns": columns, "kind": spec.kind, "kinds": list(bf.KINDS),
             "units": list(bf.UNITS), "leave": spec.leave_out[0] if spec.leave_out else ("", "")}
 
 
@@ -442,7 +442,8 @@ def _figures_body(ctx: AdminContext, request: Request, ai: Any) -> tuple[str, bo
     rows = [_figure_row(found, layer, figure) for figure in found.compiled()]
     view = {"rows": rows, "state": state.get("state", ""), "done": state.get("done", 0), "total": state.get("total", 0),
             "refresh": ctx.config.engine_setting("sources_admin", "progress_poll")}
-    waiting = view["state"] == "running" or any(r["state"] == bf.WAITING and not r["blocked"] for r in rows)
+    waiting = view["state"] == "running" or any(
+        r["state"] == bf.WAITING and not r["blocked"] and not r["extra"] for r in rows)
     return columns_view.figures_section(view, found.say,
                                         _hidden("csrf_token", request.cookies.get("csrf", ""))), waiting
 

@@ -33,7 +33,7 @@ CARDS = """() => [...document.querySelectorAll('section#figures article.card')].
   const facts = {};
   a.querySelectorAll(':scope > dl > dt').forEach(t => facts[t.textContent] = t.nextElementSibling.textContent);
   const value = a.querySelector(':scope > p > strong');
-  return {id: a.id, name: a.querySelector('h3').textContent, meaning: a.querySelector(':scope > p').textContent,
+  return {id: a.id, extra: !!a.closest('details.bf-extra'), name: a.querySelector('h3').textContent, meaning: a.querySelector(':scope > p').textContent,
           standing: !note ? 'sure' : note.querySelector('strong') ? 'asked' : 'blocked',
           note: note ? note.textContent : '', example: value ? value.parentElement.textContent : '', facts};
 })"""
@@ -309,6 +309,8 @@ class Figures(rf.Flow):
             card["verdict"], card["reference"] = ("right", hit["name"]) if hit else ("wrong", "")
             if hit and card["standing"] != "blocked":
                 matched.add(hit["name"])
+        self.note(extra=sum(c["extra"] for c in cards), to_decide=sum(
+            not c["extra"] and c["standing"] != "blocked" for c in cards))
         missed = [f"{g}: {e['name']}" for g, e in wanted if g != "also_right" and e["name"] not in matched]
         table: dict = {}
         for card in cards:
@@ -342,10 +344,12 @@ class Figures(rf.Flow):
         return sorted(map(list, spec.get("leave_out") or ())) == sorted(entry.get("leave_out") or ())
 
     def decide_figures(self, cards: list[dict]) -> None:
-        """Cross what is wrong, tick what is right: one by one where asked, all at once where the app is sure."""
+        """Cross what is wrong, tick the counts of lines that are right, then the rest in one go."""
         self.bucket = "figures"
         page = self.admin
-        for card in [c for c in cards if c["standing"] != "blocked" and (c["verdict"] == "wrong" or c["standing"] == "asked")]:
+        counted = rs.text("BF-CALC-ROWS").split("{")[0]
+        for card in [c for c in cards if c["standing"] != "blocked" and not c["extra"]
+                     and (c["verdict"] == "wrong" or c["facts"].get(rs.text("BF-HOW"), "").startswith(counted))]:
             state = "closed" if card["verdict"] == "wrong" else "approved"
             form = page.locator(f"article#{card['id']} form[action='/admin/data/figures/decide']").filter(
                 has=page.locator(f"input[name=state][value='{state}']"))
@@ -358,11 +362,11 @@ class Figures(rf.Flow):
         self.picture("4-list-decided")
         self.go(page, "/admin/data")
         left = [c["name"] for c in page.evaluate(CARDS) if c["standing"] != "blocked"]
-        fold = page.locator("section#figures > details > summary")
+        fold = page.locator("section#figures > details:not(.bf-extra) > summary")
         self.ok("the ticked figures stand as confirmed", fold.count() > 0, " | ".join(fold.all_inner_texts()) + str(len(left)))
         if fold.count():
             fold.first.click()
-            change = page.locator("section#figures > details article details > summary")
+            change = page.locator("section#figures > details:not(.bf-extra) article details > summary")
             if change.count():
                 change.first.click()
             self.picture("5-list-opened")
@@ -425,6 +429,8 @@ class Figures(rf.Flow):
             self.hit("form[action='/admin/setup/check'] button", "check the connection", rf.SLOW)
             known = self.sql("SELECT SUM(offered) FROM (" + " UNION ALL ".join(
                 f"SELECT offered FROM {t}" for t in self.company_tables if t.startswith("acd_2026_11")) + ")")[0][0]
+            if not page.locator("#setup-question").count():
+                self.nav("/admin/setup/check")  # the page after the check shows its result only
             self.unfold("#setup-question")
             self.type("#setup-question", NOVEMBER)
             self.type("#known-number", str(known))

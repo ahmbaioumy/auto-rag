@@ -13,6 +13,7 @@ monthly lists of one shape are one table there, the meanings are the approved on
 
 from __future__ import annotations
 
+import ast
 import calendar
 import contextlib
 import dataclasses
@@ -123,6 +124,8 @@ class ApprovedFigure:
     question: str = ""  # the ONE thing the admin should decide, "" = the app is sure
     blocked: str = ""  # why it can not be confirmed
     dates: tuple[str, ...] = ()  # date columns the admin may choose from
+    extra: bool = False  # a side suggestion: kept and listed apart, the admin need not decide it
+    alone: bool = False  # needs its own tick: a count of lines, or a figure that changed since it was confirmed
 
 
 Say = Callable[..., str]  # text catalogue: say(key, **values)
@@ -375,6 +378,7 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
     """Every stored figure checked against the layer as it is now. A column or table that changed since the admin confirmed
     sends only its own figure back to waiting."""
     layer = Layer(build)
+    averaged = {(r.spec.table, r.spec.add[0]) for r in records if r.spec.kind == AVERAGE and r.spec.add}
     out = []
     for record in records:
         spec = record.spec
@@ -408,8 +412,33 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             record.ident, record.version, spec.name, spec.meaning, metric,
             say("BF-GRAIN", one=layer.one(spec.table)) if spec.table in layer.model_tables else "",
             f"{spec.table}.{spec.date}" if spec.date else "", splits, splits,
-            tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated))
+            tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated,
+            state == WAITING and not blocked and _side(spec, layer, averaged),
+            spec.kind == ROWS or bool(changed and record.state == APPROVED)))
     return tuple(out)
+
+
+def _identifies(layer: Layer, table: str, column: str) -> bool:
+    """The column says which thing a line is about (its own number or a link), not a word that describes it."""
+    entry = layer.column(table, column)
+    return entry is not None and (
+        entry.role in (gm.R_ID, gm.R_LINK) or column == layer.own_key(table)
+        or any(k.child_table == table and k.child_column == column for k in layer.build.model.links))
+
+
+def _side(spec: Spec, layer: Layer, averaged: set[tuple[str, str]]) -> bool:
+    """Seldom a business figure, and nobody wrote it down: how many different words a column holds, or a sum of a column
+    that is a score or is better averaged."""
+    if spec.source.startswith(_DOCUMENT) or spec.source == ADMIN or len(spec.add) != 1:
+        return False
+    if spec.kind == DIFFERENT:
+        return not _identifies(layer, spec.table, spec.add[0])
+    if spec.kind != TOTAL or spec.subtract:
+        return False
+    entry = layer.column(spec.table, spec.add[0])
+    proposal = layer.proposals.get(f"{spec.table}.{spec.add[0]}")
+    return entry is not None and (entry.role == gm.R_SCORE or (
+        (spec.table, spec.add[0]) in averaged and proposal is not None and proposal.certainty != gm.CLEAR))
 
 
 def _marks(spec: Spec, layer: Layer) -> tuple[tuple[str, str], ...]:
@@ -616,6 +645,86 @@ def app_figures(layer: Layer, say: Say, total_words: Sequence[str],
     return out
 
 
+def _sides(node: ast.AST) -> tuple[list[str], list[str]] | None:
+    """(names added, names taken off) of a written sum; None = it is more than adding and taking off names."""
+    if isinstance(node, ast.Name):
+        return [node.id], []
+    if not isinstance(node, ast.BinOp) or not isinstance(node.op, (ast.Add, ast.Sub)):
+        return None
+    left, right = _sides(node.left), _sides(node.right)
+    if left is None or right is None:
+        return None
+    add, subtract = (right[0], right[1]) if isinstance(node.op, ast.Add) else (right[1], right[0])
+    return left[0] + add, left[1] + subtract
+
+
+def _is_share(table: str, top: tuple[list[str], list[str]], bottom: tuple[list[str], list[str]], read: Read) -> bool:
+    """True when on every line of the data the upper side is a part of the lower one: then the result is a percentage."""
+
+    def side(found: tuple[list[str], list[str]]) -> str:
+        return " + ".join(f'"{c}"' for c in found[0]) + "".join(f' - "{c}"' for c in found[1])
+
+    statement = 'SELECT COUNT(*), SUM(CASE WHEN ({0}) < 0 OR ({0}) > ({1}) THEN 1 ELSE 0 END) FROM "{2}"'.format(
+        side(top), side(bottom), table.replace(".", '"."'))
+    try:
+        _, rows = read(statement)
+    except sqlite3.Error:
+        return False
+    return bool(rows and rows[0][0] and rows[0][1] == 0)
+
+
+def written_figures(layer: Layer, documents: Sequence[tuple[str, str]], total_words: Sequence[str],
+                    values: Callable[[str, str], Sequence[str]], read: Read | None = None) -> list[Spec]:
+    """The figures an uploaded document writes as "name = formula of column names": the company's own definition, read by
+    the code itself, so it does not depend on the AI proposing it. A line in any other form is left to the AI."""
+    out = []
+    for title, text in documents:
+        for line in text.splitlines():
+            line = " ".join(line.split()).strip("-* ")
+            left, sign, right = line.partition("=")
+            if not sign or left.endswith(("<", ">", "!")) or right.startswith("="):
+                continue
+            name = " ".join(re.sub(r"\([^)]*\)", " ", re.split(r"[.;:]\s", left)[-1]).split()).strip(" :")
+            name = name[:1].upper() + name[1:]
+            cut = re.split(r"[,;]|\.(?:\s|$)", right, maxsplit=1)
+            try:
+                tree = ast.parse(cut[0].strip(), mode="eval").body
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            ratio = isinstance(tree, ast.BinOp) and isinstance(tree.op, ast.Div)
+            top = _sides(tree.left if ratio else tree)
+            bottom = _sides(tree.right) if ratio else ([], [])
+            if not name or top is None or bottom is None:
+                continue
+            used = [c.casefold() for side in (top, bottom) for part in side for c in part]
+            homes = [t for t in layer.table_names() if set(used) <= {c.casefold() for c in layer.columns.get(t, {})}]
+            for table in homes:
+                own = {c.casefold(): c for c in layer.columns[table]}
+                up, down = (([own[c.casefold()] for c in side[0]], [own[c.casefold()] for c in side[1]])
+                            for side in (top, bottom))
+                units = [{u for u in (layer.column(table, c).unit for c in (*side[0], *side[1])) if u}
+                         for side in (up, down)]
+                written = re.findall(r"[a-z]+", " ".join(cut[1:]).casefold())
+                if "%" in line or (ratio and not any(units) and read is not None and _is_share(table, up, down, read)):
+                    unit = PERCENT
+                elif len(units[0]) == 1 and next(iter(units[0])) in UNITS:
+                    unit = next(iter(units[0]))
+                else:
+                    unit = next((w for w in written if w in UNITS and w not in (NUMBER, PERCENT)), NUMBER)
+                spec = Spec(name, line, RATIO if ratio else TOTAL, table, tuple(up[0]), tuple(up[1]), tuple(down[0]),
+                            tuple(down[1]), unit, quoted=line,
+                            # two tables hold these columns: the document does not say which one, so the admin is asked
+                            source=_DOCUMENT + title if len(homes) == 1 else APP)
+                out.append(with_totals_left_out(spec, layer, total_words, values))
+    return out
+
+
+def counted_things(layer: Layer, say: Say) -> list[Spec]:
+    """"How many X" for every list whose lines carry their own number; the admin says whether one line is one X."""
+    return [Spec(say("BF-APP-ROWS", one=layer.one(t)), say("BF-APP-ROWS-MEANS", one=layer.one(t)), ROWS, t, source=APP)
+            for t in layer.table_names() if layer.own_key(t)]
+
+
 def merge(records: Sequence[Record], specs: Sequence[Spec]) -> list[Record]:
     """Stored figures stay as they are; a new calculation is added once; a proposal with a document behind it, or from the
     AI, replaces the app's own words for the same calculation."""
@@ -632,7 +741,8 @@ def merge(records: Sequence[Record], specs: Sequence[Spec]) -> list[Record]:
 
 def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str, Mapping[str, Any], str], Any],
             say: Say, *, limits: Mapping[str, Any], total_words: Sequence[str],
-            values: Callable[[str, str], Sequence[str]], done: Callable[[int, int], None] = lambda *a: None) -> list[Spec]:
+            values: Callable[[str, str], Sequence[str]], done: Callable[[int, int], None] = lambda *a: None,
+            read: Read | None = None) -> list[Spec]:
     """One call of the chosen AI per list that holds something to count. `ask(system name, schema, text)` -> the reply."""
     layer = Layer(build)
     inputs = []
@@ -641,7 +751,8 @@ def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str
         sent = table_input(layer, table, values, int(limits["sample_values"]), lines)
         if sent is not None:
             inputs.append((table, sent))
-    specs = app_figures(layer, say, total_words, values)
+    specs = (written_figures(layer, documents, total_words, values, read) + app_figures(layer, say, total_words, values)
+             + counted_things(layer, say))
     for place, (table, sent) in enumerate(inputs):
         done(place, len(inputs))
         columns = [c["name"] for c in sent["columns"]]
@@ -860,7 +971,7 @@ def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple
 
     try:
         found = propose(build, documents, ask, say, limits=limits, total_words=total_words, values=values_of(read),
-                        done=done)
+                        done=done, read=read)
         state = "partly" if unanswered else "done"
     except Exception:  # noqa: BLE001 - the page says it did not work; the app's own figures stay
         _LOG.warning("business_figures_failed", exc_info=True)

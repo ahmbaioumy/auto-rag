@@ -277,19 +277,27 @@ def figures_section(view: Mapping[str, Any], t: Callable[..., str], guard: str) 
     elif view["state"] in ("failed", "partly"):
         out.append('<p class="notice" role="status">{}</p>'.format(say("BF-" + view["state"].upper())))
     rows = view["rows"]
-    open_ = [r for r in rows if r["state"] == "waiting" and not r["blocked"]]
+    open_ = [r for r in rows if r["state"] == "waiting" and not r["blocked"] and not r["extra"]]
     unsure = [r for r in open_ if r["question"]]
     sure = [r for r in open_ if not r["question"]]
     if view["state"] != "running":  # a half list is not offered for ticking
+        whole = [r for r in open_ if not r["alone"]]
+        if whole:
+            fields = {"i:" + r["id"]: r["shown"] for r in whole}
+            out.append("<p>{}</p>".format(say("BF-ALL-HELP")))
+            out.append('<div class="button-row">{}{}</div>'.format(
+                _button("all", guard, {**fields, "state": "approved"}, _TICK, say("BF-TICK-ALL", n=len(whole)), False),
+                _button("all", guard, {**fields, "state": "closed"}, _CROSS, say("BF-CROSS-ALL", n=len(whole)))))
         if unsure:
             out.append("<h3>{}</h3>".format(say("BF-UNSURE", n=len(unsure))))
             out += [_figure(r, say, t, guard) for r in unsure]
         if sure:
-            fields = {"i:" + r["id"]: r["shown"] for r in sure}
             out.append("<h3>{}</h3>".format(say("BF-READY", n=len(sure))))
-            out.append(_button("all", guard, {**fields, "state": "approved"}, _TICK, say("BF-TICK-ALL", n=len(sure)), False))
-            out.append(_button("all", guard, {**fields, "state": "closed"}, _CROSS, say("BF-CROSS-ALL", n=len(sure))))
             out += [_figure(r, say, t, guard) for r in sure]
+    side = [r for r in rows if r["state"] == "waiting" and r["extra"]]
+    if side and view["state"] != "running":
+        out.append('<details class="bf-extra"><summary>{}</summary>{}</details>'.format(
+            say("BF-EXTRA", n=len(side)), "".join(_figure(r, say, t, guard) for r in side)))
     for key, found in (("BF-CONFIRMED", [r for r in rows if r["state"] == "approved"]),
                        ("BF-BLOCKED", [r for r in rows if r["state"] == "waiting" and r["blocked"]]),
                        ("BF-CLOSED", [r for r in rows if r["state"] == "closed"])):
