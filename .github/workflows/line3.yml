@@ -17,6 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         mode: [sqlite, sqlserver]
+        part: [columns]
     runs-on: windows-2022
     timeout-minutes: 180
     steps:
@@ -35,25 +36,21 @@ jobs:
         if: matrix.mode == 'sqlserver'
         shell: pwsh
         run: ./scripts/sqlserver/setup.ps1 -Port 14330
-      - name: Changed column list
-        shell: pwsh
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-          CORE_REFRESH_SQLSERVER: ${{ matrix.mode == 'sqlserver' && '1' || '' }}
-        run: |
-          python -m pytest -q -rs -s -p no:cacheprovider autorag/tests/test_day_update_columns.py
-          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
-      - name: The daily update and the update service
-        if: ${{ !cancelled() }}
+      - name: Tests of this part
         shell: pwsh
         env:
           PYTHONPATH: ${{ github.workspace }}
           CORE_REFRESH_SQLSERVER: ${{ matrix.mode == 'sqlserver' && '1' || '' }}
           CORE_REFRESH_ROWS: "0"
         run: |
-          $files = @("autorag/tests/test_refresh_wire.py")
-          if ("${{ matrix.mode }}" -eq "sqlite") {
-            $files += Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | ForEach-Object { $_.Path }
+          # chain and topic together are the whole of test_refresh_wire.py (walk2_workflow runs elsewhere)
+          $wire = "autorag/tests/test_refresh_wire.py"
+          $chosen = switch ("${{ matrix.part }}") {
+            "columns" { @("autorag/tests/test_day_update_columns.py") }
+            "chain"   { @("-k", "not (second_topic or time_and_memory or walk2_workflow)", $wire) }
+            "topic"   { @("-k", "second_topic or time_and_memory", $wire) }
+            "service" { @("-k", "not walk2_workflow") + (Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | ForEach-Object { $_.Path }) }
+            "review"  { Get-ChildItem autorag/tests/test_build_*.py, autorag/tests/test_second_build.py, autorag/tests/test_run_update2*.py | ForEach-Object { $_.FullName } }
           }
-          python -m pytest -q -rs -p no:cacheprovider -k "not walk2_workflow" $files
+          python -m pytest -q -rs -p no:cacheprovider $chosen
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }
