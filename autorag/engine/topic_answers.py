@@ -203,7 +203,9 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
             definitions = ",".join(f"{_quote(n)} {f'DECIMAL_SCALED(18,{scale})' if scale and kind == 'INTEGER' else kind}"
                                    for n, kind, scale in columns)
             links = next((e["links"] for e in plain if e.get("topic") and e["name"] == table), ())
-            db.execute(f"CREATE TABLE {_quote(table)} ({definitions}{plain_tables.foreign_keys(links)})")
+            about = next((e["about_topics"].get(table) for e in plain if "about_topics" in e), None)
+            db.execute(f"CREATE TABLE {_quote(table)} ({definitions}{plain_tables.foreign_keys(links)}"
+                       f"{plain_tables.about_mark(about)})")
             names = ",".join(_quote(n) for n, _k, _s in columns)
             db.execute(f"INSERT INTO main.{_quote(table)} ({names}) SELECT {names} FROM src.{_quote(table)} ORDER BY rowid")
             for statement, in db.execute("SELECT sql FROM src.sqlite_master WHERE type='index' AND tbl_name=? AND sql IS NOT NULL",
@@ -216,7 +218,26 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
             db.execute("CREATE TABLE topic_plain (table_name TEXT,column_name TEXT,scale INTEGER)")
             db.executemany("INSERT INTO topic_plain VALUES(?,?,?)", described)
     write_left_out(held, copy_path, plain)
+    write_rules(held, copy_path)
     return topic, held
+
+
+def write_rules(held: Path, copy_path: str | Path) -> None:
+    """The SQL text of views, procedures, functions, triggers and computed columns, as readable passages marked "rule,
+    not calculated" with the object's name. Nothing is calculated from them."""
+    from autorag.engine.report_rules import _lines  # late: report_rules imports the Build, which imports this module
+
+    mark = str(ConfigService().engine_setting("topic_table", "texts")["rule_not_calculated"])
+    with closing(sqlite3.connect(held)) as db, db:
+        db.execute("ATTACH ? AS src", (str(copy_path),))
+        if not db.execute("SELECT 1 FROM src.sqlite_master WHERE name='copy_rules'").fetchone():
+            return
+        closed = {name.rpartition(".")[2] for name, in
+                  db.execute("SELECT name FROM topic_left_out WHERE kind='column'")}
+        db.execute("CREATE TABLE topic_passages (mark TEXT,kind TEXT,object TEXT,body TEXT)")
+        db.executemany("INSERT INTO topic_passages VALUES(?,?,?,?)", [
+            (mark, kind, name, _lines(body, closed)) for kind, name, body in
+            db.execute("SELECT kind,object,body FROM src.copy_rules").fetchall()])
 
 
 def write_left_out(held: Path, copy_path: str | Path, plain: Any) -> None:
@@ -225,7 +246,9 @@ def write_left_out(held: Path, copy_path: str | Path, plain: Any) -> None:
     with closing(sqlite3.connect(held)) as db, db:
         db.execute("ATTACH ? AS src", (str(copy_path),))
         if db.execute("SELECT 1 FROM src.sqlite_master WHERE name='copy_not_copied'").fetchone():
-            found += [("column" if column else "table", f"{source}.{column}" if column else source, reason)
+            found += [("column" if column else "object", f"{source}.{column}" if column else source, reason)
                       for source, column, reason in db.execute("SELECT source_name,column_name,reason FROM src.copy_not_copied")]
+        texts = ConfigService().engine_setting("topic_table", "texts")
         db.execute("CREATE TABLE topic_left_out (kind TEXT,name TEXT,reason TEXT)")
-        db.executemany("INSERT INTO topic_left_out VALUES(?,?,?)", list(dict.fromkeys(found)))
+        db.executemany("INSERT INTO topic_left_out VALUES(?,?,?)", list(dict.fromkeys(
+            (kind, name, str(texts.get(reason, reason))) for kind, name, reason in found)))

@@ -934,9 +934,29 @@ def measure(kind: str, work: Path) -> dict[str, Any]:
     if rules is not None:
         for thing in inventory:
             thing["_rules"] = rules
+    listed_by_the_layer(app, folder, inventory)
     result.update(inventory=inventory, visible=app.visible, notes=app.notes, handed=handed, folder=folder)
     result["results"] = compare(inventory, read_saved(folder), app.visible)
     return result
+
+
+def listed_by_the_layer(app: App, folder: Path, inventory: list[dict]) -> None:
+    """What the published layer itself lists as not in it, or keeps as a rule text, counts as shown with that reason."""
+    for _kind, name, reason in left_out(folder):
+        plain = re.sub(r"\bdbo\.", "", name)
+        for said in (plain, plain.split(" ", 1)[-1] if plain.startswith(("view ", "trigger ")) else plain):
+            app.hide_reason(said, f"listed in the layer: {reason}")
+        if name.startswith("procedure, function, trigger"):  # what the sign-in cannot even see is named once for all
+            for thing in inventory:
+                if thing["kind"] == "sql_text" and thing["name"].split(" ")[0].endswith(("procedure", "function", "trigger")):
+                    app.hide_reason(thing["name"], f"listed in the layer: {reason}")
+    held = folder / "topic_facts.sqlite"
+    if held.is_file():
+        with closing(sqlite3.connect(held)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_passages'").fetchone():
+                for mark, kind, name in db.execute("SELECT mark,kind,object FROM topic_passages"):
+                    if kind == "view":
+                        app.hide_reason(re.sub(r"\bdbo\.", "", name), f"its SQL is kept as: {mark}")
 
 
 def sql_server(app: App, sources: Path) -> list[dict]:

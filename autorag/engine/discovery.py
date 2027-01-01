@@ -456,6 +456,7 @@ def sqlserver_catalog_statements(
     }
 
 
+_ABOUT = re.compile(r"/\*autorag-about (\{.*?\})\*/", re.DOTALL)  # written by `plain_tables.about_mark`
 _SQL_NOISE = re.compile(r"--[^\n]*|/\*.*?\*/|'(?:[^']|'')*'", re.DOTALL)  # comments and text literals
 _SQL_NAME = r'(?:\[(?:[^\]]|\]\])*\]|"(?:[^"]|"")*"|[^\W\d][\w$#@]*)'
 _REMOTE_ROWSET = re.compile(r"\b(?:OPENQUERY|OPENROWSET|OPENDATASOURCE)\b", re.IGNORECASE)
@@ -793,6 +794,12 @@ class _Scanner:
                 o = _Obj(schema, obj.name, obj.kind, definition=obj.sql if obj.kind == "view" else None)
                 raw.objects.append(o)
                 key = (schema, obj.name)
+                about = _ABOUT.search(obj.sql or "") if obj.kind == "table" else None
+                if about:  # the source's descriptions, which the publish kept in the table's definition
+                    said = json.loads(about.group(1))
+                    o.comment = said.get("table") or None
+                    raw.column_comments.update({(schema, obj.name, column): text
+                                                for column, text in said.get("columns", {}).items()})
                 raw.columns[key] = call(reader.list_columns, obj.name, schema)
                 if obj.kind != "table":
                     continue

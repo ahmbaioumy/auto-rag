@@ -175,3 +175,81 @@ def test_computed_columns_of_a_database_file_come_in(generated):
     with closing(sqlite3.connect(folder / "topic.sqlite")) as db:
         assert db.execute("SELECT SUM(total_seconds), SUM(long_job) FROM job").fetchone() == (
             sum(n % 9 + n % 200 for n in range(1, 301)), sum(n % 200 > 100 for n in range(1, 301)))
+
+
+# ---- 5 and 6: the source's descriptions and the SQL text of its rules --------------------------------------------------
+
+def passages(folder: Path) -> list[tuple[str, str, str, str]]:
+    with closing(sqlite3.connect(folder / "topic_facts.sqlite")) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_passages'").fetchone():
+            return []
+        return db.execute("SELECT mark,kind,object,body FROM topic_passages").fetchall()
+
+
+def test_view_trigger_and_computed_column_text_are_kept_as_rules_not_calculated(generated):
+    _app, folder = generated
+    held = {(kind, name): (mark, body) for mark, kind, name, body in passages(folder)}
+    assert {mark for mark, _body in held.values()} == {"rule, not calculated"}
+    assert "SUM(ring)" in held["view", "v_ring"][1]
+    assert "DELETE FROM job" in held["trigger", "tr_job"][1]
+    assert "ring + talk" in held["computed column", "job.total_seconds"][1]
+
+
+def test_the_descriptions_a_source_gives_reach_the_text_handed_to_the_ai(tmp_path, monkeypatch):
+    from autorag.engine.sql_connector import ReadOnlySqlConnector
+
+    def read_about(self, *, schema, table):
+        if table != "call":
+            return {"table": None, "columns": {}, "left_out": []}
+        return {"table": "One line for every call.", "columns": {"seconds": "Seconds spoken */ with the caller."},
+                "left_out": []}
+
+    monkeypatch.setattr(ReadOnlySqlConnector, "read_about", read_about)
+    folder = published_folder(built(tmp_path / "app", small_database(tmp_path / "shop.sqlite", SHOP)), tmp_path)
+    cards = (folder / "cards.txt").read_text(encoding="utf-8")
+    assert "One line for every call." in cards and "Seconds spoken */ with the caller." in cards, cards
+
+
+# ---- on a SQL Server (the GitHub runner's own) --------------------------------------------------------------------------
+
+def server_measure(work: Path, monkeypatch, *, sees_definitions: bool):
+    if not checker.os.environ.get("CORECHECK_SQL_PORT"):
+        pytest.skip("needs the SQL Server of the GitHub runner")
+    import sqlsrv
+
+    if sees_definitions:
+        loaded = sqlsrv.load
+
+        def load(path, database):
+            loaded(path, database)
+            sqlsrv._admin(f"GRANT VIEW DEFINITION TO {sqlsrv.READER};", database)  # noqa: SLF001
+
+        monkeypatch.setattr(sqlsrv, "load", load)
+    return checker.measure("sql_server", work)
+
+
+def found(result: dict, kind: str) -> dict[str, str]:
+    return {r["name"]: r["status"] for r in result["results"] if r["kind"] == kind}
+
+
+def test_sql_server_amounts_descriptions_and_rule_texts(tmp_path, monkeypatch):
+    result = server_measure(tmp_path, monkeypatch, sees_definitions=True)
+    columns = found(result, "column")
+    assert columns["call.call_cost"] == columns["call.total_seconds"] == columns["queue.queue_name"] == "in"
+    folder = result["folder"]
+    assert sum(column_values(folder, "call_cost")) == sum(
+        Decimal(str(round(0.5 + (n % 37) * 0.25, 2))) for n in range(1, 601))
+    cards = (folder / "cards.txt").read_text(encoding="utf-8")
+    assert "One line for every call that reached a queue." in cards
+    assert "Seconds the caller waited before an answer." in cards
+    names = {(kind, name) for _mark, kind, name, _body in passages(folder)}
+    assert {("view", "dbo.v_answered_calls"), ("procedure", "dbo.p_calls_of_queue"), ("function", "dbo.f_minutes"),
+            ("computed column", "dbo.call.total_seconds")} <= names
+
+
+def test_sql_server_names_what_the_sign_in_cannot_read(tmp_path, monkeypatch):
+    result = server_measure(tmp_path, monkeypatch, sees_definitions=False)
+    listed = {(kind, name): reason for kind, name, reason in checker.left_out(result["folder"])}
+    assert "cannot read" in listed["column", "dbo.call.total_seconds"]
+    assert ("object", "view dbo.v_answered_calls") in listed
+    assert ("object", "procedure, function, trigger (any not listed here)") in listed
