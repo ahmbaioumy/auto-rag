@@ -1,0 +1,11 @@
+{"models": ["8b"],
+ "think": {"8b": 512, "14b": 512},
+ "size": 8, "minutes": 62,
+ "runs": {
+  "all": {"repairs": "assert,item,default,cover", "on": ["t60-contact", "t60-repairs", "t116-contact", "t116-hire"]},
+  "base": {"repairs": "", "on": ["t116-contact", "t116-hire"]},
+  "assert": {"repairs": "assert", "on": ["t60-contact", "t60-repairs", "t116-contact", "t116-hire"]},
+  "item": {"repairs": "item", "on": ["t60-contact", "t116-contact", "t116-hire"]},
+  "default": {"repairs": "default", "on": ["t60-contact", "t60-repairs"]},
+  "cover": {"repairs": "cover", "on": ["t116-contact", "t116-hire"]}
+ }}

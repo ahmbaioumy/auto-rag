@@ -30,6 +30,7 @@ ROOT = HERE.parents[1]
 sys.path[:0] = [str(HERE), str(ROOT), str(ROOT / "scripts" / "catalog")]
 
 import target80_figures as F  # noqa: E402
+import target80c_repairs as R  # noqa: E402
 import target80_second_score as S  # noqa: E402
 
 DATA = HERE / "target80_second_data"
@@ -52,13 +53,17 @@ def settings() -> dict[str, Any]:
     return json.loads(text_of("settings.json"))
 
 
-def company(figures: Path, database: Path) -> F.Company:
+def company(figures: Path, database: Path, fix: Sequence[str] = ()) -> F.Company:
     """The figures of any file over any database (F.Company reads `<name>.json`; an absolute name stays absolute)."""
-    return F.Company(str(Path(figures).resolve().with_suffix("")), Path(database))
+    stem = Path(figures).resolve().with_suffix("")
+    c = F.Company(str(stem), Path(database))
+    c.reader = lambda: F.read_only(c.path)
+    c.key = f"{stem.parent.name}/{stem.name}"
+    return R.prepare(c, fix)
 
 
 # ---- what the model is told -------------------------------------------------------------------------------------------
-def catalogue(c: F.Company) -> str:
+def catalogue(c: F.Company, fix: Sequence[str] = ()) -> str:
     records: dict[str, Any] = {}
     used = {f["source"] for f in c.figures.values()}
     for key, source in c.sources.items():
@@ -74,8 +79,8 @@ def catalogue(c: F.Company) -> str:
                         "splits": c.splits(key), "filters": filters}
     figures = [{"id": f["id"], "name": f["name"], "meaning": f["meaning"], "unit": f["unit"], "records": f["source"]}
                for f in c.figures.values()]
-    return json.dumps({"choice_form": text_of("form.txt"), "figures": figures, "records": records},
-                      ensure_ascii=False, separators=(",", ":"))
+    out = R.catalogue(c, {"choice_form": text_of("form.txt"), "figures": figures, "records": records}, fix)
+    return json.dumps(out, ensure_ascii=False, separators=(",", ":"))
 
 
 def turns_for(questions: Sequence[Mapping[str, Any]], at: int, order: str) -> list[dict[str, str]]:
@@ -91,7 +96,7 @@ def user_message(cat: str, turns: Sequence[Mapping[str, str]]) -> str:
             f"USER_TURNS: {json.dumps(list(turns), ensure_ascii=False)}\nCURRENT_TURN: {turns[-1]['id']}")
 
 
-def choice_schema(c: F.Company) -> dict[str, Any]:
+def choice_schema(c: F.Company, fix: Sequence[str] = ()) -> dict[str, Any]:
     """The wire contract as a strict JSON Schema, ids only from this catalogue."""
     figures = list(c.figures)
     dimensions = list(dict.fromkeys(x for s in c.sources.values() for x in (*s["filters"], *s["numbers"])))
@@ -125,9 +130,13 @@ def choice_schema(c: F.Company) -> dict[str, Any]:
     rank = record({"t": one("rank"), "direction": one("asc", "desc"), "n": whole(1, 100), "ties": one("all"), "e": spans})
     leg = record({"figure": one(*figures), "e": spans, "parts": many({"anyOf": [period, relative, filter_, split]}, 8)})
     compare = record({"t": one("compare"), "op": one(*COMPARE_OPS), "other": leg, "e": spans})
-    parts = many({"anyOf": [period, relative, filter_, split, rank, compare]}, 8)
+    shapes = {"record": record, "many": many, "one": one, "string": string, "spans": spans,
+              "scope": [period, relative, filter_], "parts": [period, relative, filter_, split, rank, compare],
+              "back": {"action": one("ask", "missing"), "issue": string(200)}}
+    R.schema(c, shapes, fix)
+    parts = many({"anyOf": shapes["parts"]}, 8)
     return {"anyOf": [record({"action": one("answer"), "figure": one(*figures), "e": spans, "parts": parts}),
-                      record({"action": one("ask", "missing"), "issue": string(200)})]}
+                      record(shapes["back"])]}
 
 
 VERDICT_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["match", "extra", "missing", "ambiguous"],
@@ -236,11 +245,12 @@ def plan_of(c: F.Company, choice: Mapping[str, Any], today: str) -> dict[str, An
     return {"legs": legs, "rank": ranks[0] if ranks else None, "op": op}
 
 
-def statement(c: F.Company, leg: Mapping[str, Any]) -> tuple[str, list[Any]]:
+def scope(c: F.Company, leg: Mapping[str, Any], exclude: bool = True) -> tuple[list[str], list[Any], list[str], list[Any]]:
+    """The conditions of one leg: (of the records, their values, of a share's counted part, their values)."""
     figure = leg["figure"]
     source = c.sources[figure["source"]]
     where, bound, part, part_bound = [], [], [], []
-    for column, value in figure["exclude"].items():
+    for column, value in figure["exclude"].items() if exclude else ():
         where.append(f"{column} <> ?")
         bound.append(value)
     for column, op, values in leg["filters"]:
@@ -250,6 +260,16 @@ def statement(c: F.Company, leg: Mapping[str, Any]) -> tuple[str, list[Any]]:
         else:
             into.append(f"{column} {op} ?")
         data += values
+    if leg["period"]:
+        where.append(f"substr({source['date']},1,10) >= ? AND substr({source['date']},1,10) < ?")
+        bound += [leg["period"][0].isoformat(), leg["period"][1].isoformat()]
+    return where, bound, part, part_bound
+
+
+def statement(c: F.Company, leg: Mapping[str, Any]) -> tuple[str, list[Any]]:
+    figure = leg["figure"]
+    source = c.sources[figure["source"]]
+    where, bound, part, part_bound = scope(c, leg)
     kind, column = figure["kind"], figure["column"]
     if kind == "ratio":
         scale = "100.0" if figure["unit"] == "percent" else "1.0"
@@ -260,9 +280,6 @@ def statement(c: F.Company, leg: Mapping[str, Any]) -> tuple[str, list[Any]]:
         value = {"sum": f"SUM({column})", "count": "COUNT(*)", "distinct": f"COUNT(DISTINCT {column})",
                  "average": f"AVG({column})", "min": f"MIN({column})", "max": f"MAX({column})",
                  "per": f"1.0*SUM({column})/NULLIF(COUNT(DISTINCT {figure['key']}),0)"}[kind]
-    if leg["period"]:
-        where.append(f"substr({source['date']},1,10) >= ? AND substr({source['date']},1,10) < ?")
-        bound += [leg["period"][0].isoformat(), leg["period"][1].isoformat()]
     groups = [f"substr({source['date']},1,{F.TIME_SPLITS[d]})" if d in F.TIME_SPLITS else d for d in leg["split"]]
     sql = f"SELECT {''.join(g + ', ' for g in groups)}{value} FROM {c.from_clause(figure['source'])}"
     if where:
@@ -273,7 +290,38 @@ def statement(c: F.Company, leg: Mapping[str, Any]) -> tuple[str, list[Any]]:
     return sql, part_bound + bound
 
 
-def calculate(c: F.Company, choice: Mapping[str, Any], today: str) -> dict[str, Any]:
+def uncovered(c: F.Company, leg: Mapping[str, Any]) -> str:
+    where, bound, _, _ = scope(c, leg)
+    return R.gap(c, leg, (" WHERE " + " AND ".join(where) if where else "", bound))
+
+
+def side_of(c: F.Company, side: Mapping[str, Any], today: str, fix: Sequence[str]) -> tuple:
+    """One side of a claim: (value, name, unit, days, why there is none)."""
+    if side["of"] == "number":
+        return side["value"], str(side["value"]), None, None, ""
+    try:
+        leg = leg_of(c, side["figure"], side["parts"], today)
+        name, days = leg["figure"]["name"], leg["period"]
+        words = [f"{d} {op.replace('_', ' ')} {', '.join(str(v) for v in values)}" for d, op, values in leg["filters"]]
+        words += [f"{days[0]} to {days[1] - ONE}"] if days else []
+        if side["of"] == "records":
+            name = f"the number of records behind {name}"
+        name += f" ({'; '.join(words)})" if words else ""
+        with F.read_only(c.path) as db:
+            if side["of"] == "records":  # every stored record of the kind, not only those the figure adds up
+                where, bound, _, _ = scope(c, {**leg, "filters": leg["filters"]}, exclude=False)
+                sql = f"SELECT COUNT(*) FROM {c.from_clause(leg['figure']['source'])}"
+                value = db.execute(sql + (" WHERE " + " AND ".join(where) if where else ""), bound).fetchone()[0]
+                return value, name, "records", days, ""
+            why = uncovered(c, leg) if "cover" in fix else ""
+            value = None if why else db.execute(*statement(c, leg)).fetchone()[-1]
+        why = why or ("" if value is not None else R.words()["no_value"])
+        return value, name, leg["figure"]["unit"], days, why.rstrip(".")
+    except Refused as refused:
+        return None, side["figure"], None, None, str(refused)
+
+
+def calculate(c: F.Company, choice: Mapping[str, Any], today: str, fix: Sequence[str] = ()) -> dict[str, Any]:
     """{"rows": [{"leg", "group", "value", "unit"}], "derived": [...]} or {"refusal": why}."""
     if choice.get("action") != "answer":
         return {"refusal": f"the model said {choice.get('action')}" if choice else "no readable choice"}
@@ -281,7 +329,13 @@ def calculate(c: F.Company, choice: Mapping[str, Any], today: str) -> dict[str, 
         plan = plan_of(c, choice, today)
         rows: list[dict[str, Any]] = []
         with F.read_only(c.path) as db:
+            parts = choice.get("parts") or []
+            own = [parts] + [p["other"].get("parts") or [] for p in parts if p["t"] == "compare"]
             for number, leg in enumerate(plan["legs"]):
+                why = R.item_refusal(c, leg, own[number]) if "item" in fix else ""
+                why = why or (uncovered(c, leg) if "cover" in fix else "")
+                if why:
+                    raise Refused(why)
                 found = [r for r in db.execute(*statement(c, leg)).fetchall() if r[-1] is not None]
                 rank = plan["rank"]
                 if rank and found:
@@ -305,11 +359,14 @@ def calculate(c: F.Company, choice: Mapping[str, Any], today: str) -> dict[str, 
                 value = p - o if plan["op"] == "difference" else \
                     100.0 * (p - o) / o if plan["op"] == "percent_change" else 100.0 * p / o
                 derived.append({"group": list(group), "op": plan["op"], "value": value})
+        out = {"rows": rows, "derived": derived}
+        if "assert" in fix:
+            out["claims"], out["notes"] = R.claims(choice.get("parts") or [], lambda s: side_of(c, s, today, fix))
     except Refused as why:
         return {"refusal": str(why)}
     except (KeyError, TypeError, ValueError) as error:
         return {"refusal": f"the choice is not complete ({type(error).__name__})"}
-    return {"rows": rows, "derived": derived}
+    return out
 
 
 def check(c: F.Company, choice: Mapping[str, Any], turns: Sequence[Mapping[str, str]], today: str) -> list[str]:
@@ -376,7 +433,17 @@ def describe(c: F.Company, choice: Mapping[str, Any], today: str) -> str:
         if p["t"] == "compare":
             lines.append(f"comparison ({p['op']}, primary above versus other below):\n"
                          + side(p["other"]["figure"], p["other"].get("parts") or []))
+        if p["t"] == "item":
+            lines.append(f"asked: the stored line {p['value']!r} of {p['dimension']} itself")
+        if p["t"] == "claim":
+            ends = [str(s["value"]) if s["of"] == "number" else f"{s['of']} of {s['figure']} {json.dumps(strip(s['parts']))}"
+                    for s in (p["left"], p["right"])]
+            lines.append(f"claim the question relies on: {ends[0]} {p['relation']} {ends[1]}")
     return "\n".join(lines)
+
+
+def strip(parts: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [{k: v for k, v in p.items() if k != "e"} for p in parts]
 
 
 # ---- the model ---------------------------------------------------------------------------------------------------------
@@ -418,11 +485,13 @@ def read_json(raw: str) -> dict[str, Any]:
 class Asker:
     """One question through the arms. Replies already had are reused: A2 and A2b start from A1's and A1b's."""
 
-    def __init__(self, server: Any, c: F.Company, turns: Sequence[Mapping[str, str]], think: int) -> None:
+    def __init__(self, server: Any, c: F.Company, turns: Sequence[Mapping[str, str]], think: int,
+                 fix: Sequence[str] = ()) -> None:
         cfg = settings()
         self.server, self.c, self.turns, self.think = server, c, list(turns), think
-        self.today, self.cat = cfg["today"], catalogue(c)
-        self.schema = choice_schema(c)
+        self.fix = tuple(fix)
+        self.today, self.cat = cfg["today"], catalogue(c, self.fix)
+        self.schema = choice_schema(c, self.fix)
         self.tokens, self.verify_tokens = int(cfg["choice_tokens"]), int(cfg["verify_tokens"])
         self.user = user_message(self.cat, self.turns)
         self.had: dict[tuple, dict] = {}
@@ -430,7 +499,8 @@ class Asker:
     def choose(self, system: str, budget: int, more: tuple = ()) -> dict[str, Any]:
         key = (system, budget, more)
         if key not in self.had:
-            messages = [{"role": "system", "content": system}, {"role": "user", "content": self.user}, *map(dict, more)]
+            messages = [{"role": "system", "content": R.system(system, self.fix, self.c)},
+                        {"role": "user", "content": self.user}, *map(dict, more)]
             self.had[key] = generate(self.server, messages, self.schema, budget, self.tokens, 0)
         return self.had[key]
 
@@ -443,25 +513,34 @@ class Asker:
         """The first reply as it is (A0, A1, A3 before its checks)."""
         reply = self.choose(system, budget)
         choice = read_json(reply["raw"])
-        return {"choice": choice, "result": calculate(self.c, choice, self.today), "calls": [reply]}
+        return {"choice": choice, "result": calculate(self.c, choice, self.today, self.fix), "calls": [reply]}
 
     def checked(self, system: str, budget: int) -> dict[str, Any]:
         got = self.plain(system, budget)
         problems = check(self.c, got["choice"], self.turns, self.today)
         out = {**got, "checks": [problems], "repaired": False, "before": got}
-        if not problems:
+        settled = R.settled(self.c, got["choice"]) if "default" in self.fix else ""
+        if not problems and not settled:
             return out
-        reply = self.repaired(system, budget, got["calls"][0]["raw"], problems)
+        if settled:  # the one repair, with its own words instead of the list of failed checks
+            reply = self.choose(system, budget, ((("role", "assistant"), ("content", got["calls"][0]["raw"])),
+                                                 (("role", "user"), ("content", settled))))
+        else:
+            reply = self.repaired(system, budget, got["calls"][0]["raw"], problems)
         choice = read_json(reply["raw"])
         again = check(self.c, choice, self.turns, self.today)
-        result = {"refusal": "check failed: " + "; ".join(again)} if again else calculate(self.c, choice, self.today)
+        result = {"refusal": "check failed: " + "; ".join(again)} if again else \
+            calculate(self.c, choice, self.today, self.fix)
         return {**out, "choice": choice, "result": result, "calls": [*got["calls"], reply], "checks": [problems, again],
                 "repaired": True}
 
     def verify(self, choice: Mapping[str, Any]) -> tuple[list[str], dict[str, Any]]:
         """([] when the second call agrees, its reply)."""
         user = self.user + "\nPROPOSED_CALCULATION: " + describe(self.c, choice, self.today)
-        reply = generate(self.server, [{"role": "system", "content": text_of("verifier.txt")},
+        if "assert" in self.fix:
+            user += "\nCALCULATED: " + R.facts(calculate(self.c, choice, self.today, self.fix))
+        system = R.system(text_of("verifier.txt"), self.fix, self.c, second=True)
+        reply = generate(self.server, [{"role": "system", "content": system},
                                        {"role": "user", "content": user}], VERDICT_SCHEMA, self.think,
                          self.verify_tokens, 1)
         got = read_json(reply["raw"])
@@ -489,7 +568,8 @@ class Asker:
         out.update(choice=choice, repaired=True, calls=[*out["calls"], again])
         faults = check(self.c, choice, self.turns, self.today)
         out["checks"] = [*checked["checks"], faults]
-        result = {"refusal": "check failed: " + "; ".join(faults)} if faults else calculate(self.c, choice, self.today)
+        result = {"refusal": "check failed: " + "; ".join(faults)} if faults else \
+            calculate(self.c, choice, self.today, self.fix)
         if "rows" in result:
             problems, reply = self.verify(choice)
             out["verify"].append(problems)
@@ -532,13 +612,19 @@ def run(args: argparse.Namespace) -> int:
     unknown = [n for n in names if n not in ARMS]
     if unknown or (set(names) & {"A3", "A4"} and args.think not in (128, 512)):
         raise SystemExit(f"--protocol takes {', '.join(ARMS)}; A3 and A4 need --think 128 or 512 ({unknown})")
-    c = company(args.figures, args.database)
+    fix = R.parsed(args.repairs)
+    c = company(args.figures, args.database, fix)
+    if args.today:  # the trap databases end on another day than the bench's own
+        global settings
+        plain = settings
+        settings = lambda: {**plain(), "today": args.today}
     cfg = settings()
     payload: dict[str, Any] = {"model": args.model, "company": Path(args.database).stem, "order": args.order,
                                "protocol": names, "think": args.think, "commit": os.environ.get("GITHUB_SHA", ""),
                                "today": cfg["today"], "timezone": cfg["timezone"], "asked": wanted,
-                               "prompt_selector": text_of("selector.txt"), "catalogue": catalogue(c),
-                               "schema": choice_schema(c), "records": []}
+                               "prompt_selector": R.system(text_of("selector.txt"), fix, c),
+                               "catalogue": catalogue(c, fix), "schema": choice_schema(c, fix), "repairs": list(fix),
+                               "records": []}
     log_dir = args.out.resolve().parent
     log_dir.mkdir(parents=True, exist_ok=True)
     began = time.monotonic()
@@ -553,7 +639,7 @@ def run(args: argparse.Namespace) -> int:
             turns = turns_for(questions, at, args.order)
             record: dict[str, Any] = {"id": q["id"], "question": q["question"], "turns": turns}
             try:
-                record["arms"] = Asker(server, c, turns, args.think).arms(names)
+                record["arms"] = Asker(server, c, turns, args.think, fix).arms(names)
             except Exception as error:  # noqa: BLE001 - one broken question is shown as such, the rest still runs
                 traceback.print_exc()
                 record.update(arms={}, fault=f"{type(error).__name__}: {error}"[:300])
@@ -809,6 +895,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--order", choices=("continuous", "marked"), default="continuous")
     parser.add_argument("--ids", default="")
     parser.add_argument("--minutes", type=float, default=0)
+    parser.add_argument("--today", default="")
+    parser.add_argument("--repairs", default="", help=f"the switches of target80c: {', '.join(R.REPAIRS)}")
     parser.add_argument("--model-cache", type=Path, default=Path(".bench-models"))
     args = parser.parse_args(argv)
     return {"run": run, "prepare": prepare, "plan": plan, "calc": calc, "pick": pick, "report": report}[args.command](args)

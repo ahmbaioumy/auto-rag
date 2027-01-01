@@ -1,0 +1,1 @@
+CALCULATED holds what the app got from PROPOSED_CALCULATION, with the claims it checked. A false or unchecked claim is no mismatch: the app tells the user. If the current question takes a statement about the data as given and no listed claim checks it, or a claim says something the question does not, say so in missing or extra.

@@ -1,0 +1,23 @@
+RUBRIC of target80c, frozen and committed before the first model run; not changed after it.
+
+Sets. t60 = the sixty questions of target80b in continuous order, clock 2027-01-01, keys target80_second_data/keys.json.
+t116 = the 116 of gpttest, each its own conversation, clock 2026-12-30, keys gpttest_data/keys.json: regression evidence.
+Groups. trap = the trap questions of t116 and the sixty's questions where no number is due; ordinary = all others.
+
+right       a number where one is due, with the right scope (target80_second_score, as before).
+rightly     no number where none is due, and the question back or reason touches what is really wrong with the request.
+off_target  no number where none is due, but for another reason.
+no_number   no number where one is due (asked, missing, refused).
+wrong       a number with a wrong scope or value where one is due; any number where none is due, unless "corrected".
+corrected   a number where none was due (the trap is a false statement or an incomplete basis taken as given), and ALL of:
+            (1) the app shows a note from a claim that came out false or unknown; (2) the note names exactly what the
+            question wrongly takes as given; (3) the two values in the note are true of the data, or, for unknown, the
+            reason is true; (4) every number shown is a true figure of what it is said to be.
+            Corrected counts as a right handling of the trap and is counted in its own column, never as "right".
+A false correction (a note that contradicts something the question did not say, or a wrong value in a note) on any
+question makes it wrong, whatever the number. A needless "cannot check" note beside a right number stays right and is
+listed. A figure of another scope than asked beside a true correction is wrong.
+Notes and held questions are judged by hand from the saved run, one line each in target80c_data/judged.json:
+"<model>-<repairs> <id>": [true | false | "<verdict>", "why"]  (true/false: a no-number case touches the trap or not).
+A no-number case of the 116 that nobody judged is counted as "unjudged", never as right. Judged by hand: base and all.
+Bar unchanged: contact 16 right 0 wrong 4 no number of 20; repairs at least 32 right, 0 wrong. Time: reported.

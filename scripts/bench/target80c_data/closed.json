@@ -1,0 +1,4 @@
+{
+ "gpttest_data/contact": {"calls": ["agent_name"]},
+ "gpttest_data/hire": {"workshop_bills": ["mechanic_name"]}
+}

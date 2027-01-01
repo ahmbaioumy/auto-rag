@@ -1,0 +1,9 @@
+{
+ "target80_data/contact": [
+  {"id": "calls", "concept": "calls, call volume", "figure": "offered-calls", "definition": "calls (volume) = sum of offered"}
+ ],
+ "target80_data/repairs": [
+  {"id": "hours", "concept": "hours", "figure": "job-hours", "definition": "hours worked on jobs (sum of hours)"},
+  {"id": "pieces", "concept": "pieces", "figure": "pieces", "definition": "pieces fitted (sum of pieces)"}
+ ]
+}

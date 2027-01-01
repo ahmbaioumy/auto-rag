@@ -1,0 +1,1 @@
+A figure adds up its records and leaves out what never_counted names. If the request is for one of those stored lines itself, add an item part; do not answer it with the figure.

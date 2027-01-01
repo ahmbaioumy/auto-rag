@@ -1,0 +1,1 @@
+When the current question takes a statement about the data as given (a direction of change, that every or no record meets a condition, a stated value), add one claim part for it, in the direction the question states it, even if you doubt it. The app checks it. A plain request or a what-if takes nothing as given.

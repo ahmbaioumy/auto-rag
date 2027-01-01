@@ -1,0 +1,1 @@
+Item = {t:"item", dimension:ID, value:string, e:Span[]} // one more kind of part: the request is for a stored line that the figure's never_counted names, not for the figure itself

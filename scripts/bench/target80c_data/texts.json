@@ -1,0 +1,12 @@
+{
+ "relations": {"eq": "equal to", "ne": "different from", "lt": "lower than", "le": "at most", "gt": "higher than", "ge": "at least"},
+ "false": "That is not so: {left} is {left_value} and {right} is {right_value}, so it is not {relation} it.",
+ "unknown": "I cannot check that {left} is {relation} {right}: {why}.",
+ "periods": "the two sides are not over the same days",
+ "units": "the two sides have different units",
+ "no_value": "there is no figure for it",
+ "gap": "{name}: no {column} is stored for {months}, so no figure is given for the whole period.",
+ "item_many": "There are {count} stored lines called \"{value}\" for one date. Which one do you mean?",
+ "item_one": "A stored \"{value}\" line is not part of {name}, so {name} does not answer this.",
+ "settled": "The question back is already settled by the company's own definition \"{definition}\": {concept} means the figure {figure}, unless the words of the request themselves name another one. Return one complete Choice for the original user request."
+}

@@ -1,0 +1,2 @@
+Claim = {t:"claim", left:Side, relation:"eq"|"ne"|"lt"|"le"|"gt"|"ge", right:Side, e:Span[]} // one more kind of part
+Side = {of:"number", value:number} | {of:"figure"|"records", figure:ID, parts:(Period|Relative|Filter)[]}   // "records": how many stored records of that figure's kind fit the parts

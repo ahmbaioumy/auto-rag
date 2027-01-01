@@ -1,0 +1,113 @@
+# target80c: the repairs of the AI part, measured on the bench (scripts/bench/target80c.py). Only ci/target80c*.
+name: target80c
+on:
+  push:
+    branches: ['ci/target80c**']
+permissions:
+  contents: read
+concurrency:
+  group: target80c-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  PYTHONDONTWRITEBYTECODE: '1'
+  PYTHONUTF8: '1'
+  PYTHONPATH: ${{ github.workspace }}
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    outputs:
+      jobs: ${{ steps.plan.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - name: Install pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Tests
+        shell: bash
+        run: python -m unittest -v scripts.bench.test_target80c scripts.bench.test_target80_second scripts.bench.test_target80
+      - name: Every key can be said as a choice and gives the key SQL's figures
+        shell: bash
+        run: python -u scripts/bench/target80_second.py calc --out target80c-out
+      - name: The report can be built from nothing
+        shell: bash
+        run: |
+          mkdir -p empty
+          python -u scripts/bench/target80c.py report --runs empty --out target80c-empty
+      - id: plan
+        shell: bash
+        run: python -u scripts/bench/target80c.py plan
+  run:
+    needs: check
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 80
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        include: ${{ fromJSON(needs.check.outputs.jobs) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - name: Install pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: .bench-models
+          key: bench-model-b13269-${{ matrix.model }}
+      - name: Run
+        timeout-minutes: 70
+        shell: bash
+        run: |
+          python -u scripts/bench/target80c.py prepare --set ${{ matrix.set }} --company ${{ matrix.company }} --out work
+          python -u scripts/bench/target80_second.py run --database work/${{ matrix.database }}.sqlite \
+            --figures scripts/bench/${{ matrix.figures }} --questions work/questions-${{ matrix.database }}.json \
+            --out target80c-out/run-${{ matrix.name }}.json --model ${{ matrix.model }} --order ${{ matrix.order }} \
+            --ids ${{ matrix.ids }} --protocol A4 --think ${{ matrix.think }} --minutes ${{ matrix.minutes }} \
+            --repairs "${{ matrix.repairs }}" --today "${{ matrix.today }}" --model-cache .bench-models
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: run-${{ matrix.name }}
+          path: |
+            target80c-out/*.json
+            target80c-out/*.log
+          retention-days: 14
+          if-no-files-found: ignore
+  report:
+    needs: [check, run]
+    if: ${{ !cancelled() && needs.check.result == 'success' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with: {path: all, pattern: run-*}
+      - shell: bash
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
+          python -u scripts/bench/target80c.py report --runs all --out target80c-report
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: target80c-report
+          path: target80c-report
+          retention-days: 14
