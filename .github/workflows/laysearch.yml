@@ -58,6 +58,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
           if ($LASTEXITCODE -ne 0) { throw "install failed" }
+      - name: Only what the app itself may have (its model loader refuses beside a network client library)
+        shell: bash
+        run: python -m pip uninstall -y httpx httpcore urllib3
       - name: Measure
         shell: bash
         run: python -u scripts/bench/layer_search_measure.py run --model ${{ matrix.model }} --out laysearch-out
