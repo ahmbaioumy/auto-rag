@@ -13,6 +13,7 @@ from pathlib import Path
 from statistics import median
 
 from autorag.engine.build_connect import Repeats
+from autorag.engine.copy_writer import exact_keeping
 from autorag.engine.mapped_relation import copy_layout
 
 SAMPLE_NUMBERS = 500
@@ -96,6 +97,16 @@ class SqlFacts:
             return tuple(float(row[0]) for row in found or ())
         except (ValueError, TypeError):
             return ()
+
+    def kept_as(self, table_id, column_id) -> tuple[str, int] | None:
+        """`copy_writer.exact_keeping` over every stored value of one column; None when its values may not be read."""
+        if column_id in self.private:
+            return None
+        found = self._ask(table_id, lambda c: f"SELECT DISTINCT {c[column_id]} FROM {{table}} WHERE {c[column_id]} IS NOT NULL")
+        try:
+            return None if found is None else exact_keeping(row[0] for row in found)
+        except ArithmeticError:
+            return None
 
     def unique_share(self, table_id, column_id):
         if not self.countable(column_id):

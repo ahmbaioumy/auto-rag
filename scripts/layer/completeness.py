@@ -67,7 +67,6 @@ PLACES = {
     "generated": ("autorag/engine/sql_connector.py", "rows = self._pragma(\"table_info\", schema, table)"),
     "decimal": ("autorag/engine/sql_package_adapter.py", "precision=precision, scale=meta.scale if precision is not None"),
     "topic_key": ("autorag/engine/topic_answers.py", "definitions = \",\".join(f\"{_quote(n)}"),
-    "crash": ("autorag/engine/report_rules.py", "\"build:\" + column_key("),
     "title": ("autorag/engine/layer_publish.py", "layer = dataclasses.replace(reading(ident"),
 }
 
@@ -358,6 +357,17 @@ def count_code(path: Path) -> list[dict]:
 
 
 # ----- 2 the layer, as it is saved ---------------------------------------------------------------------------------------
+
+def left_out(folder: Path) -> list[tuple[str, str, str]]:
+    """What the published layer lists as not in it: (kind, name, reason)."""
+    held = folder / "topic_facts.sqlite"
+    if not held.is_file():
+        return []
+    with closing(sqlite3.connect(held)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_left_out'").fetchone():
+            return []
+        return [tuple(row) for row in db.execute("SELECT kind,name,reason FROM topic_left_out")]
+
 
 def dump_sqlite(path: Path) -> list[str]:
     found: list[str] = []
@@ -806,15 +816,7 @@ def approve_rules(app: App, path: Path) -> list[dict]:
     if not rules.add({path.name: path.read_bytes()}):
         app.notes.append(f"the report-rules page does not take {path.suffix} files")
         return []
-    try:
-        overview = rules.overview("ann")
-    except NameError as error:  # measured as shipped first; the measurement then goes on to see what would be kept
-        from autorag.engine.sensitive import column_key
-
-        app.notes.append(f"AS SHIPPED THE REPORT-RULES PAGE CRASHES ({error}; {place('crash')}): no rule can be approved. "
-                         "The figures below were taken with the missing name supplied inside the checker only")
-        report_rules.column_key = column_key
-        overview = rules.overview("ann")
+    overview = rules.overview("ann")
     asked: set[str] = set()
     for _turn in range(5):
         links = [i["link"] for r in overview.get("reports", ()) for i in r["items"] if i["link"] and i["link"] not in asked]
@@ -831,7 +833,7 @@ def approve_rules(app: App, path: Path) -> list[dict]:
     for one in shown:
         if one["state"] not in ("approved", "in_chat"):
             app.hide_reason(one["name"], f"report-rules page: {one['state']} {one['why']}".strip())
-    extra = {report_rules.FILE: rules.payload("ann")}
+    extra = rules.extras("ann")
     app.served = layer_publish.publish_run(app.data, svc=app.svc, store=app.store, egress=app.egress, actor="admin",
                                            audit=app.audit, extra=extra)
     return json.loads(extra[report_rules.FILE].decode("utf-8"))
@@ -932,9 +934,29 @@ def measure(kind: str, work: Path) -> dict[str, Any]:
     if rules is not None:
         for thing in inventory:
             thing["_rules"] = rules
+    listed_by_the_layer(app, folder, inventory)
     result.update(inventory=inventory, visible=app.visible, notes=app.notes, handed=handed, folder=folder)
     result["results"] = compare(inventory, read_saved(folder), app.visible)
     return result
+
+
+def listed_by_the_layer(app: App, folder: Path, inventory: list[dict]) -> None:
+    """What the published layer itself lists as not in it, or keeps as a rule text, counts as shown with that reason."""
+    for _kind, name, reason in left_out(folder):
+        plain = re.sub(r"\bdbo\.", "", name)
+        for said in (plain, plain.split(" ", 1)[-1] if plain.startswith(("view ", "trigger ")) else plain):
+            app.hide_reason(said, f"listed in the layer: {reason}")
+        if name.startswith("procedure, function, trigger"):  # what the sign-in cannot even see is named once for all
+            for thing in inventory:
+                if thing["kind"] == "sql_text" and thing["name"].split(" ")[0].endswith(("procedure", "function", "trigger")):
+                    app.hide_reason(thing["name"], f"listed in the layer: {reason}")
+    held = folder / "topic_facts.sqlite"
+    if held.is_file():
+        with closing(sqlite3.connect(held)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_passages'").fetchone():
+                for mark, kind, name in db.execute("SELECT mark,kind,object FROM topic_passages"):
+                    if kind == "view":
+                        app.hide_reason(re.sub(r"\bdbo\.", "", name), f"its SQL is kept as: {mark}")
 
 
 def sql_server(app: App, sources: Path) -> list[dict]:

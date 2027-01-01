@@ -431,6 +431,26 @@ _COPY_CATALOGUE_SQL = (
     "LEFT JOIN sys.types b ON b.user_type_id=c.system_type_id "
     "WHERE s.name=:schema AND o.name=:table AND o.type='U' ORDER BY c.column_id"
 )
+_ABOUT_SQL = (
+    "SELECT c.name AS nm, CONVERT(nvarchar(4000), ep.value) AS txt FROM sys.extended_properties ep "
+    "JOIN sys.objects o ON o.object_id=ep.major_id JOIN sys.schemas s ON s.schema_id=o.schema_id "
+    "LEFT JOIN sys.columns c ON c.object_id=ep.major_id AND c.column_id=ep.minor_id "
+    "WHERE ep.class=1 AND ep.name=:prop AND s.name=:schema AND o.name=:table"
+)
+_COMPUTED_SQL = (
+    "SELECT c.name AS nm, c.definition AS def FROM sys.computed_columns c JOIN sys.objects o ON o.object_id=c.object_id "
+    "JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE s.name=:schema AND o.name=:table"
+)
+_RULES_SQL = (
+    "SELECT s.name AS sch, o.name AS nm, RTRIM(o.type) AS typ, m.definition AS def FROM sys.objects o "
+    "JOIN sys.schemas s ON s.schema_id=o.schema_id LEFT JOIN sys.sql_modules m ON m.object_id=o.object_id "
+    "WHERE o.is_ms_shipped=0 AND o.type IN ('V','P','FN','IF','TF','TR') "
+    "UNION ALL SELECT s.name, o.name + '.' + c.name, 'CC', c.definition FROM sys.computed_columns c "
+    "JOIN sys.objects o ON o.object_id=c.object_id JOIN sys.schemas s ON s.schema_id=o.schema_id WHERE o.is_ms_shipped=0"
+)
+_DEFINITIONS_SEEN_SQL = "SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'VIEW DEFINITION') AS seen"
+_RULE_KINDS = {"V": "view", "P": "procedure", "FN": "function", "IF": "function", "TF": "function", "TR": "trigger",
+               "CC": "computed column"}
 
 # Types that Python cannot hold exactly are turned into text by the server, with every digit (time has 7 places,
 # Python has 6).
@@ -1196,6 +1216,73 @@ class ReadOnlySqlConnector:
         self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"table": table})
         return {"catalogue": catalogue, "table_native_key": table_native}
 
+    def _fixed_tds(self, statement: str, names: tuple[str, ...], values: dict[str, Any]) -> list[dict[str, Any]]:
+        """One fixed catalogue SELECT of this file over a verified read-only connection."""
+        with self._executor._open_connection(float(self._config.get("sources.query_timeout_sec"))) as connection:
+            self._executor._verify_connection(connection)
+            self._egress_guard.ensure_healthy()
+            cursor = connection.cursor()
+            try:
+                cursor.execute(bind_named_params(statement, names), values)
+                heads = tuple(str(item[0]) for item in (cursor.description or ()))
+                return [dict(zip(heads, row)) for row in cursor.fetchall()]
+            finally:
+                cursor.close()
+
+    def read_about(self, *, schema: str, table: str) -> dict[str, Any]:
+        """What the source says about one allowlisted table: its description, those of its columns, and the computed
+        columns the app does not read, each with the key of its reason. A database file has none of these."""
+        self._copy_guard(schema, table)
+        about: dict[str, Any] = {"table": None, "columns": {}, "left_out": []}
+        if not isinstance(self._executor, TdsReadOnlyExecutor):
+            return about
+        from autorag.engine.discovery import _QUALIFIED_CALL, _SQL_NOISE  # late: discovery imports this module
+
+        place = {"schema": schema, "table": table}
+        prop = str(self._config_service.engine_setting("discovery_catalog", "comment_property_name"))
+        for row in self._fixed_tds(_ABOUT_SQL, ("prop", "schema", "table"), {"prop": prop, **place}):
+            if row["nm"] is None:
+                about["table"] = str(row["txt"])
+            else:
+                about["columns"][str(row["nm"])] = str(row["txt"])
+        for row in self._fixed_tds(_COMPUTED_SQL, ("schema", "table"), place):
+            if row["def"] is None:
+                about["left_out"].append((str(row["nm"]), "computed_unreadable"))
+            elif _QUALIFIED_CALL.search(_SQL_NOISE.sub(" ", str(row["def"]))):
+                about["left_out"].append((str(row["nm"]), "computed_function"))
+        self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"table": table})
+        return about
+
+    def read_rules(self) -> list[tuple[str, str, str | None]]:
+        """(kind, object name, SQL text) of the views, procedures, functions, triggers and computed columns the database
+        shows this sign-in. Text None: the object is there, its text is not readable. Nothing is run or calculated."""
+        self._egress_guard.ensure_healthy()
+        if not self._connection_verified:
+            raise ConnectorSecurityError(self._config_service.get_message("MSG-SQL-07", error_type="verification_required"))
+        found: list[tuple[str, str, str | None]] = []
+        if isinstance(self._executor, TdsReadOnlyExecutor):
+            for row in self._fixed_tds(_RULES_SQL, (), {}):
+                found.append((_RULE_KINDS[str(row["typ"])], f"{row['sch']}.{row['nm']}",
+                              None if row["def"] is None else str(row["def"])))
+            if not self._fixed_tds(_DEFINITIONS_SEEN_SQL, (), {})[0]["seen"]:
+                found.append(("procedure, function, trigger", "(any not listed here)", None))
+        else:
+            allowed = {str(value).casefold().rpartition(".")[2] for value in self._allowed_tables}
+            with self._executor._engine.connect() as connection:
+                for kind, name, body in connection.exec_driver_sql(
+                        "SELECT type, name, sql FROM sqlite_master WHERE type IN ('table', 'view', 'trigger') "
+                        "AND name NOT LIKE 'sqlite_%'").fetchall():
+                    if kind != "table":
+                        found.append((str(kind), str(name), body))
+                    elif str(name).casefold() in allowed:
+                        quoted = '"' + str(name).replace('"', '""') + '"'
+                        found += [("computed column", f"{name}.{row[1]}", body) for row in
+                                  connection.exec_driver_sql("PRAGMA table_xinfo(" + quoted + ")").fetchall()
+                                  if row[-1] in (2, 3)]
+        self._egress_guard.ensure_healthy()
+        self._audit(kind="sql_catalogue_read", rule_id="CORE-DB-02", details={"rules": len(found)})
+        return found
+
     def stream_table(
         self,
         *,
@@ -1474,7 +1561,8 @@ class SqliteCatalogReader:
         return [CatalogObject(schema, str(r["name"]), str(r["type"]), r["sql"]) for r in rows]
 
     def list_columns(self, table: str, schema: str = "main") -> list[CatalogColumn]:
-        rows = self._pragma("table_info", schema, table)
+        # table_xinfo also names the computed (generated) columns; `hidden` 1 is a virtual table's own inner column
+        rows = [r for r in self._pragma("table_xinfo", schema, table) if int(r.get("hidden") or 0) != 1]
         return [
             CatalogColumn(
                 str(r["name"]),

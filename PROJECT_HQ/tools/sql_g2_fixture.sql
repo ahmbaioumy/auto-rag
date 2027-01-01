@@ -91,6 +91,7 @@ CREATE TABLE [dbo].[audit_note] (
     [note_id] INT NOT NULL,
     [event_id] INT NOT NULL,
     [note_text] NVARCHAR(200) NOT NULL,
+    [shelf_tag] NVARCHAR(200) NULL,
     CONSTRAINT [pk_audit_note] PRIMARY KEY ([note_id])
 );
 
