@@ -115,7 +115,7 @@ def _admin_decisions(world: Any) -> None:
     from autorag.engine import answer_model as am
     from autorag.tests import test_run_measures as trm
 
-    page = app_main.AdminKnowledge(world.store, world.source, world.svc)
+    page = app_main.AdminKnowledge(world.store, trm.SRC, world.svc)
     page.confirm(page.review("admin")["fingerprint"])
     snapshot = kb.read_structure(world.store, world.store.active_generation(), trm.SRC)
     for table in snapshot.tables:

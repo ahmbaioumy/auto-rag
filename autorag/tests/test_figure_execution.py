@@ -36,7 +36,7 @@ def _db(path: Path) -> Path:
     with contextlib.closing(sqlite3.connect(path)) as conn, conn:
         conn.execute("CREATE TABLE slots (day DATE NOT NULL, queue_name TEXT NOT NULL, offered INTEGER NOT NULL, "
                      "in_time INTEGER NOT NULL, short INTEGER NOT NULL)")
-        conn.execute("CREATE TABLE plan_lines (day DATE NOT NULL, queue_name TEXT NOT NULL, planned INTEGER NOT NULL)")
+        conn.execute("CREATE TABLE plan_lines (day DATE NOT NULL, line_name TEXT NOT NULL, planned INTEGER NOT NULL)")
         rows, plan = [], []
         start = dt.date(2026, 2, 1)
         for number in range((dt.date(2026, 4, 2) - start).days):
@@ -78,7 +78,7 @@ SPECS = (
     bf.Spec("Served", "offered less short", bf.TOTAL, "slots", add=("offered",), subtract=("short",), date="day",
             source=bf.ADMIN),
     bf.Spec("Planned", "planned work", bf.TOTAL, "plan_lines", add=("planned",), date="day",
-            leave_out=(("queue_name", "TOTAL"),), source=bf.ADMIN),
+            leave_out=(("line_name", "TOTAL"),), source=bf.ADMIN),
 )
 
 
@@ -195,9 +195,9 @@ class Execution(unittest.TestCase):
                   "SELECT SUM(offered) FROM slots WHERE queue_name IN ('Amber', 'Cedar')")
         self.same(self.run_choice(self.choice("Service level", MAR, _filter(dim, "not_in", "Amber", "Cedar"))),
                   f"SELECT {LEVEL} FROM slots WHERE day LIKE '2026-03%' AND queue_name NOT IN ('Amber', 'Cedar')")
-        plan = self.dimension("plan_lines", "queue_name")
+        plan = self.dimension("plan_lines", "line_name")
         self.same(self.run_choice(self.choice("Planned", _filter(plan, "not_in", "Amber"))),
-                  "SELECT SUM(planned) FROM plan_lines WHERE queue_name NOT IN ('Amber', 'TOTAL')")
+                  "SELECT SUM(planned) FROM plan_lines WHERE line_name NOT IN ('Amber', 'TOTAL')")
         self.refused(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Nowhere"))), "CAT-VALUE")
 
     def test_number_conditions_and_two_of_them_on_one_column(self) -> None:
@@ -224,9 +224,9 @@ class Execution(unittest.TestCase):
                   f"SELECT queue_name, {LEVEL} FROM slots WHERE day LIKE '2026-03%' GROUP BY 1 ORDER BY 2 LIMIT 1")
 
     def test_ties_at_the_last_place_are_all_shown(self) -> None:
-        plan = self.dimension("plan_lines", "queue_name")
+        plan = self.dimension("plan_lines", "line_name")
         result = self.run_choice(self.choice("Planned", _period("2026-02-01", "2026-02-11"), _split("day"), _rank("desc", 2)))
-        true = self.sql("SELECT day, SUM(planned) FROM plan_lines WHERE day < '2026-02-11' AND queue_name <> 'TOTAL' "
+        true = self.sql("SELECT day, SUM(planned) FROM plan_lines WHERE day < '2026-02-11' AND line_name <> 'TOTAL' "
                         "GROUP BY day ORDER BY 2 DESC")
         cut = true[1][1]
         self.assertGreater(len([r for r in true if r[1] >= cut]), 2)  # the data has a tie
@@ -235,7 +235,7 @@ class Execution(unittest.TestCase):
 
     def test_values_difference_change_and_percent_of_another_figure(self) -> None:
         offered = "SELECT SUM(offered) FROM slots WHERE day LIKE '2026-03%'"
-        planned = "SELECT SUM(planned) FROM plan_lines WHERE day LIKE '2026-03%' AND queue_name <> 'TOTAL'"
+        planned = "SELECT SUM(planned) FROM plan_lines WHERE day LIKE '2026-03%' AND line_name <> 'TOTAL'"
         (a,), = self.sql(offered)
         (b,), = self.sql(planned)
         for op, true in (("difference", a - b), ("percent_change", 100 * (a - b) / b), ("percent_of", 100 * a / b)):
@@ -290,7 +290,7 @@ class Execution(unittest.TestCase):
             (self.choice("Offered", _split("weekday")), fc.TIME_UNSUPPORTED),
             (self.choice("Offered", _split("hour")), fc.TIME_UNSUPPORTED),
             (self.choice("Offered", _split("day", "month")), fc.BAD_SPLIT),
-            (self.choice("Offered", _split(self.dimension("plan_lines", "queue_name"))), fc.BAD_SPLIT),
+            (self.choice("Offered", _split(self.dimension("plan_lines", "line_name"))), fc.BAD_SPLIT),
             (self.choice("Offered", _filter(dim, ">", 1)), fc.BAD_FILTER),
             (self.choice("Offered", _filter("plan_lines.planned", ">", 1)), fc.BAD_FILTER),
             (self.choice("Offered", _rank("desc")), fc.BAD_RANK),
