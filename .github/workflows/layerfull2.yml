@@ -16,61 +16,11 @@ env:
   EARLIER_RUN: "53154995627"
   # the other files that use the changed fixture ran green in this run (the same code)
   FIXTURE_RUN: "53159378454"
-  # run again here: the one test that run found red
+  # the rerun of one changed file and every long group but the head update chain ran in this run
+  LONG_RUN: "53163552424"
   RERUN: "g2_catalog_golden"
   CHANGED: "app3_sources ci_workflow g2_catalog_golden g2_discovery g2_fixture_static g2_join_evidence g2_report g3_proof g4_answer_model g4_binding_proof g4_model_acceptance g5_refresh link_counter live_sql_proof"
 jobs:
-  changed:
-    name: rerun
-    runs-on: windows-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          persist-credentials: false
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
-        with: {python-version: "3.12"}
-      - name: Install hash-pinned requirements
-        shell: pwsh
-        run: |
-          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
-          if ($LASTEXITCODE -ne 0) { throw "install failed" }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { throw "install failed" }
-          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-rules.txt
-          if ($LASTEXITCODE -ne 0) { throw "install failed" }
-          $site = python -c "import oletools,pathlib;print(pathlib.Path(oletools.__file__).parent)"
-          Remove-Item -Recurse -Force "$site/thirdparty/xxxswf", "$site/pyxswf.py"
-          ./scripts/web/fetch_htmx.ps1
-      - name: Tests of the files that use the changed fixture
-        shell: bash
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-          TMP: ${{ runner.temp }}
-          TEMP: ${{ runner.temp }}
-        run: |
-          set +e  # a red test is the result, not the end of the job
-          mkdir -p out
-          for name in $RERUN; do
-            f=autorag/tests/test_$name.py
-            timeout 1500 python -m pytest -q -rfE -p no:cacheprovider --log-level=CRITICAL "$f" > out/one.log 2>&1
-            code=$?
-            tail -3 out/one.log
-            grep -E "^(FAILED|ERROR) " out/one.log | sed -E 's/ - .*//' >> out/red.txt
-            [ $code = 124 ] && echo "TIMEOUT $f" >> out/red.txt
-            [ $code != 0 ] && [ $code != 5 ] && ! grep -qE "^(FAILED|ERROR) " out/one.log && echo "CRASH $f $code" >> out/red.txt
-            cat out/one.log >> out/all.log
-          done
-          touch out/red.txt
-          cat out/red.txt
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: rerun
-          path: out/**
-          retention-days: 7
   long:
     name: ${{ matrix.side }} ${{ matrix.group.name }}
     runs-on: windows-latest
@@ -79,14 +29,10 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        side: [head, base]
+        side: [head]  # the base side ended in LONG_RUN
         group:
           # every publish test first waits about 26 minutes for the one shared layer (`built`): one job builds it once
-          - {name: publish, file: test_build_publish, select: "test_"}
           - {name: update-chain, file: test_refresh_wire, select: "test_0 or test_10 or first_answers"}
-          - {name: update-shop-sale, file: test_refresh_wire, select: "ten_updates and not own"}
-          - {name: update-shop-own, file: test_refresh_wire, select: "ten_updates and own"}
-          - {name: update-rest, file: test_refresh_wire, select: "not (test_0 or test_10 or first_answers or ten_updates)"}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -107,7 +53,7 @@ jobs:
           $site = python -c "import oletools,pathlib;print(pathlib.Path(oletools.__file__).parent)"
           Remove-Item -Recurse -Force "$site/thirdparty/xxxswf", "$site/pyxswf.py"
           ./scripts/web/fetch_htmx.ps1
-      - name: Long tests, no time limit of their own
+      - name: The update chain, no time limit of its own
         shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -117,8 +63,8 @@ jobs:
           set +e  # a red test is the result, not the end of the job
           mkdir -p out
           f=autorag/tests/${{ matrix.group.file }}.py
-          # a test still running after 25 minutes prints where it stands and goes on
-          python -u -m pytest -v -rfE --durations=0 -o faulthandler_timeout=1500 -p no:cacheprovider --log-level=CRITICAL "$f" -k "${{ matrix.group.select }}" 2>&1 | tee out/all.log
+          # no faulthandler_timeout here: its dump of a running thread ended Python with an access violation
+          python -u -m pytest -v -rfE --durations=0 -p no:cacheprovider --log-level=CRITICAL "$f" -k "${{ matrix.group.select }}" 2>&1 | tee out/all.log
           code=${PIPESTATUS[0]}
           grep -E "^(FAILED|ERROR) " out/all.log | sed -E 's/ - .*//' > out/red.txt
           [ $code != 0 ] && ! grep -qE "^(FAILED|ERROR) " out/all.log && echo "CRASH $f $code" >> out/red.txt
@@ -131,32 +77,36 @@ jobs:
           retention-days: 7
   compare:
     if: always()
-    needs: [changed, long]
+    needs: [long]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: {path: new}
+        with: {path: new, pattern: long-*}
       - name: Results of the unchanged files from the earlier run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh run download "$EARLIER_RUN" -R "$GITHUB_REPOSITORY" -D old -p 'touched-*'
           gh run download "$FIXTURE_RUN" -R "$GITHUB_REPOSITORY" -D fixture -p 'changed-*'
+          gh run download "$LONG_RUN" -R "$GITHUB_REPOSITORY" -D long -p 'rerun' -p 'long-*'
+          rm -rf long/long-head-update-chain  # crashed there; run again here
       - name: Red here and green on the base
         run: |
           count() { ls "$@" 2>/dev/null | wc -l; }  # a job that left no result must not read as green
           [ "$(count old/touched-*/red.txt)" = 12 ] || { echo "the earlier run is not complete"; exit 1; }
           [ "$(count fixture/changed-*/red.txt)" = 3 ] || { echo "the fixture run is not complete"; exit 1; }
-          [ -f new/rerun/red.txt ] || { echo "the rerun left no result"; exit 1; }
-          for s in head base; do [ "$(count new/long-$s-*/red.txt)" = 5 ] || { echo "a long job left no result ($s)"; exit 1; }; done
+          [ -f long/rerun/red.txt ] || { echo "the rerun left no result"; exit 1; }
+          [ -f new/long-head-update-chain/red.txt ] || { echo "the head update chain left no result"; exit 1; }
+          cp -r new/long-head-update-chain long/
+          for s in head base; do [ "$(count long/long-$s-*/red.txt)" = 5 ] || { echo "a long group left no result ($s)"; exit 1; }; done
           split="test_(build_publish|refresh_wire)\.py"
           changed="test_($(echo $CHANGED | tr ' ' '|'))\.py"
-          { cat old/touched-head-*/red.txt | tr '\\' '/' | grep -vE "$split|$changed"; cat fixture/changed-*/red.txt | tr '\\' '/' | grep -vE "test_($(echo $RERUN | tr ' ' '|'))\\.py"; cat new/rerun/red.txt new/long-head-*/red.txt | tr '\\' '/'; } | sort -u > head.txt
-          { cat old/touched-base-*/red.txt | tr '\\' '/' | grep -vE "$split"; cat new/long-base-*/red.txt | tr '\\' '/'; } | sort -u > base.txt
+          { cat old/touched-head-*/red.txt | tr '\\' '/' | grep -vE "$split|$changed"; cat fixture/changed-*/red.txt | tr '\\' '/' | grep -vE "test_($(echo $RERUN | tr ' ' '|'))\\.py"; cat long/rerun/red.txt long/long-head-*/red.txt | tr '\\' '/'; } | sort -u > head.txt
+          { cat old/touched-base-*/red.txt | tr '\\' '/' | grep -vE "$split"; cat long/long-base-*/red.txt | tr '\\' '/'; } | sort -u > base.txt
           echo "head red: $(wc -l < head.txt)"; echo "base red: $(wc -l < base.txt)"
           echo "== red here, not on the base"; comm -23 head.txt base.txt
           echo "== red on the base, not here"; comm -13 head.txt base.txt
           echo "== red on both"; comm -12 head.txt base.txt
-          for s in head base; do echo "== the two long files, $s"; grep -hE "^=+ .*(passed|failed|error).*=+$" new/long-$s-*/all.log; done
+          for s in head base; do echo "== the two long files, $s"; grep -hE "^=+ .*(passed|failed|error).*=+$" long/long-$s-*/all.log; done
           [ -z "$(comm -23 head.txt base.txt)" ] || { echo "::error::red here, green on the base"; exit 1; }
