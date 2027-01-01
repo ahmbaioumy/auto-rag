@@ -183,6 +183,10 @@ class Figures(unittest.TestCase):
         self.assertEqual(bf.Layer(bare).own_key("jobs"), "")
         self.assertEqual(bf.Layer(bare, world.read).own_key("jobs"), "job_id")
         self.assertEqual(bf.Layer(bare, world.read).own_key("slots"), "")
+        # a link that only equal values point to, never accepted, takes nothing away
+        guess = mg.Link("jobs", "job_id", "visits", "visit_id", False)
+        guessed = dataclasses.replace(bare, model=dataclasses.replace(model, links=(*model.links, guess)))
+        self.assertEqual(bf.Layer(guessed, world.read).own_key("jobs"), "job_id")
 
     def test_things_are_offered_as_a_question_and_word_counts_stand_apart(self) -> None:
         world = _World(self)

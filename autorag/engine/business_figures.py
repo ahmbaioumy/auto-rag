@@ -173,7 +173,8 @@ class Layer:
         is no link and is different on every line of the data says the same. The admin is still asked."""
         if table not in self._counted:
             self._counted[table] = ""
-            links = {k.child_column for k in self.build.model.links if k.child_table == table}
+            # a link only equal values point to, never accepted, does not make a line's own number a link
+            links = {k.child_column for k in self.build.model.links if k.child_table == table and k.accepted}
             for name, entry in self.columns.get(table, {}).items():
                 if self.read is None or entry.role != gm.R_ID or name in links:
                     continue
@@ -493,9 +494,10 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             state == WAITING and not blocked and _side(spec, layer, averaged),
             spec.kind == ROWS or guessed or bool(changed and record.state == APPROVED),
             layer.number_columns(spec.table)))
-    names = [f.name.casefold() for f in out]  # two lines of one name can not be told apart: their list is said
+    # two lines that can both be ticked under one name can not be told apart: their list is said
+    names = [f.name.casefold() for f in out if not f.blocked]
     return tuple(dataclasses.replace(f, name=say("BF-NAME-OF", name=f.name, list=gm.spoken(f.spec.table.split(".")[-1])))
-                 if names.count(f.name.casefold()) > 1 else f for f in out)
+                 if not f.blocked and names.count(f.name.casefold()) > 1 else f for f in out)
 
 
 def _identifies(layer: Layer, table: str, column: str) -> bool:
@@ -503,7 +505,7 @@ def _identifies(layer: Layer, table: str, column: str) -> bool:
     entry = layer.column(table, column)
     return entry is not None and (
         entry.role in (gm.R_ID, gm.R_LINK) or column == layer.own_key(table)
-        or any(k.child_table == table and k.child_column == column for k in layer.build.model.links))
+        or any(k.child_table == table and k.child_column == column and k.accepted for k in layer.build.model.links))
 
 
 def _side(spec: Spec, layer: Layer, averaged: set[tuple[str, str]]) -> bool:
@@ -831,12 +833,6 @@ def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str
             read: Read | None = None) -> list[Spec]:
     """One call of the chosen AI per list that holds something to count. `ask(system name, schema, text)` -> the reply."""
     layer = Layer(build, read)
-    for table in layer.table_names():  # TEMPORARY
-        _LOG.info("business_figures_list %s key=%s grain=%s dates=%s usual=%s copied=%s links=%s roles=%s", table,
-                  layer.own_key(table), layer.model_tables[table].grain, layer.date_columns(table), layer.usual_date(table),
-                  sorted(layer.copied(table)), [(k.child_column, k.parent_table, k.accepted) for k in build.model.links
-                                                if k.child_table == table],
-                  {n: (e.role, e.per_row if hasattr(e, "per_row") else "") for n, e in layer.columns.get(table, {}).items()})
     inputs = []
     for table in layer.table_names():
         lines = definition_lines(documents, layer, table, int(limits["max_definition_chars"]))
