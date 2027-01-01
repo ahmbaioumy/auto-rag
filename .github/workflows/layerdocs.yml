@@ -47,7 +47,7 @@ jobs:
           $chosen = switch ("${{ matrix.part }}") {
             "documents" { @("autorag/tests/test_layer_documents.py") }
             "build"     { $all | Where-Object { $_.Filename -like "test_build_*" } | ForEach-Object { $_.Path } }
-            "readers"   { @($all | Where-Object { $_.Filename -notlike "test_build_*" } | ForEach-Object { $_.Path }) + "autorag/tests/test_text_source.py" + "autorag/tests/test_sheet_source.py" + "autorag/tests/test_sources_page.py" + "autorag/tests/test_pdf_source.py" }
+            "readers"   { @($all | Where-Object { $_.Filename -notlike "test_build_*" } | ForEach-Object { $_.Path }) + "autorag/tests/test_text_source.py" + "autorag/tests/test_sheet_source.py" + "autorag/tests/test_sources_page.py" + "autorag/tests/test_pdf_source.py" + "autorag/tests/test_layer_full.py" + "autorag/tests/test_layer_completeness.py" }
           }
           python -m pytest -q -rs --durations=10 -p no:cacheprovider $chosen
           if ($LASTEXITCODE -ne 0) { throw "tests failed" }

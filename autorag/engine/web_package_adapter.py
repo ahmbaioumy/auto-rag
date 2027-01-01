@@ -528,13 +528,20 @@ def write_passages(path: Path, result: WebPackageResult | None, *, config: Any, 
                    documents: Sequence[Envelope] = (), notes: Sequence[tuple] = ()) -> bool:
     """The text of the pages and of the files read at Build as an index of quotable passages (the same index as for
     documents), each passage with its place: heading, page or paragraph. False: no text, and no index."""
-    from autorag.engine import doc_index, doc_ingest
-
     path = Path(path)
     path.unlink(missing_ok=True)
     held = [*_page_places(result, svc), *_file_places(documents, svc), *notes]
     if not held:
         return False
+    add_passages(path, held, config=config, svc=svc, policy=policy)
+    return True
+
+
+def add_passages(path: Path, held: Sequence[tuple], *, config: Any, svc: Any, policy: SensitivePolicy) -> None:
+    """(id, source, name, [(place, text)]) entries added to the passage index, which is made when there is none."""
+    from autorag.engine import doc_index, doc_ingest
+
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     index = doc_index.DocIndex(path, svc=svc)
     try:
@@ -549,7 +556,6 @@ def write_passages(path: Path, result: WebPackageResult | None, *, config: Any, 
             index.add_passages_and_pieces(cut, config=config, source_path=source, content_hash=document.raw_sha256)
     finally:
         index.close()
-    return True
 
 
 def _page_places(result: WebPackageResult | None, svc: Any) -> list[tuple[str, str, str, list[tuple[str, str]]]]:

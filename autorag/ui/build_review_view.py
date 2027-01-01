@@ -101,17 +101,37 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
             body += '<section class="notice"><h2>{}</h2><ul>{}</ul></section>'.format(
                 _say(t, "BUILD-REVIEW-BLOCKED"), blocked)
         body += _tables(data.get("tables"), t)
-        if data.get("published"):
+        if data.get("published") and data.get("text_only"):  # no figure to confirm
+            body += '<p class="works">{}</p>'.format(_say(t, "BUILD-REVIEW-PUBLISHED-TEXT"))
+        elif data.get("published"):
             body += '<p class="works">{}</p>{}'.format(_say(t, "BUILD-REVIEW-PUBLISHED"),
                                                       _link("/admin/data", _say(t, "BUILD-REVIEW-CONFIRM-FIGURES"), True))
         elif data.get("can_publish"):
             said = '<p><label><input type="checkbox" name="without" value="yes" required> {}</label></p>'.format(
                 _say(t, "BUILD-REVIEW-PUBLISH-WITHOUT")) if (data.get("tables") or {}).get("left") else ""
             body += _form("publish", guard, said + _button(_say(t, "BUILD-REVIEW-PUBLISH"), True))
-        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), not (data.get("published") or data.get("can_publish")))
+        body += _link("/admin", _say(t, "BUILD-REVIEW-HOME"), bool(data.get("published") and data.get("text_only")) or
+                      not (data.get("published") or data.get("can_publish")))
+        body += _not_in_layer(data.get("layer") or {}, t)
         body += _answered(data, t)
     body += '<p>{}</p>'.format(_link("/admin/metadata-list", _say(t, "METADATA-LIST-TITLE")))
     return body + '<p>{}</p>'.format(_link(PATH + "/private", _say(t, "BUILD-REVIEW-PRIVATE-HEADING")))
+
+
+def _not_in_layer(found: Mapping[str, Any], t: Callable[..., str]) -> str:
+    """What the published layer lists as left out, with the reason, and its rule texts; both closed until opened."""
+    body = ""
+    if found.get("left_out"):
+        body += '<details><summary>{}</summary><ul>{}</ul></details>'.format(
+            _say(t, "BUILD-REVIEW-LAYER-LEFT-OUT", count=len(found["left_out"])),
+            "".join("<li><strong>{}</strong>: {}</li>".format(_e(name), _e(reason))
+                    for _kind, name, reason in found["left_out"]))
+    if found.get("rules"):
+        body += '<details><summary>{}</summary>{}</details>'.format(
+            _say(t, "BUILD-REVIEW-LAYER-RULES", count=len(found["rules"])),
+            "".join("<p><strong>{}</strong>, {}</p><pre class="excel-preview">{}</pre>".format(_e("{} {}".format(kind, name)), _e(mark), _e(body_))
+                    for kind, name, mark, body_ in found["rules"]))
+    return body
 
 
 def rows_page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:

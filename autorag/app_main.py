@@ -1697,6 +1697,7 @@ class WebServer:
                 parts.update_service.layer = layer_updates(parts, source_controller, data_root, protected_roots,
                                                            publish)
             review.served = lambda: str((layer_publish.served_record(parts.store) or {}).get("map", ""))
+            review.lists = lambda: layer_publish.layer_lists(parts.store)
         # Bound here, exclusively, and known to the network guard: the watchdog accepts what this server accepts.
         self._listener = parts.egress.open_web_listener(parts.port)
 

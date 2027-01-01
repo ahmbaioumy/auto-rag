@@ -76,6 +76,7 @@ class BuildReviewService:
         self.knowledge, self.copy_again, self.running = knowledge, copy_again, running
         self.publisher: Callable[[str], None] | None = None  # the app sets these two: Publish, and the map now served
         self.served: Callable[[], str] = lambda: ""
+        self.lists: Callable[[], Mapping[str, Any]] = lambda: {}  # the layer in use: what is left out, its rule texts
 
     # ---- reading
     def journal(self, create: bool = False) -> BuildJournal | None:
@@ -151,6 +152,8 @@ class BuildReviewService:
             documents, passages, _said = build_run.passages_of(self.root, self.svc)
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
                     "documents": {"documents": documents, "passages": passages} if passages else None,
+                    "text_only": ready[0].startswith("text:"),
+                    "layer": self.lists() if self.served() == ready[0] else {},
                     "nothing": ready[0].startswith(build_run.NOTHING),
                     "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
                     "tables": self._tables(questions, states), **common}

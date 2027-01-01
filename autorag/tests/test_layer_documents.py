@@ -198,3 +198,41 @@ def test_a_connected_workbook_keeps_its_formulas_at_the_column(tmp_path):
     notes = next(iter(made["tables"].values()))
     assert notes["formulas"] == {"Line Total": "=A3*B3"} and notes["above"] == ["Shop sales of the first half year"]
     assert notes["comments"][0][:2] == ("A2", "Units")
+
+
+def test_rule_texts_of_a_database_are_passages_and_what_is_left_out_is_listed(tmp_path):
+    from autorag.tests.test_layer_full import GENERATED, built as built_database, small_database
+
+    app = built_database(tmp_path / "app", small_database(tmp_path / "jobs.sqlite", GENERATED))
+    held = published_passages(app.store)
+    view = next(((source, place, text) for source, place, text in held if "SUM(ring)" in text and "CREATE VIEW" in text), None)
+    assert view is not None, held
+    assert view[0].partition(" ")[2] == "source:v_ring", "a rule of a database needs the right of the layer"
+    assert "rule, not calculated" in view[1] and "v_ring" in view[1], view
+    found = layer_publish.layer_lists(app.store)
+    assert ("trigger", "tr_job") in {(kind, name) for kind, name, _mark, _body in found["rules"]}, found
+    service = app.service
+    service.served = lambda: str((layer_publish.served_record(app.store) or {}).get("map", ""))
+    service.lists = lambda: layer_publish.layer_lists(app.store)
+    from autorag.ui import build_review_view
+
+    words = lambda key, **values: str(app.svc.get_message(key, **values))  # noqa: E731
+    state = service.overview()
+    state["layer"]["left_out"] = [("column", "job.secret", "kept for the test")]
+    page = build_review_view.page(state, words, "token")
+    assert "Left out, and why (1)" in page and "job.secret" in page and "kept for the test" in page, page
+    assert "Rules, not calculated" in page and "SUM(ring)" in page, page
+
+
+def test_the_page_after_publishing_text_only_says_documents_and_offers_no_figures(rigs, tmp_path):  # noqa: F811
+    from autorag.ui import build_review_view
+
+    folder = tmp_path / "files"
+    folder.mkdir()
+    write_text(folder, "notes.txt", "The depot opens at seven.")
+    rig = rigs(files=[folder / "notes.txt"])
+    service = built(rig)
+    assert service.finish("admin") == "saved" and service.publish("admin") == "saved", service.overview()
+    words = lambda key, **values: str(rig.svc.get_message(key, **values))  # noqa: E731
+    page = build_review_view.page(service.overview(), words, "token")
+    assert "answered from these documents" in page and "/admin/data\"" not in page, page

@@ -5,6 +5,8 @@ the Build was run. Everything is prepared beside the store and becomes valid as 
 from __future__ import annotations
 
 import dataclasses
+import datetime as dt
+import hashlib
 import json
 import shutil
 import sqlite3
@@ -28,6 +30,7 @@ from autorag.engine.execution_map import (AmountRule, ApprovedMap, LookupColumn,
                                           read_readiness)
 from autorag.engine.knowledge_build import KnowledgeSource
 from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.sensitive import build_policy
 from autorag.engine.source_package import Decision, Envelope
 from autorag.engine.sql_connector import ReadOnlySqlConnector
 
@@ -190,6 +193,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         topic, facts_file = topic_answers.write_files(ready, folder, *tables, plain=plain)
         topic_answers.write_units(facts_file, {one.map.group.id: shown_units.confirmed(
             one.map.group, one.map.group.mappings, listed_units or {}) for one in maps})
+        quoted = _with_rules(passages, folder, facts_file, extra, svc)
         staging = KnowledgeStore(dataclasses.replace(StoreSettings.from_config(svc), store_folder=str(folder / "store")))
         prepared = LayerSettings(svc, ident, lambda: topic)
         layer = dataclasses.replace(reading(ident, lambda: topic, svc, audit, egress), judged_at_source=True)
@@ -210,7 +214,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                                        MAPS: json.dumps({"maps": [_packed(m) for m in maps], "packages": [
                                            p.model_dump_json() for p in packages if p.payload_kind == "TABLE"]},
                                            ensure_ascii=False).encode("utf-8"), **(extra or {})},
-                                streamed={WEB_PASSAGES: passages} if passages else None)
+                                streamed={WEB_PASSAGES: quoted} if quoted else None)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if maps and svc.settings_file() is not None:  # what the data page says about the table now in use
@@ -219,6 +223,57 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         finished_layer.save(svc.settings_file(), {**first, "more": more})
 
     return _served(ident, store, svc, audit, egress)
+
+
+def _rules(facts_file: Path, report_texts: bytes | None) -> list[tuple[str, str, str, str, str]]:
+    """(file or object, kind, object, mark, text) of every rule text of the layer: of the database and of the report files."""
+    found = []
+    with closing(sqlite3.connect(f"{Path(facts_file).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_passages'").fetchone():
+            found = [(name, kind, name, mark, body) for mark, kind, name, body in
+                     db.execute("SELECT mark,kind,object,body FROM topic_passages")]
+    found += [(item["file"], item["kind"], item["object"], item["mark"], item["text"])
+              for item in json.loads(report_texts or b"[]")]
+    return found
+
+
+def _with_rules(passages: Path | None, folder: Path, facts_file: Path, extra: Mapping[str, bytes] | None,
+                svc: Any) -> Path | None:
+    """The passage index to publish: the Build's texts and every rule text, each marked "not calculated" and with the
+    object's name. A rule needs the right of the layer, as a figure of it does."""
+    from autorag.engine import report_rules  # late: report_rules imports the Build, which imports this module
+
+    rules = _rules(facts_file, (extra or {}).get(report_rules.TEXTS_FILE))
+    if not rules:
+        return passages
+    held = folder / WEB_PASSAGES
+    if passages:
+        shutil.copyfile(passages, held)
+    at = dt.datetime.now(dt.timezone.utc).isoformat()
+    config = svc.load()
+    web_package_adapter.add_passages(held, [
+        ("rule-" + hashlib.sha256("|".join((source, kind, name, body)).encode("utf-8")).hexdigest()[:32],
+         f"{at} {web_package_adapter.SOURCE_NOTE}{source}", source,
+         [(f"{kind} {name}, {mark}", f"{kind} {name}\n{body}")])
+        for source, kind, name, mark, body in rules], config=config, svc=svc, policy=build_policy(config, svc))
+    return held
+
+
+def layer_lists(store: KnowledgeStore) -> dict[str, list]:
+    """What the layer in use lists as left out, with the reason, and its rule texts; for the administrator's page."""
+    if served_record(store) is None:
+        return {}
+    from autorag.engine import report_rules  # late, as above
+
+    generation = store.active_generation()
+    facts_file = store.gen_dir(generation) / topic_answers.FACTS_NAME
+    with store.reader_for(generation) as reader:
+        texts = reader.read_file(report_rules.TEXTS_FILE) \
+            if (store.gen_dir(generation) / report_rules.TEXTS_FILE).is_file() else None
+    with closing(sqlite3.connect(f"{facts_file.resolve().as_uri()}?mode=ro", uri=True)) as db:
+        left = [tuple(row) for row in db.execute("SELECT kind,name,reason FROM topic_left_out")] \
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_left_out'").fetchone() else []
+    return {"left_out": left, "rules": [(kind, name, mark, body) for _s, kind, name, mark, body in _rules(facts_file, texts)]}
 
 
 def _listed_names(record: Mapping[str, Any]) -> frozenset[str]:
