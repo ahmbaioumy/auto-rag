@@ -252,7 +252,7 @@ def _with_rules(passages: Path | None, folder: Path, facts_file: Path, extra: Ma
     at = dt.datetime.now(dt.timezone.utc).isoformat()
     config = svc.load()
     web_package_adapter.add_passages(held, [
-        ("rule-" + hashlib.sha256("|".join((source, kind, name, body)).encode("utf-8")).hexdigest()[:32],
+        ("rule-" + hashlib.sha256("|".join((source, kind, name, body)).encode("utf-8")).hexdigest(),
          f"{at} {web_package_adapter.SOURCE_NOTE}{source}", source,
          [(f"{kind} {name}, {mark}", f"{kind} {name}\n{body}")])
         for source, kind, name, mark, body in rules], config=config, svc=svc, policy=build_policy(config, svc))
