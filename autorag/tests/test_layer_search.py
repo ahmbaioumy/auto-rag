@@ -107,6 +107,25 @@ class TestFinding(unittest.TestCase):
         self.assertEqual(_ids(result), ["rain"])
         self.assertEqual(result.left_out[ls.FIGURE], 4)
 
+    def test_kept_values_stay(self):
+        layer = _layer(FIGURES + VALUES)
+        got = layer.search(["loaves"], everything, limit=1, keep=("town=Brackwell",))
+        self.assertEqual(_ids(got, ls.VALUE), ["town=Brackwell"])
+
+    def test_an_earlier_turn_is_not_embedded_again(self):
+        embedded = []
+
+        def embed(texts):
+            embedded.extend(texts)
+            return _embed(texts)
+
+        layer = _layer(FIGURES, embed=embed)
+        turns = ["harvest weight", "salary paid", "rain measured", "loaves baked"]
+        layer.search(turns, everything)
+        del embedded[:]
+        layer.search([*turns, "and then?"], everything)
+        self.assertEqual(embedded, ["and then?"])
+
     def test_a_value_in_two_columns_brings_both(self):
         layer = _layer(FIGURES + VALUES, embed=_embed)
         for way in ls.WAYS:

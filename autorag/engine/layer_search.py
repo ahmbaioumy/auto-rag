@@ -135,6 +135,7 @@ class Layer:
         for name, value in (settings or {}).items():
             self.settings[name] = _checked(name, value)
         self._ready: _Prepared | None = None
+        self._asked: dict[str, Any] = {}  # vectors of turns already searched, the last used last (memory only)
 
     # ---- preparing ----------------------------------------------------------------------------------------------------
     def pieces(self, text: str) -> list[str]:
@@ -218,14 +219,20 @@ class Layer:
             return by_meaning
         return [i for i, _ in rrf_fuse([by_words, by_meaning], k=k)]
 
-    def _scores(self, ready: _Prepared, query: str) -> Any:
-        """Closeness of every entry to the query: its best piece against the best piece of the query."""
-        pieces = self.pieces(query)
+    def _scores(self, ready: _Prepared, turns: Sequence[str]) -> Any:
+        """Closeness of every entry to these turns: its best piece against the best piece of any of them. Each turn is
+        read on its own, so one seen before is not read again."""
+        pieces = [p for turn in turns for p in self.pieces(turn)]
         if not pieces or ready.matrix is None:
             return None
         import numpy as np
 
-        asked = np.asarray(self.embed(pieces), dtype=np.float32)
+        self.learn(self._asked, pieces)
+        for piece in pieces:
+            self._asked[piece] = self._asked.pop(piece)
+        asked = np.asarray([self._asked[p] for p in pieces], dtype=np.float32)
+        while len(self._asked) > self.settings["remembered_texts"]:
+            del self._asked[next(iter(self._asked))]
         close = (ready.matrix @ asked.T).max(axis=1)
         best = np.full(len(ready.entries), -np.inf, dtype=np.float32)
         np.maximum.at(best, ready.owners, close)
@@ -247,8 +254,8 @@ class Layer:
         """The list for a conversation.
 
         turns: every user turn as typed, the newest last. allowed(needs): the user's rights, asked on every search.
-        limit: places per kind (the AI may ask again with more). keep: figures offered in the last answer; they stay,
-        before the others. documents: (DocIndex, Principal) and, when the index holds vectors, its embedding provider."""
+        limit: places per kind (the AI may ask again with more). keep: ids of the figures and values offered in the
+        last answer; they stay, before the others. documents: (DocIndex, Principal) and, when the index holds vectors, its embedding provider."""
         length = _checked("list_length", self.settings["list_length"] if limit is None else limit)
         chosen = self.settings["way"] if way is None else _checked("way", way)
         if self.embed is None:
@@ -260,8 +267,9 @@ class Layer:
         index = self._index(ready, visible)
         turns = [str(t) for t in turns]
         older = turns[:-1]
-        queries = [q for q in [*turns[-1:], *older[-1:], "\n".join(older[:-1])] if q.strip()]
-        scores = [None if chosen == WORDS else self._scores(ready, q) for q in queries]
+        groups = [g for g in (turns[-1:], older[-1:], older[:-1]) if any(t.strip() for t in g)]
+        queries = ["\n".join(g) for g in groups]
+        scores = [None if chosen == WORDS else self._scores(ready, g) for g in groups]
         hits: list[Hit] = []
         left: dict[str, int] = {}
         for kind in (FIGURE, VALUE, EXAMPLE):
@@ -269,7 +277,7 @@ class Layer:
             if not rows:
                 continue
             ranked = self._turned([self._rank(ready, index, kind, rows, q, chosen, s) for q, s in zip(queries, scores)])
-            kept = [at for at in rows if kind == FIGURE and ready.entries[at].ident in keep]
+            kept = [at for at in rows if ready.entries[at].ident in keep]
             full = list(dict.fromkeys([*kept, *ranked, *rows]))  # what matches nothing follows in the layer's order
             shown = full[:max(length, len(kept))]
             left[kind] = len(rows) - len(shown)

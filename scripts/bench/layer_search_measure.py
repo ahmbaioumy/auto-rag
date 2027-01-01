@@ -94,6 +94,7 @@ def questions(work: Path) -> tuple[list[dict], dict]:
         q["conversation"] = own.get((q["set"], q["id"]), q["turns"])
         key = keys[q["set"], q["id"]][4] or {}
         q["figures"] = list(dict.fromkeys(leg["figure"] for leg in key.get("legs", [])))
+        q["legs"] = len(key.get("legs", []))
         values = []
         for leg in key.get("legs", []):
             for column, wanted in {**(leg.get("where") or {}), **(leg.get("share") or {})}.items():
@@ -112,8 +113,8 @@ def score(asked: list[dict], lists: list[tuple[list[str], list[str]]], length: i
         top, top_values = set(got[:length]), set(got_values[:length])
         figures += [f in top for f in q["figures"]]
         values += [f"{c}={v}" in top_values for c, v in q["values"]]
-        if len(q["figures"]) > 1:
-            compared.append(set(q["figures"]) <= top)
+        if q["legs"] > 1:  # two sides: every figure and every stored value of both
+            compared.append(set(q["figures"]) <= top and {f"{c}={v}" for c, v in q["values"]} <= top_values)
     return {"figure": share(figures), "value": share(values), "comparison": share(compared)}
 
 
@@ -165,6 +166,8 @@ def run(args, embed, model_bytes: int) -> dict:
                 default = ls.entries()["newest_turn_places"]["default"]
                 for places in (1, 2, 3) if extra == max(EXTRAS) else (default,):
                     lists, times = [], []
+                    for layer in layers.values():
+                        layer._asked.clear()  # noqa: SLF001 - within one pass earlier turns are known, as in a live chat
                     for q in asked:
                         layer = layers[q["company"]]
                         layer.settings["newest_turn_places"] = places
