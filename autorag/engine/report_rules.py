@@ -24,6 +24,7 @@ from autorag.engine.rule_formula import bind_formula_measure, formula_rules
 from autorag.engine.rule_contract import rules_payload
 from autorag.engine.rule_vba_lex import split_comment
 from autorag.engine.rule_redact import redact_text
+from autorag.engine.sensitive import column_key
 
 FILE = "report_rules.json"  # in the generation of a published layer: the approved rules
 FOLDER = "report_rules"  # beside the app's data: the files the admin added and the answers
