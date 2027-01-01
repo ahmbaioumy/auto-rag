@@ -78,7 +78,8 @@ class Acceptance(unittest.TestCase):
             found["sqlite"]["rounds"]["on"][2]["scope"][0]["period"] = ["2025-12-01", "2026-01-01"]
 
         said = self.refused(change, "wrong: q03 (period)")
-        self.assertEqual(said["results"][1 if said["results"][0]["source"] != "sqlite" else 0]["answers"]["on"]["wrong"], 1)
+        answers = {r["source"]: r["answers"] for r in said["results"] if r["business"] == "contact"}
+        self.assertEqual((answers["sqlite"]["on"]["wrong"], answers["sqlite"]["on"]["right"]), (1, 15))
 
     def test_page_block_with_wrong_year_is_wrong_and_silent_parts_are_not_proven(self):
         page = ("Figure offered Sources depot_db, table acd Filters none Period 1 Dec {y} - 31 Dec {y} Rows used 9")
