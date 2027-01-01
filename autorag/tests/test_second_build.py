@@ -48,15 +48,20 @@ def _hidden_link(path: Path) -> Path:
                  ("INSERT INTO jobs VALUES (?, ?, ?)", [(i, mails[i % 40], 5 + i % 50) for i in range(1, 201)]))
 
 
-def _same_name(path: Path) -> Path:
+def _same_name(path: Path, private: str = "lee{}@example.org") -> Path:
     """`badge` holds mail addresses in one table and a harmless code in two others, where it is the link."""
     return _fill(path,
                  ("CREATE TABLE visitors (id INTEGER PRIMARY KEY, badge TEXT)", []),
-                 ("INSERT INTO visitors VALUES (?, ?)", [(i, f"lee{i}@example.org") for i in range(1, 41)]),
+                 ("INSERT INTO visitors VALUES (?, ?)", [(i, private.format(i)) for i in range(1, 41)]),
                  ("CREATE TABLE doors (badge TEXT PRIMARY KEY, floor INTEGER)", []),
                  ("INSERT INTO doors VALUES (?, ?)", [(f"B{i}", i % 4) for i in range(1, 41)]),
                  ("CREATE TABLE passes (id INTEGER PRIMARY KEY, badge TEXT REFERENCES doors(badge), uses INTEGER)", []),
                  ("INSERT INTO passes VALUES (?, ?, ?)", [(i, f"B{1 + i % 40}", i % 9) for i in range(1, 201)]))
+
+
+def _same_name_code(path: Path) -> Path:
+    """`badge` of `visitors` is hidden only for looking like an identifier: that closes no declared key of the same name."""
+    return _same_name(path, "QX{:04d}ZK9917")
 
 
 def _later(path: Path) -> Path:
@@ -137,11 +142,25 @@ class SecondBuildIsReady(_Case):
         self.assertNotIn("example.org", json.dumps(items))
 
     def test_the_same_column_name_harmless_in_another_table(self) -> None:
+        world, (items, _layer, hidden) = self.twice(_same_name_code)
+        self.assertIn("badge", hidden)
+        self.assertNotIn("ZK9917", json.dumps(items))
+        links = world.model().model.links  # the link still works inside (`private`: it is not named), in both Builds
+        self.assertTrue(any(k.child_table.endswith("passes") and k.accepted for k in links), links)
+
+    def test_a_name_private_by_its_values_is_private_in_every_table(self) -> None:
+        """Decision of 29 Dec (d5cf49bd): a column private in one table is private in all tables of that name, so the
+        link over it is kept without any column name, is not used, and never stops a Build."""
         world, (items, _layer, hidden) = self.twice(_same_name)
         self.assertIn("badge", hidden)
         self.assertNotIn("example.org", json.dumps(items))
-        links = world.model().model.links  # the link still works inside (`private`: it is not named), in both Builds
-        self.assertTrue(any(k.child_table.endswith("passes") and k.accepted for k in links), links)
+        snapshot = kb.read_structure(world.store, world.store.active_generation(), rm.SRC)
+        badges = {t.name: (c.sensitive, c.sensitive_from) for t in snapshot.tables for c in t.columns if c.name == "badge"}
+        self.assertEqual(badges, {"visitors": (True, ""), "doors": (True, "main.visitors.badge"),
+                                  "passes": (True, "main.visitors.badge")})
+        link = [(json.loads(content), usable) for _ident, content, usable in items if '"to": "main.doors"' in content]
+        self.assertEqual([(sorted({"from_cols", "to_cols", "edge"} & set(c)), usable) for c, usable in link], [([], False)])
+        self.assertFalse(world.model().model.links)
 
     def test_a_column_that_becomes_personal_at_the_second_build(self) -> None:
         world = self.world(_later)
@@ -265,10 +284,11 @@ class TheGateStaysClosed(_Case):
     def _link(self, world: Any) -> Any:
         result = world.build()
         with world.store.reader_for(result.generation) as reader:
-            return next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("to") == "main.doors")
+            return next(i for i in reader.read_items() if i.kind == "relationship" and i.content.get("from") == "main.passes"
+                        and i.content.get("to") == "main.doors")
 
     def test_only_checked_endpoint_and_label_paths_are_trusted(self) -> None:
-        world = self.world(_same_name)
+        world = self.world(_same_name_code)
         link = self._link(world)
         paths = kref._relation_column_lists([link], world.build().snapshot, {"badge"})[link.item_id]  # noqa: SLF001
         self.assertEqual(set(paths), {"from_cols", "to_cols", "sources", "edge.from_cols", "edge.to_cols",
@@ -278,7 +298,7 @@ class TheGateStaysClosed(_Case):
             kref._relation_column_lists([leak], world.build().snapshot, {"badge"})  # noqa: SLF001
 
     def test_injected_names_in_untrusted_shapes_are_refused(self) -> None:
-        world = self.world(_same_name)
+        world = self.world(_same_name_code)
         link = self._link(world)
         snapshot = world.build().snapshot
         paths = kref._relation_column_lists([link], snapshot, {"badge"})[link.item_id]  # noqa: SLF001
