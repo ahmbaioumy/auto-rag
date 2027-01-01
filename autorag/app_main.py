@@ -598,9 +598,11 @@ class Answers:
                 and self._pdf_selection is not None and self._pdf_selection() is not None)
 
     def _web_answer(self, principal_id: str, question: str) -> ae.Answer | None:
-        """Sentences of the web pages of the published layer, quoted with address and read time; never calculated, never
-        given to a model, and nothing is fetched here. None: no page, no passage, or no right (the right of the layer)."""
+        """Passages of the published layer (web pages and the files read at Build), quoted with their place and read time;
+        never calculated, never given to a model, and nothing is fetched here. A web passage needs the right of the layer, a
+        file's the right of the chosen files, and a file that is no longer chosen is not quoted. None: no passage or no right."""
         from autorag.engine import doc_index, layer_publish, pdf_library
+        from autorag.engine.sensitive import build_policy
 
         service, store = self._config_service, self._store
         if service is None or store is None or self._gate is None or not hasattr(store, "gen_dir"):
@@ -610,19 +612,38 @@ class Answers:
             if record is None:
                 return None
             index_path = store.gen_dir(store.active_generation()) / layer_publish.WEB_PASSAGES
-            resources = (str(record["source_id"]),)
-            if not index_path.is_file() or not self._gate.check(principal_id, resources).allowed:
+            if not index_path.is_file():
                 return None
-            hits = pdf_library.search_pdf_passages(index_path, question, svc=service,
+            layer = str(record["source_id"])
+            chosen = self._pdf_selection() if self._pdf_selection is not None else None
+            mask = build_policy(service.load(), service).mask_text
+            files = {mask(path.name).casefold() for path in chosen.paths} if chosen is not None else set()
+            web_allowed = self._gate.check(principal_id, (layer,)).allowed
+            files_allowed = chosen is not None and self._gate.check(principal_id, (chosen.resource,)).allowed
+
+            def source_of(hit: Any) -> tuple[str, str]:
+                read_at, _, name = str(hit.source_path).partition(" ")
+                return read_at, name
+
+            def keep(hit: Any, _stamps: Any) -> bool:
+                name = source_of(hit)[1]
+                return web_allowed if "://" in name else files_allowed and name.casefold() in files
+
+            hits = pdf_library.search_pdf_passages(index_path, question, svc=service, keep=keep,
                                                    principal=doc_index.Principal(principal_id, frozenset(), True))
             if not hits:
                 return None
-            lines = [service.get_message("UI-WEB-FOUND")]
+            lines, resources, web = [], [], []
             for hit in hits:
-                read_at, _, address = str(hit.source_path).partition(" ")
-                lines.append(service.get_message("UI-WEB-PASSAGE", address=address, passage=hit.text,
-                                                 read=pdf_library.date_time_text(read_at, service.get_message)))
-            return _PdfAnswer(ar.TEXT, text="\n\n".join(lines), resources=resources)
+                read_at, name = source_of(hit)
+                read = pdf_library.date_time_text(read_at, service.get_message)
+                web.append("://" in name)
+                resources.append(layer if web[-1] else chosen.resource)
+                lines.append(service.get_message("UI-WEB-PASSAGE", address=name, passage=hit.text, read=read) if web[-1]
+                             else service.get_message("UI-FILE-PASSAGE", file=name, place=hit.section_label,
+                                                      passage=hit.text, read=read))
+            head = service.get_message("UI-WEB-FOUND" if all(web) else "UI-PDF-FOUND-IN-DOCUMENTS")
+            return _PdfAnswer(ar.TEXT, text="\n\n".join([head, *lines]), resources=tuple(dict.fromkeys(resources)))
         except Exception as exc:  # noqa: BLE001 - the engine's own answer stays
             _LOG.warning("web_search_failed error_type=%s", type(exc).__name__)
             return None

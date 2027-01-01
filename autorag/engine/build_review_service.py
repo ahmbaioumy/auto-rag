@@ -148,7 +148,9 @@ class BuildReviewService:
             common["kept"] = [c for c in build_run.load_scans(self.root, self.svc) if "held" in c]
         # an update publishes while a question about something new is open: after the Publish it is still asked
         if ready is not None and not (self.served() == ready[0] and "open" in states.values()):
+            documents, passages, _said = build_run.passages_of(self.root, self.svc)
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
+                    "documents": {"documents": documents, "passages": passages} if passages else None,
                     "nothing": ready[0].startswith(build_run.NOTHING),
                     "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),
                     "tables": self._tables(questions, states), **common}

@@ -93,7 +93,10 @@ def page(data: Mapping[str, Any], t: Callable[..., str], csrf: str) -> str:
         blocked = "".join("<li>{}</li>".format(_e(reason)) for reason in data.get("blocked", ()))
         if not data.get("published"):
             body += '<p class="{}">{}</p>'.format(*(("notice", _say(t, "BUILD-REVIEW-NOTHING")) if data.get("nothing")
-                                                     else ("works", _say(t, "BUILD-REVIEW-READY"))))
+                                                     else ("works", _say(t, "BUILD-REVIEW-READY-TEXT" if data.get(
+                                                         "documents") and not data.get("tables") else "BUILD-REVIEW-READY"))))
+        if data.get("documents"):
+            body += '<p>{}</p>'.format(_say(t, "BUILD-REVIEW-DOCUMENTS", **data["documents"]))
         if blocked:
             body += '<section class="notice"><h2>{}</h2><ul>{}</ul></section>'.format(
                 _say(t, "BUILD-REVIEW-BLOCKED"), blocked)

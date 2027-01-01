@@ -223,10 +223,9 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     source_ids = sorted([s.source_id for s in sources]
                         + (["web-" + web_package_adapter.address_key("|".join(sorted(addresses)))[:16]] if read else []))
     passages = data_root / str(svc.engine_setting("web_read", "passages_file"))
-    if read:
-        web_package_adapter.write_passages(passages, read, config=config, svc=svc, policy=build_policy(config, svc))
-    else:
-        passages.unlink(missing_ok=True)
+    # every text of this Build, each passage with its place: one revision with the tables when it is published
+    web_package_adapter.write_passages(passages, read, config=config, svc=svc, policy=build_policy(config, svc),
+                                       documents=documents)
     # the project keeps its name over all runs (the journal and the answers hang on it); each update run has its own
     project = "layer-" + hashlib.sha256("|".join(source_ids).encode("utf-8")).hexdigest()[:16]
     inputs = {"update_id": uuid.uuid4().hex, "sources": source_ids,

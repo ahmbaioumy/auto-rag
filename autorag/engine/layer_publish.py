@@ -20,7 +20,7 @@ from autorag.engine import shown_units
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer
-from autorag.engine import package_publish, refresh_wire, topic_answers
+from autorag.engine import package_publish, refresh_wire, topic_answers, web_package_adapter
 from autorag.engine.build_cards import make_cards
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_contract import ExecutionMap
@@ -180,8 +180,9 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
                 if db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_state'").fetchone() else None
             twice.append(0 if held is None else int(held[0]))
         plain = plain_tables.plan(db, packages, maps, {one.map.group.id: table for one, table in zip(maps, tables)})
-        if not maps and not any(not entry.get("topic") for entry in plain):
+        if not maps and not any(not entry.get("topic") for entry in plain) and not passages:
             raise RuntimeError("nothing_to_publish")
+    said = web_package_adapter.passages_held(passages, svc)[2] if passages else ""
     folder = Path(data_root) / STAGING
     shutil.rmtree(folder, ignore_errors=True)  # what an interrupted Publish left behind
     folder.mkdir(parents=True)
@@ -205,7 +206,7 @@ def publish_layer(approved: ApprovedMap | Sequence[ApprovedMap], ready: Path, *,
         package_publish.publish(staging, store, topic_file=topic, facts_file=facts_file, cards=cards.encode("utf-8"),
                                 extra={RECORD: json.dumps({"source_id": ident, "by": actor, "revision": revision,
                                                            "sources": list(source_ids),
-                                                           "map": build_run.layer_mark(maps, Path(ready))}).encode("utf-8"),
+                                                           "map": build_run.layer_mark(maps, Path(ready), said)}).encode("utf-8"),
                                        MAPS: json.dumps({"maps": [_packed(m) for m in maps], "packages": [
                                            p.model_dump_json() for p in packages if p.payload_kind == "TABLE"]},
                                            ensure_ascii=False).encode("utf-8"), **(extra or {})},
@@ -316,7 +317,8 @@ def publish_run(root: Path, *, svc: Any, store: KnowledgeStore, egress: Any, act
     if ready is None or ready[0].startswith(build_run.NOTHING):
         raise build_run.RunError("build_changed")
     maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), maps)
-    if ready[0] != build_run.layer_mark(maps, build_run.file_of(root, svc, "ready_file")):
+    if ready[0] != build_run.layer_mark(maps, build_run.file_of(root, svc, "ready_file"),
+                                        build_run.passages_of(root, svc)[2]):
         raise build_run.RunError("build_changed")
     record = json.loads(build_run.file_of(root, svc, "run_file").read_text(encoding="utf-8"))
     # what the daily update compares with is set aside first, and becomes the baseline with this revision of the layer

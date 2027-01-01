@@ -11,8 +11,10 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import tempfile
 import urllib.parse
+from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol, Sequence
@@ -64,6 +66,7 @@ class TableState:
     written: tuple[tuple[str, ...], ...]  # the cells as written on the page; "" where marked
     marks: tuple[tuple[int, str, str], ...]  # (row, column id, why the cell is empty)
     row_places: tuple[int | None, ...]
+    heading: tuple[str, ...] = ()  # the headings of the page the table stands under
 
 
 @dataclass(frozen=True)
@@ -370,7 +373,7 @@ def _page_state(page: WebPage, address: str, url: str, old: PageState | None, re
     before = {t.envelope.resource_id: t for t in old.tables} if old else {}
     tables: list[TableState] = []
     names: dict[str, int] = {}
-    for table, written, name, identity, content in described:
+    for number, (table, written, name, identity, content) in enumerate(described):
         names[name] = names.get(name, 0) + 1
         if names[name] > 1:
             name = f"{name} ({names[name]})"
@@ -387,7 +390,9 @@ def _page_state(page: WebPage, address: str, url: str, old: PageState | None, re
         if made is None:
             continue
         held = before.get(made.envelope.resource_id)
-        tables.append(held if held and held.fingerprint == content else made)
+        above = page.table_context[number][0] if number < len(page.table_context) else ()
+        tables.append(replace(held if held and held.fingerprint == content else made,
+                              heading=tuple(policy.mask_text(h) for h in above)))
     notes += [("table", "table_structure_not_supported")] * page.unreadable_table_count
     for resource_id, held in before.items():
         if resource_id not in {t.envelope.resource_id for t in tables}:
@@ -518,28 +523,86 @@ def _replace(path: Path, text: str) -> None:
     os.replace(name, path)
 
 
-def write_passages(path: Path, result: WebPackageResult, *, config: Any, svc: Any, policy: SensitivePolicy) -> bool:
-    """The text of the pages as an index of quotable passages (the same index as for documents). False: no text."""
+def write_passages(path: Path, result: WebPackageResult | None, *, config: Any, svc: Any, policy: SensitivePolicy,
+                   documents: Sequence[Envelope] = ()) -> bool:
+    """The text of the pages and of the files read at Build as an index of quotable passages (the same index as for
+    documents), each passage with its place: heading, page or paragraph. False: no text, and no index."""
     from autorag.engine import doc_index, doc_ingest
 
     path = Path(path)
     path.unlink(missing_ok=True)
-    pages = [page for page in result.pages if page.passages]
-    if not pages:
+    held = [*_page_places(result, svc), *_file_places(documents, svc)]
+    if not held:
         return False
     path.parent.mkdir(parents=True, exist_ok=True)
     index = doc_index.DocIndex(path, svc=svc)
     try:
-        with tempfile.TemporaryDirectory() as folder:
-            for number, page in enumerate(pages):
-                text_file = Path(folder) / f"page{number}.txt"
-                text_file.write_text("\n\n".join(text for _heading, text in page.passages), encoding="utf-8")
-                document = doc_ingest.extract_document(text_file, config=config, svc=svc)
-                gated = doc_ingest.gate_extracted_document(document, gate=policy.mask_text, policy=policy, svc=svc)
-                cut = doc_ingest.cut_passages_and_pieces(gated, doc_id=page.key, folder="", config=config, svc=svc)
-                # the source of a passage is the address and when it was read
-                index.add_passages_and_pieces(cut, config=config, source_path=f"{page.read_at} {page.url}",
-                                              content_hash=document.raw_sha256)
+        for ident, source, name, sections in held:
+            text = "\n\n".join(piece for _place, piece in sections)
+            document = doc_ingest.ExtractedDocument(
+                source_path=Path(name), format_name="txt", text=text, raw_sha256=sha256_hex(text),
+                sections=tuple(doc_ingest.ExtractedSection(label=place, text=piece) for place, piece in sections))
+            gated = doc_ingest.gate_extracted_document(document, gate=policy.mask_text, policy=policy, svc=svc)
+            cut = doc_ingest.cut_passages_and_pieces(gated, doc_id=ident, folder="", config=config, svc=svc)
+            # the source of a passage is when it was read and the address or the name of the file
+            index.add_passages_and_pieces(cut, config=config, source_path=source, content_hash=document.raw_sha256)
     finally:
         index.close()
     return True
+
+
+def _page_places(result: WebPackageResult | None, svc: Any) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """(id, source, name, [(place, text)]) of every web page: its texts under their headings, and one line for every
+    table, so that a heading that stands only over a table is kept and belongs to it."""
+    held = []
+    for page in result.pages if result is not None else ():
+        sections = [(heading or page.title, text) for heading, text in page.passages]
+        for table in page.tables:
+            heading = " / ".join(table.heading)
+            if heading:
+                sections.append((heading, svc.get_message("UI-PLACE-TABLE", name=table.name, heading=heading)))
+        if sections:
+            held.append((page.key, f"{page.read_at} {page.url}", page.key, sections))
+    return held
+
+
+def _file_places(documents: Sequence[Envelope], svc: Any) -> list[tuple[str, str, str, list[tuple[str, str]]]]:
+    """(id, source, name, [(place, text)]) of every file with text: each paragraph with its heading, page and number."""
+    found: dict[str, tuple[str, str, list[tuple[str, str]]]] = {}
+    counted: dict[tuple[str, int | None], int] = {}
+    headings: dict[str, str] = {}
+    for package in documents:
+        if package.payload_kind != "TEXT":
+            continue
+        payload = package.payload
+        for span in sorted(payload.spans, key=lambda s: (s.order, s.start)):
+            name, page = span.locator.uri, span.locator.page
+            ident = payload.document.id
+            source = f"{package.data_time.read_finished.isoformat()} {name}"
+            sections = found.setdefault(ident, (source, name, []))[2]
+            above = "" if page else " / ".join(h for h in span.heading_path if h != payload.title)
+            for paragraph in re.split(r"\r?\n[ \t]*\r?\n", span.text):
+                if not paragraph.strip():
+                    continue
+                if paragraph.lstrip().startswith("#"):
+                    headings[ident] = paragraph.lstrip("# \t").splitlines()[0]
+                counted[ident, page] = counted.get((ident, page), 0) + 1
+                place = [above or headings.get(ident, ""),
+                         svc.get_message("UI-PLACE-PAGE", page=page) if page else "",
+                         svc.get_message("UI-PLACE-PARAGRAPH", number=counted[ident, page])]
+                sections.append((", ".join(part for part in place if part), paragraph.strip()))
+    return [(ident, source, name, sections) for ident, (source, name, sections) in found.items() if sections]
+
+
+def passages_held(path: Path, svc: Any) -> tuple[int, int, str]:
+    """(documents, passages, fingerprint of what they say) of a passage index; (0, 0, "") when there is none. The read
+    time is no part of the fingerprint: the same text read again is the same."""
+    if not Path(path).is_file():
+        return 0, 0, ""
+    parents = str(svc.engine_setting("doc_retrieval", "parent_table"))
+    sources = str(svc.engine_setting("doc_retrieval", "sources_table"))
+    with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as db:
+        rows = db.execute(f"SELECT s.source_path, p.section_label, p.text FROM {parents} p "
+                          f"JOIN {sources} s ON s.doc_id = p.doc_id").fetchall()
+    said = sorted([str(source).partition(" ")[2], str(place), str(text)] for source, place, text in rows)
+    return len({item[0] for item in said}), len(said), sha256_hex(canonical_json(said)) if said else ""

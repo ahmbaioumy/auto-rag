@@ -23,7 +23,7 @@ from autorag.engine.build_contract import Answer, Question
 from autorag.engine.build_decide import decide
 from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
-from autorag.engine import plain_tables
+from autorag.engine import plain_tables, web_package_adapter
 from autorag.engine.build_periods import add_months
 from autorag.engine.build_questions import question_states
 from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
@@ -290,13 +290,22 @@ def approve(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...], A
 NOTHING = "nothing:"  # the mark of a prepared Build in which no table can be answered
 
 
-def layer_mark(maps: Sequence[Any], ready: Path) -> str:
-    """What the admin publishes: the maps of the topics, or (no table with a date) the tables as they are."""
+def layer_mark(maps: Sequence[Any], ready: Path, passages: str = "") -> str:
+    """What the admin publishes: the maps of the topics, or (no table with a date) the tables as they are, and with them
+    the passages of the texts (`passages`: their fingerprint, "" = none). Text alone is published too."""
+    said = "+text:" + passages if passages else ""
     if maps:
-        return combined_hash(maps)
+        return combined_hash(maps) + said
     with closing(sqlite3.connect(f"{Path(ready).resolve().as_uri()}?mode=ro", uri=True)) as db:
         found = plain_tables.chosen(db)
-    return "plain:" + sha256_hex("|".join(sorted(found)).encode("utf-8")) if found else NOTHING
+    if found:
+        return "plain:" + sha256_hex("|".join(sorted(found)).encode("utf-8")) + said
+    return said[1:] or NOTHING
+
+
+def passages_of(root: Path, svc: Any) -> tuple[int, int, str]:
+    """(documents, passages, fingerprint) of the texts the last Build read."""
+    return web_package_adapter.passages_held(Path(root) / str(svc.engine_setting("web_read", "passages_file")), svc)
 
 
 def combined_hash(maps: Sequence[Any]) -> str:
@@ -505,7 +514,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
     notes = {name: text(svc, "total_lines_left", count=count) for name, count in summed.items()}
     _used_tables(ready, packages, used, reasons, svc, copies, frozenset(as_they_are), notes)
     # nothing answerable: the reasons are shown and Publish is not offered ("published" and then no answer cannot be)
-    mark = layer_mark(used, ready)  # no topic table stands: the other tables are still there as they are
+    mark = layer_mark(used, ready, passages_of(root, svc)[2])  # no topic table stands: the others are still there
     if mark == NOTHING and maps:
         mark = NOTHING + combined_hash(maps)
     journal.set_ready(mark, tuple(dict.fromkeys(blocks)), actor)
