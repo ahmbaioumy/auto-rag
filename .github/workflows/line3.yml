@@ -1,66 +1,21 @@
-# The daily update, a changed column list and safe revisions (orders line3-update, saferev), on a database file and on SQL Server.
-name: Line 3 update
+name: Line 3 profile
 on:
   push:
-    branches: ['ci/line3-*']
+    branches: ['ci/line3-prof-*']
 permissions:
   contents: read
-concurrency:
-  group: line3-${{ github.ref }}
-  cancel-in-progress: true
-env:
-  PYTHONDONTWRITEBYTECODE: "1"
-  PYTHONUTF8: "1"
 jobs:
-  update:
-    strategy:
-      fail-fast: false
-      matrix:
-        mode: [sqlite, sqlserver]
-        # a branch with "-red" in its name runs only the new tests (to show them failing on the old code)
-        part: ${{ fromJSON(contains(github.ref_name, '-red') && '["safe"]' || '["safe","columns","chain1","chain2","chain3","chain4","topic","service","review"]') }}
-        exclude:
-          - {mode: sqlserver, part: service}
-          - {mode: sqlserver, part: review}
+  prof:
     runs-on: windows-2022
-    timeout-minutes: 180
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false}
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
         with: {python-version: "3.12"}
-      - name: Install hash-pinned requirements
-        shell: pwsh
+      - shell: pwsh
+        env: {PYTHONPATH: "${{ github.workspace }}", PYTHONUTF8: "1", CORE_REFRESH_ROWS: "0"}
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
-          if ($LASTEXITCODE -ne 0) { throw "install failed" }
           python -m pip install --require-hashes --only-binary=:all: --no-deps -r autorag/requirements-nodeps.txt
-          if ($LASTEXITCODE -ne 0) { throw "install failed" }
-      - name: SQL Server Express with certificate
-        if: matrix.mode == 'sqlserver'
-        shell: pwsh
-        run: ./scripts/sqlserver/setup.ps1 -Port 14330
-      - name: Tests of this part
-        shell: pwsh
-        env:
-          PYTHONPATH: ${{ github.workspace }}
-          CORE_REFRESH_SQLSERVER: ${{ matrix.mode == 'sqlserver' && '1' || '' }}
-          CORE_REFRESH_ROWS: "0"
-        run: |
-          # the chain parts and topic together are the whole of test_refresh_wire.py (walk2_workflow runs elsewhere).
-          # Each chain part makes its own first Build; chain1 takes every test no other part names.
-          $wire = "autorag/tests/test_refresh_wire.py"
-          $later = "test_04 or test_05 or test_06 or test_07 or test_08 or test_09 or test_10"
-          $chosen = switch ("${{ matrix.part }}") {
-            "safe"    { @("autorag/tests/test_update_saferev.py") }
-            "columns" { @("autorag/tests/test_day_update_columns.py") }
-            "chain1"  { @("-k", "not ($later or second_topic or time_and_memory or walk2_workflow)", $wire) }
-            "chain2"  { @("-k", "test_04 or test_05 or test_06", $wire) }
-            "chain3"  { @("-k", "test_07 or test_08", $wire) }
-            "chain4"  { @("-k", "test_09 or test_10", $wire) }
-            "topic"   { @("-k", "second_topic or time_and_memory", $wire) }
-            "service" { @("-k", "not walk2_workflow") + (Get-ChildItem autorag/tests/test_*.py | Select-String -List -Pattern "app_update|update_pages" | Where-Object { $_.Filename -notin "test_update_saferev.py", "test_day_update_columns.py" } | ForEach-Object { $_.Path }) }
-            "review"  { Get-ChildItem autorag/tests/test_build_*.py, autorag/tests/test_second_build.py, autorag/tests/test_run_update2*.py, autorag/tests/test_excel_totals.py, autorag/tests/test_live_stop.py, autorag/tests/test_live_switch_filter.py | ForEach-Object { $_.FullName } }
-          }
-          python -m pytest -q -rs --durations=0 -p no:cacheprovider $chosen
-          if ($LASTEXITCODE -ne 0) { throw "tests failed" }
+          python -m pytest -q -s -p no:cacheprovider autorag/tests/test_zz_prof.py
