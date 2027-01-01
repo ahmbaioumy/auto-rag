@@ -156,18 +156,22 @@ SALES = ("CREATE TABLE {t}sales (site_name NVARCHAR(40), sold_on DATE, units INT
          "('Total','2025-03-04',9,30,100)")
 
 
-def sales(shop: Shop) -> int:
-    """The amount of 2025 as the chat's engine answers it; LookupError when it gives no number."""
+def answered(shop: Shop, source_table: str, operation: str, column: str, first: str, last: str) -> int:
+    """A figure of one table as the chat's engine answers it; LookupError when it gives no number."""
     source, shown = shop.served
     engine = app_main.build_source_components(
         source, store=shop.store, config=shown.load(), config_service=shown, pack={}, egress=shop.egress,
         audit=shop.audit, gate=af.make_gate(shown, AuthPolicySource(shop.auth)), auth=shop.auth)[0]
     _outcome, packages, maps = build_run.approve_all(shop.data, shop.svc)
     of = {p.resource_id: str(p.payload.table.name) for p in packages if p.payload_kind == "TABLE"}
-    table = next(m.table_name for m in maps if any(of[x.table_id] == "sales" for x in m.map.group.members))
-    rows = tw.ask(engine, {"operation": gm.OP_SUM, "column": f"{table}.amount", "from": "2025-01-01",
-                           "to": "2025-12-31"})
+    table = next(m.table_name for m in maps if any(of[x.table_id] == source_table for x in m.map.group.members))
+    rows = tw.ask(engine, {"operation": operation, "column": f"{table}.{column}" if column else table, "from": first,
+                           "to": last})
     return int(rows[0][1])
+
+
+def sales(shop: Shop, last: str = "2025-03-04") -> int:
+    return answered(shop, "sales", gm.OP_SUM, "amount", "2025-03-03", last)
 
 
 @pytest.mark.parametrize("choice, amount", (("record", 1329), ("total", 330)))
@@ -177,9 +181,9 @@ def test_a_total_line_that_contradicts_is_asked_and_its_table_gives_no_number(ma
         held = next(n for name, n in db.execute("SELECT source_name,rows FROM copy_tables") if name.endswith("sales"))
     assert held == 5  # only the line that adds up (but for its percent) is left out
     shop.confirm_the_figures()
-    with pytest.raises(LookupError):
+    with pytest.raises(LookupError, match="does not add up"):
         sales(shop)
-    assert shop.totals()[0] > 0  # the publish went on: the other table is answered
+    assert answered(shop, "calls", gm.ROWS, "", "2025-01-01", "2025-12-31") > 0  # the publish went on
     status = rw.LayerUpdates(shop.data, svc=shop.svc, store=shop.store, sources=shop.world.sources,
                              adapter=lambda: None, publish=shop.publish).status()
     assert "1 lines that say total" in update_pages._layer_part(  # noqa: SLF001
@@ -195,7 +199,7 @@ def test_a_total_line_that_contradicts_is_asked_and_its_table_gives_no_number(ma
     assert sales(shop) == amount and not shop.review().overview()["totals"]["doubt"]
     shop.run("INSERT INTO {t}sales VALUES ('North','2025-03-05',1,1,100)")
     shop.settle()
-    assert sales(shop) == amount + 1  # the answer holds at the next update
+    assert sales(shop, "2025-03-05") == amount + 1  # the answer holds at the next update
 
 
 # ---- 5. the sentences -------------------------------------------------------------------------------------------------------------

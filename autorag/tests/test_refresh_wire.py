@@ -102,7 +102,16 @@ class Vanished:
 
     def update(self, tables: dict, answer: str = "") -> list[str]:
         made_copy(self.new, tables)
-        changed, gone = rw.compare_copies(self.base, self.new, self.info, self.svc, {**self.state, "answer": answer},
+        consent = {}
+        if answer:  # as on the page: the question is shown first, and the answer is about that comparison
+            seen: dict[str, str] = {}
+            shown = made_copy(self.folder / "shown.sqlite", tables)
+            with contextlib.suppress(rw.UpdateStopped):
+                rw.compare_copies(self.base, shown, self.info, self.svc, self.state, dt.date(2030, 1, 1), "read",
+                                  seen=seen)
+            consent = {table: [check, answer] for table, check in seen.items()}
+        changed, gone = rw.compare_copies(self.base, self.new, self.info, self.svc,
+                                          {**self.state, "answer": answer, "consent": consent},
                                           dt.date(2030, 1, 1), "read")
         for name, count in gone.items():
             self.state["removed"][name] = self.state["removed"].get(name, 0) + count

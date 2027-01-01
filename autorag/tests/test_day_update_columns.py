@@ -593,8 +593,14 @@ def test_a_kept_row_never_puts_a_value_into_a_code_column(tmp_path, vault, closi
     rows = [{"id": i, "name": f"Queue {i}"} for i in range(4)]
     old = _copy(tmp_path / "old.sqlite", (ident, clear if closing_it else coded), rows)
     new = _copy(tmp_path / "new.sqlite", (ident, coded if closing_it else clear), rows[1:])
+    seen: dict[str, str] = {}
+    shown = _copy(tmp_path / "shown.sqlite", (ident, coded if closing_it else clear), rows[1:])
+    with pytest.raises(UpdateStopped):  # the question the admin answers
+        compare_copies(old, shown, {"identity": {}, "date": {}}, _Settings(), {"full": {"queue": 4}},
+                       dt.date(2030, 1, 1), "read", seen=seen)
     changed, gone = compare_copies(old, new, {"identity": {}, "date": {}}, _Settings(),
-                                   {"answer": "kept", "full": {"queue": 4}}, dt.date(2030, 1, 1), "read")
+                                   {"answer": "kept", "consent": {t: [c, "kept"] for t, c in seen.items()},
+                                    "full": {"queue": 4}}, dt.date(2030, 1, 1), "read")
     assert changed == ["queue"] and gone == {}
     with closing(sqlite3.connect(new)) as db:
         kept = db.execute("SELECT c2 FROM t1 WHERE row_ordinal IN (SELECT row_ordinal FROM copy_retained)").fetchall()
