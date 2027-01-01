@@ -180,7 +180,20 @@ td { font-variant-numeric: tabular-nums; }
 .setting dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0 0; color: var(--muted); }
 .setting dt::after { content: ":"; }
 .setting dd { margin: 0 1.25rem 0 0; }
-/* one figure of the list in a few lines, not one line per label and value */
+/* one figure = one short row; the details and "Change" open below it */
+.bf-row { display: flex; flex-wrap: wrap; align-items: flex-start; gap: .25rem .75rem; padding: .25rem 0;
+  border-top: 1px solid var(--line); line-height: 1.35; }
+.bf-row > details { flex: 1 1 14rem; min-width: 0; }
+.bf-row > details > summary { min-height: 2.75rem; padding: .2rem 0; color: var(--text); }
+.bf-row h3 { display: inline; margin: 0 .75rem 0 0; }
+.bf-value { font-weight: 700; }
+.bf-facts { display: block; color: var(--muted); }
+.bf-facts > span + span::before { content: " · "; }
+.bf-note { display: block; color: var(--warn); }
+.bf-marks { display: flex; gap: .5rem; align-items: center; justify-content: flex-end; margin-left: auto; }
+.bf-marks form { display: flex; gap: .5rem; margin: 0; }
+.bf-marks button { min-width: 2.75rem; padding: .25rem .75rem; }
+.bf-marks select { width: auto; max-width: 11rem; }
 #figures dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0; }
 #figures dt { color: var(--muted); }
 #figures dt::after { content: ":"; }

@@ -198,10 +198,13 @@ _TICK, _CROSS = "&#10003;", "&#10007;"
 
 
 def _button(action: str, guard: str, fields: Mapping[str, str], mark: str, text: str, quiet: bool = True,
-            inner: str = "") -> str:
+            inner: str = "", about: str = "") -> str:
+    """One form of one button. With `about` only the sign is shown; the words and the name stand in its label."""
     hidden = "".join('<input type="hidden" name="{}" value="{}">'.format(escape(k), escape(v)) for k, v in fields.items())
-    return '<form method="post" action="/admin/data/figures/{}">{}{}{}<button type="submit"{}>{} {}</button></form>'.format(
-        action, guard, hidden, inner, ' class="secondary"' if quiet else "", mark, text)
+    label = ' title="{0}" aria-label="{0}: {1}"'.format(text, about) if about else ""
+    shown = mark if about else "{} {}".format(mark, text) if mark else text
+    return '<form method="post" action="/admin/data/figures/{}">{}{}{}<button type="submit" class="{}"{}>{}</button></form>'.format(
+        action, guard, hidden, inner, "secondary" if quiet else "source-primary", label, shown)
 
 
 def _options(choices: Any, chosen: str) -> str:
@@ -209,35 +212,45 @@ def _options(choices: Any, chosen: str) -> str:
         escape(value), " selected" if value == chosen else "", escape(label)) for value, label in choices)
 
 
-def _figure(row: Mapping[str, Any], say: Callable[..., str], plain: Callable[..., str], guard: str) -> str:
-    ident = {"ident": row["id"], "shown": row["shown"]}
-    facts = [(say("BF-HOW"), escape(row["calculation"])), (say("BF-UNIT"), escape(row["unit"])),
-             (say("BF-DATE"), escape(row["date"]) or say("BF-DATE-NONE")),
-             (say("BF-SPLIT"), escape(", ".join(row["splits"])) or say("BF-SPLIT-NONE")),
-             (say("BF-SOURCE"), escape(row["source"]))]
-    value = ('<p><strong>{}</strong> <span class="muted">{}</span></p>'.format(
-        escape(row["value"]), say("BF-EXAMPLE-MONTH", month=row["month"]) if row["month"] else say("BF-EXAMPLE-ALL"))
-        if row["value"] else "")
-    head = '<article class="card" id="{}"><h3>{}</h3><p>{}</p>{}<dl>{}</dl>'.format(
-        escape(row["id"]), escape(row["name"]), escape(row["meaning"]), value,
-        "".join("<dt>{}</dt><dd>{}</dd>".format(k, v) for k, v in facts))
+def _note(row: Mapping[str, Any], say: Callable[..., str]) -> tuple[str, str]:
+    """(how the row stands, the one line that says what the app does not know)."""
     if row["blocked"]:
-        head += '<p class="notice">{}</p>'.format(escape(row["blocked"]))
-    elif row["question"]:
-        head += '<p class="notice"><strong>{}</strong></p>'.format(escape(row["question"]))
+        return "blocked", "{} {}".format(escape(row["blocked"]), say("BF-BLOCKED-DO"))
+    if row["extra"] and row["state"] == "waiting":
+        return ("asked" if row["question"] else "sure"), say("BF-SELDOM-WHY")
+    return ("asked", escape(row["question"])) if row["question"] else ("sure", "")
+
+
+def _figure(row: Mapping[str, Any], say: Callable[..., str], plain: Callable[..., str], guard: str) -> str:
+    """One short row; everything else opens below it."""
+    ident = {"ident": row["id"], "shown": row["shown"]}
+    about = escape(row["name"])
+    standing, note = _note(row, say)
+    month = say("BF-EXAMPLE-MONTH", month=row["month"]) if row["month"] else say("BF-EXAMPLE-ALL")
+    value = '<span class="bf-value">{} <span class="muted">{}</span></span>'.format(escape(row["value"]), month) \
+        if row["value"] else ""
+    summary = ('<h3>{}</h3>{}<span class="bf-facts"><span class="bf-how">{}</span><span class="bf-unit">{}</span>'
+               '<span class="bf-date">{}</span></span>{}').format(
+        about, value, escape(row["calculation"]), escape(row["unit"]), escape(row["date"]) or say("BF-DATE-NONE"),
+        '<span class="bf-note">{}</span>'.format(note) if note else "")
+    facts = [(say("BF-SPLIT"), escape(", ".join(row["splits"])) or say("BF-SPLIT-NONE")),
+             (say("BF-SOURCE"), escape(row["source"]))]
+    more = '<p class="bf-meaning">{}</p><dl>{}</dl>{}'.format(
+        escape(row["meaning"]), "".join("<dt>{}</dt><dd>{}</dd>".format(k, v) for k, v in facts),
+        _change(row, say, plain, guard))
     pick = ""
-    if row["question"] and len(row["dates"]) > 1 and not row["blocked"]:
-        pick = '<label for="{0}-pick">{1}</label><select id="{0}-pick" name="date">{2}</select>'.format(
-            escape(row["id"]), say("BF-DATE"), _options(
-                [*([] if row["date_column"] else [("", plain("BF-DATE-CHOOSE"))]), *row["dates"]], row["date_column"]))
-    buttons = ""
+    if row["question"] and len(row["dates"]) > 1 and not row["blocked"] and row["state"] != "approved":
+        pick = '<select name="date" aria-label="{}: {}">{}</select>'.format(say("BF-DATE"), about, _options(
+            [*([] if row["date_column"] else [("", plain("BF-DATE-CHOOSE"))]), *row["dates"]], row["date_column"]))
+    marks = ""
     if row["state"] != "approved" and not row["blocked"]:
-        buttons += _button("decide", guard, {**ident, "state": "approved"}, _TICK, say("BF-TICK"), False, pick)
+        marks += _button("decide", guard, {**ident, "state": "approved"}, _TICK, say("BF-TICK"), True, pick, about)
     if row["state"] != "closed":
-        buttons += _button("decide", guard, {**ident, "state": "closed"}, _CROSS, say("BF-CROSS"))
+        marks += _button("decide", guard, {**ident, "state": "closed"}, _CROSS, say("BF-CROSS"), True, "", about)
     else:
-        buttons += _button("decide", guard, {**ident, "state": "waiting"}, "", say("BF-BACK"))
-    return head + '<div class="button-row">{}</div>{}</article>'.format(buttons, _change(row, say, plain, guard))
+        marks += _button("decide", guard, {**ident, "state": "waiting"}, "", say("BF-BACK"))
+    return ('<article class="bf-row" id="{}" data-standing="{}"><details><summary>{}</summary>{}</details>'
+            '<div class="bf-marks">{}</div></article>').format(escape(row["id"]), standing, summary, more, marks)
 
 
 def _change(row: Mapping[str, Any], say: Callable[..., str], plain: Callable[..., str], guard: str) -> str:
@@ -265,46 +278,45 @@ def _change(row: Mapping[str, Any], say: Callable[..., str], plain: Callable[...
             + pick("leave_column", say("BF-LEAVE-COLUMN"),
                    [("", plain("BF-LEAVE-NONE")), *((c, label) for c, label, _ in row["columns"])], row["leave"][0])
             + field("leave_value", say("BF-LEAVE-VALUE"), row["leave"][1]))
-    return "<details><summary>{}</summary>{}</details>".format(say("BF-OPEN"), _button(
+    return '<details class="bf-change"><summary>{}</summary>{}</details>'.format(say("BF-OPEN"), _button(
         "change", guard, {"ident": row["id"], "shown": row["shown"]}, "", say("BF-SAVE"), True, body))
 
 
 def figures_section(view: Mapping[str, Any], t: Callable[..., str], guard: str) -> str:
+    """"Please decide", then what the app is sure of, then the rest folded. Exactly one red button: tick all, and once
+    nothing is left for it the way to the next step."""
     say = lambda key, **values: escape(t(key, **values))  # noqa: E731
     out = ['<section id="figures"><h2>{}</h2><p>{}</p>'.format(say("BF-HEADING"), say("BF-HELP"))]
     if view["state"] == "running":
         out.append('<meta http-equiv="refresh" content="{}"><p class="notice" role="status">{}</p>'.format(
             int(view["refresh"]), say("BF-RUNNING", done=view["done"], total=view["total"])))
-    elif view["state"] in ("failed", "partly"):
+        return "".join(out) + "</section>"
+    if view["state"] in ("failed", "partly"):
         out.append('<p class="notice" role="status">{}</p>'.format(say("BF-" + view["state"].upper())))
     rows = view["rows"]
     open_ = [r for r in rows if r["state"] == "waiting" and not r["blocked"] and not r["extra"]]
-    unsure = [r for r in open_ if r["question"]]
-    sure = [r for r in open_ if not r["question"]]
-    if view["state"] != "running":  # a half list is not offered for ticking
-        whole = [r for r in open_ if not r["alone"]]
-        if whole:
-            fields = {"i:" + r["id"]: r["shown"] for r in whole}
-            out.append("<p>{}</p>".format(say("BF-ALL-HELP")))
-            out.append('<div class="button-row">{}{}</div>'.format(
-                _button("all", guard, {**fields, "state": "approved"}, _TICK, say("BF-TICK-ALL", n=len(whole)), False),
-                _button("all", guard, {**fields, "state": "closed"}, _CROSS, say("BF-CROSS-ALL", n=len(whole)))))
-        if unsure:
-            out.append("<h3>{}</h3>".format(say("BF-UNSURE", n=len(unsure))))
-            out += [_figure(r, say, t, guard) for r in unsure]
-        if sure:
-            out.append("<h3>{}</h3>".format(say("BF-READY", n=len(sure))))
-            out += [_figure(r, say, t, guard) for r in sure]
-    side = [r for r in rows if r["state"] == "waiting" and r["extra"]]
-    if side and view["state"] != "running":
-        out.append('<details class="bf-extra"><summary>{}</summary>{}</details>'.format(
-            say("BF-EXTRA", n=len(side)), "".join(_figure(r, say, t, guard) for r in side)))
-    for key, found in (("BF-CONFIRMED", [r for r in rows if r["state"] == "approved"]),
-                       ("BF-BLOCKED", [r for r in rows if r["state"] == "waiting" and r["blocked"]]),
-                       ("BF-CLOSED", [r for r in rows if r["state"] == "closed"])):
-        if found and view["state"] != "running":
-            out.append("<details><summary>{}</summary>{}</details>".format(
-                say(key, n=len(found)), "".join(_figure(r, say, t, guard) for r in found)))
-    if not rows and view["state"] != "running":
+    unsure = [r for r in open_ if r["question"] or r["alone"]]
+    sure = [r for r in open_ if r not in unsure]
+    whole = [r for r in open_ if not r["alone"]]
+    if whole:
+        fields = {"i:" + r["id"]: r["shown"] for r in whole}
+        out.append('<div class="button-row">{}{}</div>'.format(
+            _button("all", guard, {**fields, "state": "approved"}, _TICK, say("BF-TICK-ALL", n=len(whole)), False),
+            _button("all", guard, {**fields, "state": "closed"}, _CROSS, say("BF-CROSS-ALL", n=len(whole)))))
+    for key, found in (("BF-UNSURE", unsure), ("BF-READY", sure)):
+        if found:
+            out.append("<h3>{}</h3>".format(say(key, n=len(found))))
+            out += [_figure(r, say, t, guard) for r in found]
+    waiting = [r for r in rows if r["state"] == "waiting"]
+    for key, found, mark in (("BF-EXTRA", [r for r in waiting if r["extra"] and not r["blocked"]], ' class="bf-extra"'),
+                             ("BF-CONFIRMED", [r for r in rows if r["state"] == "approved"], ' class="bf-confirmed"'),
+                             ("BF-BLOCKED", [r for r in waiting if r["blocked"]], ""),
+                             ("BF-CLOSED", [r for r in rows if r["state"] == "closed"], "")):
+        if found:
+            out.append("<details{}><summary>{}</summary>{}</details>".format(
+                mark, say(key, n=len(found)), "".join(_figure(r, say, t, guard) for r in found)))
+    if not rows:
         out.append("<p>{}</p>".format(say("BF-NONE")))
+    out.append('<p><a class="button-link{}" href="/admin/users">{}</a></p>'.format(
+        " secondary" if whole else " source-primary", say("BF-NEXT")))
     return "".join(out) + "</section>"

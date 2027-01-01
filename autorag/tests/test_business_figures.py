@@ -21,6 +21,7 @@ from autorag.engine import metric_guards as mg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 from autorag.tests.test_build_publish import built  # noqa: F401 - the published layer of 24 monthly lists
+from autorag.ui import columns_view
 from autorag.ui.server import _text
 
 setUpModule = tr.setUpModule  # noqa: N816
@@ -413,6 +414,48 @@ class Figures(unittest.TestCase):
         self.assertEqual(bf.source_of("service level = in_time / (offered - short)", ("in_time", "offered"), [DOCUMENT],
                                       ("in_time", "offered", "short")), bf.AI)
         self.assertEqual(bf.source_of("not in the document", ("in_time",), [DOCUMENT], ("in_time",)), bf.AI)
+
+
+def _row(ident: str, **more: Any) -> dict[str, Any]:
+    row = {"id": ident, "shown": "m", "name": ident, "meaning": "meaning of " + ident, "calculation": "sum", "unit": "number",
+           "unit_id": "number", "date": "day", "date_column": "day", "dates": [("day", "day")], "splits": [], "source": "AI",
+           "value": "12", "month": "2026-03", "state": "waiting", "question": "", "blocked": "", "extra": False,
+           "alone": False, "columns": [("offered", "offered", "add")], "kind": "total", "kinds": list(bf.KINDS),
+           "units": list(bf.UNITS), "leave": ("", "")}
+    return {**row, **more}
+
+
+def _section(rows: list[dict[str, Any]]) -> str:
+    say = lambda key, **values: key + "".join(" " + str(v) for v in values.values())  # noqa: E731
+    return columns_view.figures_section({"rows": rows, "state": "done"}, say, "")
+
+
+def _red(body: str) -> list[str]:
+    buttons = re.findall(r"<button[^>]*>|<a class=\"button-link[^\"]*\"", body)
+    return [b for b in buttons if "secondary" not in b]
+
+
+def test_the_list_is_one_short_row_per_figure_with_one_red_button() -> None:
+    rows = [_row("ready"), _row("doubt", question="NOT-SURE"), _row("lines", alone=True, question="ONE-LINE"),
+            _row("broken", blocked="WHY-NOT"), _row("rare", extra=True), _row("done", state="approved")]
+    body = _section(rows)
+    assert len(_red(body)) == 1 and "BF-TICK-ALL 2" in body  # the count of lines keeps its own tick
+    assert body.index("BF-UNSURE 2") < body.index('id="doubt"') < body.index("BF-READY 1") < body.index('id="ready"')
+    assert body.index('id="ready"') < body.index("BF-EXTRA 1") < body.index('id="rare"')
+    assert body.index("BF-CONFIRMED 1") < body.index('id="done"') and body.count("<details open") == 0
+    one = body[body.index('id="doubt"'):body.index("</article>", body.index('id="doubt"'))]
+    summary = one[one.index("<summary>"):one.index("</summary>")]
+    assert all(part in summary for part in ("doubt", "sum", "number", "day", "12", "NOT-SURE"))
+    assert 'aria-label="BF-TICK: doubt"' in one and 'aria-label="BF-CROSS: doubt"' in one and "<dl" not in one
+    assert "meaning of doubt" in one[one.index("</summary>"):]
+    broken = body[body.index('id="broken"'):]
+    assert "WHY-NOT" in broken[:broken.index("</summary>")] and "BF-BLOCKED-DO" in broken[:broken.index("</summary>")]
+    assert 'href="/admin/users"' in body and "button-link secondary" in body
+
+
+def test_when_nothing_is_left_to_tick_the_red_button_leads_on() -> None:
+    body = _section([_row("done", state="approved")])
+    assert _red(body) == ['<a class="button-link"']
 
 
 def test_a_page_somebody_looks_at_does_not_keep_the_ai_from_proposing(monkeypatch, tmp_path) -> None:
