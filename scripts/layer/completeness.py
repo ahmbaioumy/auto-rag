@@ -358,6 +358,17 @@ def count_code(path: Path) -> list[dict]:
 
 # ----- 2 the layer, as it is saved ---------------------------------------------------------------------------------------
 
+def left_out(folder: Path) -> list[tuple[str, str, str]]:
+    """What the published layer lists as not in it: (kind, name, reason)."""
+    held = folder / "topic_facts.sqlite"
+    if not held.is_file():
+        return []
+    with closing(sqlite3.connect(held)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='topic_left_out'").fetchone():
+            return []
+        return [tuple(row) for row in db.execute("SELECT kind,name,reason FROM topic_left_out")]
+
+
 def dump_sqlite(path: Path) -> list[str]:
     found: list[str] = []
     with closing(sqlite3.connect(path)) as db:

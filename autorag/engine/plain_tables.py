@@ -12,6 +12,7 @@ from decimal import Decimal
 from typing import Any
 
 from autorag.engine import private_codes
+from autorag.engine.config import ConfigService
 from autorag.engine.copy_writer import exact_keeping
 
 ROLES = ("explains", "listed")  # the roles in build_tables whose table is published as it is
@@ -56,7 +57,7 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
         columns = []
         for column in sorted(package.payload.columns, key=lambda c: c.ordinal):
             place = held.get(table_id, {}).get(column.resource.id)
-            # a column whose privacy could not be judged stays closed like a personal one
+            # a column the app keeps closed (personal, or not judged for a reason other than too few values) stays out
             if place is None or column.privacy != "public" or place[2] in (private_codes.STORAGE, "binary"):
                 continue
             columns.append((column.resource.id, column.resource.name, *place))
@@ -83,21 +84,44 @@ def plan(ready: sqlite3.Connection, packages: Sequence[Any], maps: Sequence[Any]
             if mapping.table_id == members[0] and mapping.scale in ("1", "1.0") and not mapping.codes:
                 where.setdefault(mapping.source_column_id, (name, str(canonical[mapping.canonical_column_id])))
     topic_links: dict[str, list] = {}
+    names = {column.resource.id: f"{p.payload.table.name}.{column.resource.name}"
+             for p in tables.values() for column in p.payload.columns}
+    in_parts = {m.source_column_id for one in maps for m in one.map.group.mappings} - set(where)
+    texts = ConfigService().engine_setting("topic_table", "texts")
+    left_out = [("column", names[column.resource.id], str(column.comment or column.privacy))
+                for p in tables.values() for column in p.payload.columns if column.privacy != "public"]
     for table_id, package in tables.items():
         for link in package.payload.links:
             if link.kind != "foreign_key":
                 continue
             left = [where.get(c) for c in link.left_columns]
             right = [where.get(c) for c in link.right_columns]
-            if any(x is None for x in (*left, *right)) or len({t for t, _c in left}) != 1 \
-                    or len({t for t, _c in right}) != 1 or left[0][0] == right[0][0]:
+            ends = (*link.left_columns, *link.right_columns)
+            missing = [c for c in ends if c not in where]
+            if missing and set(missing) <= in_parts:
+                why = texts["link_not_kept_parts"]
+            elif missing:
+                why = texts["link_not_kept_column"].format(
+                    column=", ".join(names.get(c, c) for c in missing if c not in in_parts))
+            elif len({t for t, _c in left}) != 1 or len({t for t, _c in right}) != 1:
+                why = texts["link_not_kept_parts"]
+            elif left[0][0] == right[0][0]:
+                why = texts["link_not_kept_own"]
+            elif table_id not in made and left[0][0] not in topic_names.values():
+                why = texts["link_not_kept_column"].format(column=names.get(link.left_columns[0], ""))
+            else:
+                why = ""
+            if why:
+                ends_said = [", ".join(names.get(c, c) for c in side) for side in (link.left_columns, link.right_columns)]
+                left_out.append(("link", " -> ".join(ends_said), str(why)))
                 continue
             found = ([c for _t, c in left], right[0][0], [c for _t, c in right])
             if table_id in made:
                 made[table_id]["links"].append(found)
             elif left[0][0] in topic_names.values():
                 topic_links.setdefault(left[0][0], []).append(found)
-    return [*made.values(), *({"name": name, "links": links, "topic": True} for name, links in topic_links.items())]
+    return [*made.values(), *({"name": name, "links": links, "topic": True} for name, links in topic_links.items()),
+            {"name": None, "links": [], "topic": True, "left_out": left_out}]
 
 
 def foreign_keys(links: Sequence[tuple[list[str], str, list[str]]]) -> str:

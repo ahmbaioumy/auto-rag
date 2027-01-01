@@ -145,6 +145,9 @@ class ColumnInfo(_SnapModel):
     # "a/b": in every row read, this number is the quotient (or per cent) of two other columns of the row
     quotient_of: str = Field(default="", exclude_if=lambda value: not value)
 
+    # hidden only because too few values were there to judge: no name, value or table says it is about a person
+    few_only: bool = Field(default=False, exclude_if=lambda value: not value)
+
     @property
     def about_a_person(self) -> bool:
         """What the values say, for the one rule `generated_measures.is_personal`."""
@@ -934,6 +937,8 @@ class _Scanner:
             elif 0 < filled < min_rows[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                 c.key_few_values = (not by_name[c.name]) and c.name in declared
+                if not by_name[c.name]:  # its few values are still read: an address or a phone number among them counts
+                    candidates.append((i, c))
             elif by_name[c.name]:
                 c.sensitive, c.sensitive_reason, c.checked = True, "name", True
             elif filled:
@@ -1082,6 +1087,9 @@ class _Scanner:
                     c.sensitive, c.sensitive_reason, c.checked = True, "too_few_values", True
                     c.key_few_values = c.name in self._declared_key_columns(t, raw)  # candidates are never name-matched
                     values[(t.schema_name, t.name, c.name)] = sample  # memory only: remask_known_values masks it in text (S2-m2)
+                    verdict = self.policy.classify_column(c.name, [str(value) for value in sample])
+                    if verdict.sensitive:
+                        c.sensitive_reason = str(verdict.reason)
                     continue
             sample, lost = self._readable(sample)
             if lost and not sample:  # nothing of it is text: a picture or a file
@@ -1550,6 +1558,7 @@ class _Scanner:
                               declared=[((fk.schema_name, fk.table), (fk.ref_schema, fk.ref_table)) for fk in raw.fks]
                               + [(place, ("", "")) for place in raw.unseen_target],
                               told={place: [c.name for c in cols] for place, cols in raw.columns.items()})
+        self._mark_few_only(tables, person_evidence.PERSON_TABLE)
         self.drop_personal_values(tables)
         self._report_bad_values(tables)
         try:  # last, after the personal columns are dropped: the checks above keep their reads
@@ -1558,6 +1567,19 @@ class _Scanner:
         except _BudgetExhausted:
             self.spot("limit_reached")
         return exempt
+
+    def _mark_few_only(self, tables: list[TableInfo], table_of_persons: str) -> None:
+        """The columns that are hidden for one reason alone: too few values to judge. "A column of a table of persons" is no
+        sign of its own here; the words of a personal column (names, pay, street) count as everywhere."""
+        from autorag.engine import generated_measures as gm  # late: it imports this module
+
+        settings = gm.Settings.read(self.svc)
+        for t in tables:
+            for c in t.columns:
+                if not c.sensitive or c.sensitive_reason != "too_few_values" or c.sensitive_from or c.unreadable or c.coded:
+                    continue
+                signed = c.address_values or (c.person and c.person != table_of_persons)
+                c.few_only = not signed and not gm.is_personal(c.name, settings, t.name, False, c.cleared)
 
     @staticmethod
     def _one_line_each(aggregate: dict[str, Any], total: int) -> bool:
@@ -1569,6 +1591,8 @@ class _Scanner:
         """How many filled values a column needs to be checked. A whole lookup table of places or branches (with a primary
         key or one line for each thing, not about persons) smaller than that: its few values are the groups; the name and value patterns still apply.
         The same holds for a key that points at such a table (its words name it). Every other short column stays hidden."""
+        if self.judged_at_source:  # a finished layer: a list with few lines was judged at the real source already
+            return 0
         needed = int(self.cfg.get("auto_build.min_value_check_rows"))
         if not (0 < total < needed and (t.primary_key or one_each)):
             return needed

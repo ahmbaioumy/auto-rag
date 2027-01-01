@@ -155,6 +155,7 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
     database_id, database_incarnation = _identity(registry, "database", database_path)
     packages: list[Envelope] = []
     opened_names = registry.opened_names()  # opened on the page "Columns kept private", by name, before this copy
+    closed_names = registry.closed_names()  # and the ones closed there
     selected = set(selected_tables) if selected_tables is not None else {(table.schema_name, table.name) for table in snapshot.tables}
     for table in snapshot.tables:
         if (table.schema_name, table.name) not in selected:
@@ -203,13 +204,17 @@ def package_snapshot(snapshot: Snapshot, *, registry: SourceRegistry, server_nam
             if person and not judged:
                 state = f"{PERSON_MARK}: {person}"
             closed = info.sensitive or bool(person)
-            if (table.schema_name, table.name, info.name) in opened_columns or \
+            if column_key(info.name) in closed_names:
+                privacy, comment = "private", "closed by the administrator"
+            elif (table.schema_name, table.name, info.name) in opened_columns or \
                     closed and column_key(info.name) in opened_names:
                 privacy, comment = "public", f"opened by the administrator (was: {state if closed else 'not judged'})"
             elif judged or person:
                 privacy, comment = "private", state
             elif info.checked and not info.unreadable and not info.sensitive:
                 privacy = "public"
+            elif info.few_only:  # too few values to judge closes nothing; it stands in the admin's list with this note
+                privacy, comment = "public", "please confirm: privacy could not be judged (too_few_values)"
             else:
                 privacy = "unclassified"
                 comment = f"please confirm: privacy could not be judged ({info.sensitive_reason or 'not checked'})"

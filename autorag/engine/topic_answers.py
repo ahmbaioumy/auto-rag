@@ -215,4 +215,17 @@ def write_files(copy_path: str | Path, folder: str | Path, *tables: str,
         with closing(sqlite3.connect(held)) as db, db:
             db.execute("CREATE TABLE topic_plain (table_name TEXT,column_name TEXT,scale INTEGER)")
             db.executemany("INSERT INTO topic_plain VALUES(?,?,?)", described)
+    write_left_out(held, copy_path, plain)
     return topic, held
+
+
+def write_left_out(held: Path, copy_path: str | Path, plain: Any) -> None:
+    """The layer says what of the source is not in it and why: what was not copied, and what was not carried over."""
+    found = [tuple(item) for entry in plain for item in entry.get("left_out", ())]
+    with closing(sqlite3.connect(held)) as db, db:
+        db.execute("ATTACH ? AS src", (str(copy_path),))
+        if db.execute("SELECT 1 FROM src.sqlite_master WHERE name='copy_not_copied'").fetchone():
+            found += [("column" if column else "table", f"{source}.{column}" if column else source, reason)
+                      for source, column, reason in db.execute("SELECT source_name,column_name,reason FROM src.copy_not_copied")]
+        db.execute("CREATE TABLE topic_left_out (kind TEXT,name TEXT,reason TEXT)")
+        db.executemany("INSERT INTO topic_left_out VALUES(?,?,?)", list(dict.fromkeys(found)))
