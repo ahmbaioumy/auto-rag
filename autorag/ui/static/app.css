@@ -183,6 +183,7 @@ td { font-variant-numeric: tabular-nums; }
 /* one figure of the list in a few lines, not one line per label and value */
 #figures dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0; }
 #figures dt { color: var(--muted); }
+#figures dt::after { content: ":"; }
 #figures dd { margin: 0 1.25rem 0 0; }
 .setting-value { display: none; } /* the field below shows the same value */
 code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
