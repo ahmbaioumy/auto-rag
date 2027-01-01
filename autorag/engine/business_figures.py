@@ -154,12 +154,12 @@ class Layer:
         return self.columns.get(table, {}).get(column)
 
     def own_key(self, table: str) -> str:
-        """The column that says one line is one thing: the list's own number. A line per day or per half hour has none."""
+        """The column that says one line is one thing: the list's own proven key. A line per day or per half hour has none."""
         found = self.model_tables.get(table)
         if found is None or len(found.grain) != 1:
             return ""
         entry = self.column(table, found.grain[0])
-        return found.grain[0] if entry is not None and entry.role == gm.R_ID else ""
+        return found.grain[0] if entry is not None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_NAME) else ""
 
     def date_columns(self, table: str) -> tuple[str, ...]:
         return tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
@@ -592,6 +592,8 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
     for item in (reply or {}).get("figures") or ():
         try:
             name, kind = " ".join(str(item["name"]).split()), str(item["kind"])
+            if " " not in name:
+                name = " ".join(name.split("_")).strip()  # a model's column-like name, in words
             leave = []
             if item.get("leave_out_column") and str(item.get("leave_out_value") or "").strip():
                 leave.append((str(item["leave_out_column"]), str(item["leave_out_value"]).strip()))
@@ -602,14 +604,14 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
                         str(item.get("company_definition") or "").strip())
         except (KeyError, TypeError):
             continue
-        if " " not in name:
-            name = " ".join(name.split("_")).strip()  # a model's column-like name, in words
         if not name or kind not in KINDS:
             continue
         if kind == ROWS:
             spec = dataclasses.replace(spec, add=(), subtract=(), over_add=(), over_subtract=())
         elif kind != RATIO:
             spec = dataclasses.replace(spec, over_add=(), over_subtract=())
+        if kind == TOTAL and set(spec.add) & set(spec.subtract):
+            spec = dataclasses.replace(spec, subtract=())  # "x less x" says nothing: the model filled the list with everything
         spec = dataclasses.replace(spec, source=source_of(spec.quoted, spec.columns, documents,
                                                           tuple(layer.columns.get(table, {}))))
         out.append(with_totals_left_out(spec, layer, total_words, values))
@@ -964,6 +966,13 @@ def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple
         unanswered += 1
         _LOG.warning("business_figures_no_reply list=%s", table)
         return None
+
+    layer = Layer(build)
+    for table in layer.table_names():  # names and rules only: why a column can not be added up or a list not counted
+        found_table = layer.model_tables[table]
+        _LOG.info("business_figures_list list=%s key=%s columns=%s", table, ",".join(found_table.grain), ";".join(
+            f"{name}:{entry.role}:{','.join(p.allowed) if (p := layer.proposals.get(f'{table}.{name}')) else '-'}"
+            for name, entry in layer.columns.get(table, {}).items()))
 
     def done(at: int, total: int) -> None:
         progress.update(done=at, total=total)

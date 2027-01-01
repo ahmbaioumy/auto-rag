@@ -10,10 +10,12 @@ No question file is read. Way to the app: real_flow.py. Exit 0 = the walk ran to
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import sys
 import textwrap
 import time
@@ -301,6 +303,9 @@ class Figures(rf.Flow):
         specs = {f["ident"]: f["spec"] for f in json.loads(found[-1].read_text(encoding="utf-8"))["figures"]} if found else {}
         reference = json.loads((DATA / "reference.json").read_text(encoding="utf-8"))[self.business]
         wanted = [(group, entry) for group in ("main", "plain", "also_right") for entry in reference[group]]
+        for _group, entry in wanted:  # lines of totals the Build already took out of the data need no leaving out
+            if entry.get("leave_out"):
+                entry["leave_out"] = [pair for pair in entry["leave_out"] if self.in_layer(entry["table"], *pair)]
         matched: set[str] = set()
         for card in cards:
             spec = specs.get(card["id"])
@@ -328,6 +333,16 @@ class Figures(rf.Flow):
                                      "main_found": f"{sum(n in matched for n in main)} of {len(main)}"}), flush=True)
         self.note(figures=cards, score=table, missed=missed)
         return cards
+
+    def in_layer(self, table: str, column: str, value: str) -> bool:
+        for path in rf.DATA.rglob("topic.sqlite"):
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                try:
+                    if db.execute(f'SELECT 1 FROM "{table}" WHERE "{column}" = ?', (value,)).fetchone():
+                        return True
+                except sqlite3.Error:
+                    pass
+        return False
 
     def same(self, spec: dict, entry: dict) -> bool:
         table = str(spec.get("table", "")).rsplit(".", 1)[-1].lower()
@@ -489,8 +504,8 @@ class Figures(rf.Flow):
             log = rf.DATA / "app.log"
             text = rs.redact(log.read_text(encoding="utf-8", errors="replace")) if log.exists() else ""
             (self.out / "server.log").write_text(text, encoding="utf-8")
-            for line in [ln for ln in text.splitlines() if re.search(r"Traceback|Error|business_figures|ai_no_reply", ln)][-60:]:
-                print("APP LOG " + line[:500], flush=True)
+            for line in [ln for ln in text.splitlines() if re.search(r"Traceback|Error|business_figures|ai_no_reply", ln)][-200:]:
+                print("APP LOG " + line[:1500], flush=True)
             for name in rf.DATA.rglob("business_figures_proposed.json"):
                 shutil.copy(name, self.out / "proposed.json")
             self.ok("the browser asked only 127.0.0.1", not self.run.external, ", ".join(sorted(set(self.run.external))))
