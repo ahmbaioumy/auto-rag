@@ -874,7 +874,7 @@ class WebUiTests(unittest.TestCase):
                        "/admin/model/answers",
                        "/admin/report-rules/add", "/admin/report-rules/answer", "/admin/report-rules/publish",
                        "/admin/metadata-list/upload", "/admin/metadata-list/decide",
-                       *("/admin/build-review/" + name for name in ("answer", "batch", "rows", "private", "finish", "publish", "retry", "use-anyway", "kept")))
+                       *("/admin/build-review/" + name for name in ("answer", "batch", "rows", "private", "finish", "publish", "retry", "use-anyway", "kept", "totals")))
         core = "/admin/core-settings"
         admin_posts += tuple(core + tail for tail in ("/group/{group}", "/reset", "/confirm", "/instructions", "/import"))
         admin_gets = ("/admin", "/admin/users", "/admin/data", "/admin/update", "/admin/update/status", "/admin/model",
