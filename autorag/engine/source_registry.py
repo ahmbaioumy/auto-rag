@@ -68,11 +68,11 @@ class SourceRegistry:
 
     def closed_names(self) -> dict[str, tuple[str, str]]:
         """column name key -> (who, when) of the columns the administrator closed for the next copy."""
-        with self._connect() as connection:
+        with self._connection() as connection:
             return {key: (who, at) for key, who, at in connection.execute("SELECT name_key,who,at FROM closed_columns")}
 
     def set_closed(self, name_key: str, who: str, at: str, closed: bool) -> None:
-        with self._lock, self._connect() as connection:
+        with self._connection() as connection:
             if closed:
                 connection.execute("INSERT OR REPLACE INTO closed_columns VALUES(?,?,?)", (name_key, who, at))
             else:
