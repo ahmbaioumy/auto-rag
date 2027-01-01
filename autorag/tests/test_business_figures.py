@@ -227,6 +227,15 @@ class Figures(unittest.TestCase):
         figures = bf.compile_figures(world.model(), bf.merge([], specs), world.say, total_words=WORDS)
         self.assertEqual(sorted(f.name for f in figures), ["Travel (checks)", "Travel (visits)"])
 
+    def test_the_companys_name_is_never_offered_calculated_another_way(self) -> None:
+        world = _World(self)
+        specs = [bf.Spec("Service level", "x", bf.RATIO, "slots", add=("in_time",), over_add=("offered",),
+                         over_subtract=("short",), unit=bf.PERCENT, source="document:company"),
+                 bf.Spec("service level", "x", bf.RATIO, "slots", add=("offered",), over_add=("in_time",), source=bf.AI)]
+        right, wrong = bf.compile_figures(world.model(), bf.merge([], specs), world.say, total_words=WORDS)
+        self.assertEqual(right.blocked, "")
+        self.assertEqual(wrong.blocked, world.say("BF-OTHERWISE-WRITTEN", name="service level"))
+
     def test_unequal_half_hours_give_the_ratio_of_sums(self) -> None:
         world = _World(self)
         build, _records, figures = _proposed(world)

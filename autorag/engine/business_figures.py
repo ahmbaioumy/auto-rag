@@ -455,6 +455,7 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
     sends only its own figure back to waiting."""
     layer = Layer(build, read)
     averaged = {(r.spec.table, r.spec.add[0]) for r in records if r.spec.kind == AVERAGE and r.spec.add}
+    written = {r.spec.name.casefold() for r in records if r.spec.source.startswith(_DOCUMENT)}
     out = []
     for record in records:
         spec = record.spec
@@ -468,6 +469,8 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
         changed += [f"{spec.table}.{c}" for c in spec.columns
                     if (entry := layer.column(spec.table, c)) is not None and entry.changed]
         blocked = refusal(spec, layer, say, total_words, values)
+        if not blocked and spec.source in (AI, APP) and spec.name.casefold() in written:
+            blocked = say("BF-OTHERWISE-WRITTEN", name=spec.name)  # never two ways under the company's own name
         calculation = plain_words(spec, layer, say) if spec.table in layer.model_tables else ""
         metric = None
         if not blocked:
