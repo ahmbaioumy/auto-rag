@@ -129,9 +129,11 @@ def confirm_figures(store, ident, shown):
 
     assert not [p for p in gm.list_proposals(model()) if p.decision], "publishing must not confirm a figure"
     gm.confirm_all_clear(store, model(), by="admin")
-    for proposal in gm.list_proposals(model()):
-        if not proposal.decision and gm.OP_SUM in proposal.allowed:
-            gm.confirm_one(store, model(), proposal.subject, gm.OP_SUM, by="admin")
+    # saved in one go: one publication per figure was most of the time of every test that needs confirmed figures
+    sums = [gm.decision(p.subject, gm.OP_SUM, by="admin", table=p.table, column=p.column, column_type=p.column_type)
+            for p in gm.list_proposals(model()) if not p.decision and gm.OP_SUM in p.allowed]
+    if sums:
+        kb.save_confirmations(store, sums)
     return {p.subject: p.decision for p in gm.list_proposals(model()) if p.decision}
 
 
