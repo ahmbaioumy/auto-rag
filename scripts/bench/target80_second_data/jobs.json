@@ -1,1 +1,1 @@
-{"models": ["8b", "30b"], "ids": {"contact": ["q01", "q02"], "repairs": ["r17"]}, "stage1_size": 2, "stage2_size": 2, "minutes": 55}
+{"models": ["8b", "30b"], "ids": null, "stage1_size": 7, "stage2_size": 8, "minutes": 52}
