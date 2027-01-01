@@ -95,11 +95,57 @@ def publish_status(config: Any, readiness: dict[str, bool], steps: list[dict[str
     return "<ul>{}</ul>{}{}".format(items, lead, button)
 
 
+def try_form(config: Any, csrf: str) -> str:
+    """One question to try, with a number the admin knows. It is an extra: the page's red button stays Publish."""
+    return ('<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/own-number">'
+            '<input type="hidden" name="csrf_token" value="{}">'
+            '<label for="setup-question">{}</label><input id="setup-question" name="question" required>'
+            '<label for="known-number">{}</label><input id="known-number" name="known_number" inputmode="decimal" required>'
+            '<label for="known-unit">{}</label><input id="known-unit" name="unit">'
+            '<button class="secondary">{}</button></form>').format(
+        *(_escape(_text(config, key)) for key in ("UI-FLOW-OWN-HEADING", "UI-FLOW-OWN-HELP")), _escape(csrf),
+        *(_escape(_text(config, key)) for key in ("UI-FLOW-FIELD-QUESTION", "UI-FLOW-FIELD-KNOWN-NUMBER",
+                                                  "UI-FLOW-FIELD-UNIT", "UI-FLOW-BUTTON-COMPARE")))
+
+
 def register(app: FastAPI, ctx: AdminContext) -> None:
     def _no_rights(admin: str) -> bool:
         """Both checks of step 4 say the same thing to an account that may see no table yet."""
         resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
         return bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
+
+    def _readiness() -> dict[str, Any]:
+        provider = getattr(app.state, "publish_readiness", None)
+        try:
+            found = provider() if callable(provider) else {}
+        except Exception:
+            found = {}
+        return found if isinstance(found, dict) else {}
+
+    def _publish_part(request: Request, quiet: bool = False) -> str:
+        """The publish state and its button; `quiet` where another button of the page is the red one."""
+        steps = ctx.step_state_provider() if callable(ctx.step_state_provider) else []
+        state = ctx.publish_state.snapshot() if ctx.publish_state is not None else {}
+        users_with_rights = 0
+        if ctx.knowledge is not None:
+            resources = ctx.knowledge.resources()
+            users_with_rights = sum(1 for principal, active, _roles in ctx.auth.policy_snapshot()[1]
+                                    if active and ctx.knowledge.may_see_any(principal, [path for path, _label in resources]))
+        part = publish_status(ctx.config, _readiness(), steps, request.cookies.get("csrf", ""),
+                              published=state.get("published") is True,
+                              published_at=_local_time(ctx.config, state.get("published_at", "")),
+                              users_with_rights=users_with_rights)
+        return part.replace("<button>", '<button class="secondary">').replace(
+            'class="button-link"', 'class="button-link secondary"') if quiet else part
+
+    async def _checked_by_itself(admin: str) -> str:
+        """The connection check runs when the page opens, once everything it needs is there and it has not passed."""
+        checks, ready = getattr(app.state, "flow_checks", None), _readiness()
+        if checks is None or ready.get("step_4a") is True or not (ready.get("ai_tested") and ready.get("data_built_read")):
+            return ""
+        result = (dict(_NO_RIGHTS) if _no_rights(admin) else await run_in_threadpool(checks.benchmark, admin))
+        return '<h2>{}</h2>{}'.format(_escape(_text(ctx.config, "UI-FLOW-CHECK-HEADING")),
+                                      connection_result(ctx.config, result))
 
     @app.get("/admin/setup/check")
     async def setup_check_page(request: Request) -> Response:
@@ -157,8 +203,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             logging.getLogger(__name__).error("setup_own_number_failed error_type=%s", type(error).__name__)
             result = {"status": "not_checked", "message": _text(ctx.config, "UI-FLOW-OWN-NUMBER-ERROR",
                                                                   reason=type(error).__name__)}
-        body = '<h2>{}</h2>{}'.format(_escape(_text(ctx.config, "UI-FLOW-OWN-HEADING")),
-            connection_result(ctx.config, result, data, request.cookies.get("csrf", "")))
+        body = '<h2>{}</h2>{}{}'.format(_escape(_text(ctx.config, "UI-FLOW-OWN-HEADING")),
+            connection_result(ctx.config, result, data, request.cookies.get("csrf", "")),
+            _publish_part(request, quiet=result.get("status") in ("choose_reading", "no_rights")))
         response = ctx.page(body, 200)
         ctx.keep_session(response, token)
         return response
@@ -168,26 +215,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _admin, token, _data = checked
-        steps = ctx.step_state_provider() if callable(ctx.step_state_provider) else []
-        readiness_provider = getattr(app.state, "publish_readiness", None)
-        try:
-            readiness = readiness_provider() if callable(readiness_provider) else {}
-        except Exception:
-            readiness = {}
-        if not isinstance(readiness, dict):
-            readiness = {}
-        state = ctx.publish_state.snapshot() if ctx.publish_state is not None else {}
-        users_with_rights = 0
-        if ctx.knowledge is not None:
-            resources = ctx.knowledge.resources()
-            users_with_rights = sum(1 for principal, active, _roles in ctx.auth.policy_snapshot()[1]
-                                    if active and ctx.knowledge.may_see_any(principal, [path for path, _label in resources]))
-        body = '<h1>{}</h1>{}'.format(_escape(_text(ctx.config, "w2.screen.step_publish")),
-            publish_status(ctx.config, readiness, steps, request.cookies.get("csrf", ""),
-                           published=state.get("published") is True,
-                           published_at=_local_time(ctx.config, state.get("published_at", "")),
-                           users_with_rights=users_with_rights))
+        admin, token, _data = checked
+        published = ctx.publish_state is not None and ctx.publish_state.snapshot().get("published") is True
+        tried = "" if published else await _checked_by_itself(admin) + try_form(
+            ctx.config, request.cookies.get("csrf", ""))
+        body = '<h1>{}</h1>{}{}'.format(_escape(_text(ctx.config, "w2.screen.step_publish")), _publish_part(request), tried)
         response = ctx.page(body, 200)
         ctx.keep_session(response, token)
         return response

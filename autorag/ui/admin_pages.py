@@ -203,6 +203,27 @@ def _new_tables(ctx: AdminContext, source_id: str, tables: list[tuple[str, str]]
     return '<p class="notice">{}</p>'.format(_escape(_text(ctx.config, key, count=len(new), names=", ".join(new))))
 
 
+def _first_user_form(ctx: AdminContext, request: Request, admin: str) -> str:
+    """While nobody but administrators exists: one form for one user, every table of the data already marked, and in one
+    line what that user will see. Nothing is given that the page does not show."""
+    users = ctx.auth.policy_snapshot()[1]
+    resources = _resources(ctx)
+    if not resources or any(active and not ctx.auth.is_admin(user) for user, active, _roles in users):
+        return ""
+    boxes = "".join('<label class="check"><input type="checkbox" name="table:{}" value="1" checked><span>{}</span></label>'.format(
+        _escape(path), _escape(label)) for path, label in resources)
+    inner = ('{}{}<label for="admin-first-role">{}</label><input id="admin-first-role" name="role" value="{}" required>'
+             '<fieldset><legend>{}</legend><p>{}</p>{}</fieldset>'
+             '<label class="check"><input type="checkbox" name="me" value="1" checked><span>{}</span></label>').format(
+        field(ctx, "username", "UI-USERNAME"),
+        field(ctx, "temporary_password", "UI-ADMIN-TEMP-PASSWORD", "password", "new-password"),
+        _t(ctx, "UI-ROLE"), _t(ctx, "UI-FIRST-USER-ROLE"), _t(ctx, "UI-FIRST-USER-SEES-HEADING"),
+        _t(ctx, "UI-FIRST-USER-SEES", tables=", ".join(label for _path, label in resources)), boxes,
+        _t(ctx, "UI-FIRST-USER-ME", name=admin))
+    return '<section id="first-user"><h2>{}</h2>{}</section>'.format(
+        _t(ctx, "UI-FIRST-USER-HEADING"), form(ctx, request, "/admin/users/first", inner, "UI-ADMIN-CREATE-USER"))
+
+
 def _resources(ctx: AdminContext) -> list[tuple[str, str]]:
     """Everything a role can be given: the tables of the data source, then the PDF source."""
     tables = ctx.knowledge.resources() if ctx.knowledge is not None else []
@@ -697,10 +718,39 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
-        _principal, token, _ = checked
-        result = ctx.page(await run_in_threadpool(_users_body, ctx, request), 200)
+        principal, token, _ = checked
+        body = await run_in_threadpool(_users_body, ctx, request)
+        first = await run_in_threadpool(_first_user_form, ctx, request, principal)
+        if first:  # its button is the red one; the full forms stay below it
+            head, mark, rest = body.partition("</h1>")
+            body = head + mark + first + rest.replace('<button type="submit">', '<button type="submit" class="secondary">')
+        result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
+
+    @app.post("/admin/users/first")
+    async def admin_first_user(request: Request) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        user, role, password = (data.get("username", "").strip(), data.get("role", "").strip(),
+                                data.get("temporary_password", ""))
+        admin_roles = [r for name, _active, roles in ctx.auth.policy_snapshot()[1] if name == admin for r in roles]
+        if not user or not role or role in admin_roles or len(password) < int(ctx.auth.cfg.get("auth.min_password_length")):
+            return refused(ctx, request, token, "UI-ADMIN-INPUT", 400)
+        wanted = sorted({path for path, _label in _resources(ctx)} & {k[len("table:"):] for k in data if k.startswith("table:")})
+        try:
+            await run_in_threadpool(ctx.auth.ensure_role, role)  # never an administrator role from this form
+            await run_in_threadpool(lambda: ctx.auth.create_user(user, password, roles=(role,), must_change=True))
+            if wanted:
+                for name in (role, *(admin_roles if data.get("me") == "1" else ())):
+                    await run_in_threadpool(ctx.auth.grant_resource, name, wanted)
+        except AuthError:
+            return refused(ctx, request, token, "UI-ADMIN-CHANGE-REFUSED", 409)
+        ctx.auth.audit_admin_action(admin, "user_create", user)
+        ctx.auth.audit_admin_action(admin, "rights_change", role)
+        return done(ctx, token, "/admin/setup/publish")
 
     @app.post("/admin/users/create")
     async def admin_create_user(request: Request) -> Response:

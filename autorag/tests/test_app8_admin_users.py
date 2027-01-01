@@ -26,6 +26,7 @@ _TEMP = "Temporary password 12"
 GET_ROUTES = ("/admin", "/admin/users")
 POST_ROUTES = {
     "/admin/users/create": {"username": "neo", "role": "user", "temporary_password": _TEMP},
+    "/admin/users/first": {"username": "neo", "role": "staff", "temporary_password": _TEMP},
     "/admin/users/reset": {"username": "ann", "temporary_password": _TEMP},
     "/admin/users/block": {"username": "ann"},
     "/admin/roles/create": {"role": "viewers"},
