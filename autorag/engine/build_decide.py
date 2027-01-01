@@ -56,7 +56,7 @@ def _of_members(group: GroupCard, packages: Sequence[Envelope]) -> list[Envelope
 
 def _type(kind: str, places: int = 0) -> TypeSpec:
     exact = kind == "decimal"
-    return TypeSpec(kind=kind, native_name=kind, precision=18 if exact else None, scale=places if exact else None,
+    return TypeSpec(kind=kind, native_name=kind, precision=18 if exact else None, scale=min(places, 18) if exact else None,
                     max_length=None, timezone=None, collation=None)
 
 
@@ -498,6 +498,8 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
         other_names = [name.strip() for c in sources for line in listed.get(c.resource.id, {}).get("alias", "").splitlines()
                        for name in line.replace(";", ",").split(",")]
         kind, places = _column_type(column, column is date_column, facts)
+        encoding = "decimal_text" if kind == "decimal_text" else "int64_scaled"
+        kind = "decimal" if kind == "decimal_text" else kind
         types[column.id] = kind
         unit = next((units.get(c.resource.id) for c in first if units.get(c.resource.id)), None)
         meaning = next((meanings.get(c.resource.id) for c in first if meanings.get(c.resource.id)), None)
@@ -510,7 +512,7 @@ def decide(outcome, answers: Mapping[str, Answer], packages: Sequence[Envelope],
             decision=decisions.yes(column.yes[0]) if approved else
             decisions.alone(column.id, first_package) if column.id in alone else decisions.open(column.id)))
         if kind == "decimal":
-            encodings.append(NumericEncoding(canonical_column_id=column.id, encoding="int64_scaled", decimal_scale=places,
+            encodings.append(NumericEncoding(canonical_column_id=column.id, encoding=encoding, decimal_scale=places,
                                              exact_cast_policy="exact_only", aggregate_implementation="exact"))
 
     members, mappings, presence, coverage = [], [], [], []
@@ -660,16 +662,26 @@ def _column_type(column: _Column, is_date: bool, facts) -> tuple[str, int]:
         return "text", 0  # leading zeros are never lost
     if "float64" in kinds:
         return "float64", 0
-    places = 0
+    places, as_text = 0, False
     for table_id, source in column.members.items():
         factor = column.factor.get(table_id, Decimal(1))
-        if source.type.kind == "decimal":
+        kept = getattr(facts, "kept_as", None)
+        if source.type.kind == "decimal" and source.type.scale is None and kept is not None \
+                and (found := kept(table_id, source.resource.id)) is not None:
+            # no declared decimal places: what every stored value really has, so that none is rounded or left out
+            if found[0] == "float64" and factor == 1:
+                return "float64", 0
+            as_text = as_text or found[0] != "scaled_integer"
+            places = max(places, found[1] + _places(factor))
+        elif source.type.kind == "decimal":
             places = max(places, _places(Decimal(1).scaleb(-(source.type.scale or 0)) * factor))
         elif source.type.kind == "text":
             seen = facts.numbers(table_id, source.resource.id) if facts is not None else ()
             places = max([places, *(_places(Decimal(repr(v)) * factor) for v in seen if not float(v).is_integer())])
         else:
             places = max(places, _places(factor))
+    if as_text:
+        return "decimal_text", places
     return ("decimal", min(places, 9)) if places else ("int", 0)
 
 

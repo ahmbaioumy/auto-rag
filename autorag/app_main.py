@@ -1657,7 +1657,7 @@ class WebServer:
                 source, settings = layer_publish.publish_run(
                     data_root, svc=parts.config_service, store=parts.store,
                     egress=parts.egress, actor=principal, audit=parts.audit,
-                    extra={report_rules.FILE: rules.payload(principal)})
+                    extra=rules.extras(principal))
                 source_ready(source, settings=settings)
 
             review.publisher = rules.publisher = publish

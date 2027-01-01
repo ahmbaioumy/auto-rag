@@ -22,6 +22,7 @@ from typing import Any
 
 from autorag.engine import private_codes
 from autorag.engine.canonical_copy import CopyTable, Counts
+from autorag.engine.egress_guard import EgressBlockedError
 from autorag.engine.knowledge_model import canonical_json
 
 _DIGITS = 100  # working precision for exact decimals; SQL Server's largest is 38
@@ -65,6 +66,24 @@ class CopyWriteResult:
     storage_kinds: tuple[tuple[str, str], ...]
     consistency_basis: str
     copy_table: CopyTable
+
+
+_SCALED_PLACES = 9  # the most decimal places a value is kept with as a whole number
+
+
+def exact_keeping(values: Iterable[Any]) -> tuple[str, int]:
+    """How numbers of a column with no declared decimal places are kept so that none loses anything: ("scaled_integer", the
+    places the stored values really have), else ("float64", places) when every one is exactly the binary number it was read
+    from, else ("decimal_text", places). Every value is looked at, never a sample."""
+    places, largest, binary = 0, Decimal(0), True
+    for value in values:
+        number = Decimal(str(value))
+        places = max(places, -int(number.normalize(_EXACT).as_tuple().exponent))
+        largest = max(largest, abs(number))
+        binary = binary and Decimal(repr(float(number))) == number
+    if places <= _SCALED_PLACES and largest.scaleb(places, _EXACT) < _INT_LIMIT:
+        return "scaled_integer", places
+    return ("float64" if binary else "decimal_text"), places
 
 
 def storage_kind(column: CopyColumn) -> str:
@@ -266,6 +285,42 @@ class CopyBuilder:
         self._stage: Path | None = None
         self._number = 0
         self._secret: bytes | None = None
+        self._rules_read: set[int] = set()
+
+    def add_source_text(self, connector: Any, *, schema: str, table: str, table_id: str,
+                        columns: Sequence[CopyColumn]) -> None:
+        """What the source says about this table (descriptions, columns it cannot give) and, once for each database, the
+        SQL text of its rules. A part that cannot be read is named as not copied; it never stops the copy."""
+        about, rules = getattr(connector, "read_about", None), getattr(connector, "read_rules", None)
+        if callable(about):
+            try:
+                found = about(schema=schema, table=table)
+            except EgressBlockedError:
+                raise
+            except Exception:  # noqa: BLE001 - named below
+                self.not_copied(f"{schema}.{table}", "descriptions_not_read")
+            else:
+                ids = {column.name: column.id for column in columns}
+                said = [(table_id, None, found["table"])] if found["table"] else []
+                said += [(table_id, ids[name], text) for name, text in found["columns"].items() if name in ids]
+                self.connection.executemany("INSERT INTO copy_about VALUES(?,?,?)", said)
+                for name, reason in found["left_out"]:
+                    if name not in ids:
+                        self.not_copied(f"{schema}.{table}", reason, name)
+        if callable(rules) and id(connector) not in self._rules_read:
+            self._rules_read.add(id(connector))
+            try:
+                listed = rules()
+            except EgressBlockedError:
+                raise
+            except Exception:  # noqa: BLE001 - named below
+                self.not_copied(f"{schema}: SQL text of views and rules", "text_not_readable")
+                return
+            for kind, name, body in listed:
+                if body is None:
+                    self.not_copied(f"{kind} {name}", "text_not_readable")
+                else:
+                    self.connection.execute("INSERT OR IGNORE INTO copy_rules VALUES(?,?,?)", (kind, name, body))
 
     def secret(self) -> bytes:
         """The key of the one-way codes, made at the first Build; the copy keeps only which key it was."""
@@ -291,6 +346,9 @@ class CopyBuilder:
             "column_id TEXT NOT NULL,column_name TEXT NOT NULL,column_ordinal INTEGER NOT NULL,"
             "physical_column TEXT NOT NULL,storage_kind TEXT NOT NULL,scale INTEGER,PRIMARY KEY(table_id,column_id))",
             "CREATE TABLE copy_key (fingerprint TEXT NOT NULL)",
+            "CREATE TABLE copy_about (table_id TEXT NOT NULL,column_id TEXT,text TEXT NOT NULL)",
+            "CREATE TABLE copy_rules (kind TEXT NOT NULL,object TEXT NOT NULL,body TEXT NOT NULL,"
+            "PRIMARY KEY(kind,object,body))",
             "CREATE TABLE copy_not_copied (table_id TEXT,source_name TEXT NOT NULL,column_name TEXT,reason TEXT NOT NULL)",
             "CREATE TABLE copy_exceptions (table_id TEXT NOT NULL,row_ordinal INTEGER NOT NULL,column_id TEXT,"
             "state TEXT NOT NULL,reason TEXT,decision_id TEXT,superseded_by TEXT)",
@@ -355,6 +413,7 @@ def copy_from_connector(copy: CopyBuilder, *, connector: Any, schema: str, table
     hold = getattr(connector, "hold_snapshot", None)
     if callable(hold):
         hold()
+    copy.add_source_text(connector, schema=schema, table=table, table_id=table_id, columns=columns)
     for attempt in range(change_retries + 1):
         writer = copy.table(table_id, columns=columns, copy_table_template=copy_table_template,
                             name=name or f"{schema}.{table}")

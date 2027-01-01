@@ -42,6 +42,7 @@ class SourceRegistry:
                 connection.execute("CREATE TABLE IF NOT EXISTS identities (identity_id TEXT PRIMARY KEY, incarnation TEXT NOT NULL, kind TEXT NOT NULL, path_key TEXT NOT NULL, native_key TEXT, active INTEGER NOT NULL)")
                 connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS identities_path_active ON identities(kind,path_key) WHERE active=1")
                 connection.execute("CREATE TABLE IF NOT EXISTS opened_columns (name_key TEXT PRIMARY KEY, who TEXT NOT NULL, at TEXT NOT NULL)")
+                connection.execute("CREATE TABLE IF NOT EXISTS closed_columns (name_key TEXT PRIMARY KEY, who TEXT NOT NULL, at TEXT NOT NULL)")
                 connection.execute("CREATE UNIQUE INDEX IF NOT EXISTS identities_native_active ON identities(kind,native_key) WHERE active=1 AND native_key IS NOT NULL")
         except sqlite3.Error as exc:
             raise RegistryError("registry_unavailable") from exc
@@ -64,6 +65,18 @@ class SourceRegistry:
         """column name key -> (who, when) of the private columns the administrator opened for the next copy."""
         with self._connection() as connection:
             return {key: (who, at) for key, who, at in connection.execute("SELECT name_key,who,at FROM opened_columns")}
+
+    def closed_names(self) -> dict[str, tuple[str, str]]:
+        """column name key -> (who, when) of the columns the administrator closed for the next copy."""
+        with self._connection() as connection:
+            return {key: (who, at) for key, who, at in connection.execute("SELECT name_key,who,at FROM closed_columns")}
+
+    def set_closed(self, name_key: str, who: str, at: str, closed: bool) -> None:
+        with self._connection() as connection:
+            if closed:
+                connection.execute("INSERT OR REPLACE INTO closed_columns VALUES(?,?,?)", (name_key, who, at))
+            else:
+                connection.execute("DELETE FROM closed_columns WHERE name_key=?", (name_key,))
 
     def set_opened(self, name_key: str, who: str, at: str, opened: bool) -> None:
         with self._connection() as connection:

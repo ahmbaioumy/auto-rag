@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import logging
@@ -116,6 +117,10 @@ def _mini_world(tmp: str, main_sql: list[str], ext_sql: list[str] | None = None)
         conn.commit()
         conn.close()
     return types.SimpleNamespace(main_path=main, ext_path=ext, ext_alias="ext")
+
+
+def _raise(error: Exception) -> None:
+    raise error
 
 
 def _inserts(table: str, rows: list[tuple[Any, ...]]) -> list[str]:
@@ -344,7 +349,7 @@ class SqliteCatalogReaderTests(unittest.TestCase):
         self.assertEqual(len(self.reader.list_columns("child")), 2)
 
     def test_other_pragma_raises(self) -> None:
-        for name in ("writable_schema", "journal_mode", "user_version", "table_xinfo"):
+        for name in ("writable_schema", "journal_mode", "user_version", "function_list"):
             with self.assertRaises(ConnectorSecurityError):
                 self.reader._pragma(name, "main", "child")  # noqa: SLF001
 
@@ -712,12 +717,38 @@ class SqlServerFixRoundTests(unittest.TestCase):
         snap = _tsql_scan(fake, self.cfg)
         cols = _col_map(snap)
         value_checks = [s for s in fake.statements if " IS NULL" in s]
-        for hidden in ("email", "secretcol", "rare", "phone_big"):
+        for hidden in ("email", "secretcol", "phone_big"):
             self.assertFalse(any(f"[{hidden}]" in s for s in value_checks), hidden)
         for key in (("cust", "email"), ("cust", "rare"), ("cust", "ref_code"), ("orders", "phone_big")):
             self.assertTrue(cols[key].sensitive, key)
             self.assertIsNone(cols[key].distinct_count, key)
         self.assertEqual(cols[("cust", "rare")].sensitive_reason, "too_few_values")
+
+    def test_values_read_of_a_column_with_too_few_values_never_leave_the_scan(self) -> None:
+        """Too few values to judge: they are read, only to look for signs of persons, and appear nowhere."""
+        secrets = [f"Zqx-held-back-{word}" for word in ("alpha", "bravo", "delta")]
+        for fails in (False, True):
+            fake = _tsql_world()
+            for row, value in zip(fake.data["cust"], secrets):
+                row["rare"] = value
+            if fails:  # a driver error that quotes the values
+                fake.fail_when = lambda s: " IS NULL" in s and _raise(RuntimeError(f"bad value {secrets}"))
+            else:  # a source description that quotes one: masked, as the value was read
+                fake.ext_rows.append({"oid": 20, "cid": 0, "txt": f"Codes like {secrets[0]} are kept here."})
+            out, err = io.StringIO(), io.StringIO()
+            with tempfile.TemporaryDirectory() as tmp, self.assertLogs(level=1) as log:
+                logging.getLogger().critical("scan starts")
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    snap = _tsql_scan(fake, self.cfg, AuditStore(Path(tmp) / "audit.db"))
+                audit_blob = (Path(tmp) / "audit.db").read_bytes().decode("latin-1")
+            self.assertTrue(any("[rare]" in s for s in fake.statements if " IS NULL" in s))
+            rare = _col_map(snap)[("cust", "rare")]
+            self.assertTrue(rare.sensitive)
+            self.assertEqual(rare.sensitive_reason, "value_check_failed" if fails else "too_few_values")
+            everything = "\n".join([self._blob(snap), repr(snap), audit_blob, out.getvalue(), err.getvalue(),
+                                    *log.output])
+            for value in secrets:
+                self.assertNotIn(value, everything)
 
     def test_one_value_check_query_per_table(self) -> None:
         fake = _tsql_world()
