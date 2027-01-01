@@ -682,12 +682,14 @@ def plan(args: argparse.Namespace) -> int:
     jobs = json.loads(text_of("jobs.json"))
     stages: dict[str, list] = {"stage1": [], "stage2": []}
     for stage, protocol in (("stage1", jobs.get("protocol1", "A0,A1,A2,A1b,A2b")), ("stage2", jobs.get("protocol2", "A3,A4"))):
+        if stage not in jobs.get("stages", ("stage1", "stage2")):  # a run that only fills gaps says which
+            continue
         size = jobs[f"{stage}_size"]
         for model in jobs["models"]:
-            for name in COMPANIES:
+            for name in jobs.get("companies", COMPANIES):
                 ids = (jobs.get("ids") or {}).get(name) or [f"{'q' if name == 'contact' else 'r'}{i:02d}"
                                                            for i in range(1, 21 if name == "contact" else 41)]
-                for order in ("continuous", "marked"):
+                for order in jobs.get("orders", ("continuous", "marked")):
                     for at in range(0, len(ids), size):
                         stages[stage].append({"name": f"{stage}-{model}-{name}-{order}-{ids[at]}", "model": model,
                                               "company": name, "order": order, "protocol": protocol,

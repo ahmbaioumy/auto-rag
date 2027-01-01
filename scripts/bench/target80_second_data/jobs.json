@@ -1,1 +1,1 @@
-{"models": ["8b", "30b"], "ids": null, "stage1_size": 7, "stage2_size": 8, "minutes": 52}
+{"models": ["8b"], "stages": ["stage1"], "companies": ["contact"], "orders": ["continuous"], "ids": {"contact": ["q09", "q10", "q11", "q12", "q13", "q14"]}, "stage1_size": 3, "stage2_size": 8, "minutes": 52}
