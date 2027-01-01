@@ -135,8 +135,9 @@ Read = Callable[[str], tuple[Sequence[str], Sequence[Sequence[Any]]]]  # one rea
 # ------------------------------------------------------------------------------------------------ the layer as figures see it
 
 class Layer:
-    def __init__(self, build: Any) -> None:
-        self.build = build
+    def __init__(self, build: Any, read: Read | None = None) -> None:
+        self.build, self.read = build, read
+        self._counted: dict[str, str] = {}
         self.entries = {e.id: e for e in build.entries}
         self.tables = {e.table: e for e in build.entries if e.kind == gm.TABLE}
         self.columns: dict[str, dict[str, Any]] = {}
@@ -156,10 +157,31 @@ class Layer:
     def own_key(self, table: str) -> str:
         """The column that says one line is one thing: the list's own proven key. A line per day or per half hour has none."""
         found = self.model_tables.get(table)
-        if found is None or len(found.grain) != 1:
+        if found is None or len(found.grain) > 1:
             return ""
+        if not found.grain:
+            return self._key_in_data(table)
         entry = self.column(table, found.grain[0])
         return found.grain[0] if entry is not None and entry.role in (gm.R_ID, gm.R_LINK, gm.R_NAME) else ""
+
+    def _key_in_data(self, table: str) -> str:
+        """The Build proved no key (it happens after it brought another list's words into this one): an own number that
+        is no link and is different on every line of the data says the same. The admin is still asked."""
+        if table not in self._counted:
+            self._counted[table] = ""
+            links = {k.child_column for k in self.build.model.links if k.child_table == table}
+            for name, entry in self.columns.get(table, {}).items():
+                if self.read is None or entry.role != gm.R_ID or name in links:
+                    continue
+                statement = 'SELECT COUNT(*), COUNT(DISTINCT "{}") FROM "{}"'.format(name, table.replace(".", '"."'))
+                try:
+                    _, rows = self.read(statement)
+                except sqlite3.Error:
+                    continue
+                if rows and rows[0][0] and rows[0][0] == rows[0][1]:
+                    self._counted[table] = name
+                    break
+        return self._counted[table]
 
     def date_columns(self, table: str) -> tuple[str, ...]:
         return tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
@@ -374,10 +396,11 @@ def question_of(spec: Spec, layer: Layer, say: Say) -> str:
 # ------------------------------------------------------------------------------------------------ the list
 
 def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_words: Sequence[str] = (),
-                    values: Callable[[str, str], Sequence[str]] | None = None) -> tuple[ApprovedFigure, ...]:
+                    values: Callable[[str, str], Sequence[str]] | None = None,
+                    read: Read | None = None) -> tuple[ApprovedFigure, ...]:
     """Every stored figure checked against the layer as it is now. A column or table that changed since the admin confirmed
     sends only its own figure back to waiting."""
-    layer = Layer(build)
+    layer = Layer(build, read)
     averaged = {(r.spec.table, r.spec.add[0]) for r in records if r.spec.kind == AVERAGE and r.spec.add}
     out = []
     for record in records:
@@ -746,7 +769,7 @@ def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str
             values: Callable[[str, str], Sequence[str]], done: Callable[[int, int], None] = lambda *a: None,
             read: Read | None = None) -> list[Spec]:
     """One call of the chosen AI per list that holds something to count. `ask(system name, schema, text)` -> the reply."""
-    layer = Layer(build)
+    layer = Layer(build, read)
     inputs = []
     for table in layer.table_names():
         lines = definition_lines(documents, layer, table, int(limits["max_definition_chars"]))
@@ -781,9 +804,10 @@ def records_from(confirmations: Sequence[am.Confirmation]) -> list[Record]:
     return sorted(out, key=lambda r: r.ident)
 
 
-def confirmations_of(records: Sequence[Record], build: Any, *, by: str, now: dt.datetime | None = None) -> list[am.Confirmation]:
+def confirmations_of(records: Sequence[Record], build: Any, *, by: str, now: dt.datetime | None = None,
+                     read: Read | None = None) -> list[am.Confirmation]:
     """The decisions as the store keeps them, and for a confirmed figure the column choices it rests on."""
-    layer = Layer(build)
+    layer = Layer(build, read)
     at = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
     out: dict[str, am.Confirmation] = {}
     for record in records:
@@ -829,7 +853,8 @@ def figures_for(knowledge: Any, principal: str, say: Say) -> list[ApprovedFigure
         return []
     build = knowledge._build()  # noqa: SLF001 - the one reader of the stored layer
     out = []
-    for figure in compile_figures(build, records, say):
+    read = reader(knowledge.store.gen_dir(knowledge.store.active_generation()) / "topic.sqlite")
+    for figure in compile_figures(build, records, say, read=read):
         paths = [f"{p.rpartition('.')[0]}/{p.rpartition('.')[2]}" for p in figure.dependencies]
         paths = [p if "." in p.split("/")[0] else "main." + p for p in paths]  # "schema.table/column" of the source
         if figure.state == APPROVED and paths and all(knowledge._may_see(principal, p) for p in paths):  # noqa: SLF001
@@ -967,7 +992,7 @@ def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple
         _LOG.warning("business_figures_no_reply list=%s", table)
         return None
 
-    layer = Layer(build)
+    layer = Layer(build, read)
     for table in layer.table_names():  # names and rules only: why a column can not be added up or a list not counted
         found_table = layer.model_tables[table]
         _LOG.info("business_figures_list list=%s key=%s columns=%s", table, ",".join(found_table.grain), ";".join(

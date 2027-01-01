@@ -144,6 +144,16 @@ class Figures(unittest.TestCase):
             self.assertAlmostEqual(Decimal(shown.replace(" %", "").replace(",", "")), Decimal(str(world.sql(statement))),
                                    delta=Decimal("0.01"), msg=name)
 
+    def test_a_list_the_build_gave_no_key_is_counted_by_its_own_number(self) -> None:
+        world = _World(self)
+        build = world.model()
+        model = dataclasses.replace(build.model, tables=tuple(
+            dataclasses.replace(t, grain=()) if t.name == "jobs" else t for t in build.model.tables))
+        bare = dataclasses.replace(build, model=model)
+        self.assertEqual(bf.Layer(bare).own_key("jobs"), "")
+        self.assertEqual(bf.Layer(bare, world.read).own_key("jobs"), "job_id")
+        self.assertEqual(bf.Layer(bare, world.read).own_key("slots"), "")
+
     def test_things_are_offered_as_a_question_and_word_counts_stand_apart(self) -> None:
         world = _World(self)
         build = world.model()

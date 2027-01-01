@@ -380,7 +380,7 @@ class _Figures:
 
     def compiled(self) -> list[Any]:
         return list(bf.compile_figures(self.build, bf.listed(self.store, self.proposed), self.say,
-                                       total_words=self.words, values=self.values))
+                                       total_words=self.words, values=self.values, read=self.read))
 
     def start(self, ai: Any) -> dict[str, Any]:
         config = self.ctx.config
@@ -438,7 +438,7 @@ def _figures_body(ctx: AdminContext, request: Request, ai: Any) -> tuple[str, bo
     if found is None:
         return "", False
     state = found.start(ai)
-    layer = bf.Layer(found.build)
+    layer = bf.Layer(found.build, found.read)
     rows = [_figure_row(found, layer, figure) for figure in found.compiled()]
     view = {"rows": rows, "state": state.get("state", ""), "done": state.get("done", 0), "total": state.get("total", 0),
             "refresh": ctx.config.engine_setting("sources_admin", "progress_poll")}
@@ -483,7 +483,7 @@ def _decide_figures(ctx: AdminContext, admin: str, action: str, data: dict[str, 
         spec = figure.spec
         if action == "change":
             spec = _changed_spec(spec, data)
-            why = bf.refusal(spec, bf.Layer(found.build), found.say, found.words, found.values)
+            why = bf.refusal(spec, bf.Layer(found.build, found.read), found.say, found.words, found.values)
             if why:
                 return why, ""
         else:
@@ -493,7 +493,7 @@ def _decide_figures(ctx: AdminContext, admin: str, action: str, data: dict[str, 
                 spec = dataclasses.replace(spec, date=data["date"], source=bf.ADMIN)
         chosen += bf.decide([dataclasses.replace(record, spec=spec)], ident, state)
     try:
-        kb.save_confirmations(found.store, bf.confirmations_of(chosen, found.build, by=admin))
+        kb.save_confirmations(found.store, bf.confirmations_of(chosen, found.build, by=admin, read=found.read))
     except StoreRefusedError:
         return "UI-ADMIN-DATA-CHANGED", ""
     return "saved", ",".join(shown)
