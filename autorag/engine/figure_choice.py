@@ -15,7 +15,7 @@ from autorag.engine.config import get_message
 
 DAY, MONTH, YEAR = "day", "month", "year"
 TIME_SPLITS = (DAY, MONTH, YEAR)
-UNSUPPORTED_TIME = ("weekday", "hour")  # no declared projection yet: refused with exactly this reason
+UNSUPPORTED_TIME = ("weekday", "hour", "minute", "second", "week", "quarter")  # no declared projection yet: refused with exactly this reason
 IN, NOT_IN = "in", "not_in"
 MEMBER_OPS = (IN, NOT_IN)
 NUMBER_OPS = ("<", "<=", ">", ">=")
@@ -255,6 +255,12 @@ class Operand:
     conditions: tuple[Condition, ...] = ()
     splits: tuple[str, ...] = ()  # dimension ids and day | month | year, in the order asked
 
+    @property
+    def fixed_scope(self) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
+        """What the confirmed figure always leaves out, as conditions the calculation applies: (table.column, not_in, values)."""
+        spec = self.figure.spec
+        return tuple((f"{spec.table}.{column}", NOT_IN, (value,)) for column, value in spec.leave_out)
+
 
 @dataclass(frozen=True)
 class FigurePlan:
@@ -347,7 +353,7 @@ def _scope(operand: Operand, binding: LayerBinding) -> tuple[Any, ...]:
     """The period and the conditions of one side, comparable between tables (a condition by its column's name)."""
     said = set()
     for c in operand.conditions:
-        column = (binding.numbers if c.op in NUMBER_OPS else binding.dimensions).get(c.dimension)
+        column = binding.numbers.get(c.dimension) or binding.dimensions.get(c.dimension)
         said.add((column.column if column else c.dimension, c.op, frozenset(str(v).strip().casefold() for v in c.values)))
     return operand.period, frozenset(said)
 
@@ -359,20 +365,21 @@ def _has_date(figure: bf.ApprovedFigure, binding: LayerBinding) -> bool:
 def _condition(part: Filter, figure: bf.ApprovedFigure, binding: LayerBinding) -> Condition:
     if part.dimension in UNSUPPORTED_TIME:
         raise _Refused(TIME_UNSUPPORTED)
-    if part.op in MEMBER_OPS:
+    column = binding.numbers.get(part.dimension)
+    if column is None and part.op in MEMBER_OPS:
         if part.dimension not in figure.filter_ids or part.dimension not in binding.dimensions:
             raise _Refused(BAD_FILTER)
         return Condition(part.dimension, part.op, tuple(str(v) for v in part.values))
-    column = binding.numbers.get(part.dimension)
-    if column is None or column.table != figure.spec.table or len(part.values) != 1:
+    # a number column: compared with one number, or one of / none of several
+    if column is None or column.table != figure.spec.table or (part.op in NUMBER_OPS and len(part.values) != 1):
         raise _Refused(BAD_FILTER)
     try:
-        number = Decimal(str(part.values[0]))
+        numbers = tuple(Decimal(str(v)) for v in part.values)
     except ArithmeticError:
         raise _Refused(BAD_FILTER) from None
-    if not number.is_finite():
+    if not all(number.is_finite() for number in numbers):
         raise _Refused(BAD_FILTER)
-    return Condition(part.dimension, part.op, (number,))
+    return Condition(part.dimension, part.op, numbers)
 
 
 def compile_choice(choice: Choice | Mapping[str, Any], figures: Sequence[bf.ApprovedFigure],

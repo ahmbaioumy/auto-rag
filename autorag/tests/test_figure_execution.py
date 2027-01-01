@@ -21,6 +21,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import figure_choice as fc
 from autorag.engine import figure_execution as fx
 from autorag.engine import knowledge_build as kb
+from autorag.engine import metric_builder as mb
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 
@@ -253,6 +254,16 @@ class Execution(unittest.TestCase):
         self.same(result, "SELECT queue_name, 100.0 * SUM(CASE WHEN offered > 45 THEN offered ELSE 0 END) / SUM(offered) "
                           "FROM slots GROUP BY 1")
 
+    def test_a_number_column_in_a_list_or_not_in_it(self) -> None:
+        for op, words in (("in", "IN"), ("not_in", "NOT IN")):
+            self.same(self.run_choice(self.choice("Offered", _filter("slots.short", op, 1, 2))),
+                      f"SELECT SUM(offered) FROM slots WHERE short {words} (1, 2)")
+
+    def test_what_a_figure_always_leaves_out_is_handed_out_as_data(self) -> None:
+        plan = self.plan(self.choice("Planned"))
+        self.assertEqual(plan.primary.fixed_scope, (("plan_lines.line_name", "not_in", ("TOTAL",)),))
+        self.assertEqual(self.plan(self.choice("Offered")).primary.fixed_scope, ())
+
     # ------------------------------------------------------------------------------------------------ refusals
     def test_zero_below_the_line_is_said_and_never_a_number(self) -> None:
         dim = self.dimension("slots", "queue_name")
@@ -303,7 +314,7 @@ class Execution(unittest.TestCase):
             engine.live = SimpleNamespace(mode=lambda mode=mode: mode)
             prepared = fx._Run(engine, plan, "ann").prepared(  # noqa: SLF001
                 plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
-            self.assertEqual([value for _, _, value in prepared.numbers], [said], mode)
+            self.assertEqual([values for _, _, values in prepared.numbers], [(said,)], mode)
 
     def test_a_walk_over_days_stays_inside_the_period_asked(self) -> None:
         """The source names the first and last day of its lists, whatever period was asked."""
@@ -427,6 +438,46 @@ class Changes(unittest.TestCase):
                 self.assertEqual(found.rows, ())
         self.assertIsNone(fx.execute_rows(choice("percent_of", FEB), "ann", self.engine).answer.message_id)
 
+    def test_a_month_with_lines_and_no_value_gives_no_number_and_is_named(self) -> None:
+        with contextlib.closing(sqlite3.connect(self.world.db)) as conn, conn:
+            conn.execute("CREATE TABLE loose AS SELECT * FROM slots")  # the same lines, and a value may be missing
+            conn.execute("DROP TABLE slots")
+            conn.execute("ALTER TABLE loose RENAME TO slots")
+            conn.execute("UPDATE slots SET offered = NULL WHERE day LIKE '2026-03%'")
+            conn.execute("UPDATE slots SET short = 0 WHERE day LIKE '2026-02%'")  # a zero is a value
+
+        def run(name: str, *parts: dict[str, Any]) -> Any:
+            plan = fc.compile_choice({"action": "answer", "figure": self.figures[name].id, "e": [], "parts": list(parts)},
+                                     list(self.figures.values()), fx.binding_of(self.engine, TODAY))
+            return fx.execute_rows(plan, "ann", self.engine)
+
+        queue = next(d.id for d in self.engine.catalogue_now().model.dimensions if d.column == "queue_name")
+        for name, parts in (("Offered", ()), ("Offered", (MAR,)), ("Service level", (MAR,)), ("Offered", (_split("month"),)),
+                            ("Offered", (_split(queue),)), ("Offered", (_period("2026-02-27", "2026-03-03"), _split("day"))),
+                            ("Offered", (FEB, {"t": "compare", "op": "difference", "e": [], "other": {
+                                "figure": self.figures["Offered"].id, "e": [], "parts": [MAR]}}))):
+            found = run(name, *parts)
+            self.assertEqual(found.answer.message_id, "FIG-INCOMPLETE", (name, parts, found.answer.text))
+            self.assertIn("2026-03", found.answer.message)
+            self.assertIn("offered", found.answer.message)
+            self.assertEqual(found.rows, ())
+        for name, parts in (("Offered", (FEB,)), ("Service level", (FEB,)), ("Offered", (_period("2026-04-01", "2026-05-01"),))):
+            self.assertIsNone(run(name, *parts).answer.message_id, (name, parts))
+
+    def test_a_column_the_person_may_not_see_gives_no_number_by_it(self) -> None:
+        whole = mb.table_paths(("slots",), rm.SRC)[0]
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [f"{whole}/day", f"{whole}/offered"])
+        engine = self.world.engine(auth)
+        queue = next(d.id for d in engine.catalogue_now().model.dimensions if d.column == "queue_name")
+        for parts in ([_split(queue)], [_filter(queue, "in", "Amber")], [_split("month", queue)]):
+            plan = fc.compile_choice({"action": "answer", "figure": self.figures["Offered"].id, "e": [], "parts": parts},
+                                     list(self.figures.values()), fx.binding_of(engine, TODAY))
+            found = fx.execute_rows(plan, "ann", engine)
+            self.assertIsNotNone(found.answer.message_id, (parts, found.answer.text))
+            self.assertEqual(found.rows, ())
+            self.assertNotIn("queue", found.answer.message or "")
+
     def test_an_approval_changed_after_the_choice_gives_no_number(self) -> None:
         plan = self.plan("Offered")
         records = bf.stored_records(self.world.store)
@@ -436,6 +487,50 @@ class Changes(unittest.TestCase):
         answer = fx.execute_figure_plan(plan, "ann", self.engine)
         self.assertEqual(answer.message_id, fc.STALE)
         self.assertFalse(answer.text)
+
+
+_ONE_DATE = _db
+
+
+def _two_dates(path: Path) -> Path:
+    _ONE_DATE(path)
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("ALTER TABLE plan_lines ADD COLUMN made_on DATE")
+        conn.execute("UPDATE plan_lines SET made_on = date(day, '-10 days')")
+    return path
+
+
+class TwoDates(unittest.TestCase):
+    """Two figures of one list, each by its own date."""
+
+    def test_each_figure_is_counted_by_its_own_date(self) -> None:
+        usual = _db
+        globals()["_db"] = _two_dates
+        try:
+            world = _World(self)
+        finally:
+            globals()["_db"] = usual
+        auth = tr._auth(self)  # noqa: SLF001
+        auth.grant_resource("analyst", [rm.SRC])
+        gm.confirm_all_clear(world.store, world.model(), by="admin")
+        am.accept_recommended(world.store, world.model, by="admin")
+        specs = (SPECS[3], bf.Spec("Made", "planned work by the day it was made", bf.TOTAL, "plan_lines", add=("planned",),
+                                   date="made_on", source=bf.ADMIN))
+        records = bf.merge([], specs)
+        chosen = [r for record in records for r in bf.decide(records, record.ident, bf.APPROVED)]
+        kb.save_confirmations(world.store, bf.confirmations_of(chosen, world.model(), by="admin"))
+        figures = {f.name: f for f in bf.compile_figures(world.model(), bf.stored_records(world.store),
+                                                          lambda key, **values: key)}
+        engine = world.engine(auth)
+        for name, statement in (
+                ("Planned", "SELECT SUM(planned) FROM plan_lines WHERE day LIKE '2026-03%' AND line_name <> 'TOTAL'"),
+                ("Made", "SELECT SUM(planned) FROM plan_lines WHERE made_on LIKE '2026-03%'")):
+            plan = fc.compile_choice({"action": "answer", "figure": figures[name].id, "e": [], "parts": [MAR]},
+                                     list(figures.values()), fx.binding_of(engine, TODAY))
+            found = fx.execute_rows(plan, "ann", engine)
+            self.assertIsNone(found.answer.message_id, found.answer.message)
+            with contextlib.closing(sqlite3.connect(world.db)) as conn:
+                self.assertEqual(Decimal(str(found.rows[0][1])), Decimal(conn.execute(statement).fetchone()[0]), name)
 
 
 if __name__ == "__main__":

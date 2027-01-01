@@ -1542,6 +1542,8 @@ FIG-CUT: "I cannot answer this: the list is too long to be ranked or compared in
 FIG-STOCK: "I cannot answer this: the figure holds a state of each day, which is never added up over days."
 FIG-ASK: "I cannot calculate this yet: {issue}"
 FIG-ALL: "all"
+FIG-INCOMPLETE: "I cannot answer this: {measure} has no value recorded for {period}, so the total would be incomplete."
+FIG-COVERAGE-UNKNOWN: "Read from the source: whether every month asked has its values could not be checked."
 PLAN-SAY-CHANGED: "Your rights or the data settings changed while I was reading. Please ask again."
 PLAN-SAY-DATA-UPDATED: "The data was just updated while I was calculating. Please ask again."
 PLAN-SAY-STEPS: "first added up for each {thing}"

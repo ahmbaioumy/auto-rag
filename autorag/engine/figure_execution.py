@@ -53,7 +53,8 @@ class _Prepared(cg.Prepared):
 
     figure: Any = None  # business_figures.Spec
     several: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, "=" | "!=", stored values asked)
-    numbers: tuple[tuple[str, str, str], ...] = ()  # (dimension, comparison, number as stored)
+    numbers: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, comparison, numbers as stored)
+    measured: tuple[tuple[str, str], ...] = ()  # (measure id, its words) whose values must be there in every month asked
     places: tuple[tuple[str, str, int], ...] = ()  # (table, column, decimals) of columns kept as whole numbers
     walk: bool = False  # asked for each day, month or year, or for the first and last day with data
 
@@ -69,7 +70,7 @@ class _Prepared(cg.Prepared):
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
         return (*((d, cg.shown(", ".join(v), op)) for d, op, v in self.several),
-                *((d, cg.shown(v, op)) for d, op, v in self.numbers))
+                *((d, cg.shown(", ".join(v), op)) for d, op, v in self.numbers))
 
     @property
     def key(self) -> str:
@@ -138,8 +139,7 @@ class _Run:
         asked = cg.Plan(operation, column, split=split, date_column=f"{spec.table}.{spec.date}" if spec.date else "",
                         days=operand.period)
         # rights first: without them nothing about the figure's columns is said
-        conditions = [binding.numbers.get(c.dimension) if c.op in fc.NUMBER_OPS else dims.get(c.dimension)
-                      for c in operand.conditions]
+        conditions = [binding.numbers.get(c.dimension) or dims.get(c.dimension) for c in operand.conditions]
         if any(found is None for found in conditions):
             raise _no(fc.STALE)
         used = tuple(dict.fromkeys([*((spec.table, c) for c in (*spec.columns, *(c for c, _ in spec.leave_out))),
@@ -166,15 +166,16 @@ class _Run:
                        if operation not in (gm.ROWS, gm.DIFFERENT) and scales.get((spec.table, c)))
         several, numbers, extra, literal = [], [], list(base.extra), {}
         for at, (condition, found) in enumerate(zip(operand.conditions, conditions)):
-            if condition.op in fc.MEMBER_OPS:
+            if condition.dimension not in binding.numbers:
                 several.append((condition.dimension, "=" if condition.op == fc.IN else "!=", condition.values))
                 literal[condition.dimension] = ("", False)  # looked up among the stored values by `_plan_filters`
                 continue
             name = _NUMBER_DIMENSION.format(at)
             # the layer keeps decimals as whole numbers; the source holds the value itself
-            value = Decimal(condition.values[0]).scaleb(0 if live else scales.get((found.table, found.column), 0))
+            places_of = 0 if live else scales.get((found.table, found.column), 0)
             extra.append(mg.Dimension(name, found.table, found.column, entries[condition.dimension].column_type))
-            numbers.append((name, condition.op, format(value, "f")))
+            op = {fc.IN: "=", fc.NOT_IN: "!="}.get(condition.op, condition.op)
+            numbers.append((name, op, tuple(format(Decimal(v).scaleb(places_of), "f") for v in condition.values)))
             literal[name] = ("", True)
         opened = bf.model_for(types.SimpleNamespace(model=catalogue.model, entries=catalogue.entries), (spec,))
         measures = tuple(replace(m, column_type=_DECIMAL.format(p)) if p else m for m, p in (
@@ -185,7 +186,10 @@ class _Run:
             name=operand.figure.name, spec=metric, measures=measures or base.measures, filters=(), literal=literal,
             compare={}, extra=tuple(extra), automatic=False, text=False,
             columns=tuple(dict.fromkeys((*base.columns, *used))))
-        return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places, walk=walk)
+        measured = tuple((bf.measure_id(spec.table, c), gm.spoken(c)) for c in spec.columns) \
+            if spec.kind in (bf.TOTAL, bf.RATIO, bf.AVERAGE) else ()
+        return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places, walk=walk,
+                         measured=measured)
 
     @staticmethod
     def dated_by_parent(catalogue: Any, base: cg.Prepared, name: str) -> cg.Prepared:

@@ -14,15 +14,16 @@ ROOT = Path(__file__).parent
 
 
 def _compile_choice(choice: dict[str, Any], figures: list[Any], binding: Any) -> Any:
-    """Single adapter point for the ordered compile_choice interface."""
+    """Single adapter point for the ordered compile_choice interface. The cases' names become the app's ids."""
     from autorag.engine.figure_choice import compile_choice
-    return compile_choice(choice, figures, binding)
+    from autorag.tests.figcap.bind import translate
+    return compile_choice(translate(choice, figures, binding), figures, binding)
 
 
 def _execute_figure_plan(plan: Any, principal_id: str, handoff: Any) -> Any:
-    """Single adapter point for the ordered execute_figure_plan interface."""
-    from autorag.engine.figure_execution import execute_figure_plan
-    return execute_figure_plan(plan, principal_id, handoff)
+    """Single adapter point for the ordered execute_figure_plan interface (the answer together with its numbers)."""
+    from autorag.engine.figure_execution import execute_rows
+    return execute_rows(plan, principal_id, handoff)
 
 
 def _cases() -> list[dict[str, Any]]:

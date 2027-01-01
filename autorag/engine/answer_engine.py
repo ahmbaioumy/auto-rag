@@ -152,7 +152,7 @@ _NOTE_IDS = {
     "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
-    "filter_elsewhere": MSG_FILTER_ELSEWHERE,
+    "filter_elsewhere": MSG_FILTER_ELSEWHERE, "coverage_unchecked": "FIG-COVERAGE-UNKNOWN",
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
@@ -1894,6 +1894,45 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA))
         call.date_range = (min(days), max(days))
 
+    def _measure_gaps(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                      period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter],
+                      measured: Sequence[tuple[str, str]]) -> None:
+        """A month of the asked period that has lines and not one value of a measure (`measured`: measure id, its words) is a
+        hole: no number, and the measure and the month are named. A value of 0 is a value; a month without lines is no hole."""
+        words = dict(measured)
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            if sources is None:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            for source in sources:
+                mine = [(ident, column) for ident, column in source.measures if ident in words]
+                if not mine:
+                    continue
+                counts = [("all_rows", exp.Count(this=exp.Star())),
+                          *(("filled_rows", exp.Count(this=column.copy())) for _, column in mine)]
+                known = [] if source.time is None else [  # rows after today are no part of any number
+                    exp.LT(this=source.time.copy(), expression=mg._day(self._today_limit()))]  # noqa: SLF001
+                row, columns = self._probe(source, counts, where=known)
+                if all(_count(row.get(column)) == _count(row.get(columns[0])) for column in columns[1:]):
+                    continue  # no value is missing anywhere: the usual case, one query
+                pieces: list[tuple[str, tuple[_dt.date, _dt.date] | None]] = [("", period)]
+                if source.time is not None:
+                    found, ends = self._probe(source, [("first_day", exp.Min(this=source.time.copy())),
+                                                       ("last_day", exp.Max(this=source.time.copy()))], where=known)
+                    first, last = (_as_day(found.get(column)) for column in ends)
+                    if first is not None and last is not None:
+                        pieces = cg.parts(first, last, cg.MONTH)
+                for label, piece in pieces:
+                    where = [] if piece is None or source.time is None else [
+                        exp.GTE(this=source.time.copy(), expression=mg._day(piece[0])),  # noqa: SLF001
+                        exp.LT(this=source.time.copy(), expression=mg._day(piece[1]))]  # noqa: SLF001
+                    row, columns = self._probe(source, counts, where=[*known, *where])
+                    if not _count(row.get(columns[0])):
+                        continue
+                    for (ident, _), column in zip(mine, columns[1:]):
+                        if not _count(row.get(column)):
+                            raise _Stop(Answer(ar.REFUSAL, message_id="FIG-INCOMPLETE", message=get_message(
+                                "FIG-INCOMPLETE", measure=words[ident], period=label or get_message("FIG-ALL"))))
+
     def _database_gone(self) -> bool:
         """Step C2: asked only after a failure; a probe that itself fails leaves the failure as it is."""
         try:
@@ -2282,6 +2321,8 @@ class AnswerEngine:
                 raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED, answer_notes=(
                     AnswerNote("period_in_future", (("start", period[0].isoformat()),), MSG_PERIOD_FUTURE),)))
             call.live_period = None if period is None else (period[0], min(period[1], limit))
+        if builds and not live and (measured := getattr(call.plan, "measured", ())):  # a confirmed figure: no total with
+            self._measure_gaps(route, builds, principal_id, period, filters, measured)  # a hole in it, said by its name
         if builds and not live and call.latest_day is None:  # n10 point A: every period counts only rows up to today
             bounded = self._up_to_today(route, builds, principal_id, period, filters, call)
             if bounded != period:
@@ -2362,6 +2403,8 @@ class AnswerEngine:
             answer_notes.append(AnswerNote("completeness_unconfirmed", (("source", self._catalogue.source_id),), "MSG-SEM-22"))
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
+        if live and builds and getattr(call.plan, "measured", ()):  # the source says nothing about missing values: said
+            answer_notes.append(AnswerNote("coverage_unchecked", (), "FIG-COVERAGE-UNKNOWN"))
         claims = self._claims(builds, span, applied, call)
         answer_notes.extend(_link_answer_notes(builds))
         if call.live:
@@ -2501,8 +2544,8 @@ class AnswerEngine:
                 found += spelled
             said = ", ".join(dict.fromkeys(raw.strip() for raw in found))
             out.append(mg.Filter(dimension, cg.shown(said, op), tuple(dict.fromkeys(found)), op=op))
-        for dimension, op, value in getattr(plan, "numbers", ()):
-            out.append(mg.Filter(dimension, cg.shown(value, op), (value,), True, op))
+        for dimension, op, values in getattr(plan, "numbers", ()):
+            out.append(mg.Filter(dimension, cg.shown(", ".join(values), op), tuple(values), True, op))
         return tuple(out)
 
     def _plan_rows(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],
