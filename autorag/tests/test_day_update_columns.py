@@ -216,6 +216,11 @@ class Shop(Chain):
         maps = build_run.approve_all(self.data, self.svc)[2]
         return {rule.target: [c.name for c in rule.columns] for one in maps for rule in one.lookups}
 
+    def offered(self) -> set[str]:
+        """The columns of the prepared file: what the Publish writes its tables from."""
+        with closing(sqlite3.connect(build_run.file_of(self.data, self.svc, "ready_file"))) as db:
+            return {r[0] for r in db.execute("SELECT column_name FROM copy_layout")}
+
     def confirmed(self) -> set[str]:
         return set(json.loads((self.data / rw.BASE_INFO).read_text(encoding="utf-8"))["confirmed"])
 
@@ -319,6 +324,7 @@ def test_new_column_rows_and_values_are_published_and_only_the_new_waits(make_sh
     assert before <= shop.confirmed(), before - shop.confirmed()  # same ids, same definitions
     assert [q.kind for q in shop.open_questions()] == ["relationship"]
     assert shop.links() == {} and shop.state()["open_questions"] == 1
+    assert "site_name" not in shop.offered()  # never offered to the chat while its question is open
     assert any(name.endswith("queues.site_name") for name in shop.state()["held_columns"])
     for number, ident in enumerate((9003, 9004), 1):  # the daily and the weekly run
         shop.run(f"INSERT INTO {{t}}calls VALUES ({ident},'2025-07-0{number}',1,100)")  # two equal lines would be asked about
@@ -328,7 +334,7 @@ def test_new_column_rows_and_values_are_published_and_only_the_new_waits(make_sh
         assert len(shop.open_questions()) == 1
     assert shop.update().result == "unchanged" and len(shop.open_questions()) == 1
     shop.answer_and_publish()
-    assert shop.links() == {"queues": ["queue_name", "sl_seconds", "site_name"]}
+    assert shop.links() == {"queues": ["queue_name", "sl_seconds", "site_name"]} and "site_name" in shop.offered()
     assert not shop.open_questions() and shop.state()["open_questions"] == 0
     assert not any(name.endswith("site_name") for name in build_run.held_columns(shop.data).values())
     assert before <= shop.confirmed() and shop.totals() == (calls + 4, talk + 2700)
@@ -414,7 +420,7 @@ def test_a_changed_confirmed_thing_is_told_by_its_id(shop_maps, changed):
         group = group.model_copy(update={"columns": columns})
     elif changed == "key":
         group = group.model_copy(update={"identity": group.identity.model_copy(
-            update={"canonical_key_ids": (column.id,)})})
+            update={"canonical_key_ids": ("another column",)})})
     new = replace(one, map=one.map.model_copy(update={"group": group}),
                   lookups=() if changed == "link" else one.lookups)
     assert not before <= rw.confirmed_things([new, *maps[1:]])

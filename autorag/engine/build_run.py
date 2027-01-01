@@ -25,6 +25,7 @@ from autorag.engine.build_facts import CopyFacts
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine import plain_tables
 from autorag.engine.build_periods import add_months
+from autorag.engine.build_questions import question_states
 from autorag.engine.build_prompts import COMMON, KINDS, Instructions, settings
 from autorag.engine.build_read import Work
 from autorag.engine.build_runner import BuildOutcome, ModelFailure, Stats, build_chain
@@ -478,6 +479,9 @@ def finish(root: Path, svc: Any, actor: str) -> str:
             reasons[member.table_id] = why
             blocks.append(text(svc, "list_left_out", name=names.get(member.table_id, member.table_id), reason=why))
     answered = {key: record["choice_id"] for key, record in records.items()}
+    if "open" in question_states(_outcome.questions, answered).values():  # what is new and waits is in no table
+        with closing(sqlite3.connect(ready)) as db, db:
+            db.executemany("DELETE FROM copy_layout WHERE column_id=?", [(i,) for i in held_columns(root)])
     copies = frozenset(i for q in _outcome.questions for c in q.choices
                        if c.effect.kind == "select_members" and c.id == answered.get(q.id)
                        and c.id in ("copy", "shorter", "longer") for i in c.effect.target_ids)
