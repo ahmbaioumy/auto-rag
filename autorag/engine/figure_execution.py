@@ -55,6 +55,7 @@ class _Prepared(cg.Prepared):
     several: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, "=" | "!=", stored values asked)
     numbers: tuple[tuple[str, str, str], ...] = ()  # (dimension, comparison, number as stored)
     places: tuple[tuple[str, str, int], ...] = ()  # (table, column, decimals) of columns kept as whole numbers
+    walk: bool = False  # asked for each day, month or year, or for the first and last day with data
 
     @property
     def asked(self) -> tuple[str, ...]:
@@ -110,8 +111,19 @@ class _Run:
     def __init__(self, engine: ae.AnswerEngine, plan: fc.FigurePlan, principal_id: str) -> None:
         self.engine, self.plan, self.principal = engine, plan, principal_id
 
+    @property
+    def live(self) -> bool:
+        """The admin's switch: figures read from the source (as `AnswerEngine` decides it)."""
+        return self.engine.live is not None and self.engine.live.mode() == "live" \
+            and self.engine.catalogue_now().topic is not None
+
+    @staticmethod
+    def added_alone(spec: bf.Spec) -> bool:
+        """The source statement adds up one column: more than that is read column by column."""
+        return spec.kind == bf.RATIO or len(spec.columns) > 1 or bool(spec.leave_out)
+
     # -------------------------------------------------------------------------------------------- one figure, prepared
-    def prepared(self, operand: fc.Operand, spec: bf.Spec, metric: mb.MetricSpec) -> _Prepared:
+    def prepared(self, operand: fc.Operand, spec: bf.Spec, metric: mb.MetricSpec, ranged: bool = False) -> _Prepared:
         engine, binding = self.engine, self.plan.binding
         catalogue = engine.catalogue_now()
         entries = cg.entries_by_id(catalogue)
@@ -144,10 +156,12 @@ class _Run:
         shapes.proven(engine, catalogue, base, self.principal)
         if catalogue.topic is not None:
             catalogue.topic.require(base, engine._ending_today(operand.period))  # noqa: SLF001
-        if (operand.period or set(operand.splits) & set(fc.TIME_SPLITS)) and not base.time_column:
+        walk = ranged or bool(set(operand.splits) & set(fc.TIME_SPLITS))
+        if (operand.period or walk) and not base.time_column:
             base = self.dated_by_parent(catalogue, base, spec.table)
 
         scales = catalogue.topic.scales if catalogue.topic is not None else {}
+        live = self.live
         places = tuple((spec.table, c, scales[(spec.table, c)]) for c in spec.columns
                        if operation not in (gm.ROWS, gm.DIFFERENT) and scales.get((spec.table, c)))
         several, numbers, extra, literal = [], [], list(base.extra), {}
@@ -157,7 +171,8 @@ class _Run:
                 literal[condition.dimension] = ("", False)  # looked up among the stored values by `_plan_filters`
                 continue
             name = _NUMBER_DIMENSION.format(at)
-            value = Decimal(condition.values[0]).scaleb(scales.get((found.table, found.column), 0))
+            # the layer keeps decimals as whole numbers; the source holds the value itself
+            value = Decimal(condition.values[0]).scaleb(0 if live else scales.get((found.table, found.column), 0))
             extra.append(mg.Dimension(name, found.table, found.column, entries[condition.dimension].column_type))
             numbers.append((name, condition.op, format(value, "f")))
             literal[name] = ("", True)
@@ -170,7 +185,7 @@ class _Run:
             name=operand.figure.name, spec=metric, measures=measures or base.measures, filters=(), literal=literal,
             compare={}, extra=tuple(extra), automatic=False, text=False,
             columns=tuple(dict.fromkeys((*base.columns, *used))))
-        return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places)
+        return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places, walk=walk)
 
     @staticmethod
     def dated_by_parent(catalogue: Any, base: cg.Prepared, name: str) -> cg.Prepared:
@@ -187,9 +202,7 @@ class _Run:
     # -------------------------------------------------------------------------------------------- one side of the plan
     def side(self, operand: fc.Operand, top: int = 0) -> _Side:
         spec = operand.figure.spec
-        live = self.engine.live is not None and self.engine.live.mode() == "live" \
-            and self.engine.catalogue_now().topic is not None
-        if live and (spec.kind == bf.RATIO or len(spec.columns) > 1 or spec.leave_out):
+        if self.live and self.added_alone(spec):
             return self.added_up(operand, top)
         return self.calculated(operand, spec, operand.figure.metric, top)
 
@@ -286,6 +299,28 @@ class _Run:
         out = self.joined(list(sides.values()), [row for row, _ in kept], places)
         return _Side(out, tuple(row for row, _ in kept), tuple(who for _, who in kept), places)
 
+    def days(self, operand: fc.Operand) -> tuple[_dt.date, _dt.date] | None:
+        """The first and last day with data of one side, inside its period."""
+        engine, spec, metric = self.engine, operand.figure.spec, operand.figure.metric
+        side = replace(operand, splits=())
+        if self.live and self.added_alone(spec) and spec.columns:  # the same list, one column of it
+            spec = replace(spec, kind=bf.TOTAL, add=spec.columns[:1], subtract=(), over_add=(), over_subtract=(), leave_out=())
+            metric = replace(metric, formula=f"SUM({bf.measure_id(spec.table, spec.add[0])})", where=None, unit="")
+        prepared = self.prepared(side, spec, metric, ranged=True)
+        _, call = engine._calculate_one(replace(prepared, range_only=True), self.principal, prepared.plan.period())  # noqa: SLF001
+        found = call.date_range
+        if found is None or operand.period is None:
+            return found
+        return max(found[0], operand.period[0]), min(found[1], operand.period[1] - _dt.timedelta(days=1))
+
+    def same_days(self) -> None:
+        """Two different figures are set against each other only when their data start and end alike."""
+        one, other = self.plan.operands
+        if one.figure.id == other.figure.id or not all(fc._has_date(o.figure, self.plan.binding) for o in (one, other)):  # noqa: SLF001
+            return
+        if self.days(one) != self.days(other):
+            raise _no(fc.SCOPE)
+
     # -------------------------------------------------------------------------------------------- the whole plan
     def places(self, operand: fc.Operand, types_of: Sequence[str]) -> int | None:
         engine = self.engine
@@ -325,6 +360,8 @@ class _Run:
             if side.answer.row_limited:
                 raise _no(fc.CUT)
         percent = plan.operation in (fc.CHANGE, fc.PERCENT_OF)
+        if plan.operation != fc.VALUES:
+            self.same_days()
         if plan.operation == fc.VALUES:
             labels = [self.part_label(o, plan) for o in plan.operands]
             rows = [((*((label,) if label else ()), *said), value)

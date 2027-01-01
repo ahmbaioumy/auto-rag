@@ -6,7 +6,7 @@ every figure, split and filter must be one the approved catalogue lists. `figure
 from __future__ import annotations
 
 import datetime as _dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from typing import Any, Mapping, Sequence
 
@@ -28,6 +28,7 @@ BAD_CHOICE, NOT_APPROVED, STALE = "FIG-BAD-CHOICE", "FIG-NOT-APPROVED", "FIG-STA
 TIME_UNSUPPORTED, BAD_SPLIT, BAD_FILTER = "FIG-TIME", "FIG-SPLIT", "FIG-FILTER"
 TWO_PERIODS, BAD_PERIOD, BAD_RANK, NO_DATE = "FIG-CONTRADICT", "FIG-PERIOD", "FIG-RANK", "FIG-NO-DATE"
 ZERO, SCOPE, UNITS, CUT, STOCK, OPEN = "FIG-ZERO", "FIG-SCOPE", "FIG-UNITS", "FIG-CUT", "FIG-STOCK", "FIG-ASK"
+EMPTY = "FIG-EMPTY"
 
 
 @dataclass(frozen=True)
@@ -312,6 +313,7 @@ def _operand(figure_id: str, parts: Sequence[Any], figures: Mapping[str, bf.Appr
             conditions.append(_condition(part, figure, binding))
         elif isinstance(part, Split):
             splits += part.dimensions
+    _not_excluding(conditions)
     if len(splits) > _MAX_SPLITS or len(set(splits)) != len(splits) or len(set(splits) & set(TIME_SPLITS)) > 1:
         raise _Refused(BAD_SPLIT)
     for name in splits:
@@ -323,6 +325,31 @@ def _operand(figure_id: str, parts: Sequence[Any], figures: Mapping[str, bf.Appr
         elif name not in figure.split_ids or name not in binding.dimensions:
             raise _Refused(BAD_SPLIT)
     return Operand(figure, period, tuple(conditions), tuple(splits))
+
+
+def _not_excluding(conditions: Sequence[Condition]) -> None:
+    """Value conditions on one column that leave no value at all are a contradiction, said as such."""
+    left: dict[str, set[str]] = {}
+    out: dict[str, set[str]] = {}
+    for c in conditions:
+        if c.op not in MEMBER_OPS:
+            continue
+        values = {str(v).strip().casefold() for v in c.values}
+        if c.op == IN:
+            left[c.dimension] = left[c.dimension] & values if c.dimension in left else values
+        else:
+            out.setdefault(c.dimension, set()).update(values)
+    if any(not values - out.get(name, set()) for name, values in left.items()):
+        raise _Refused(EMPTY)
+
+
+def _scope(operand: Operand, binding: LayerBinding) -> tuple[Any, ...]:
+    """The period and the conditions of one side, comparable between tables (a condition by its column's name)."""
+    said = set()
+    for c in operand.conditions:
+        column = (binding.numbers if c.op in NUMBER_OPS else binding.dimensions).get(c.dimension)
+        said.add((column.column if column else c.dimension, c.op, frozenset(str(v).strip().casefold() for v in c.values)))
+    return operand.period, frozenset(said)
 
 
 def _has_date(figure: bf.ApprovedFigure, binding: LayerBinding) -> bool:
@@ -373,6 +400,10 @@ def compile_choice(choice: Choice | Mapping[str, Any], figures: Sequence[bf.Appr
                     raise _Refused(SCOPE)
                 if other.figure.spec.unit != primary.figure.spec.unit:
                     raise _Refused(UNITS)
+                # two different figures say something of one another only over one scope
+                if other.figure.id != primary.figure.id and _scope(other, binding) != _scope(primary, binding):
+                    raise _Refused(SCOPE)
+                other = replace(other, splits=primary.splits)  # the items of both sides are named in one order
             elif rank is not None:
                 raise _Refused(BAD_RANK)
     except _Refused as refused:

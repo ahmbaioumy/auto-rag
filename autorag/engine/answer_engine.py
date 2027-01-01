@@ -1752,12 +1752,16 @@ class AnswerEngine:
         probe, call = self._calculate_one(replace(prepared, range_only=True), principal_id, plan.period())
         if call.date_range is None:
             return Calculation(probe)
+        first, last, one = *call.date_range, _dt.timedelta(days=1)
+        if unit and plan.days:  # the source names the days of its lists, whatever period was asked
+            first, last = max(first, plan.days[0]), min(last, plan.days[1] - one)
+            if first > last:
+                return Calculation(self._worded(Answer(ar.REFUSAL, message_id=MSG_NO_DATA)))
         if unit == "day":
-            first, one = call.date_range[0], _dt.timedelta(days=1)
-            days = (first + one * n for n in range((call.date_range[1] - first).days + 1))
+            days = (first + one * n for n in range((last - first).days + 1))
             pieces = [(day.isoformat(), (day, day + one)) for day in days]
         else:
-            pieces = cg.parts(*call.date_range, unit or plan.time_split)
+            pieces = cg.parts(first, last, unit or plan.time_split)
         if len(pieces) > int(self._service.engine_setting("generated_measures", "max_time_parts")):
             raise cg.Refused(cg.TOO_MANY)
         found: list[tuple[_Thing, Any]] = []
@@ -2263,7 +2267,7 @@ class AnswerEngine:
         if call.plan is not None and call.plan.range_only:  # a split by year or month: only the days with data are asked here
             if live and call.plan.edge:
                 raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
-            if live and call.plan.plan.time_split:  # the approved lists, not the days the copy happens to hold
+            if live and (call.plan.plan.time_split or getattr(call.plan, "walk", False)):  # the approved lists, not the days the copy happens to hold
                 try:
                     first, last = self.live.coverage(self._live_table(call))
                 except LiveRefusal as refused:

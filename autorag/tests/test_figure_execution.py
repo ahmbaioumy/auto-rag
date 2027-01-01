@@ -293,7 +293,7 @@ class Execution(unittest.TestCase):
     def test_read_from_the_source_a_number_condition_is_not_in_the_layers_whole_units(self) -> None:
         """The layer keeps decimals as whole numbers; the source holds the value itself."""
         real = self.engine.catalogue_now()
-        topic = SimpleNamespace(scales={("slots", "offered"): 1}, refuse_private=lambda asked: None,
+        topic = SimpleNamespace(scales={("slots", "offered"): 1}, refuse_private=lambda asked: None, of=lambda table: None,
                                 require=lambda prepared, period: None)
         catalogue = dataclasses.replace(real, topic=topic)
         plan = self.plan(self.choice("Offered", _filter("slots.offered", ">", 20)))
