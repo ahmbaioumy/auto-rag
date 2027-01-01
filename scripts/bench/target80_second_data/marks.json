@@ -1,0 +1,247 @@
+{
+ "note": "Written before the first model run and not changed after it. A question belongs to the one before only when it cannot be understood without it; the continuous run ignores these marks.",
+ "contact": {
+  "q01": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q02": [
+   "previous",
+   "'And for the Sales queue only?' has no measure and no period; both come from q01"
+  ],
+  "q03": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q04": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q05": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q06": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q07": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q08": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q09": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q10": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q11": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q12": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q13": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q14": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q15": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q16": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q17": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q18": [
+   "alone",
+   "a complete question: its measure and its scope are in its own words, or no earlier question supplies them"
+  ],
+  "q19": [
+   "alone",
+   "'How did we do last month?' starts anew; the missing measure is not borrowed, no number is due"
+  ],
+  "q20": [
+   "alone",
+   "'Compare the queues.' names no measure; no number is due"
+  ]
+ },
+ "repairs": {
+  "r01": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r02": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r03": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r04": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r05": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r06": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r07": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r08": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r09": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r10": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r11": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r12": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r13": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r14": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r15": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r16": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r17": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r18": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r19": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r20": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r21": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r22": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r23": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r24": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r25": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r26": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r27": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r28": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r29": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r30": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r31": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r32": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r33": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r34": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r35": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r36": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r37": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r38": [
+   "alone",
+   "a complete question with its own measure and scope"
+  ],
+  "r39": [
+   "alone",
+   "names no measure and no earlier thing that would supply one; no number is due"
+  ],
+  "r40": [
+   "alone",
+   "names no measure and no earlier thing that would supply one; no number is due"
+  ]
+ }
+}

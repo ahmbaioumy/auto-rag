@@ -1,0 +1,5 @@
+Check whether PROPOSED_CALCULATION answers CURRENT_TURN exactly, using the supplied original USER_TURNS and approved CATALOGUE.
+Check the measure, population, dates, comparison direction, filters, splits and ranking. A legal calculation can still answer the wrong question.
+Do not infer correctness from quoted words alone. Check that inherited conditions belong and that no requested condition is missing.
+Return only {"match":boolean,"extra":string[],"missing":string[],"ambiguous":boolean}.
+Use short descriptions of mismatches. Give no calculation and no replacement answer. When uncertain, match is false.

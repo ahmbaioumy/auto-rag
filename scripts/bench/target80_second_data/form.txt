@@ -1,0 +1,13 @@
+Span = {turn:string, quote:string}                       // supplied user-turn ID; exact contiguous quotation
+Period = {t:"period", from:ISODate, until:ISODate, e:Span[]} // [from, until)
+Relative = {t:"relative", unit:"day"|"month"|"year", offset:int, count:positiveInt, e:Span[]}
+Filter = {t:"filter", dimension:ID, op:"in"|"not_in"|"<"|"<="|">"|">=", values:(string|number)[], e:Span[]}
+Split = {t:"split", dimensions:ID[], e:Span[]}
+Rank = {t:"rank", direction:"asc"|"desc", n:positiveInt, ties:"all", e:Span[]}
+Leg = {figure:ID, e:Span[], parts:(Period|Relative|Filter|Split)[]}
+Compare = {t:"compare", op:"values"|"difference"|"percent_change"|"percent_of", other:Leg, e:Span[]}
+Choice = {action:"answer", figure:ID, e:Span[], parts:(Period|Relative|Filter|Split|Rank|Compare)[]}
+       | {action:"ask"|"missing", issue:string}
+IDs and available operators come only from the approved catalogue. Omitted period means all available approved data; omitted split means one result. No hidden inherited defaults.
+Comparison uses primary versus other: difference = primary−other; percent change = 100×difference/other; percent of = 100×primary/other. Each leg has explicit scope. Zero denominator refuses.
+A relative period starts at the first day of the unit that lies offset units from TODAY's unit (0 = the current one, -1 = the one before) and lasts count units.

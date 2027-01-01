@@ -1,0 +1,695 @@
+{
+ "contact": {
+  "q01": {
+   "legs": [
+    {
+     "figure": "service-level",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ]
+    }
+   ]
+  },
+  "q02": {
+   "legs": [
+    {
+     "figure": "service-level",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "queue_name": [
+       "Sales"
+      ]
+     }
+    }
+   ]
+  },
+  "q03": {
+   "legs": [
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    }
+   ]
+  },
+  "q04": {
+   "legs": [
+    {
+     "figure": "abandoned-calls",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    }
+   ]
+  },
+  "q05": {
+   "legs": [
+    {
+     "figure": "abandon-rate",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ]
+    }
+   ]
+  },
+  "q06": {
+   "legs": [
+    {
+     "figure": "handling-time",
+     "period": [
+      "2026-06-01",
+      "2026-07-01"
+     ]
+    }
+   ]
+  },
+  "q07": {
+   "legs": [
+    {
+     "figure": "average-wait",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "where": {
+      "queue_name": [
+       "Tech Support"
+      ]
+     }
+    }
+   ]
+  },
+  "q08": {
+   "legs": [
+    {
+     "figure": "answered-calls",
+     "period": [
+      "2026-03-01",
+      "2026-04-01"
+     ],
+     "where": {
+      "queue_name": [
+       "Billing"
+      ]
+     }
+    }
+   ]
+  },
+  "q09": {
+   "legs": [
+    {
+     "figure": "service-level",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "split": [
+      "queue_name"
+     ],
+     "rank": [
+      "asc",
+      1
+     ]
+    }
+   ]
+  },
+  "q10": {
+   "legs": [
+    {
+     "figure": "service-level",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ],
+     "split": [
+      "queue_name"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  },
+  "q11": {
+   "legs": [
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "split": [
+      "queue_name"
+     ]
+    }
+   ]
+  },
+  "q12": {
+   "legs": [
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ]
+    },
+    {
+     "figure": "forecast-volume",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ]
+    }
+   ],
+   "subject": 0
+  },
+  "q13": {
+   "legs": [
+    {
+     "figure": "forecast-volume",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "where": {
+      "queue_name": [
+       "Billing"
+      ]
+     }
+    }
+   ]
+  },
+  "q14": {
+   "legs": [
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    },
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ]
+    }
+   ],
+   "subject": 0
+  },
+  "q15": {
+   "legs": [
+    {
+     "figure": "service-level",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    },
+    {
+     "figure": "service-level",
+     "period": [
+      "2025-12-01",
+      "2026-01-01"
+     ]
+    }
+   ],
+   "subject": 0
+  },
+  "q16": {
+   "legs": [
+    {
+     "figure": "offered-calls",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "split": [
+      "day"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  }
+ },
+ "repairs": {
+  "r01": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ]
+    }
+   ]
+  },
+  "r02": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "where": {
+      "state": [
+       "Waiting"
+      ]
+     }
+    }
+   ]
+  },
+  "r03": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2018-01-01",
+      "2019-01-01"
+     ],
+     "where": {
+      "state": [
+       "Cancelled"
+      ]
+     }
+    }
+   ]
+  },
+  "r04": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ]
+    }
+   ]
+  },
+  "r05": {
+   "legs": [
+    {
+     "figure": "average-job-hours",
+     "period": null
+    }
+   ]
+  },
+  "r06": {
+   "legs": [
+    {
+     "figure": "workshops",
+     "period": null
+    }
+   ]
+  },
+  "r07": {
+   "legs": [
+    {
+     "figure": "workshops",
+     "period": null,
+     "where": {
+      "town": [
+       "Alderby"
+      ]
+     }
+    }
+   ]
+  },
+  "r08": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "where": {
+      "town": [
+       "Brackwell"
+      ]
+     }
+    }
+   ]
+  },
+  "r09": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": [
+      "2018-01-01",
+      "2019-01-01"
+     ],
+     "where": {
+      "town": [
+       "Corvale"
+      ]
+     }
+    }
+   ]
+  },
+  "r10": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2019-04-01",
+      "2019-05-01"
+     ]
+    }
+   ]
+  },
+  "r11": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2018-01-01",
+      "2018-07-01"
+     ]
+    }
+   ]
+  },
+  "r12": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2018-05-05",
+      "2018-05-06"
+     ]
+    }
+   ]
+  },
+  "r13": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "split": [
+      "town"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  },
+  "r14": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ],
+     "split": [
+      "workshop_name"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  },
+  "r15": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "split": [
+      "town"
+     ]
+    }
+   ]
+  },
+  "r16": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "split": [
+      "state"
+     ]
+    }
+   ]
+  },
+  "r17": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": [
+      "2018-01-01",
+      "2019-01-01"
+     ]
+    },
+    {
+     "figure": "jobs",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ]
+    }
+   ],
+   "subject": 1
+  },
+  "r18": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": [
+      "2018-03-01",
+      "2018-04-01"
+     ]
+    },
+    {
+     "figure": "job-hours",
+     "period": [
+      "2019-04-01",
+      "2019-05-01"
+     ]
+    }
+   ],
+   "subject": 1
+  },
+  "r19": {
+   "legs": [
+    {
+     "figure": "job-share",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ],
+     "share": {
+      "state": [
+       "Cancelled"
+      ]
+     }
+    }
+   ]
+  },
+  "r20": {
+   "legs": [
+    {
+     "figure": "job-share",
+     "period": null,
+     "share": {
+      "state": [
+       "Finished"
+      ]
+     }
+    }
+   ]
+  },
+  "r21": {
+   "legs": [
+    {
+     "figure": "job-share",
+     "period": null,
+     "split": [
+      "town"
+     ],
+     "rank": [
+      "desc",
+      1
+     ],
+     "share": {
+      "state": [
+       "Cancelled"
+      ]
+     }
+    }
+   ]
+  },
+  "r22": {
+   "legs": [
+    {
+     "figure": "pieces",
+     "period": null
+    }
+   ]
+  },
+  "r23": {
+   "legs": [
+    {
+     "figure": "pieces",
+     "period": [
+      "2018-01-01",
+      "2019-01-01"
+     ]
+    }
+   ]
+  },
+  "r24": {
+   "legs": [
+    {
+     "figure": "jobs-with-fittings",
+     "period": null
+    }
+   ]
+  },
+  "r25": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "where": {
+      "hours": [
+       [
+        ">",
+        5
+       ]
+      ]
+     }
+    }
+   ]
+  },
+  "r26": {
+   "legs": [
+    {
+     "figure": "longest-job",
+     "period": null
+    }
+   ]
+  },
+  "r27": {
+   "legs": [
+    {
+     "figure": "average-job-hours",
+     "period": [
+      "2018-01-01",
+      "2019-01-01"
+     ],
+     "where": {
+      "state": [
+       "Finished"
+      ]
+     }
+    }
+   ]
+  },
+  "r28": {
+   "legs": [
+    {
+     "figure": "workshops-with-jobs",
+     "period": [
+      "2018-03-01",
+      "2018-04-01"
+     ],
+     "where": {
+      "state": [
+       "Cancelled"
+      ]
+     }
+    }
+   ]
+  },
+  "r29": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "split": [
+      "workshop_name"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  },
+  "r30": {
+   "legs": [
+    {
+     "figure": "fitting-lines",
+     "period": null,
+     "where": {
+      "state": [
+       "Waiting"
+      ]
+     }
+    }
+   ]
+  },
+  "r31": {
+   "legs": [
+    {
+     "figure": "jobs",
+     "period": null,
+     "where": {
+      "town": [
+       "Alderby"
+      ],
+      "state": [
+       "Waiting"
+      ]
+     }
+    }
+   ]
+  },
+  "r32": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": null
+    }
+   ]
+  },
+  "r33": {
+   "legs": [
+    {
+     "figure": "job-hours",
+     "period": [
+      "2019-01-01",
+      "2020-01-01"
+     ],
+     "split": [
+      "month"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  },
+  "r34": {
+   "legs": [
+    {
+     "figure": "pieces-per-job",
+     "period": null
+    }
+   ]
+  }
+ }
+}

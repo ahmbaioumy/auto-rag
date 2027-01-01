@@ -155,7 +155,7 @@ def truth_of(company: str, path: Path) -> tuple[list[dict], dict[str, dict], lis
 
 # ---- the model ---------------------------------------------------------------------------------------------------------
 @contextlib.contextmanager
-def model_server(model: str, cache: Path, out: Path):
+def model_server(model: str, cache: Path, out: Path, slots: int = 1, context: int = 0):
     """The pinned llama-server and model of the bench, bound to 127.0.0.1."""
     import aiprobe as A
     import bridgeprobe  # noqa: F401 - adds the 30B model to the bench's list
@@ -174,7 +174,7 @@ def model_server(model: str, cache: Path, out: Path):
     url = f"http://127.0.0.1:{cfg['server_port']}"
     log = (out / f"llama-{model}.log").open("w", encoding="utf-8")
     process = subprocess.Popen([str(next(folder.rglob("llama-server.exe"))), "-m", str(weights), "--host", "127.0.0.1",
-                                "--port", str(cfg["server_port"]), "-c", str(cfg["context_tokens"]), "-np", "1",
+                                "--port", str(cfg["server_port"]), "-c", str(context or cfg["context_tokens"]), "-np", str(slots),
                                 "--jinja"], stdout=log, stderr=subprocess.STDOUT)
     try:
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

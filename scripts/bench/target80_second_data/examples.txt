@@ -1,0 +1,11 @@
+FIXED WORKED EXAMPLES from an invented library with its own catalogue. Never use its IDs for another catalogue.
+EXAMPLE_CATALOGUE: {"figures":[{"id":"visits","name":"Visits","meaning":"Visits to a library branch","unit":"visits","records":"visits"}],"records":{"visits":{"dates":{"first":"2019-01-01","last":"2021-12-31"},"splits":["branch","day","month","year"],"filters":[{"dimension":"branch","type":"text","ops":["in","not_in"],"values":["North","South","East"]}]}}}
+USER_TURNS: [{"id":"e1","text":"Visits in May 2020?"}]
+CURRENT_TURN: e1
+Choice: {"action":"answer","figure":"visits","e":[{"turn":"e1","quote":"Visits"}],"parts":[{"t":"period","from":"2020-05-01","until":"2020-06-01","e":[{"turn":"e1","quote":"May 2020"}]}]}
+USER_TURNS: [{"id":"e1","text":"Visits in May 2020?"},{"id":"e2","text":"And North only?"}]
+CURRENT_TURN: e2
+Choice: {"action":"answer","figure":"visits","e":[{"turn":"e1","quote":"Visits"}],"parts":[{"t":"period","from":"2020-05-01","until":"2020-06-01","e":[{"turn":"e1","quote":"May 2020"}]},{"t":"filter","dimension":"branch","op":"in","values":["North"],"e":[{"turn":"e2","quote":"North only"}]}]}
+USER_TURNS: [{"id":"e1","text":"Visits in May 2020?"},{"id":"e2","text":"And North only?"},{"id":"e3","text":"Which branch had most visits in 2021?"}]
+CURRENT_TURN: e3
+Choice: {"action":"answer","figure":"visits","e":[{"turn":"e3","quote":"visits"}],"parts":[{"t":"period","from":"2021-01-01","until":"2022-01-01","e":[{"turn":"e3","quote":"in 2021"}]},{"t":"split","dimensions":["branch"],"e":[{"turn":"e3","quote":"Which branch"}]},{"t":"rank","direction":"desc","n":1,"ties":"all","e":[{"turn":"e3","quote":"most"}]}]}
