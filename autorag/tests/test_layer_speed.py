@@ -2,6 +2,8 @@
 generation, a saved decision, a setting or a hidden name changed."""
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -11,10 +13,12 @@ import pytest
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_model as km
+from autorag.engine import knowledge_store as ks
 from autorag.engine import layer_publish
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 
 IDENT = "layer-speed"
 
@@ -99,3 +103,85 @@ def test_a_new_hidden_name_is_seen_at_once(published, monkeypatch):
     calls = _computed(monkeypatch)
     after = _model(store, served, hidden=("amount",))
     assert calls and not any(p.column == "amount" for p in gm.list_proposals(after))
+
+
+# ---- the items file is parsed once for each content ---------------------------------------------------------------------
+
+def _read(store):
+    return ks.Reader(store, store.active_generation()).read_items()
+
+
+def _file(store):
+    return store.gen_dir(store.active_generation()) / ks.ITEMS_FILE_NAME
+
+
+def _validated(monkeypatch):
+    calls = []
+    made = km.KnowledgeItem.model_validate.__func__
+
+    def counted(cls, *args, **kwargs):
+        calls.append(1)
+        return made(cls, *args, **kwargs)
+
+    monkeypatch.setattr(km.KnowledgeItem, "model_validate", classmethod(counted))
+    return calls
+
+
+def test_the_same_items_file_is_checked_once(published, monkeypatch):
+    store = published[0]
+    first = _read(store)
+    calls = _validated(monkeypatch)
+    assert _read(store) == first and first and not calls
+
+
+def test_a_caller_cannot_change_the_kept_items(published):
+    store = published[0]
+    wanted = [item.model_dump() for item in _read(store)]
+    for _ in range(2):  # the first reading fills the kept copy, the second comes from it
+        found = _read(store)
+        assert [item.model_dump() for item in found] == wanted
+        for item in found:
+            item.content.clear()
+            item.scope["added"] = "x"
+        found.clear()
+
+
+def test_a_changed_items_file_of_the_same_size_and_time_is_noticed(published):
+    store = published[0]
+    path = _file(store)
+    before, times = path.read_bytes(), path.stat()
+    wanted = _read(store)[0].item_id
+    changed = wanted[:-1] + ("0" if wanted[-1] != "0" else "1")
+    path.write_bytes(before.replace(json.dumps(wanted).encode(), json.dumps(changed).encode()))
+    os.utime(path, ns=(times.st_atime_ns, times.st_mtime_ns))
+    assert path.stat().st_size == times.st_size
+    assert _read(store)[0].item_id == changed
+
+
+@pytest.mark.parametrize("damage", [lambda raw: raw[:-5], lambda raw: b'[{"item_id": 1}]', lambda raw: b"\xff" + raw])
+def test_a_damaged_items_file_is_refused_after_a_good_reading(published, damage):
+    store = published[0]
+    _read(store)
+    _file(store).write_bytes(damage(_file(store).read_bytes()))
+    for _ in range(2):  # a refused file is never kept
+        with pytest.raises(StoreRefusedError):
+            _read(store)
+
+
+def test_a_removed_items_file_is_refused_after_a_good_reading(published):
+    store = published[0]
+    _read(store)
+    _file(store).unlink()
+    with pytest.raises(StoreRefusedError):
+        _read(store)
+
+
+def test_only_one_items_file_is_kept(published, monkeypatch):
+    store = published[0]
+    newest = store.active_generation()
+    older = newest - 1
+    ks.Reader(store, older).read_items()
+    _read(store)
+    calls = _validated(monkeypatch)
+    ks.Reader(store, older).read_items()
+    assert calls, "the older file was still held beside the newest one"
