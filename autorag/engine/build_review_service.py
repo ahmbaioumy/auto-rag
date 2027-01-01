@@ -145,7 +145,8 @@ class BuildReviewService:
         ready = journal.ready()
         if ready is None:  # kept values can be changed until the Build is finished
             common["kept"] = [c for c in build_run.load_scans(self.root, self.svc) if "held" in c]
-        if ready is not None:
+        # an update publishes while a question about something new is open: after the Publish it is still asked
+        if ready is not None and not (self.served() == ready[0] and "open" in states.values()):
             return {"screen": "ready", "blocked": _together(ready[1]), "published": self.served() == ready[0],
                     "nothing": ready[0].startswith(build_run.NOTHING),
                     "can_publish": self.publisher is not None and not ready[0].startswith(build_run.NOTHING),

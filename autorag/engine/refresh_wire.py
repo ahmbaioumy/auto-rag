@@ -96,7 +96,9 @@ def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> No
                 found["identity"][member.table_id] = keys
             if date in of:
                 found["date"][member.table_id] = of[date]
+    found["confirmed"] = sorted(confirmed_things(approved))
     _write_json(root / BASE_INFO, found)
+    still_open = _remember_answers(root, svc, approved)
     state = read_state(root)
     removed = dict(state.get("removed") or {})
     for table, gone in (state.get("removing") or {}).items():
@@ -106,7 +108,80 @@ def remember_published(data_root: Path, svc: Any, approved: Sequence[Any]) -> No
         removed, state["full"] = {}, {}
     _write_json(root / STATE, {**state, "removed": removed, "removing": {}, "answer": "", "question": None,
                                "status": "published", "error": None, "published_at": now,
-                               "data_read_at": state.get("read_at") or now})
+                               "open_questions": still_open, "data_read_at": state.get("read_at") or now})
+
+
+def confirmed_things(maps: Sequence[Any]) -> set[str]:
+    """Everything the maps use as confirmed, one line each, by id and with what it means. An update that has a question
+    open may publish only while every line of the published maps is still there exactly as it was. A "source" line is a
+    column of the source a confirmed figure needs."""
+    found: list[list[Any]] = []
+    for approved in maps:
+        group = approved.map.group
+        yes = lambda decision: decision.state == "approved"  # noqa: E731
+        found += [["column", c.id, c.name, c.type.kind, c.unit, c.meaning] for c in group.columns if yes(c.decision)]
+        found += [["mapping", m.id, m.source_column_id, m.scale, m.offset,
+                   sorted([p.source.lexical, p.target.lexical] for p in m.codes)]
+                  for m in group.mappings if yes(m.decision)]
+        found += [["source", m.source_column_id] for m in group.mappings if yes(m.decision)]
+        found += [["member", m.table_id, str(m.period_start), str(m.period_end)] for m in group.members if yes(m.decision)]
+        found += [["covered", r.member_id, r.column_id, str(r.interval_start)] for r in approved.map.coverage_rules]
+        if yes(group.identity.decision):
+            found.append(["key", list(group.identity.canonical_key_ids)])
+        if yes(group.grain.decision):
+            found.append(["line", group.grain.row_kind, list(group.grain.identity_columns), group.grain.period_column_id])
+        if yes(group.correction.decision):
+            found.append(["repeats", group.correction.mode, list(group.correction.order_column_ids),
+                          approved.map.delivery_policy.repeat_action])
+        for rule in approved.lookups:
+            if yes(rule.decision):
+                link = [list(rule.vias), rule.target]
+                found += [["link", *link, rule.shared, t.table_id, list(t.keys)] for t in rule.targets]
+                found += [["linked", *link, c.name, c.kind] for c in rule.columns]
+                found += [["source", i] for t in rule.targets for i in (*t.keys, *t.value_column_ids)]
+        found += [["amount", a.id, a.mode, list(a.inputs)] for a in approved.amounts if yes(a.decision)]
+    return {json.dumps(line, ensure_ascii=False) for line in found}
+
+
+def _remember_answers(root: Path, svc: Any, approved: Sequence[Any]) -> int:
+    """Keeps what `build_run` restores at a later update; returns how many questions are still open."""
+    journal = BuildJournal(build_run.file_of(root, svc, "journal_file"))
+    asked = [Question.model_validate_json(p) for p, _s in journal.questions()]
+    records, states = journal.answer_records(), question_states(_prerequisites_first(asked), journal.answers())
+    held = build_run._published(root)["answers"]  # noqa: SLF001
+    answers = {}
+    for q in asked:
+        record = records.get(q.id)
+        if record is None:
+            if q.id in held:
+                answers[q.id] = held[q.id]
+        elif q.kind == "relationship" and record["choice_id"] in ("yes", "apart") \
+                or q.kind == "codes" and record["choice_id"] == "leave":
+            answers[q.id] = {key: record[key] for key in ("actor_id", "choice_id", "verbatim", "confirmed_patch_hash")}
+            answers[q.id]["time"] = record["time"].isoformat()
+    links = {json.dumps([list(r.vias), r.target]): [c.name for c in r.columns] for m in approved for r in m.lookups}
+    _write_json(root / build_run.PUBLISHED, {"answers": answers, "links": links})
+    return sum(states[q.id] in ("open", "waiting") for q in asked)
+
+
+def _holds(root: Path, svc: Any, asked: Sequence[Question], added: Set[str], info: Mapping[str, Any],
+           packages: Sequence[Any]) -> bool:
+    """Whether the publish has to wait. A column a confirmed figure needs is gone: yes. A question about something new:
+    no, as long as everything the published maps used as confirmed is there unchanged. In doubt it waits: a question about
+    a further table of a series (new data of a confirmed thing), no record of what was published, maps that cannot be
+    made."""
+    held = {c.resource.id for p in packages if p.payload_kind == "TABLE" for c in p.payload.columns}
+    if any(line[0] == "source" and line[1] not in held for line in map(json.loads, info.get("confirmed", ()))):
+        return True
+    if not asked:
+        return False
+    if "confirmed" not in info or any(set(c.effect.target_ids) & added for q in asked for c in q.choices):
+        return True
+    try:
+        maps = build_run.approve_all(root, svc)[2]
+    except build_run.RunError:
+        return True
+    return not set(info["confirmed"]) <= confirmed_things(maps)
 
 
 def answer_missing(data_root: Path, choice: str) -> bool:
@@ -675,17 +750,28 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
     build_run.keep_held(root, held)
     _save(root, held_columns=sorted(held.values()))
     data = frozenset(i for p in (*packages_before, *packages_now) for _name, ids in table_series((p,)).values() for i in ids)
-    open_questions = carry_answers(journal, before, *month_changes(packages_before, packages_now), data=data)
+    added, gone = month_changes(packages_before, packages_now)
+    open_questions = carry_answers(journal, before, added, gone, data=data)
     common = {"tables_read": found["read"], "tables_changed": tuple(found["changed"]), "built": True,
               "calls": built.calls}
-    if open_questions:
-        return Update("waiting", "UI-UPDATE-WAITING", {"count": len(open_questions)}, **common)
+    # a sentence with a count only where there is a question; else a confirmed thing is gone
+    waits = Update("waiting", "UI-UPDATE-WAITING" if open_questions else "UI-UPDATE-FAILED",
+                   {"count": len(open_questions)} if open_questions else {}, **common)
+    if _holds(root, svc, open_questions, added, info, packages_now):
+        return waits
     if cancelled():
         raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
     try:
         build_run.finish(root, svc, actor)
     except build_run.RunError:
         raise UpdateStopped("failed", "UI-UPDATE-COUNTS") from None
+    if open_questions:  # a table that could not be prepared takes its confirmed figures with it
+        maps = build_run.prepared(build_run.file_of(root, svc, "ready_file"), build_run.approve_all(root, svc)[2])
+        if not set(info["confirmed"]) <= confirmed_things(maps):
+            # asking the same questions again keeps every answer and takes back what was prepared
+            journal.replace_questions((q.id, q.proposal_hash, q.model_dump_json()) for q in (
+                Question.model_validate_json(p) for p, _s in journal.questions()))
+            return waits
     if svc.engine_setting("update", "publish_by_itself") != "on":
         return Update("ready", "UI-UPDATE-READY", **common)
     if cancelled():

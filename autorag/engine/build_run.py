@@ -100,6 +100,44 @@ def keep_held(root: Path, held: Mapping[str, str]) -> None:
     (Path(root) / HELD).write_text(json.dumps(dict(held), ensure_ascii=False), encoding="utf-8")
 
 
+# Written by every Publish: the links and the "leave them unnamed" answers it was made with
+PUBLISHED = "published_answers.json"
+
+
+def _published(root: Path) -> dict[str, Any]:
+    path = Path(root) / PUBLISHED
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {"answers": {}, "links": {}}
+
+
+def _restored(root: Path, questions: Sequence[Question], answered: Mapping[str, Any]) -> dict[str, Answer]:
+    """A published answer whose question an update asks anew only because something new came (a column of a linked list,
+    a new code): it holds for what it held; the question stays open for the admin."""
+    held, found = _published(root)["answers"], {}
+    for q in questions:
+        record = held.get(q.id)
+        if q.id not in answered and record and record["choice_id"] in {c.id for c in q.choices}:
+            found[q.id] = Answer(decision_ids=(), id=f"published:{q.id}", question_id=q.id, proposal_hash=q.proposal_hash,
+                                 selected_ids=None, **{**record, "time": dt.datetime.fromisoformat(record["time"])})
+    return found
+
+
+def _as_published(root: Path, approved: Any, restored: Sequence[Question]) -> Any:
+    """A link of a restored answer brings the columns it brought when it was published, never a new one."""
+    links, rules = _published(root)["links"], []
+    for rule in approved.lookups:
+        if not any(q.kind == "relationship" and q.choices[0].effect.values[0].value == rule.target
+                   and {v.removeprefix("canon:") for v in rule.vias} & set(q.choices[0].effect.target_ids)
+                   for q in restored):
+            rules.append(rule)
+            continue
+        names = links.get(json.dumps([list(rule.vias), rule.target])) or ()
+        keep = [n for n, column in enumerate(rule.columns) if column.name in names]
+        if keep:
+            rules.append(replace(rule, columns=tuple(rule.columns[n] for n in keep), targets=tuple(
+                replace(t, value_column_ids=tuple(t.value_column_ids[n] for n in keep)) for t in rule.targets)))
+    return replace(approved, lookups=tuple(rules))
+
+
 def _set_by_admin(svc: Any) -> dict[str, Any]:
     """The Build's settings and instruction texts as they are now; kept with the run, so a replay asks the same."""
     instructions = Instructions(prompt_loader=svc.load_prompt)
@@ -280,6 +318,8 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
     asked = {q.id for q in outcome.questions}
     answers = {key: Answer(decision_ids=(), **{**record, "verbatim": record["verbatim"] or record["choice_id"]})
                for key, record in journal.answer_records().items() if key in asked}
+    restored = _restored(root, outcome.questions, answers)
+    answers.update(restored)
     facts = CopyFacts(file_of(root, svc, "copy_file"), private_columns(packages))
     # who and when as the answers say it: the same answers give the same map, whenever and by whomever it is read again
     last = max(answers.values(), key=lambda a: a.time, default=None)
@@ -302,6 +342,8 @@ def _decide_all(root: Path, svc: Any) -> tuple[BuildOutcome, tuple[Envelope, ...
             logging.getLogger(__name__).error("group_failed reason=%s", type(exc).__name__)
             topic = unit.findings.topic if unit.findings else None
             failed.append(tuple(m.id for m in topic.members) if topic else ())
+    if restored:
+        maps = [_as_published(root, m, [q for q in outcome.questions if q.id in restored]) for m in maps]
     return outcome, packages, _named_apart(maps, packages), tuple(failed)
 
 
@@ -406,6 +448,7 @@ def finish(root: Path, svc: Any, actor: str) -> str:
         confirmed = {i for q in _outcome.questions if q.kind == "mapping" and q.id in records
                      and records[q.id]["choice_id"] in ("yes", "without")
                      for c in q.choices if c.id == records[q.id]["choice_id"] for i in c.effect.target_ids}
+        confirmed |= {i for m in maps for rule in m.lookups for t in rule.targets for i in t.value_column_ids}
         keep_held(root, {i: name for i, name in held.items() if i not in confirmed})
     ready = file_of(root, svc, "ready_file")
     shutil.copyfile(file_of(root, svc, "copy_file"), ready)
