@@ -181,7 +181,7 @@ def judge_file(path: Path, body: dict, manifest: dict) -> tuple[dict, list[str],
             reasons.append(f"the result does not name its {label}")
     entries: list[dict] = []
     rounds = dict(body.get("rounds") or {})
-    needed = manifest["rounds"] if business["walk"] else list(rounds) or manifest["rounds"][:1]
+    needed = manifest["rounds"]  # both walks answer with the switch off and on; other rounds are probes
     for label in needed:
         ids = sorted(e.get("id") for e in rounds.get(label) or [])
         if ids != sorted(business["questions"]):
