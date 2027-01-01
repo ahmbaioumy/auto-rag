@@ -1,0 +1,77 @@
+# "Your business figures". ci/figures*: the named tests, then the started app with the 8B on the invented contact centre
+# and on the repair business of the bench. Invented data only.
+name: Business figures
+
+on:
+  push:
+    branches: ['ci/figures*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: figures-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHONNOUSERSITE: "1"
+  PYTHONDONTWRITEBYTECODE: "1"
+  PYTHONUTF8: "1"
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - name: Install hash-pinned test dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Named tests of the figures and of what they touch
+        shell: pwsh
+        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_business_figures.py autorag/tests/test_core_settings_pages.py autorag/tests/test_app8_admin_data.py autorag/tests/test_app8_web_root.py autorag/tests/test_build_review_pages.py autorag/tests/test_columns_page.py autorag/tests/test_columns_confirm.py autorag/tests/test_build_publish.py autorag/tests/test_config.py autorag/tests/test_core_purity.py autorag/tests/test_literal_scan.py
+
+  walk:
+    runs-on: windows-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        business: [cc, repair]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with: {persist-credentials: false}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with: {python-version: '3.12'}
+      - name: Install pinned app and browser dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-shots.txt
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python -m playwright install chromium
+      - name: htmx asset (pinned SHA-384, build time only)
+        shell: pwsh
+        run: ./scripts/web/fetch_htmx.ps1
+      - name: The list on the started app (${{ matrix.business }})
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -u scripts/web/figures_walk.py ${{ matrix.business }} out 8b
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: figures-${{ matrix.business }}
+          path: out/**
+          retention-days: 7

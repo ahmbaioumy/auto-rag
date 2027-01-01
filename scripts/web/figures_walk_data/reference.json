@@ -1,0 +1,57 @@
+{
+ "cc": {
+  "main": [
+   {"name": "calls", "table": "acd", "kind": "total", "add": ["offered"]},
+   {"name": "abandoned calls", "table": "acd", "kind": "total", "add": ["abandoned"]},
+   {"name": "abandon rate", "table": "acd", "kind": "ratio", "add": ["abandoned"], "subtract": ["abandoned_short"], "over_add": ["offered"], "over_subtract": ["abandoned_short"]},
+   {"name": "service level", "table": "acd", "kind": "ratio", "add": ["answered_in_sl"], "over_add": ["offered"], "over_subtract": ["abandoned_short"]},
+   {"name": "average handling time", "table": "acd", "kind": "ratio", "add": ["talk_sec", "hold_sec", "wrap_sec"], "over_add": ["answered"]},
+   {"name": "average wait", "table": "acd", "kind": "ratio", "add": ["wait_sec"], "over_add": ["answered"]},
+   {"name": "forecast volume", "table": "forecast", "kind": "total", "add": ["forecast_calls"], "leave_out": [["queue_name", "TOTAL"]]}
+  ],
+  "plain": [
+   {"name": "answered calls", "table": "acd", "kind": "total", "add": ["answered"]},
+   {"name": "handled calls", "table": "agent_queue", "kind": "total", "add": ["handled"]},
+   {"name": "available time", "table": "agent_queue", "kind": "total", "add": ["available_sec"]},
+   {"name": "required agents", "table": "forecast", "kind": "total", "add": ["required_agents"], "leave_out": [["queue_name", "TOTAL"]]},
+   {"name": "planned minutes", "table": "schedules", "kind": "total", "add": ["planned_minutes"]},
+   {"name": "critical fails", "table": "qa_forms", "kind": "total", "add": ["critical_fail"]},
+   {"name": "quality score", "table": "qa_forms", "kind": "average", "add": ["score_pct"]},
+   {"name": "satisfaction (csat)", "table": "surveys", "kind": "average", "add": ["csat"]},
+   {"name": "recommendation (nps)", "table": "surveys", "kind": "average", "add": ["nps"]},
+   {"name": "quality checks", "table": "qa_forms", "kind": "rows"},
+   {"name": "surveys", "table": "surveys", "kind": "rows"}
+  ],
+  "also_right": [
+   {"name": "short hang-ups", "table": "acd", "kind": "total", "add": ["abandoned_short"]},
+   {"name": "answered in target", "table": "acd", "kind": "total", "add": ["answered_in_sl"]},
+   {"name": "talk time", "table": "acd", "kind": "total", "add": ["talk_sec"]},
+   {"name": "hold time", "table": "acd", "kind": "total", "add": ["hold_sec"]},
+   {"name": "wrap time", "table": "acd", "kind": "total", "add": ["wrap_sec"]},
+   {"name": "wait time", "table": "acd", "kind": "total", "add": ["wait_sec"]},
+   {"name": "talk time by agent", "table": "agent_queue", "kind": "total", "add": ["talk_sec"]},
+   {"name": "hold time by agent", "table": "agent_queue", "kind": "total", "add": ["hold_sec"]},
+   {"name": "wrap time by agent", "table": "agent_queue", "kind": "total", "add": ["wrap_sec"]},
+   {"name": "forecast handling time", "table": "forecast", "kind": "average", "add": ["forecast_aht_sec"], "leave_out": [["queue_name", "TOTAL"]]},
+   {"name": "agents", "table": "agents", "kind": "rows"},
+   {"name": "queues", "table": "queues", "kind": "rows"}
+  ]
+ },
+ "repair": {
+  "main": [
+   {"name": "repair jobs", "table": "jobs", "kind": "rows"},
+   {"name": "working hours", "table": "jobs", "kind": "total", "add": ["hours"]},
+   {"name": "pieces fitted", "table": "fittings", "kind": "total", "add": ["pieces"]},
+   {"name": "hours per job", "table": "jobs", "kind": "average", "add": ["hours"]}
+  ],
+  "plain": [
+   {"name": "workshops", "table": "workshops", "kind": "rows"}
+  ],
+  "also_right": [
+   {"name": "different jobs", "table": "jobs", "kind": "different", "add": ["job_id"]},
+   {"name": "workshops with jobs", "table": "jobs", "kind": "different", "add": ["workshop_id"]},
+   {"name": "jobs with parts", "table": "fittings", "kind": "different", "add": ["job_id"]},
+   {"name": "different workshops", "table": "workshops", "kind": "different", "add": ["workshop_id"]}
+  ]
+ }
+}
