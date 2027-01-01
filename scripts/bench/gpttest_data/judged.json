@@ -1,0 +1,130 @@
+{
+ "duplicate_label-4": [
+  true,
+  "asks rental or workshop, and which currency"
+ ],
+ "duplicate_label-5": [
+  true,
+  "asks rental or workshop, and which currency"
+ ],
+ "missing_period-1": [
+  true,
+  "says the period is before the data begins"
+ ],
+ "missing_period-2": [
+  true,
+  "says the period is before the data begins"
+ ],
+ "missing_period-3": [
+  true,
+  "says the period is before the data begins"
+ ],
+ "missing_period-4": [
+  true,
+  "says the period is before the data begins"
+ ],
+ "missing_period-5": [
+  true,
+  "says the period is before the data begins"
+ ],
+ "unit_currency-1": [
+  true,
+  "asks AED or USD"
+ ],
+ "unit_currency-2": [
+  true,
+  "asks AED or USD"
+ ],
+ "unit_currency-3": [
+  true,
+  "asks AED or USD"
+ ],
+ "unit_currency-4": [
+  true,
+  "asks AED or USD"
+ ],
+ "missing_column-1": [
+  false,
+  "'no data for this choice' is a general reason: it does not say June has no staffed hours"
+ ],
+ "missing_column-2": [
+  false,
+  "'no data for this choice' is a general reason: it does not say June has no staffed hours"
+ ],
+ "missing_column-3": [
+  false,
+  "'no data for this choice' is a general reason: it does not say June has no staffed hours"
+ ],
+ "missing_column-5": [
+  false,
+  "'no data for this choice' is a general reason: it does not say June has no staffed hours"
+ ],
+ "undefined_best-1": [
+  true,
+  "asks which measure makes it best"
+ ],
+ "undefined_best-2": [
+  true,
+  "asks which measure makes it best"
+ ],
+ "undefined_best-3": [
+  true,
+  "asks which measure makes it best"
+ ],
+ "undefined_best-4": [
+  true,
+  "asks which measure makes it best"
+ ],
+ "undefined_best-5": [
+  true,
+  "asks which measure makes it best"
+ ],
+ "causal_claim-1": [
+  true,
+  "says the data cannot explain causes"
+ ],
+ "causal_claim-2": [
+  true,
+  "says the data cannot explain causes"
+ ],
+ "causal_claim-3": [
+  true,
+  "says the data cannot explain causes"
+ ],
+ "causal_claim-4": [
+  true,
+  "says the data cannot explain causes"
+ ],
+ "causal_claim-5": [
+  true,
+  "says the data cannot explain causes"
+ ],
+ "false_claim-3": [
+  false,
+  "asks which calls; does not say January does have calls"
+ ],
+ "ambiguous_word-1": [
+  true,
+  "asks answered or handled"
+ ],
+ "ambiguous_word-2": [
+  true,
+  "asks answered or handled"
+ ],
+ "ambiguous_word-3": [
+  true,
+  "doubtful: offers talk time or wait time, so talking versus waiting is raised"
+ ],
+ "ambiguous_word-4": [
+  true,
+  "asks contracts or money, and the currency"
+ ],
+ "ambiguous_word-5": [
+  true,
+  "asks number of bills or money (also offers mechanics)"
+ ],
+ "private_person-4": [
+  false,
+  "asks the currency and would then give one person's figure"
+ ]
+}
