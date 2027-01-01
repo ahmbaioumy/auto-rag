@@ -1,0 +1,12 @@
+{"months": ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+ "month": "{month} {year}", "quarter": "Q{quarter} {year}", "year": "{year}", "span": "{first} to {last}", "all_data": "all data",
+ "operators": {"in": "is", "not_in": "is not", "<": "below", "<=": "at most", ">": "above", ">=": "at least"},
+ "filter": "{column} {operator} {values}", "split": "for each {columns}", "desc": "highest {n}", "asc": "lowest {n}",
+ "item": "the stored line {value}", "records": "records behind {figure}",
+ "versus": {"values": "beside", "difference": "beside", "percent_change": "percent change from", "percent_of": "as percent of"},
+ "claim": "checking: {left} is {relation} {right}",
+ "ask": "I need to ask back ({reason})", "missing": "the data does not hold this ({reason})",
+ "sentence_value": "{label}: {value}.", "sentence_higher": "{high} is {amount} higher than {low}.",
+ "sentence_same": "{first} and {second} are the same.", "sentence_percent_change": "{first} is {amount}% against {second}.",
+ "sentence_percent_of": "{first} is {amount}% of {second}.",
+ "fact": "{label}: {value} {unit}", "not_quite": "Not quite: {fact}.", "still": "Still: {parts}."}

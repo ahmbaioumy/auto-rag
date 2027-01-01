@@ -1,0 +1,1 @@
+Only this one question is shown; the person asked earlier ones. If it cannot be understood without them because it points back to something, reply {"action":"ask","reason":"refers_before"}.
