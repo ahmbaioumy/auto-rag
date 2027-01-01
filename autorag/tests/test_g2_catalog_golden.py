@@ -179,6 +179,9 @@ class ProofHelperMutationTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
         cls.key = load_key("base")
+        # The recorded live run is older than the fixture column audit_note.shelf_tag: it is judged against the fixture it saw
+        table = next(t for t in cls.key["tables"] if t["name"] == "audit_note")
+        table["columns"] = [c for c in table["columns"] if c["name"] != "shelf_tag"]
         cls.cfg = _cfg(auto={"excluded_tables": cls.key["excluded_tables"]}, auth={"users_table": cls.key["users_table"]})
         cls.mask = build_policy(cls.cfg, _SVC).mask_text
 

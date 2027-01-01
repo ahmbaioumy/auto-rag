@@ -14,16 +14,16 @@ env:
   PYTHONDONTWRITEBYTECODE: "1"
   PYTHONUTF8: "1"
   EARLIER_RUN: "53154995627"
+  # the other files that use the changed fixture ran green in this run (the same code)
+  FIXTURE_RUN: "53159378454"
+  # run again here: the one test that run found red
+  RERUN: "g2_catalog_golden"
   CHANGED: "app3_sources ci_workflow g2_catalog_golden g2_discovery g2_fixture_static g2_join_evidence g2_report g3_proof g4_answer_model g4_binding_proof g4_model_acceptance g5_refresh link_counter live_sql_proof"
 jobs:
   changed:
-    name: changed ${{ matrix.part }}
+    name: rerun
     runs-on: windows-latest
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [0, 1, 2]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -53,27 +53,22 @@ jobs:
         run: |
           set +e  # a red test is the result, not the end of the job
           mkdir -p out
-          n=0
-          for name in $CHANGED; do
+          for name in $RERUN; do
             f=autorag/tests/test_$name.py
-            if [ $(( n % 3 )) = ${{ matrix.part }} ]; then
-              echo "== $f"
-              timeout 1500 python -m pytest -q -rfE -p no:cacheprovider --log-level=CRITICAL "$f" > out/one.log 2>&1
-              code=$?
-              tail -3 out/one.log
-              grep -E "^(FAILED|ERROR) " out/one.log | sed -E 's/ - .*//' >> out/red.txt
-              [ $code = 124 ] && echo "TIMEOUT $f" >> out/red.txt
-              [ $code != 0 ] && [ $code != 5 ] && ! grep -qE "^(FAILED|ERROR) " out/one.log && echo "CRASH $f $code" >> out/red.txt
-              cat out/one.log >> out/all.log
-            fi
-            n=$(( n + 1 ))
+            timeout 1500 python -m pytest -q -rfE -p no:cacheprovider --log-level=CRITICAL "$f" > out/one.log 2>&1
+            code=$?
+            tail -3 out/one.log
+            grep -E "^(FAILED|ERROR) " out/one.log | sed -E 's/ - .*//' >> out/red.txt
+            [ $code = 124 ] && echo "TIMEOUT $f" >> out/red.txt
+            [ $code != 0 ] && [ $code != 5 ] && ! grep -qE "^(FAILED|ERROR) " out/one.log && echo "CRASH $f $code" >> out/red.txt
+            cat out/one.log >> out/all.log
           done
           touch out/red.txt
           cat out/red.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: changed-${{ matrix.part }}
+          name: rerun
           path: out/**
           retention-days: 7
   long:
@@ -86,14 +81,8 @@ jobs:
       matrix:
         side: [head, base]
         group:
-          - {name: publish-1, file: test_build_publish, select: "test_the_forty_questions"}
-          - {name: publish-2, file: test_build_publish, select: "test_a_right_taken_away"}
-          - {name: publish-3, file: test_build_publish, select: "test_stop_after_every_model_call"}
-          - {name: publish-4, file: test_build_publish, select: "test_a_build_over_a_new_month"}
-          - {name: publish-5, file: test_build_publish, select: "test_a_unit_changed"}
-          - {name: publish-6, file: test_build_publish, select: "test_metadata_choice"}
-          - {name: publish-7, file: test_build_publish, select: "test_publishing_again_keeps"}
-          - {name: publish-8, file: test_build_publish, select: "test_the_data_page"}
+          # every publish test first waits about 26 minutes for the one shared layer (`built`): one job builds it once
+          - {name: publish, file: test_build_publish, select: "test_"}
           - {name: update-chain, file: test_refresh_wire, select: "test_0 or test_10 or first_answers"}
           - {name: update-shop-sale, file: test_refresh_wire, select: "ten_updates and not own"}
           - {name: update-shop-own, file: test_refresh_wire, select: "ten_updates and own"}
@@ -151,16 +140,19 @@ jobs:
       - name: Results of the unchanged files from the earlier run
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh run download "$EARLIER_RUN" -R "$GITHUB_REPOSITORY" -D old -p 'touched-*'
+        run: |
+          gh run download "$EARLIER_RUN" -R "$GITHUB_REPOSITORY" -D old -p 'touched-*'
+          gh run download "$FIXTURE_RUN" -R "$GITHUB_REPOSITORY" -D fixture -p 'changed-*'
       - name: Red here and green on the base
         run: |
           count() { ls "$@" 2>/dev/null | wc -l; }  # a job that left no result must not read as green
           [ "$(count old/touched-*/red.txt)" = 12 ] || { echo "the earlier run is not complete"; exit 1; }
-          [ "$(count new/changed-*/red.txt)" = 3 ] || { echo "a changed job left no result"; exit 1; }
-          for s in head base; do [ "$(count new/long-$s-*/red.txt)" = 12 ] || { echo "a long job left no result ($s)"; exit 1; }; done
+          [ "$(count fixture/changed-*/red.txt)" = 3 ] || { echo "the fixture run is not complete"; exit 1; }
+          [ -f new/rerun/red.txt ] || { echo "the rerun left no result"; exit 1; }
+          for s in head base; do [ "$(count new/long-$s-*/red.txt)" = 5 ] || { echo "a long job left no result ($s)"; exit 1; }; done
           split="test_(build_publish|refresh_wire)\.py"
           changed="test_($(echo $CHANGED | tr ' ' '|'))\.py"
-          { cat old/touched-head-*/red.txt | tr '\\' '/' | grep -vE "$split|$changed"; cat new/changed-*/red.txt new/long-head-*/red.txt | tr '\\' '/'; } | sort -u > head.txt
+          { cat old/touched-head-*/red.txt | tr '\\' '/' | grep -vE "$split|$changed"; cat fixture/changed-*/red.txt | tr '\\' '/' | grep -vE "test_($(echo $RERUN | tr ' ' '|'))\\.py"; cat new/rerun/red.txt new/long-head-*/red.txt | tr '\\' '/'; } | sort -u > head.txt
           { cat old/touched-base-*/red.txt | tr '\\' '/' | grep -vE "$split"; cat new/long-base-*/red.txt | tr '\\' '/'; } | sort -u > base.txt
           echo "head red: $(wc -l < head.txt)"; echo "base red: $(wc -l < base.txt)"
           echo "== red here, not on the base"; comm -23 head.txt base.txt
