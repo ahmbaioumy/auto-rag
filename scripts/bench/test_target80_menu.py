@@ -147,13 +147,20 @@ class Menu(Base):
         self.assertEqual(got.count('"additionalProperties": false'), got.count('"type": "object"'))
 
 
+def no_thinking(name="settings.json"):
+    """The settings with thinking off: the scripted model has no thinking call."""
+    got = json.loads((M.DATA / name).read_text(encoding="utf-8"))
+    return {**got, "think": 0} if name == "settings.json" else got
+
+
 class Asked(Base):
     """The whole question through a scripted model."""
 
     def go(self, arm, *replies, ids=("pots",)):
         c = self.company(*FIX)
         server, out = Fake(*replies), {}
-        M.ask_menu(server, c, [{"id": "u1", "text": "x"}], "M1q" if arm == "M1" else arm, list(ids), FIX, out)
+        with mock.patch.object(M, "config", no_thinking):
+            M.ask_menu(server, c, [{"id": "u1", "text": "x"}], arm, list(ids), FIX, out)
         return out, server
 
     def test_one_repair(self):
@@ -174,9 +181,7 @@ class Asked(Base):
         yes = {"match": True, "extra": [], "missing": [], "ambiguous": False}
         c = self.company(*FIX)
         server, out = Fake(answer("pots"), no, answer("pots", period="2026-02"), yes), {}
-        with mock.patch.object(M, "config", lambda name="settings.json": {**json.loads(
-                (M.DATA / name).read_text(encoding="utf-8")), "think": 0} if name == "settings.json" else
-                json.loads((M.DATA / name).read_text(encoding="utf-8"))):
+        with mock.patch.object(M, "config", no_thinking):
             M.ask_menu(server, c, [{"id": "u1", "text": "x"}], "M3", ["pots"], FIX, out)
         self.assertEqual(out["result"]["rows"][0]["value"], 18)
         self.assertIn("CALCULATED", server.asked[1])
