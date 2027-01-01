@@ -269,7 +269,8 @@ def catalogue_text(company: Company) -> str:
 
 
 def choice_schema(company: Company, version: str = "v1") -> dict[str, Any]:
-    """v1: "action" first. Later versions: first one sentence of what is asked, "action" last, after the settings."""
+    """v1: "action" first. v2: first one sentence of what is asked, "action" last. v3: also whether it is a follow-up
+    and the words of the time, and every period as one stretch {from, to}, so that a range cannot be two periods."""
     ids = list(company.figures)
     splits = list(dict.fromkeys(s for f in company.figures.values() for s in company.splits(f["source"])))
     columns = list(dict.fromkeys(c for s in company.sources.values() for c in (*s["filters"], *s["numbers"])))
@@ -295,7 +296,31 @@ def choice_schema(company: Company, version: str = "v1") -> dict[str, Any]:
     if version == "v1":
         return form
     rest = {k: v for k, v in form["properties"].items() if k != "action"}
-    return record({"asks": {"type": "string", "maxLength": 200}, **rest, "action": action})
+    first: dict[str, Any] = {"asks": {"type": "string", "maxLength": 200}}
+    if version != "v2":
+        first.update(follow_up={"type": "boolean"}, time_words={"type": "string", "maxLength": 100})
+        rest["periods"] = several(record({"from": period, "to": period}), 4)
+        rest["compare"] = several(record({"figure": one(ids), "from": period, "to": period}), 3)
+    return record({**first, **rest, "action": action})
+
+
+def stretch(item: Mapping[str, Any]) -> str:
+    """{from, to} as the period text; "" when no time is in it."""
+    first, last = str(item.get("from", "")), str(item.get("to", ""))
+    return f"{first}..{last}" if first and last and first != last else first or last
+
+
+def plain_choice(choice: Any) -> Any:
+    """The v3 form's stretches written as periods; any other choice stays as it is."""
+    if not isinstance(choice, Mapping):
+        return choice
+    out = dict(choice)
+    if any(isinstance(p, Mapping) for p in out.get("periods") or []):
+        out["periods"] = [t for t in (stretch(p) for p in out["periods"]) if t]
+    if out.get("compare"):
+        out["compare"] = [c if "period" in c else {"figure": c.get("figure", ""), "period": stretch(c)}
+                          for c in out["compare"]]
+    return out
 
 
 # ---- L1: the figures the model proposes, without any question ----------------------------------------------------------

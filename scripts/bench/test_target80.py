@@ -127,6 +127,13 @@ class ChoiceTests(unittest.TestCase):
                     self.choice(filters=[{"column": "queue_name", "op": "=", "value": "TOTAL"}])):
             self.assertTrue(F.check(self.company, bad), bad)
 
+    def test_a_stretch_of_months_is_one_period(self) -> None:
+        got = F.plain_choice({"action": "figure", "figure": "offered-calls",
+                              "periods": [{"from": "2026-11", "to": "2026-12"}],
+                              "compare": [{"figure": "offered-calls", "from": "2026-12", "to": "2026-12"}]})
+        self.assertEqual(got["periods"], ["2026-11..2026-12"])
+        self.assertEqual(got["compare"], [{"figure": "offered-calls", "period": "2026-12"}])
+
     def test_the_prompt_text_names_figures_and_values_only(self) -> None:
         text = F.catalogue_text(self.company)
         self.assertIn("service-level", text)

@@ -228,7 +228,7 @@ def ask_choice(llm: Any, company: F.Company, system: str, schema: dict, question
         raw = llm.chat(system, user, int(cfg["choice_tokens"]), schema=schema, more=more)["raw"]
         replies.append(raw)
         try:
-            choice = json.loads(raw)
+            choice = F.plain_choice(json.loads(raw))
             why = F.check(company, choice)
         except (ValueError, TypeError, AttributeError, KeyError) as error:
             choice, why = {}, f"the reply is not a readable choice ({type(error).__name__})"
@@ -295,7 +295,7 @@ def choose(args: argparse.Namespace) -> int:
                               verdict=S.score(record["result"], truth), truth=truth)
                 records.append(record)
                 answered = record["result"].get("rows")
-                previous = {k: v for k, v in record["choice"].items() if v and k not in ("action", "asks")} \
+                previous = {k: v for k, v in record["choice"].items() if v and k not in ("action", "asks", "follow_up", "time_words")} \
                     if answered else None
                 said(f"{arm}#{repeat}", record)
                 save(out_file, {**payload, "repeats": [*payload["repeats"], {"questions": records}]})
