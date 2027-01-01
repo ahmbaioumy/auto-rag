@@ -258,8 +258,9 @@ class Started:
     def result(self) -> str:
         return str(self.updates.status().get("status"))
 
-    def generation(self) -> int:
-        return self.parts.store.active_generation()
+    def publication(self) -> str:
+        """Which Publish of the layer is in use (the PDF list makes versions of the store of its own)."""
+        return str(layer_publish.served_record(self.parts.store)["revision"])
 
 
 def run_app(tmp_path: Path, sources: dict[str, Any], body) -> None:
@@ -304,15 +305,15 @@ def test_a_layer_of_files_only_is_updated_from_the_page(tmp_path):
         app.choose(folder, names)
         app.first_publish()
         assert held_sum(app.parts.store, "amount") == total
-        generation, asked = app.generation(), app.model.seen
+        generation, asked = app.publication(), app.model.seen
 
         page = app.press()  # nothing changed: no AI call, nothing published
-        assert (app.result(), app.generation(), app.model.seen) == ("unchanged", generation, asked)
+        assert (app.result(), app.publication(), app.model.seen) == ("unchanged", generation, asked)
         assert all(name in page for name in names) and "no change" in page
 
         write_text(folder, "notes.txt", "The depot opens at eight.")  # text only
         page = app.press()
-        assert app.result() == "published" and app.generation() > generation, app.updates.status()
+        assert app.result() == "published" and app.publication() != generation, app.updates.status()
         reads = {r["name"]: r["result"] for r in app.updates.status()["source_reads"]}
         assert reads == {**{n: "same" for n in names}, "notes.txt": "new"}
         assert "new content" in page
@@ -322,19 +323,19 @@ def test_a_layer_of_files_only_is_updated_from_the_page(tmp_path):
         app.press()
         assert app.result() == "published" and held_sum(app.parts.store, "amount") == total + 1000, app.updates.status()
 
-        generation = app.generation()
+        generation = app.publication()
         write_sales(folder, more[40:])  # rows gone: the same question, for the comparison that is shown
         page = app.press()
-        assert (app.result(), app.generation()) == ("question", generation) and "deleted on purpose" in page.lower()
+        assert (app.result(), app.publication()) == ("question", generation) and "deleted on purpose" in page.lower()
         write_sales(folder, more[50:])  # more gone than shown: the answer does not count, asked again
         app.press("/admin/update/missing", choice="deleted")
-        assert (app.result(), app.generation()) == ("question", generation), app.updates.status()
+        assert (app.result(), app.publication()) == ("question", generation), app.updates.status()
         app.press("/admin/update/missing", choice="deleted")
         assert app.result() == "published", app.updates.status()
         left = sum(r[2] for r in more[50:])
         assert held_sum(app.parts.store, "amount") == left
 
-        generation = app.generation()
+        generation = app.publication()
         stock = folder / "stock.xlsx"
         good = stock.read_bytes()
         import msvcrt  # the app runs on Windows: a file another program holds
@@ -359,7 +360,7 @@ def test_a_layer_of_files_only_is_updated_from_the_page(tmp_path):
             status = app.updates.status()
             assert (status["status"], status["error"]["key"]) == ("failed", "UI-UPDATE-FILE-FAILED"), (what, status)
             assert "This file could not be read: stock.xlsx" in page, what
-            assert app.generation() == generation and held_sum(app.parts.store, "amount") == left, what
+            assert app.publication() == generation and held_sum(app.parts.store, "amount") == left, what
 
     run_app(tmp_path, {}, body)
 
