@@ -19,9 +19,11 @@ import datetime as dt
 import json
 import os
 import statistics
+import subprocess
 import sys
 import time
 import traceback
+import types
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -554,6 +556,8 @@ def run_gpt(args: argparse.Namespace) -> int:
     import gpttest as G
 
     G.NORMAL_MAX_USED = setting("gpt_max_used")
+    G.subprocess = types.SimpleNamespace(run=whole_tree_run(setting("gpt_call_seconds")),
+                                         TimeoutExpired=subprocess.TimeoutExpired)
     fix, name = R.parsed(M.config("jobs.json")["repairs"]), setting("chosen")
     if name not in READINGS:
         raise SystemExit("settings.json: choose the second reading first")
@@ -578,7 +582,10 @@ def run_gpt(args: argparse.Namespace) -> int:
                 got = {**got, "content": json.dumps(without_null(T.read_json(got["content"])), ensure_ascii=False)}
             return got
 
-    for q in all_questions(args.set):
+    tries: dict[str, int] = {}
+    waiting = list(all_questions(args.set))
+    while waiting:
+        q = waiting.pop(0)
         path = folder / "records" / f"{q['id']}.json"
         if path.exists():
             continue
@@ -599,7 +606,11 @@ def run_gpt(args: argparse.Namespace) -> int:
                 record["closing"]["seconds"] = round(other.spent, 1)
         except G.Blocked as why:
             print(f"BLOCKED at {q['id']}: {why}", flush=True)
-            return 3
+            tries[q["id"]] = tries.get(q["id"], 0) + 1
+            if tries[q["id"]] >= setting("gpt_tries") or "usage" in str(why):
+                return 3
+            waiting.insert(0, q)
+            continue
         T.save(path, record)
         print(f"DONE {q['id']} A {record['A']['seconds']}s B {got['seconds']}s {decide(c, record['A'], got)['outcome']}",
               flush=True)
@@ -608,6 +619,26 @@ def run_gpt(args: argparse.Namespace) -> int:
     T.save(folder / "run-G.json", {"arm": "G", "model": G.MODEL, "set": args.set, "records": records,
                                    "seconds_allowed": setting("seconds")["gpt"]})
     return 0
+
+
+def whole_tree_run(seconds: float) -> Any:
+    """subprocess.run whose time limit also ends the children: the codex shim's own process keeps the pipes open."""
+
+    def run_one(command: Sequence[str], input: bytes | None = None, capture_output: bool = False,
+                timeout: float | None = None, **more: Any) -> Any:
+        if input is None:  # a short local command
+            return subprocess.run(command, capture_output=capture_output, timeout=timeout, **more)
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   **{k: v for k, v in more.items() if k != "check"})
+        try:
+            out, err = process.communicate(input, timeout=seconds)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], capture_output=True)
+            process.communicate()
+            raise
+        return subprocess.CompletedProcess(command, process.returncode, out, err)
+
+    return run_one
 
 
 def all_required(schema: Any) -> Any:

@@ -2,5 +2,5 @@
  "chosen": "R3",
  "seconds": {"8b": 180, "14b": 180, "30b": 180, "gpt": 1800},
  "closing_tokens": 60, "context_per_slot": 12288, "parts": 4, "minutes": 150,
- "gpt_first_effort": "medium", "gpt_second_effort": "low", "gpt_max_used": 97, "smoke_questions": 3,
+ "gpt_first_effort": "medium", "gpt_second_effort": "low", "gpt_max_used": 97, "gpt_call_seconds": 240, "gpt_tries": 3, "smoke_questions": 3,
  "pass_answered_share": 0.8, "pass_at_once_share": 0.65, "shown_rows": 10}
