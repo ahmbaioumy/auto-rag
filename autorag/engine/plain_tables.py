@@ -8,9 +8,11 @@ from __future__ import annotations
 
 import sqlite3
 from collections.abc import Sequence
+from decimal import Decimal
 from typing import Any
 
 from autorag.engine import private_codes
+from autorag.engine.copy_writer import exact_keeping
 
 ROLES = ("explains", "listed")  # the roles in build_tables whose table is published as it is
 _TYPES = {"int": "INTEGER", "bool": "INTEGER", "float64": "REAL", "date": "DATE", "datetime": "DATETIME"}
@@ -110,21 +112,34 @@ def write(topic: sqlite3.Connection, entries: Sequence[dict[str, Any]]) -> list[
         if entry.get("topic"):
             continue
         by_id = {c[0]: c[1] for c in entry["columns"]}
-        definitions = ",".join(f"{quote(name)} {_declared(storage, scale)}"
-                               for _i, name, _p, _s, storage, scale in entry["columns"])
+        # an amount with no declared decimal places stands in the copy as its exact text: kept as a number where every
+        # stored value can be, so that it adds up to the last digit
+        exact = {column_id: exact_keeping(v for v, in topic.execute(
+            f"SELECT DISTINCT {short} FROM src.{part} WHERE {short} IS NOT NULL"))
+            for column_id, _n, part, short, storage, _scale in entry["columns"] if storage == "decimal_text"}
+        types = {"scaled_integer": lambda places: _declared("scaled_integer", places),
+                 "float64": lambda _places: "REAL", "decimal_text": lambda _places: "TEXT"}
+        definitions = ",".join(
+            f"{quote(name)} {types[exact[column_id][0]](exact[column_id][1]) if column_id in exact else _declared(storage, scale)}"
+            for column_id, name, _p, _s, storage, scale in entry["columns"])
         key = [by_id[c] for c in entry["key"] if c in by_id]
         if key and len(key) == len(entry["key"]):
             definitions += f",PRIMARY KEY({','.join(map(quote, key))})"
         topic.execute(f"CREATE TABLE {quote(entry['name'])} ({definitions}{foreign_keys(entry['links'])})")
         parts = sorted({c[2] for c in entry["columns"]})
         alias = {part: f"p{n}" for n, part in enumerate(parts)}
-        shown = ",".join(f"{alias[c[2]]}.{c[3]}" for c in entry["columns"])
+        topic.create_function("exact_scaled", 2, lambda value, places:
+                              None if value is None else int(Decimal(str(value)).scaleb(places)), deterministic=True)
+        shown = ",".join(
+            f"exact_scaled({alias[c[2]]}.{c[3]},{exact[c[0]][1]})" if exact.get(c[0], ("",))[0] == "scaled_integer"
+            else f"{alias[c[2]]}.{c[3]}" for c in entry["columns"])
         joins = "".join(f" JOIN src.{part} {alias[part]} USING(row_ordinal)" for part in parts[1:])
         topic.execute(f"INSERT OR IGNORE INTO main.{quote(entry['name'])} SELECT {shown} FROM src.{parts[0]} p0{joins} "
                       "ORDER BY p0.row_ordinal")
         if topic.execute(f"SELECT COUNT(*) FROM main.{quote(entry['name'])}").fetchone()[0] != \
                 topic.execute(f"SELECT COUNT(*) FROM src.{parts[0]}").fetchone()[0]:
             raise ValueError("topic_copy_incomplete:plain_rows")  # a row lost on the way would be a wrong figure
-        described += [(entry["name"], name, int(scale or 0) if storage == "scaled_integer" else 0)
-                      for _i, name, _p, _s, storage, scale in entry["columns"]]
+        described += [(entry["name"], name, exact[column_id][1] if exact.get(column_id, ("",))[0] == "scaled_integer"
+                       else int(scale or 0) if storage == "scaled_integer" else 0)
+                      for column_id, name, _p, _s, storage, scale in entry["columns"]]
     return described

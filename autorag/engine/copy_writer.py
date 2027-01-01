@@ -67,6 +67,24 @@ class CopyWriteResult:
     copy_table: CopyTable
 
 
+_SCALED_PLACES = 9  # the most decimal places a value is kept with as a whole number
+
+
+def exact_keeping(values: Iterable[Any]) -> tuple[str, int]:
+    """How numbers of a column with no declared decimal places are kept so that none loses anything: ("scaled_integer", the
+    places the stored values really have), else ("float64", places) when every one is exactly the binary number it was read
+    from, else ("decimal_text", places). Every value is looked at, never a sample."""
+    places, largest, binary = 0, Decimal(0), True
+    for value in values:
+        number = Decimal(str(value))
+        places = max(places, -int(number.normalize(_EXACT).as_tuple().exponent))
+        largest = max(largest, abs(number))
+        binary = binary and Decimal(repr(float(number))) == number
+    if places <= _SCALED_PLACES and largest.scaleb(places, _EXACT) < _INT_LIMIT:
+        return "scaled_integer", places
+    return ("float64" if binary else "decimal_text"), places
+
+
 def storage_kind(column: CopyColumn) -> str:
     """How a column is stored. Fixed by the declared type, before the first row."""
     if column.coded:
