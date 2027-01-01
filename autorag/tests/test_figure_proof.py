@@ -137,6 +137,10 @@ class App:
         cat_world.confirm(self.world, everything=True)
         _admin_decisions(self.world)
         cat_world.confirm(self.world, everything=True)  # the links of the columns that are open now
+        for entry in self.world.model().entries:  # the evidence of what the app's Build offers of the queue names
+            if entry.column in ("queue_name", "queue_id"):
+                print("COLUMN", entry.id, entry.role, entry.operations)
+        print("HIDDEN", sorted(kb.read_hidden_names(self.world.store, self.world.store.active_generation())))
         specs = {}
         for figure in figures:
             if figure["kind"] not in KINDS:

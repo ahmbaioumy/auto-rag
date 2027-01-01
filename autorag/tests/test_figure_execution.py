@@ -16,6 +16,7 @@ from typing import Any
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
 from autorag.engine import business_figures as bf
+from autorag.engine import catalogue as cg
 from autorag.engine import generated_measures as gm
 from autorag.engine import figure_choice as fc
 from autorag.engine import figure_execution as fx
@@ -198,7 +199,7 @@ class Execution(unittest.TestCase):
         plan = self.dimension("plan_lines", "line_name")
         self.same(self.run_choice(self.choice("Planned", _filter(plan, "not_in", "Amber"))),
                   "SELECT SUM(planned) FROM plan_lines WHERE line_name NOT IN ('Amber', 'TOTAL')")
-        self.refused(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Nowhere"))), "CAT-VALUE")
+        self.refused(self.run_choice(self.choice("Offered", _filter(dim, "in", "Amber", "Nowhere"))), cg.VALUE)
 
     def test_number_conditions_and_two_of_them_on_one_column(self) -> None:
         self.same(self.run_choice(self.choice("Offered", _filter("slots.offered", ">", 20), _filter("slots.offered", "<=", 30))),
@@ -224,14 +225,12 @@ class Execution(unittest.TestCase):
                   f"SELECT queue_name, {LEVEL} FROM slots WHERE day LIKE '2026-03%' GROUP BY 1 ORDER BY 2 LIMIT 1")
 
     def test_ties_at_the_last_place_are_all_shown(self) -> None:
-        plan = self.dimension("plan_lines", "line_name")
-        result = self.run_choice(self.choice("Planned", _period("2026-02-01", "2026-02-11"), _split("day"), _rank("desc", 2)))
+        result = self.run_choice(self.choice("Planned", _period("2026-02-01", "2026-02-11"), _split("day"), _rank("desc", 3)))
         true = self.sql("SELECT day, SUM(planned) FROM plan_lines WHERE day < '2026-02-11' AND line_name <> 'TOTAL' "
                         "GROUP BY day ORDER BY 2 DESC")
-        cut = true[1][1]
-        self.assertGreater(len([r for r in true if r[1] >= cut]), 2)  # the data has a tie
+        cut = true[2][1]
+        self.assertGreater(len([r for r in true if r[1] >= cut]), 3)  # the data has a tie at the last place
         self.assertEqual(sorted(labels[0] for labels, _ in result.rows), sorted(r[0] for r in true if r[1] >= cut))
-        del plan
 
     def test_values_difference_change_and_percent_of_another_figure(self) -> None:
         offered = "SELECT SUM(offered) FROM slots WHERE day LIKE '2026-03%'"
