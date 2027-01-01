@@ -2,7 +2,7 @@
 name: target80
 on:
   push:
-    branches: ['ci/target80**', '!ci/target80b**']
+    branches: ['ci/target80**', '!ci/target80b**', '!ci/target80m**']
 permissions:
   contents: read
 concurrency:
