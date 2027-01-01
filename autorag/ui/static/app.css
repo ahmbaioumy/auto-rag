@@ -180,6 +180,10 @@ td { font-variant-numeric: tabular-nums; }
 .setting dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0 0; color: var(--muted); }
 .setting dt::after { content: ":"; }
 .setting dd { margin: 0 1.25rem 0 0; }
+/* one figure of the list in a few lines, not one line per label and value */
+#figures dl { display: flex; flex-wrap: wrap; gap: 0 .35rem; margin: .5rem 0; }
+#figures dt { color: var(--muted); }
+#figures dd { margin: 0 1.25rem 0 0; }
 .setting-value { display: none; } /* the field below shows the same value */
 code, kbd, pre { font-size: 1rem; } /* browsers default these to 13px */
 .mark { display: inline-block; margin-left: .5rem; padding: .1rem .6rem; border: 1px solid var(--line); border-radius: 1rem; font-size: 1rem; font-weight: 600; color: var(--muted); vertical-align: middle; }
