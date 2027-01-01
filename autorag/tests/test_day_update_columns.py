@@ -94,6 +94,7 @@ class ServerSource(FileSource):
         from autorag.engine.sql_connector import ReadOnlySqlConnector
 
         sqlsrv = self.server.sqlsrv
+        catalog = tuple(str(t) for t in self.svc.engine_setting("discovery_catalog", "sqlserver_tables"))
 
         def connect(allowed):
             return ReadOnlySqlConnector.for_sql_server(
@@ -102,7 +103,7 @@ class ServerSource(FileSource):
                 tls_cafile=sqlsrv.CA, expected_hostname="localhost", config_service=self.svc,
                 audit_store=self.audit, egress_guard=self.egress)
 
-        return [KnowledgeSource("shop", connect, catalog_tables=("dbo.queues", "dbo.calls"),
+        return [KnowledgeSource("shop", connect, catalog_tables=catalog,
                                 network=self.egress.socket_guard.intercept_sockets)]
 
     def run(self, *statements: str) -> None:
