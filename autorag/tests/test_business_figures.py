@@ -124,6 +124,12 @@ WRITTEN = ("handbook", "work per job = hours / job_id, ratio of sums, hours.\n"
 
 
 class Figures(unittest.TestCase):
+    def test_a_line_that_only_names_a_column_makes_nothing_sure(self) -> None:
+        notes = [("notes", "hours: time spent")]
+        self.assertEqual(bf.source_of("hours: time spent", ("hours",), notes, ("hours",)), bf.AI)
+        self.assertEqual(bf.source_of("work = hours", ("hours",), [("notes", "work = hours")], ("hours",)),
+                         "document:notes")
+
     def test_a_formula_written_in_a_document_is_a_figure_without_the_ai(self) -> None:
         world = _World(self)
         layer = bf.Layer(world.model())

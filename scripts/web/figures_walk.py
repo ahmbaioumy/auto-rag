@@ -356,7 +356,8 @@ class Figures(rf.Flow):
         if kind != "rows" and any(sorted(spec.get(k) or ()) != sorted(entry.get(k) or ())
                                   for k in ("add", "subtract", "over_add", "over_subtract")):
             return False
-        return sorted(map(list, spec.get("leave_out") or ())) == sorted(entry.get("leave_out") or ())
+        left = [list(p) for p in spec.get("leave_out") or () if self.in_layer(entry["table"], *p)]
+        return sorted(left) == sorted(entry.get("leave_out") or ())
 
     def decide_figures(self, cards: list[dict]) -> None:
         """Cross what is wrong, tick the counts of lines that are right, then the rest in one go."""

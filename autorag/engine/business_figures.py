@@ -596,13 +596,13 @@ def _flat(text: str) -> str:
 
 def source_of(quoted: str, spec_columns: Sequence[str], documents: Sequence[tuple[str, str]], columns: Sequence[str]) -> str:
     """"document:<name>" only when the quoted words stand in that document AND their line names exactly the columns of the
-    figure; a definition that names other columns does not carry this figure."""
+    figure and write it as a formula ("... = ..."); a line that only mentions the columns carries nothing."""
     wanted = _flat(quoted)
     if not wanted:
         return AI
     for name, text in documents:
         for line in text.splitlines():
-            if wanted in _flat(line):
+            if "=" in line and wanted in _flat(line):
                 named = {c for c in columns if re.search(rf"(?<![A-Za-z0-9_]){re.escape(c)}(?![A-Za-z0-9_])", line, re.I)}
                 if named and named == set(spec_columns):
                     return _DOCUMENT + name
@@ -635,8 +635,10 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
             spec = dataclasses.replace(spec, over_add=(), over_subtract=())
         if kind == TOTAL and set(spec.add) & set(spec.subtract):
             spec = dataclasses.replace(spec, subtract=())  # "x less x" says nothing: the model filled the list with everything
-        spec = dataclasses.replace(spec, source=source_of(spec.quoted, spec.columns, documents,
-                                                          tuple(layer.columns.get(table, {}))))
+        # a written ratio is read by the app itself (written_figures); how many different ones is never a formula line
+        if kind in (TOTAL, AVERAGE):
+            spec = dataclasses.replace(spec, source=source_of(spec.quoted, spec.columns, documents,
+                                                              tuple(layer.columns.get(table, {}))))
         out.append(with_totals_left_out(spec, layer, total_words, values))
     return out
 
@@ -689,7 +691,7 @@ def _is_share(table: str, top: tuple[list[str], list[str]], bottom: tuple[list[s
     def side(found: tuple[list[str], list[str]]) -> str:
         return " + ".join(f'"{c}"' for c in found[0]) + "".join(f' - "{c}"' for c in found[1])
 
-    statement = 'SELECT COUNT(*), SUM(CASE WHEN ({0}) < 0 OR ({0}) > ({1}) THEN 1 ELSE 0 END) FROM "{2}"'.format(
+    statement = 'SELECT COUNT(*), SUM(({0}) < 0 OR ({0}) > ({1})) FROM "{2}"'.format(
         side(top), side(bottom), table.replace(".", '"."'))
     try:
         _, rows = read(statement)
@@ -991,13 +993,6 @@ def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple
         unanswered += 1
         _LOG.warning("business_figures_no_reply list=%s", table)
         return None
-
-    layer = Layer(build, read)
-    for table in layer.table_names():  # names and rules only: why a column can not be added up or a list not counted
-        found_table = layer.model_tables[table]
-        _LOG.info("business_figures_list list=%s key=%s columns=%s", table, ",".join(found_table.grain), ";".join(
-            f"{name}:{entry.role}:{','.join(p.allowed) if (p := layer.proposals.get(f'{table}.{name}')) else '-'}"
-            for name, entry in layer.columns.get(table, {}).items()))
 
     def done(at: int, total: int) -> None:
         progress.update(done=at, total=total)
