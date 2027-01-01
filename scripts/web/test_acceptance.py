@@ -141,7 +141,7 @@ class Acceptance(unittest.TestCase):
         self.refused(lambda f: f["sqlite"]["rounds"]["on"][0].update(seconds=61.0), "slowest answer")
 
     def test_missing_repairs_result_fails(self):
-        self.refused(None, "repairs: no result", with_repairs=False)
+        self.refused(None, "repairs, sqlite: no result", code=2, with_repairs=False)
 
     def test_repairs_source_off_probe_is_not_a_switch_of_the_forty(self):
         def change(found):

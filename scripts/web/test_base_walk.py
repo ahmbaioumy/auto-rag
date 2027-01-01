@@ -54,7 +54,8 @@ class Scope(unittest.TestCase):
         business = MANIFEST["businesses"]["repairs"]
         entry = {"id": "r01", "at_once": "right", "after": "",
                  "scope": bw.scope_of({"cards": [card()], "values": ["300 jobs"]})}
-        self.assertEqual(ac.outcome(entry, business["expected"]["r01"], business["figures"]), ("unproven", "split"))
+        self.assertEqual(ac.outcome(entry, business["expected"]["r01"], business["figures"], business["tables"]),
+                         ("unproven", "split"))
 
     def test_layer_version_is_the_time_the_app_shows(self):
         self.assertEqual(bw.layer_of("x From the knowledge layer of 31 Dec 23:09. y"), "31 Dec 23:09")
