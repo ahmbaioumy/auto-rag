@@ -64,6 +64,11 @@ PLACES = {
     "sheet": ("autorag/engine/excel_source.py", "if sheet.sheet_state == \"visible\":"),
     "note": ("autorag/engine/excel_source.py", "def _title(rows"),
     "cell_comment": ("autorag/engine/excel_source.py", "def materialize_workbook("),
+    "generated": ("autorag/engine/sql_connector.py", "rows = self._pragma(\"table_info\", schema, table)"),
+    "decimal": ("autorag/engine/sql_package_adapter.py", "precision=precision, scale=meta.scale if precision is not None"),
+    "topic_key": ("autorag/engine/topic_answers.py", "definitions = \",\".join(f\"{_quote(n)}"),
+    "crash": ("autorag/engine/report_rules.py", "\"build:\" + column_key("),
+    "title": ("autorag/engine/layer_publish.py", "layer = dataclasses.replace(reading(ident"),
 }
 
 
@@ -122,7 +127,7 @@ def table_item(name: str, columns: list[dict], rows: list[tuple]) -> list[dict]:
     for at, column in enumerate(columns):
         held = [value(row[at]) for row in rows]
         out.append(item("column", f"{name}.{column['name']}", table=name, column=column["name"],
-                        type=column["type"], values=held))
+                        type=column["type"], values=held, generated=column.get("generated", False)))
         different = sorted({v for v in held if v is not None})
         if column["type"] == "text" and 0 < len(different) <= CODE_LIMIT and len(different) < len(held):
             out += [item("code_value", f"{name}.{column['name']}={v}", table=name, column=column["name"], value=v)
@@ -140,7 +145,7 @@ def count_sqlite(path: Path) -> list[dict]:
             if kind == "table":
                 info = db.execute(f'PRAGMA table_xinfo("{name}")').fetchall()
                 rows = db.execute(f'SELECT {",".join(chr(34) + c[1] + chr(34) for c in info)} FROM "{name}"').fetchall()
-                out += table_item(name, [{"name": c[1], "type": type_class(c[2])} for c in info], rows)
+                out += table_item(name, [{"name": c[1], "type": type_class(c[2]), "generated": c[6] in (2, 3)} for c in info], rows)
                 for column in (c for c in info if c[6] in (2, 3)):
                     found = re.search(rf"{column[1]}\b[^,]*?\bAS\s*\((.*?)\)\s*(?:STORED|VIRTUAL)?", sql or "", re.S | re.I)
                     out.append(item("sql_text", f"computed column {name}.{column[1]}", text=found[1] if found else ""))
@@ -226,17 +231,20 @@ def count_workbook(path: Path) -> list[dict]:
         out += [item("note", f"{sheet.title} line {at + 1}", text=str(row[0].value)) for at, row in enumerate(rows[:head])]
         names = [str(c.value) for c in rows[head] if c.value is not None]
         width = len(names)
-        body, computed = [], {}
+        body = []
         for row in rows[head + 1:]:
+            total = str(row[0].value).casefold() == "total"
             held = []
             for cell in row[:width]:
                 raw = cell.value
                 if isinstance(raw, str) and raw.startswith("="):
                     out.append(item("formula", f"{sheet.title}!{cell.coordinate}", text=raw))
-                    computed[cell.coordinate] = True
                     raw = values[sheet.title][cell.coordinate].value
                 held.append(raw)
-            body.append(tuple(held))
+            if total:
+                out.append(item("total_row", f"{sheet.title} total row", table=sheet.title))
+            else:
+                body.append(tuple(held))
         types = []
         for at in range(width):
             held = [r[at] for r in body if r[at] is not None and not isinstance(r[at], str)]
@@ -402,8 +410,8 @@ def read_saved(folder: Path) -> dict[str, Any]:
                 tables[name] = {
                     "columns": [c[1] for c in info], "types": [type_class(c[2]) for c in info], "rows": rows,
                     "key": [c[1] for c in sorted(info, key=lambda c: c[5]) if c[5]],
-                    "unique": [[r[2] for r in db.execute(f'PRAGMA index_info("{i[1]}")')]
-                               for i in db.execute(f'PRAGMA index_list("{name}")').fetchall() if i[2]],
+                    "indexes": [(bool(i[2]), [r[2] for r in db.execute(f'PRAGMA index_info("{i[1]}")')])
+                                for i in db.execute(f'PRAGMA index_list("{name}")').fetchall()],
                     "links": [([p[3] for p in v], v[0][2], [p[4] for p in v]) for v in links.values()]}
     cards = folder / "cards.txt"
     return {"tables": tables, "text": "\n".join(norm(t) for t in texts),
@@ -412,14 +420,14 @@ def read_saved(folder: Path) -> dict[str, Any]:
 
 # ----- 3 compare ---------------------------------------------------------------------------------------------------------
 
-def find_column(saved: dict, table: str, column: str, values: list) -> tuple[str, int] | None:
-    """The published place of a source column: the same names; else the same column name; else the same values."""
-    tables = saved["tables"]
-    for name, held in tables.items():
-        if simple(name) == simple(table):
-            for at, found in enumerate(held["columns"]):
-                if simple(found) == simple(column):
-                    return name, at
+def find_column(saved: dict, table: str, column: str, values: list, others: set[str]) -> tuple[str, int] | None:
+    """The published place of a source column. A table published under its own name is the only place looked at. Else (the
+    rows were put into another table) the same column name or the same values, never in a table that is another source table."""
+    own = next((name for name in saved["tables"] if simple(name) == simple(table)), None)
+    if own is not None:
+        return next(((own, at) for at, found in enumerate(saved["tables"][own]["columns"])
+                     if simple(found) == simple(column)), None)
+    tables = {name: held for name, held in saved["tables"].items() if simple(name) not in others}
     wanted = Counter(v for v in values if v is not None)
     if not wanted:
         return None
@@ -435,6 +443,7 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
     """One result per thing of the source. status: in | changed | visible | silent."""
     out = []
     text, cards, tables = saved["text"], saved["cards"], saved["tables"]
+    others = {simple(t["table"]) for t in inventory if t["kind"] == "row"}
 
     def said(text_of: str) -> bool:
         return bool(norm(text_of)) and norm(text_of) in text
@@ -445,43 +454,43 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
         if kind in ("table", "sheet"):
             status = "in" if any(simple(t) == simple(thing.get("table", name)) for t in tables) else "silent"
         elif kind == "column":
-            found = find_column(saved, thing["table"], thing["column"], thing["values"])
+            found = find_column(saved, thing["table"], thing["column"], thing["values"], others)
+            if thing.get("generated"):
+                lost = "generated"
             if found:
                 held = tables[found[0]]
                 lack = Counter(v for v in thing["values"] if v is not None) - Counter(r[found[1]] for r in held["rows"])
                 status = "in"
                 if lack:
                     status, why = "changed", f"{sum(lack.values())} values differ or are gone, e.g. {next(iter(lack))}"
+                    if thing["type"] == "number" and any("." in v for v in lack):
+                        lost = "decimal"
                 elif thing["type"] != "text" and held["types"][found[1]] != thing["type"]:
                     status, why = "changed", f"{thing['type']} column saved as {held['types'][found[1]]}"
         elif kind == "code_value":
-            found = find_column(saved, thing["table"], thing["column"], [])
+            found = find_column(saved, thing["table"], thing["column"], [], others)
             if found and thing["value"] in {r[found[1]] for r in tables[found[0]]["rows"]}:
                 status = "in"
             lost = "column"
         elif kind == "row":
-            count = len(thing["rows"])
-            places = [(at, find_column(saved, thing["table"], c, [r[at] for r in thing["rows"]]))
+            count = len(thing["rows"])  # how many; what stands in them is judged column by column
+            places = [find_column(saved, thing["table"], c, [r[at] for r in thing["rows"]], others)
                       for at, c in enumerate(thing["columns"])]
-            best = Counter(p[0] for _at, p in places if p).most_common(1)
-            if best:
-                table = best[0][0]
-                used = [(at, p[1]) for at, p in places if p and p[0] == table]
-                lack = Counter(tuple(r[a] for a, _b in used) for r in thing["rows"]) - \
-                    Counter(tuple(r[b] for _a, b in used) for r in tables[table]["rows"])
-                missing = sum(lack.values())
-            else:
-                missing = count
+            best = Counter(p[0] for p in places if p).most_common(1)
+            missing = max(0, count - len(tables[best[0][0]]["rows"])) if best else count
             status = "silent" if missing else "in"
             lost = "row"
         elif kind == "key":
-            status = "in" if any(simple(t) == simple(thing["table"]) and
-                                 [simple(c) for c in v["key"]] == [simple(c) for c in thing["columns"]]
-                                 for t, v in tables.items()) else "silent"
+            wanted = [simple(c) for c in thing["columns"]]
+            held = [v for t, v in tables.items() if simple(t) == simple(thing["table"])]
+            status = "in" if any([simple(c) for c in v["key"]] == wanted for v in held) else "silent"
+            if held:
+                lost = "topic_key"
         elif kind in ("unique", "index"):
-            status = "in" if any(simple(t) == simple(thing["table"]) and
-                                 [simple(c) for c in u] == [simple(c) for c in thing["columns"]]
-                                 for t, v in tables.items() for u in v["unique"]) else "silent"
+            wanted = [simple(c) for c in thing["columns"]]
+            status = "in" if any([simple(c) for c in columns][:len(wanted)] == wanted and (unique or kind == "index")
+                                 for t, v in tables.items() if simple(t) == simple(thing["table"])
+                                 for unique, columns in v["indexes"]) else "silent"
         elif kind == "link":
             declared = any(simple(t) == simple(thing["table"]) and simple(p) == simple(thing["parent"]) and
                            [simple(c) for c in own] == [simple(c) for c in thing["columns"]]
@@ -501,8 +510,12 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
         elif kind == "procedure":
             status = "in" if said(name) else "silent"
             lost = "calculation_text"
+        elif kind == "total_row":
+            status, lost = "silent", "note"
         else:
             status = "in" if said(thing.get("text", "")) else "silent"
+            if kind == "note":
+                lost = "title"
         if status == "silent":
             keys = [simple(name), simple(thing.get("table", "")), simple(thing.get("file", ""))]
             keys.insert(0, simple(f"{thing.get('table', '')}{thing.get('column', '')}"))
@@ -604,10 +617,22 @@ class App:
     def build(self, sources: list, *, files: list[Path] = (), web: Any = None, addresses: list[str] = ()) -> bool:
         from autorag.engine import build_layer, layer_publish
         from autorag.engine.build_review_service import BuildReviewService
+        from autorag.engine.copy_writer import CopyWriteError
         from autorag.engine.model_adapter import CancelToken
 
-        built = build_layer.build_layer(sources, svc=self.svc, config=self.svc.load(), data_root=self.data, adapter=Silent(),
-                                        token=CancelToken(), files=files, web=web, addresses=addresses)
+        def run(accept: bool) -> Any:
+            return build_layer.build_layer(sources, svc=self.svc, config=self.svc.load(), data_root=self.data,
+                                           adapter=Silent(), token=CancelToken(), files=files, web=web, addresses=addresses,
+                                           accept_unaligned=accept)
+
+        try:
+            built = run(False)
+        except CopyWriteError as exc:
+            if exc.reason != "source_changed_during_copy":
+                raise
+            self.notes.append("the first Build stopped with 'the data changed while it was read' although nothing changed "
+                              "(no snapshot on this server); the admin's 'take it anyway' was used")
+            built = run(True)
         for name in built.unread_files:
             self.hide_reason(str(name).split(":")[0], f"file not read: {name}")
         self.service = service = BuildReviewService(self.data, svc=self.svc)
@@ -623,9 +648,13 @@ class App:
             if not entry["open"]:
                 self.hide_reason(f"{entry['table']}{entry['name']}",
                                  f"page 'Columns kept private': {entry['reason']}")
-        for one in (service.overview().get("tables") or {}).get("left", ()):
-            self.hide_reason(one["name"], f"table not used: {one['reason']}")
         finished = service.finish("admin")
+        ready = service.overview()  # the page after finishing: which tables are used and why one is not
+        for one in (ready.get("tables") or {}).get("left", ()):
+            self.hide_reason(one["name"], f"table not used: {one['reason']}")
+        self.notes += [f"ready page: {why}" for why in ready.get("blocked", ())]
+        self.notes += [f"ready page: table '{one['name']}' not used: {one['reason']}"
+                       for one in (ready.get("tables") or {}).get("left", ())]
         published = service.publish("admin") if finished == "saved" else "not_finished"
         if published != "saved":
             self.notes.append(f"NOT PUBLISHED: finish={finished} publish={published}")
@@ -675,6 +704,7 @@ class App:
         catalogue = engine.catalogue_now()
         entries = cg.listing(catalogue, lambda _t, _c: True)
         whole = cg.layer(catalogue, lambda _t, _c: True, lambda _r: True)
+        (folder / "catalogue.json").write_text(json.dumps([entries, whole], default=str), encoding="utf-8")
         if not entries:
             return {"tables": 0, "columns": 0, "figures": 0, "characters": 0}
         layer = Layer(catalogue, entries, "", [], [])
@@ -717,6 +747,9 @@ def import_workbook(app: App, path: Path) -> Path:
     for name in proposal.get("excluded_sheets", ()):
         app.hide_reason(name, "preview of the file: hidden sheet not read")
         app.hide_reason(f"sheet:{name}", "preview of the file: hidden sheet not read")
+    for table in proposal["tables"]:
+        if choices[str(table["name"])]["total_rows"]:
+            app.hide_reason(f"{table['sheet']} total row", "preview of the file: total row left out")
     managed = app_sources.managed_excel_root(app.svc, app.data)
     managed.mkdir(parents=True, exist_ok=True)
     target = managed / (hashlib.sha256(path.name.encode()).hexdigest() + ".sqlite")
@@ -725,7 +758,7 @@ def import_workbook(app: App, path: Path) -> Path:
 
 
 def workbook_visible(inventory: list[dict], app: App) -> None:
-    """Total rows and hidden sheets are shown on the preview page: they are named as left out with a reason."""
+    """Hidden sheets are named on the preview page: all of them is left out with a reason."""
     hidden = [k for k, why in app.visible.items() if "hidden sheet" in why]
     for thing in inventory:
         table = simple(thing.get("table", thing["name"].split("!")[0]))
@@ -745,7 +778,15 @@ def approve_rules(app: App, path: Path) -> list[dict]:
     if not rules.add({path.name: path.read_bytes()}):
         app.notes.append(f"the report-rules page does not take {path.suffix} files")
         return []
-    overview = rules.overview("ann")
+    try:
+        overview = rules.overview("ann")
+    except NameError as error:  # measured as shipped first; the measurement then goes on to see what would be kept
+        from autorag.engine.sensitive import column_key
+
+        app.notes.append(f"AS SHIPPED THE REPORT-RULES PAGE CRASHES ({error}; {place('crash')}): no rule can be approved. "
+                         "The figures below were taken with the missing name supplied inside the checker only")
+        report_rules.column_key = column_key
+        overview = rules.overview("ann")
     asked: set[str] = set()
     for _turn in range(5):
         links = [i["link"] for r in overview.get("reports", ()) for i in r["items"] if i["link"] and i["link"] not in asked]
@@ -948,8 +989,8 @@ def write(result: dict, out: Path) -> None:
 
 
 def combine(folder: Path, out: Path) -> str:
-    found = {json.loads(p.read_text(encoding="utf-8"))["source"]: json.loads(p.read_text(encoding="utf-8"))
-             for p in Path(folder).rglob("*.json")}
+    found = {name: json.loads(p.read_text(encoding="utf-8"))
+             for name in EVERY for p in Path(folder).rglob(f"{name}.json")}
     lines = ["| source type | in the source | in the layer | missing silently | changed | left out, reason shown |",
              "|---|---|---|---|---|---|"]
     for name in EVERY:
@@ -961,7 +1002,8 @@ def combine(folder: Path, out: Path) -> str:
         if not s["supported"]:
             lines.append(f"| {name} | {cell(s['things'], s['rows'])} | not supported | | | |")
             continue
-        lines.append(f"| {name} | {cell(s['things'], s['rows'])} | {cell(s['in'], s['rows_in'])} | "
+        crash = " (page crashes as shipped)" if any("CRASHES" in n for n in found[name]["notes"]) else ""
+        lines.append(f"| {name}{crash} | {cell(s['things'], s['rows'])} | {cell(s['in'], s['rows_in'])} | "
                      f"{cell(s['silent'], s['rows_silent'])} | {s['changed']} | {cell(s['visible'], s['rows_visible'])} |")
     lines += ["", "## Not in the layer, per source"]
     for name in EVERY:

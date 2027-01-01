@@ -4,7 +4,9 @@ Every name and figure is invented. Nothing here is read by the app's own code.""
 from __future__ import annotations
 
 import datetime as dt
+import re
 import sqlite3
+import zipfile
 from contextlib import closing
 from pathlib import Path
 
@@ -51,6 +53,9 @@ def contact_database(path: Path) -> Path:
 
 # what a SQL Server database holds beside the tables of the file above
 SERVER_OBJECTS = (
+    "ALTER TABLE queue ALTER COLUMN queue_code nvarchar(450) NOT NULL",
+    "ALTER TABLE queue ADD CONSTRAINT uq_queue_code UNIQUE (queue_code)",
+    "ALTER TABLE queue_target ADD CONSTRAINT fk_target_queue FOREIGN KEY (queue_code) REFERENCES queue(queue_code)",
     "CREATE VIEW v_answered_calls AS SELECT queue_id, COUNT(*) AS answered FROM call WHERE status_code = 'A' GROUP BY queue_id",
     "CREATE PROCEDURE p_calls_of_queue @queue int AS SELECT COUNT(*) AS calls_of_queue FROM call WHERE queue_id = @queue",
     "CREATE FUNCTION f_minutes (@seconds int) RETURNS decimal(10,2) AS BEGIN RETURN @seconds / 60.0 END",
@@ -86,7 +91,28 @@ def shop_workbook(path: Path) -> Path:
     hidden.append(["Kettle", 9])
     hidden.sheet_state = "hidden"
     book.save(path)
+    keep_results(path, {"Sales": {**{f"F{n + 2}": (n % 5 + 1) * (10 + n % 7) for n in range(1, 41)},
+                                  "D43": sum(n % 5 + 1 for n in range(1, 41))}})
     return path
+
+
+def keep_results(path: Path, results: dict[str, dict[str, float]]) -> None:
+    """Write beside each formula the figure a spreadsheet program would have saved (openpyxl writes the formula only)."""
+    from openpyxl import load_workbook
+
+    names = load_workbook(path, read_only=True).sheetnames
+    with zipfile.ZipFile(path) as book:
+        parts = {name: book.read(name) for name in book.namelist()}
+    for sheet, cells in results.items():
+        part = f"xl/worksheets/sheet{names.index(sheet) + 1}.xml"
+        text = parts[part].decode("utf-8")
+        for cell, figure in cells.items():
+            text, done = re.subn(rf'(<c r="{cell}"[^>]*><f>[^<]*</f>)(<v\s*/>|<v></v>)', rf"\g<1><v>{figure}</v>", text)
+            assert done == 1, cell
+        parts[part] = text.encode("utf-8")
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as book:
+        for name, content in parts.items():
+            book.writestr(name, content)
 
 
 def shop_csv(path: Path) -> Path:
@@ -97,7 +123,7 @@ def shop_csv(path: Path) -> Path:
     return path
 
 
-PARTS = (("Part", "Price", "Stock"), ("Cobalt pump", "120", "7"), ("Amber valve", "45", "19"), ("Copper seal", "3", "250"))
+PARTS = (("Part", "Price", "Stock"), *((f"Part type {chr(65 + n)}", str(20 + n * 7), str(3 + n * 11)) for n in range(22)))
 PDF_PAGES = (
     ("Repair workshop handbook", "The warranty period of the cobalt pump is 18 months."),
     ("Service intervals", "The service interval of the amber valve is 400 operating hours."),
@@ -119,7 +145,7 @@ def repair_pdf(path: Path) -> Path:
 
 
 SCAN_LINES = ("Repair workshop monthly sheet", "All work was checked on the last day of the month.")
-SCAN_TABLE = (("Bench", "Repairs", "Hours"), ("North", "41", "180"), ("South", "37", "165"), ("East", "52", "201"))
+SCAN_TABLE = (("Bench", "Repairs", "Hours"), *((f"Bench {n}", str(30 + n * 3), str(150 + n * 7)) for n in range(1, 10)))
 
 
 def scanned_pdf(path: Path) -> Path:
@@ -132,7 +158,7 @@ def scanned_pdf(path: Path) -> Path:
         draw.text((120, 100 + 80 * at), line, fill=0, font=font)
     for line, row in enumerate(SCAN_TABLE):
         for x, cell in zip((120, 620, 1120), row):
-            draw.text((x, 400 + 80 * line), cell, fill=0, font=font)
+            draw.text((x, 360 + 80 * line), cell, fill=0, font=font)
     picture.save(path, resolution=200)
     return path
 
@@ -219,6 +245,8 @@ def formula_workbook(path: Path, rows: list[tuple]) -> Path:
     summary.append(["Billing calls", f'=COUNTIF(Data!B2:B{last},"Billing")'])
     summary.append(["Answered share", f"=SUM(Data!D2:D{last})/COUNT(Data!A2:A{last})"])
     book.save(path)
+    keep_results(path, {"Summary": {"B2": len(rows), "B3": sum(r[4] for r in rows),
+                                    "B4": sum(r[1] == "Billing" for r in rows), "B5": sum(r[3] for r in rows) / len(rows)}})
     return path
 
 
