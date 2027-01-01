@@ -78,14 +78,21 @@ def timed(function, label):
     return run
 
 
+PROFILING: list = []
+
+
 def profiled(label, call):
+    if PROFILING:  # Python 3.12 allows one profiler: a publish inside an update stands in the update's profile
+        return call()
     PHASES[label] = PHASES.get(label, 0) + 1
     profile = cProfile.Profile()
+    PROFILING.append(label)
     profile.enable()
     try:
         return call()
     finally:
         profile.disable()
+        PROFILING.clear()
         text = io.StringIO()
         stats = pstats.Stats(profile, stream=text).sort_stats("cumulative")
         stats.print_stats("autorag", 30)
