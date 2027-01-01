@@ -1,0 +1,5 @@
+{
+ "about": "The repair business of the walk (REPAIRS.md; the database is autorag/tests/test_confirm_way.py::_make). The 40 questions and their SQL keys are scripts/bench/third_questions.json; here only how each answer is judged. A key 'refuse' is judged 'cannot', 'ask' is 'vague', every other id not named here is 'value'.",
+ "kinds": {"r13": "top", "r14": "top", "r15": "groups", "r16": "groups", "r17": "both", "r18": "both", "r21": "top", "r29": "top", "r33": "topday"},
+ "percent": ["r19", "r20", "r21"]
+}

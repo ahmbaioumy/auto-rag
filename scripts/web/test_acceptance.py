@@ -42,7 +42,7 @@ def walk(source: str) -> dict:
 def repairs() -> dict:
     business = MANIFEST["businesses"]["repairs"]
     return {"company": "repairs", "source": "sqlite", "model": "8b", "commit": "a" * 40, "layer_version": "2",
-            "rounds": {"off": [entry(business, q, "off") for q in business["questions"]]}}
+            "rounds": {label: [entry(business, q, label) for q in business["questions"]] for label in ("off", "on")}}
 
 
 class Acceptance(unittest.TestCase):
@@ -126,6 +126,16 @@ class Acceptance(unittest.TestCase):
 
     def test_missing_repairs_result_fails(self):
         self.refused(None, "repairs: no result", with_repairs=False)
+
+    def test_repairs_source_off_probe_is_not_a_switch_of_the_forty(self):
+        def change(found):
+            business = MANIFEST["businesses"]["repairs"]
+            found["repairs"]["rounds"]["on-source-off"] = [entry(business, "r01", "on-source-off")]
+
+        self.assertEqual(self.judge(change)[0], 0)
+
+    def test_repairs_walk_that_stopped_before_the_switch_is_not_measured(self):
+        self.refused(lambda f: f["repairs"]["rounds"].pop("on"), "switch on: not every question", code=2)
 
     def test_mixed_commits_are_refused(self):
         said = self.refused(lambda f: f["sqlserver"].update(commit="b" * 40), "different commits", code=2)
