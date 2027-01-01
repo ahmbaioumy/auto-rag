@@ -312,7 +312,7 @@ class Walk:
         words = ""
         for turn in range(3):
             words = wu.run_now(self.pages, self.url, f"{name}-{turn}")
-            if not self.page.locator("main a[href='/admin/build']").count():
+            if not self.page.locator("main a[href='/admin/build-review']").count():
                 break
             self.answer_build()
         if not any(rs.text(key) in words for key in ("UI-UPDATE-DONE-PUBLISHED", "UI-UPDATE-DONE-UNCHANGED")):
@@ -351,7 +351,7 @@ def scenario(walk: Walk, flag: Path, data_root: Path) -> None:
         page.goto(url + "/admin/update")
         if running not in walk.words():
             break
-    if page.locator("main a[href='/admin/build']").count():
+    if page.locator("main a[href='/admin/build-review']").count():
         walk.answer_build()
         walk.update_to_published("kept")
     words = wu.said(pages, "answered-kept")

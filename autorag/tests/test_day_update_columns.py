@@ -35,6 +35,7 @@ from autorag.engine import layer_publish
 from autorag.engine import refresh_wire as rw
 from autorag.engine.knowledge_model import sha256_hex
 from autorag.engine.rights import AuthPolicySource
+from autorag.ui import build_review_view, update_pages
 from autorag.engine.source_package import Coverage, Rights
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_build_publish as bp
@@ -425,6 +426,11 @@ def test_a_changed_confirmed_thing_is_told_by_its_id(shop_maps, changed):
                   lookups=() if changed == "link" else one.lookups)
     assert not before <= rw.confirmed_things([new, *maps[1:]])
     assert before <= rw.confirmed_things(maps)
+
+
+def test_the_update_pages_link_to_the_questions_is_a_page_the_app_has():
+    """The second fault of walk 53050020110: "Answer the questions" led to /admin/build, which is no page."""
+    assert update_pages._open_at({"status": "waiting"}) == build_review_view.PATH == "/admin/build-review"  # noqa: SLF001
 
 
 @pytest.fixture(scope="module")

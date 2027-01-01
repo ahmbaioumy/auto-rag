@@ -14,6 +14,7 @@ from autorag.ui.admin_pages import AdminContext, done, guard
 from autorag.engine.app_update import classify_update_action, classify_update_failure
 from autorag.engine.refresh_scheduler import SCHEDULE_DAILY, SCHEDULE_EVERY_HOURS, WEEKDAYS, Schedule
 from autorag.engine import core_options, refresh_wire
+from autorag.ui import build_review_view
 from autorag.ui.server import _error_response, _escape, _text, _ui_setting
 
 
@@ -244,7 +245,7 @@ def _pdf_notice(ctx: AdminContext) -> str:
 def _open_at(layer: dict) -> str:
     if layer.get("question"):
         return "#update-question"
-    return "/admin/build" if layer.get("status") == "waiting" else ""
+    return build_review_view.PATH if layer.get("status") == "waiting" else ""
 
 
 def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> str:
@@ -262,7 +263,7 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
     if error:
         out += '<p class="error-card">{}</p>'.format(_t(ctx, error["key"], **error.get("values", {})))
     if status in ("waiting", "ready"):
-        out += '<p><a href="/admin/build">{}</a></p>'.format(_t(ctx, "UI-UPDATE-WAITING-LINK"))
+        out += '<p><a href="{}">{}</a></p>'.format(build_review_view.PATH, _t(ctx, "UI-UPDATE-WAITING-LINK"))
     if layer.get("question"):
         choices = '<option value="" selected>{}</option>'.format(_t(ctx, "UI-UPDATE-ANSWER-PROMPT")) + "".join('<option value="{}">{}</option>'.format(
             choice, _t(ctx, "UI-UPDATE-ANSWER-" + choice.upper())) for choice in ("deleted", "kept"))
