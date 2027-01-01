@@ -672,17 +672,21 @@ class BuildReviewService:
         config = self.svc.load()
         policy, personal = build_policy(config, self.svc), gm.Settings.read(self.svc)
         opened = self._registry().opened_names()
+        closed_by_hand = self._registry().closed_names()
         contact = set(self.svc.engine_setting("sensitive_floor", "value_patterns"))
         found: dict[str, dict[str, Any]] = {}
         for table, column, _profile in columns.values():
             key, name = column_key(column.resource.name), column.resource.name
-            if column.privacy == "public" and key not in opened:
-                continue
             said = str(column.comment or "").split(":")[0]
+            # "please confirm": in the layer although too few values were there to judge; the admin can close it here
+            unjudged = column.privacy == "public" and said == "please confirm"
+            if column.privacy == "public" and key not in opened and not unjudged and key not in closed_by_hand:
+                continue
             strong = said in contact or policy.name_match(name) or gm.is_personal(name, personal, table)
             item = found.setdefault(key, {
                 "id": "build:" + key, "table": table, "name": name, "reason": column.comment or column.privacy,
-                "open": key in opened, "strong_warning": strong, "lists": 0,
+                "open": key not in closed_by_hand and (key in opened or column.privacy == "public"),
+                "strong_warning": strong, "lists": 0,
                 "counted": column.type.kind != "binary" and not policy.secret_name(name),
                 "last_opened_by": opened.get(key, ("", ""))[0],
                 "last_opened_at": opened.get(key, ("", ""))[1][:16].replace("T", " ")})
@@ -739,8 +743,9 @@ class BuildReviewService:
                 return "stale"
             if opened and not current["counted"]:
                 return "invalid"
-            self._registry().set_opened(column_id[len("build:"):], principal,
-                                        dt.datetime.now(dt.timezone.utc).isoformat(), opened)
+            at = dt.datetime.now(dt.timezone.utc).isoformat()
+            self._registry().set_opened(column_id[len("build:"):], principal, at, opened)
+            self._registry().set_closed(column_id[len("build:"):], principal, at, not opened)
             if opened:
                 self.journal(create=True).note_opening(column_id, principal)
             return "saved"
