@@ -1,0 +1,6 @@
+{"today": "2027-01-01", "timezone": "UTC", "choice_tokens": 600, "verify_tokens": 300, "context_per_slot": 16384,
+ "think": 128, "top": 8, "question_seconds": 120, "minutes": 100, "smoke_questions": 3, "listed_values": 40,
+ "rrf_k": 60, "claims": 3, "filters": 4, "splits": 2, "decoy_rows_month_days": [3, 17],
+ "embedding": {"name": "bge-m3", "licence": "mit", "file": "bge-m3-q8_0.gguf", "port": 8090, "context": 8192,
+  "url": "https://huggingface.co/ggml-org/bge-m3-Q8_0-GGUF/resolve/9eba04c5d75ba5a1595e45de734d36bef4e5cb98/bge-m3-q8_0.gguf",
+  "sha256": "aa473d51f451a22f0fcf39ba3330c14bed38a385712b1113440f69df4047a173"}}
