@@ -3021,6 +3021,18 @@ report_rules:
   enabled: true
   page_size: 25
 
+# The list "Your business figures" on the Confirm data page: the chosen AI proposes, the app checks, the admin ticks.
+business_figures:
+  enabled: true
+  sample_values: 5
+  max_definition_chars: 3000
+  max_figures_per_list: 10
+  max_parts: 6
+  max_name: 80
+  max_meaning: 240
+  max_reply_tokens: 2500
+  seconds_per_list: 600
+
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
   new_build: false

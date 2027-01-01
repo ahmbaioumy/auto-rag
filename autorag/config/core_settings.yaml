@@ -50,6 +50,15 @@ shown:
   build.clear_list_group_from: {min: 2, max: 10000, rare: true, unit: columns}
   build.profile_rows: {min: 100, max: 1000000, rare: true, unit: rows}
   build.profile_values: {min: 2, max: 1000, rare: true, unit: values}
+  business_figures.enabled: {}
+  business_figures.sample_values: {min: 0, max: 20, rare: true, unit: values}
+  business_figures.max_definition_chars: {min: 0, max: 20000, rare: true, unit: letters}
+  business_figures.max_figures_per_list: {min: 1, max: 40, rare: true}
+  business_figures.max_parts: {min: 1, max: 20, rare: true}
+  business_figures.max_name: {min: 10, max: 200, rare: true, unit: letters}
+  business_figures.max_meaning: {min: 40, max: 1000, rare: true, unit: letters}
+  business_figures.max_reply_tokens: {min: 200, max: 20000, rare: true, unit: pieces}
+  business_figures.seconds_per_list: {min: 30, max: 3600, rare: true, unit: seconds}
   report_rules.enabled: {}
   report_rules.page_size: {min: 5, max: 200, rare: true, unit: rows}
   build_route.new_build: {}

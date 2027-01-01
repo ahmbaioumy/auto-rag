@@ -1,0 +1,847 @@
+"""Ready business figures: one list the admin confirms, instead of formulas the AI invents at question time.
+
+A figure is one total, average, count of different values, count of lines that are themselves the thing counted, or one total
+divided by another over the SAME lines (both added up first, then divided). The chosen AI only proposes, in a checked form
+(`reply_schema`); every part is then checked here against the published layer. What can not be checked stays in the list with
+its reason. There is no word of any field of work in this file: names, meanings and company definitions come from the layer,
+the admin's description list and the uploaded documents.
+
+The approved map of `compile_figures` is the answer model of the published Build (`generated_measures.current_build`): the
+monthly lists of one shape are one table there, the meanings are the approved ones, hidden columns are not in it.
+`figures_for` is the one place the chat reads the confirmed figures from.
+"""
+
+from __future__ import annotations
+
+import calendar
+import contextlib
+import dataclasses
+import datetime as dt
+import json
+import logging
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Callable, Mapping, Sequence
+
+from autorag.engine import answer_model as am
+from autorag.engine import generated_measures as gm
+from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
+
+APPROVED, WAITING, CLOSED = "approved", "waiting", "closed"
+Q_FIGURE = "business_figure"  # Confirmation.kind of one admin decision about a figure; `words` holds its checked form
+TOTAL, AVERAGE, DIFFERENT, ROWS, RATIO = "total", "average", "different", "rows", "ratio"
+KINDS = (TOTAL, RATIO, AVERAGE, DIFFERENT, ROWS)
+NUMBER, PERCENT = "number", "percent"
+UNITS = (NUMBER, PERCENT, "money", "seconds", "minutes", "hours", "days", "score")
+SECTION = "business_figures"
+PROPOSED_FILE = "business_figures_proposed.json"  # beside the store: what is proposed and not decided yet
+APP = "app"  # `source` of a figure the app proposed itself
+AI = "ai"
+ADMIN = "admin"
+_DOCUMENT = "document:"
+
+
+@dataclass(frozen=True)
+class Spec:
+    """The checked JSON form of one figure. `add` / `subtract`: columns of `table` added up (or the one column averaged or
+    counted); `over_add` / `over_subtract`: the lower side of a ratio. `leave_out`: fixed (column, value) pairs."""
+
+    name: str
+    meaning: str
+    kind: str
+    table: str
+    add: tuple[str, ...] = ()
+    subtract: tuple[str, ...] = ()
+    over_add: tuple[str, ...] = ()
+    over_subtract: tuple[str, ...] = ()
+    unit: str = NUMBER
+    date: str = ""
+    leave_out: tuple[tuple[str, str], ...] = ()
+    quoted: str = ""  # the words of a company definition the figure is taken from
+    source: str = AI
+
+    @property
+    def columns(self) -> tuple[str, ...]:
+        return tuple(dict.fromkeys((*self.add, *self.subtract, *self.over_add, *self.over_subtract)))
+
+    @property
+    def ident(self) -> str:
+        """The same calculation = the same figure, whatever it is called."""
+        parts = [self.table, self.kind, sorted(self.add), sorted(self.subtract), sorted(self.over_add),
+                 sorted(self.over_subtract), sorted(self.leave_out)]
+        return "bf_" + uuid.uuid5(uuid.NAMESPACE_OID, json.dumps(parts)).hex
+
+    def record(self) -> dict[str, Any]:
+        return dataclasses.asdict(self)
+
+    @classmethod
+    def read(cls, data: Mapping[str, Any]) -> "Spec":
+        many = ("add", "subtract", "over_add", "over_subtract")
+        values = {f.name: data[f.name] for f in dataclasses.fields(cls) if f.name in data}
+        for name in many:
+            values[name] = tuple(str(x) for x in values.get(name) or ())
+        values["leave_out"] = tuple((str(c), str(v)) for c, v in values.get("leave_out") or ())
+        return cls(**values)
+
+
+@dataclass(frozen=True)
+class Record:
+    """One stored figure: the form, what the admin said, and the column types at that moment."""
+
+    ident: str
+    spec: Spec
+    state: str = WAITING
+    version: int = 1
+    marks: tuple[tuple[str, str], ...] = ()  # (table.column, declared type) when confirmed
+    by: str = ""
+    at: str = ""
+
+
+@dataclass(frozen=True)
+class ApprovedFigure:
+    id: str
+    version: int
+    name: str
+    definition: str  # what it means, one sentence
+    metric: mb.MetricSpec | None  # None: it can not be calculated, `blocked` says why
+    grain: str  # what one line of its list is
+    date_id: str  # "table.column", "" = its list has no date
+    split_ids: tuple[str, ...]  # dimension ids of the model
+    filter_ids: tuple[str, ...]
+    dependencies: tuple[str, ...]  # "table.column"
+    state: str  # approved | waiting | closed
+    spec: Spec
+    calculation: str = ""  # in plain words
+    question: str = ""  # the ONE thing the admin should decide, "" = the app is sure
+    blocked: str = ""  # why it can not be confirmed
+    dates: tuple[str, ...] = ()  # date columns the admin may choose from
+
+
+Say = Callable[..., str]  # text catalogue: say(key, **values)
+Read = Callable[[str], tuple[Sequence[str], Sequence[Sequence[Any]]]]  # one read-only statement on the layer
+
+
+# ------------------------------------------------------------------------------------------------ the layer as figures see it
+
+class Layer:
+    def __init__(self, build: Any) -> None:
+        self.build = build
+        self.entries = {e.id: e for e in build.entries}
+        self.tables = {e.table: e for e in build.entries if e.kind == gm.TABLE}
+        self.columns: dict[str, dict[str, Any]] = {}
+        for e in build.entries:
+            if e.kind == gm.COLUMN:
+                self.columns.setdefault(e.table, {})[e.column] = e
+        self.model_tables = {t.name: t for t in build.model.tables}
+        self.proposals = {p.subject: p for p in gm.list_proposals(build)}
+        self.dimensions = {(d.table, d.column): d.id for d in build.model.dimensions}
+
+    def table_names(self) -> list[str]:
+        return [t for t in self.model_tables if t in self.columns or t in self.tables]
+
+    def column(self, table: str, column: str) -> Any:
+        return self.columns.get(table, {}).get(column)
+
+    def own_key(self, table: str) -> str:
+        """The column that says one line is one thing: the list's own number. A line per day or per half hour has none."""
+        found = self.model_tables.get(table)
+        if found is None or len(found.grain) != 1:
+            return ""
+        entry = self.column(table, found.grain[0])
+        return found.grain[0] if entry is not None and entry.role == gm.R_ID else ""
+
+    def date_columns(self, table: str) -> tuple[str, ...]:
+        return tuple(c for c, e in self.columns.get(table, {}).items() if e.role == gm.R_DATE)
+
+    def usual_date(self, table: str) -> str:
+        dated = self.date_columns(table)
+        entry = self.tables.get(table)
+        usual = entry.date.rsplit(".", 1)[-1] if entry is not None and entry.date else ""
+        if not usual:
+            usual = getattr(self.model_tables.get(table), "time_column", None) or ""
+        return usual if usual in dated else dated[0] if len(dated) == 1 else ""
+
+    def one(self, table: str) -> str:
+        entry = self.tables.get(table)
+        return (entry.row or entry.one) if entry is not None else gm.spoken(table.split(".")[-1])
+
+    def splits(self, table: str) -> tuple[str, ...]:
+        """The groups of the list itself and of every list each line belongs to by a link (never one that repeats lines)."""
+        reached, todo = {table}, [table]
+        while todo:
+            child = todo.pop()
+            for link in self.build.model.links:
+                if link.child_table == child and link.parent_table not in reached and getattr(link, "accepted", True):
+                    reached.add(link.parent_table)
+                    todo.append(link.parent_table)
+        return tuple(d.id for d in self.build.model.dimensions if d.table in reached)
+
+
+def _text_of(layer: Layer, table: str, column: str) -> str:
+    entry = layer.column(table, column)
+    return entry.name if entry is not None else gm.spoken(column)
+
+
+def plain_words(spec: Spec, layer: Layer, say: Say) -> str:
+    """"answered within target, divided by (offered calls less abandoned short)"."""
+
+    def side(add: Sequence[str], subtract: Sequence[str]) -> str:
+        text = say("BF-PLUS").join(_text_of(layer, spec.table, c) for c in add)
+        for column in subtract:
+            text = say("BF-LESS", left=text, right=_text_of(layer, spec.table, column))
+        return say("BF-BRACKET", inner=text) if len(add) + len(subtract) > 1 and spec.kind == RATIO else text
+
+    if spec.kind == ROWS:
+        text = say("BF-CALC-ROWS", one=layer.one(spec.table))
+    elif spec.kind == RATIO:
+        text = say("BF-CALC-RATIO", top=side(spec.add, spec.subtract), bottom=side(spec.over_add, spec.over_subtract))
+    else:
+        text = say("BF-CALC-" + spec.kind.upper(), what=side(spec.add, spec.subtract))
+    for column, value in spec.leave_out:
+        text = say("BF-CALC-WITHOUT", text=text, value=value, column=_text_of(layer, spec.table, column))
+    return text
+
+
+# ------------------------------------------------------------------------------------------------ the checks
+
+def _number_column(layer: Layer, spec: Spec, column: str, choice: str) -> bool:
+    """The ordinary column rules say whether this column may be added up or averaged."""
+    proposal = layer.proposals.get(f"{spec.table}.{column}")
+    return proposal is not None and choice in proposal.allowed
+
+
+def refusal(spec: Spec, layer: Layer, say: Say, total_words: Sequence[str] = (),
+            values: Callable[[str, str], Sequence[str]] | None = None) -> str:
+    """"" = every part exists, fits and counts each line once; else why not, in words."""
+    if spec.kind not in KINDS or spec.table not in layer.model_tables:
+        return say("BF-NO-LIST", list=spec.table)
+    if spec.unit not in UNITS:
+        return say("BF-NO-UNIT", unit=spec.unit)
+    for column in (*spec.columns, *(c for c, _ in spec.leave_out), *((spec.date,) if spec.date else ())):
+        entry = layer.column(spec.table, column)
+        if entry is None or entry.role == gm.R_PERSONAL:
+            return say("BF-NO-COLUMN", column=column, list=gm.spoken(spec.table.split(".")[-1]))
+    if spec.date and spec.date not in layer.date_columns(spec.table):
+        return say("BF-NOT-A-DATE", column=_text_of(layer, spec.table, spec.date))
+    if spec.kind == ROWS:
+        if spec.columns or not layer.own_key(spec.table):
+            return say("BF-NO-OWN-NUMBER", list=gm.spoken(spec.table.split(".")[-1]))
+    elif spec.kind == DIFFERENT:
+        if len(spec.add) != 1 or spec.subtract or spec.over_add or spec.over_subtract:
+            return say("BF-SHAPE")
+    elif spec.kind == AVERAGE:
+        if len(spec.add) != 1 or spec.subtract or spec.over_add or spec.over_subtract:
+            return say("BF-SHAPE")
+        entry = layer.column(spec.table, spec.add[0])
+        if not _number_column(layer, spec, spec.add[0], gm.AVG):
+            # a result per line may be averaged only where one line is one thing (a score per check), never over sub-totals
+            if not (entry.per_row and layer.own_key(spec.table) and _number_column(layer, spec, spec.add[0], gm.EACH)):
+                return say("BF-NO-AVERAGE", column=entry.name)
+    else:
+        if not spec.add or (spec.kind == RATIO) != bool(spec.over_add):
+            return say("BF-SHAPE")
+        for column in spec.columns:
+            if not _number_column(layer, spec, column, gm.SUM):
+                return say("BF-NO-SUM", column=_text_of(layer, spec.table, column))
+        for add, subtract in ((spec.add, spec.subtract), (spec.over_add, spec.over_subtract)):
+            if len(set((*add, *subtract))) != len(add) + len(subtract):
+                return say("BF-TWICE")
+        if spec.kind == RATIO and (sorted(spec.add), sorted(spec.subtract)) == (
+                sorted(spec.over_add), sorted(spec.over_subtract)):
+            return say("BF-SHAPE")
+        sides = [{u for u in (layer.column(spec.table, c).unit for c in (*a, *s)) if u}
+                 for a, s in ((spec.add, spec.subtract), (spec.over_add, spec.over_subtract))]
+        if any(len(found) > 1 for found in sides):
+            return say("BF-UNITS-DIFFER")
+        if spec.unit == PERCENT and (spec.kind != RATIO or (all(sides) and sides[0] != sides[1])):
+            return say("BF-NOT-PERCENT")
+    for column, value in spec.leave_out:
+        if (spec.table, column) not in layer.dimensions:
+            return say("BF-NO-FILTER", column=_text_of(layer, spec.table, column))
+        if value.casefold() not in {w.casefold() for w in total_words} and values is not None \
+                and value not in values(spec.table, column):
+            return say("BF-NO-VALUE", value=value, column=_text_of(layer, spec.table, column))
+    return ""
+
+
+# ------------------------------------------------------------------------------------------------ the calculation
+
+def measure_id(table: str, column: str) -> str:
+    return gm._ident(table, column)  # noqa: SLF001 - the Build's own name, the same before and after the admin's yes
+
+
+def rows_measure(model: mg.Model, table: str) -> str:
+    return next((m.id for m in model.measures if m.table == table and m.aggregate == mg.ROW_COUNT), "")
+
+
+def formula_of(spec: Spec, layer: Layer) -> tuple[str, str | None]:
+    model = layer.build.model
+
+    def measure(column: str) -> str:
+        return measure_id(spec.table, column)
+
+    def side(add: Sequence[str], subtract: Sequence[str]) -> str:
+        text = " + ".join(f"SUM({measure(c)})" for c in add)
+        return "".join([text, *(f" - SUM({measure(c)})" for c in subtract)])
+
+    if spec.kind == ROWS:
+        ident = rows_measure(model, spec.table)
+        if not ident:
+            raise KeyError(spec.table)
+        formula = f"COUNT({ident})"
+    elif spec.kind == DIFFERENT:
+        ident = layer.dimensions.get((spec.table, spec.add[0])) or measure_id(spec.table, spec.add[0])
+        formula = f"COUNT(DISTINCT {ident})"
+    elif spec.kind == AVERAGE:
+        formula = f"AVG({measure(spec.add[0])})"
+    elif spec.kind == TOTAL:
+        formula = side(spec.add, spec.subtract)
+    else:
+        top = f"({side(spec.add, spec.subtract)})"
+        if spec.unit == PERCENT:
+            top = f"100.0 * {top}"
+        formula = f"{top} / NULLIF({side(spec.over_add, spec.over_subtract)}, 0)"
+    where = []
+    for column, value in spec.leave_out:
+        ident = layer.dimensions[(spec.table, column)]
+        quoted = value.replace("'", "''")
+        where.append(f"{ident} <> '{quoted}'")
+    return formula, " AND ".join(where) or None
+
+
+def model_for(build: Any, specs: Sequence[Spec]) -> mg.Model:
+    """The model with the columns of these figures open for adding up, and each figure's list dated by its date column.
+    The Build holds a measure only for a column the admin has said yes to: the others are made here, under the same names."""
+    model = build.model
+    types = {(e.table, e.column): e.column_type for e in build.entries if e.kind == gm.COLUMN}
+    held = {m.id: m for m in model.measures}
+    for spec in specs:
+        counted = spec.kind == DIFFERENT and not any((d.table, d.column) == (spec.table, spec.add[0])
+                                                     for d in model.dimensions)
+        if spec.kind in (TOTAL, RATIO, AVERAGE) or counted:
+            for column in spec.columns:
+                ident = measure_id(spec.table, column)
+                if counted:
+                    held.setdefault(ident, mg.Measure(ident, spec.table, column, additivity="non_additive",
+                                                      column_type=types.get((spec.table, column)), generated=True))
+                else:
+                    held[ident] = mg.Measure(ident, spec.table, column, additivity="additive",
+                                             column_type=types.get((spec.table, column)), generated=True)
+    dated = {s.table: s.date for s in specs if s.date}
+    tables = tuple(dataclasses.replace(t, time_column=dated[t.name], time_unit=t.time_unit or "day", date_via=None)
+                   if dated.get(t.name, t.time_column) != t.time_column else t for t in model.tables)
+    return dataclasses.replace(model, measures=tuple(held.values()), tables=tables)
+
+
+def metric_of(spec: Spec, layer: Layer, calculation: str) -> mb.MetricSpec:
+    formula, where = formula_of(spec, layer)
+    return mb.MetricSpec(spec.ident, "", formula, where, (spec.name,), "" if spec.unit == NUMBER else spec.unit, spec.name,
+                         definition=calculation, built_by_app=True)
+
+
+def question_of(spec: Spec, layer: Layer, say: Say) -> str:
+    """The one thing the app is not sure about, "" = nothing."""
+    if spec.kind == ROWS:
+        return say("BF-ASK-ROWS", one=layer.one(spec.table), name=spec.name)
+    dated = layer.date_columns(spec.table)
+    if len(dated) > 1 and spec.date != layer.usual_date(spec.table):
+        return say("BF-ASK-DATE", date=_text_of(layer, spec.table, spec.date or dated[0]))
+    if spec.kind in (RATIO, AVERAGE) and not spec.source.startswith(_DOCUMENT) and spec.source != ADMIN:
+        return say("BF-ASK-DEFINITION")
+    if spec.kind == TOTAL and not spec.source.startswith(_DOCUMENT) and spec.source != ADMIN:
+        if len(spec.columns) > 1:
+            return say("BF-ASK-DEFINITION")
+        proposal = layer.proposals.get(f"{spec.table}.{spec.add[0]}")
+        if proposal is not None and proposal.certainty != gm.CLEAR and not proposal.decision:
+            return proposal.reason
+    return ""
+
+
+# ------------------------------------------------------------------------------------------------ the list
+
+def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_words: Sequence[str] = (),
+                    values: Callable[[str, str], Sequence[str]] | None = None) -> tuple[ApprovedFigure, ...]:
+    """Every stored figure checked against the layer as it is now. A column or table that changed since the admin confirmed
+    sends only its own figure back to waiting."""
+    layer = Layer(build)
+    out = []
+    for record in records:
+        spec = record.spec
+        dated = layer.date_columns(spec.table)
+        if not spec.date and dated:
+            spec = dataclasses.replace(spec, date=layer.usual_date(spec.table) or dated[0])
+        now = dict(_marks(spec, layer))
+        changed = [place for place, kind in record.marks if now.get(place) != kind]
+        changed += [f"{spec.table}.{c}" for c in spec.columns
+                    if (entry := layer.column(spec.table, c)) is not None and entry.changed]
+        blocked = refusal(spec, layer, say, total_words, values)
+        calculation = plain_words(spec, layer, say) if spec.table in layer.model_tables else ""
+        metric = None
+        if not blocked:
+            try:
+                metric = dataclasses.replace(metric_of(spec, layer, calculation), metric_id=record.ident)
+                built = mb.build(metric, model_for(build, (spec,)))
+                if not built.decision.allowed:
+                    metric, blocked = None, built.decision.message or say("BF-CANNOT")
+            except KeyError:
+                blocked = say("BF-CANNOT")
+        state, question = record.state, ""
+        if state == APPROVED and (blocked or changed):
+            state = WAITING
+            if changed:
+                question = say("BF-CHANGED", column=", ".join(dict.fromkeys(c.rsplit(".", 1)[-1] for c in changed)))
+        if state == WAITING and not blocked and not question:
+            question = question_of(spec, layer, say)
+        splits = layer.splits(spec.table) if spec.table in layer.model_tables else ()
+        out.append(ApprovedFigure(
+            record.ident, record.version, spec.name, spec.meaning, metric,
+            say("BF-GRAIN", one=layer.one(spec.table)) if spec.table in layer.model_tables else "",
+            f"{spec.table}.{spec.date}" if spec.date else "", splits, splits,
+            tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated))
+    return tuple(out)
+
+
+def _marks(spec: Spec, layer: Layer) -> tuple[tuple[str, str], ...]:
+    used = (*spec.columns, *(c for c, _ in spec.leave_out), *((spec.date,) if spec.date else ()))
+    if spec.kind == ROWS and layer.own_key(spec.table):
+        used = (layer.own_key(spec.table), *used)
+    return tuple((f"{spec.table}.{c}", gm.base_type(entry.column_type)) for c in dict.fromkeys(used)
+                 if (entry := layer.column(spec.table, c)) is not None)
+
+
+def latest_full_month(first: str, last: str) -> tuple[dt.date, dt.date] | None:
+    """Of dates written year first: the newest month whose last day is reached, else the newest month there is."""
+    try:
+        low, high = dt.date.fromisoformat(str(first)[:10]), dt.date.fromisoformat(str(last)[:10])
+    except ValueError:
+        return None
+    start = high.replace(day=1)
+    if high.day != calendar.monthrange(high.year, high.month)[1] and start > low:
+        start = (start - dt.timedelta(days=1)).replace(day=1)
+    return start, start + dt.timedelta(days=calendar.monthrange(start.year, start.month)[1])
+
+
+def example_value(figure: ApprovedFigure, build: Any, read: Read) -> tuple[str, str]:
+    """(the value, the month "YYYY-MM" or "" for all lines); ("", "") when it can not be shown."""
+    if figure.metric is None:
+        return "", ""
+    spec = figure.spec
+    model = model_for(build, (spec,))
+    period = None
+    try:
+        if spec.date:
+            _, rows = read('SELECT MIN("{0}"), MAX("{0}") FROM "{1}"'.format(spec.date, spec.table.replace(".", '"."')))
+            period = latest_full_month(rows[0][0], rows[0][1]) if rows and rows[0][0] is not None else None
+        built = mb.build(figure.metric, model, period=period)
+        if not built.decision.allowed:
+            return "", ""
+        names, rows = read(built.decision.sql("sqlite"))
+    except Exception:  # noqa: BLE001 - an example is never needed to confirm
+        return "", ""
+    month = period[0].strftime("%Y-%m") if period else ""
+    at = list(names).index(mg.VALUE_COLUMN) if mg.VALUE_COLUMN in names else len(names) - 1
+    return (_shown(rows[0][at], spec.unit), month) if len(rows) == 1 and rows[0][at] is not None else ("", month)
+
+
+def _shown(value: Any, unit: str) -> str:
+    try:
+        number = Decimal(str(value))
+    except InvalidOperation:
+        return str(value)
+    if number == number.to_integral_value():
+        text = f"{int(number):,}"
+    else:
+        text = f"{number:,.2f}"
+    return text + " %" if unit == PERCENT else text
+
+
+# ------------------------------------------------------------------------------------------------ proposals
+
+def reply_schema(columns: Sequence[str], dates: Sequence[str], rows: bool, limits: Mapping[str, Any]) -> dict[str, Any]:
+    """The only form in which the AI may propose; every column is one of the list's own."""
+    text = lambda most: {"type": "string", "maxLength": int(most)}  # noqa: E731
+    many = {"type": "array", "maxItems": int(limits["max_parts"]), "items": {"type": "string", "enum": list(columns)}}
+    figure = {"type": "object", "additionalProperties": False, "properties": {
+        "name": text(limits["max_name"]), "meaning": text(limits["max_meaning"]),
+        "kind": {"type": "string", "enum": [k for k in KINDS if rows or k != ROWS]},
+        "add": many, "subtract": many, "divide_by_add": many, "divide_by_subtract": many,
+        "unit": {"type": "string", "enum": list(UNITS)}, "date": {"type": "string", "enum": ["", *dates]},
+        "leave_out_column": {"type": "string", "enum": ["", *columns]}, "leave_out_value": text(limits["max_name"]),
+        "company_definition": text(limits["max_meaning"])}}
+    figure["required"] = list(figure["properties"])
+    return {"type": "object", "additionalProperties": False, "required": ["figures"],
+            "properties": {"figures": {"type": "array", "maxItems": int(limits["max_figures_per_list"]), "items": figure}}}
+
+
+def table_input(layer: Layer, table: str, values: Callable[[str, str], Sequence[str]], samples: int,
+                definitions: Sequence[str]) -> dict[str, Any] | None:
+    """What is sent about one list: names, kinds, meanings, a few values of the columns, the company's lines about them."""
+    columns = []
+    for name, entry in layer.columns.get(table, {}).items():
+        if entry.role == gm.R_PERSONAL:
+            continue
+        proposal = layer.proposals.get(f"{table}.{name}")
+        allowed = proposal.allowed if proposal is not None else ()
+        line = {"name": name, "type": entry.column_type, "kind": entry.role, "meaning": entry.meaning}
+        if entry.unit:
+            line["unit"] = entry.unit
+        if gm.SUM in allowed:
+            line["may_be_added_up"] = True
+        found = list(values(table, name))[:samples]
+        if found:
+            line["sample_values"] = found
+        columns.append(line)
+    if not columns or not (layer.own_key(table) or any(c.get("may_be_added_up") or c["kind"] == gm.R_SCORE
+                                                       for c in columns)):
+        return None  # a plain list to look things up in: nothing to make a figure of
+    sent: dict[str, Any] = {"list": table, "one_line_is": layer.one(table), "columns": columns}
+    if layer.own_key(table):
+        sent["own_number_of_a_line"] = layer.own_key(table)
+    if definitions:
+        sent["company_definitions"] = list(definitions)
+    return sent
+
+
+def definition_lines(documents: Sequence[tuple[str, str]], layer: Layer, table: str, most: int) -> list[str]:
+    """The lines of the uploaded documents that name a column of this list, or stand under a line that does."""
+    names = [n for n, e in layer.columns.get(table, {}).items() if e.role != gm.R_PERSONAL]
+    wanted = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(map(re.escape, names)) + r")(?![A-Za-z0-9_])", re.I) \
+        if names else None
+    found: list[str] = []
+    used = 0
+    for _name, text in documents:
+        for line in text.splitlines():
+            line = " ".join(line.split()).strip("-* ")
+            if wanted is not None and line and wanted.search(line) and "|" not in line and used + len(line) <= most:
+                found.append(line)
+                used += len(line)
+    return found
+
+
+def _flat(text: str) -> str:
+    return " ".join(re.findall(r"[^\W_]+|[=/+\-*()<>]", text.casefold()))
+
+
+def source_of(quoted: str, spec_columns: Sequence[str], documents: Sequence[tuple[str, str]], columns: Sequence[str]) -> str:
+    """"document:<name>" only when the quoted words stand in that document AND their line names exactly the columns of the
+    figure; a definition that names other columns does not carry this figure."""
+    wanted = _flat(quoted)
+    if not wanted:
+        return AI
+    for name, text in documents:
+        for line in text.splitlines():
+            if wanted in _flat(line):
+                named = {c for c in columns if re.search(rf"(?<![A-Za-z0-9_]){re.escape(c)}(?![A-Za-z0-9_])", line, re.I)}
+                if named and named == set(spec_columns):
+                    return _DOCUMENT + name
+    return AI
+
+
+def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[str, str]],
+               total_words: Sequence[str], values: Callable[[str, str], Sequence[str]]) -> list[Spec]:
+    out = []
+    for item in (reply or {}).get("figures") or ():
+        try:
+            name, kind = " ".join(str(item["name"]).split()), str(item["kind"])
+            leave = []
+            if item.get("leave_out_column") and str(item.get("leave_out_value") or "").strip():
+                leave.append((str(item["leave_out_column"]), str(item["leave_out_value"]).strip()))
+            spec = Spec(name, " ".join(str(item["meaning"]).split()), kind, table,
+                        tuple(item.get("add") or ()), tuple(item.get("subtract") or ()),
+                        tuple(item.get("divide_by_add") or ()), tuple(item.get("divide_by_subtract") or ()),
+                        str(item.get("unit") or NUMBER), str(item.get("date") or ""), tuple(leave),
+                        str(item.get("company_definition") or "").strip())
+        except (KeyError, TypeError):
+            continue
+        if not name or kind not in KINDS:
+            continue
+        if kind == ROWS:
+            spec = dataclasses.replace(spec, add=(), subtract=(), over_add=(), over_subtract=())
+        elif kind != RATIO:
+            spec = dataclasses.replace(spec, over_add=(), over_subtract=())
+        spec = dataclasses.replace(spec, source=source_of(spec.quoted, spec.columns, documents,
+                                                          tuple(layer.columns.get(table, {}))))
+        out.append(with_totals_left_out(spec, layer, total_words, values))
+    return out
+
+
+def with_totals_left_out(spec: Spec, layer: Layer, total_words: Sequence[str],
+                         values: Callable[[str, str], Sequence[str]]) -> Spec:
+    """A line of totals among ordinary lines belongs to no figure: its value is found in the data itself."""
+    words = {w.casefold() for w in total_words}
+    leave = list(spec.leave_out)
+    for name, entry in layer.columns.get(spec.table, {}).items():
+        if (spec.table, name) not in layer.dimensions or any(c == name for c, _ in leave):
+            continue
+        leave += [(name, v) for v in values(spec.table, name) if str(v).strip().casefold() in words]
+    return dataclasses.replace(spec, leave_out=tuple(leave))
+
+
+def app_figures(layer: Layer, say: Say, total_words: Sequence[str],
+                values: Callable[[str, str], Sequence[str]]) -> list[Spec]:
+    """What the app is sure of by itself, so a figure the AI forgot is not lost: the total of every column the ordinary
+    rules clearly add up."""
+    out = []
+    for subject, proposal in sorted(layer.proposals.items()):
+        if proposal.certainty != gm.CLEAR or proposal.proposal != gm.SUM:
+            continue
+        entry = layer.column(proposal.table, proposal.column)
+        if entry is None or entry.role == gm.R_PERSONAL:
+            continue
+        spec = Spec(say("BF-APP-TOTAL", column=entry.name), entry.meaning, TOTAL, proposal.table, add=(proposal.column,),
+                    unit=entry.unit if entry.unit in UNITS else NUMBER, source=APP)
+        out.append(with_totals_left_out(spec, layer, total_words, values))
+    return out
+
+
+def merge(records: Sequence[Record], specs: Sequence[Spec]) -> list[Record]:
+    """Stored figures stay as they are; a new calculation is added once; a proposal with a document behind it, or from the
+    AI, replaces the app's own words for the same calculation."""
+    out = {r.ident: r for r in records}
+    rank = {name: order for order, name in enumerate((APP, AI, ADMIN))}
+    for spec in specs:
+        old = out.get(spec.ident)
+        if old is None:
+            out[spec.ident] = Record(spec.ident, spec)
+        elif old.state == WAITING and rank.get(spec.source, 2) > rank.get(old.spec.source, 2):
+            out[spec.ident] = dataclasses.replace(old, spec=spec)
+    return list(out.values())
+
+
+def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str, Mapping[str, Any], str], Any],
+            say: Say, *, limits: Mapping[str, Any], total_words: Sequence[str],
+            values: Callable[[str, str], Sequence[str]], done: Callable[[int, int], None] = lambda *a: None) -> list[Spec]:
+    """One call of the chosen AI per list that holds something to count. `ask(system name, schema, text)` -> the reply."""
+    layer = Layer(build)
+    inputs = []
+    for table in layer.table_names():
+        lines = definition_lines(documents, layer, table, int(limits["max_definition_chars"]))
+        sent = table_input(layer, table, values, int(limits["sample_values"]), lines)
+        if sent is not None:
+            inputs.append((table, sent))
+    specs = app_figures(layer, say, total_words, values)
+    for place, (table, sent) in enumerate(inputs):
+        done(place, len(inputs))
+        columns = [c["name"] for c in sent["columns"]]
+        schema = reply_schema(columns, layer.date_columns(table), bool(layer.own_key(table)), limits)
+        reply = ask(table, schema, json.dumps(sent, ensure_ascii=False, default=str))
+        specs += from_reply(reply, layer, table, documents, total_words, values)
+    done(len(inputs), len(inputs))
+    return specs
+
+
+# ------------------------------------------------------------------------------------------------ storing and reading
+
+def records_from(confirmations: Sequence[am.Confirmation]) -> list[Record]:
+    out = []
+    for c in confirmations:
+        if c.kind != Q_FIGURE or not c.words:
+            continue
+        try:
+            data = json.loads(c.words[0])
+            out.append(Record(c.subject, Spec.read(data["spec"]), c.choice, int(data["version"]),
+                              tuple((str(a), str(b)) for a, b in data.get("marks") or ()), c.by, c.at))
+        except (ValueError, KeyError, TypeError):
+            continue  # a damaged record is no figure
+    return sorted(out, key=lambda r: r.ident)
+
+
+def confirmations_of(records: Sequence[Record], build: Any, *, by: str, now: dt.datetime | None = None) -> list[am.Confirmation]:
+    """The decisions as the store keeps them, and for a confirmed figure the column choices it rests on."""
+    layer = Layer(build)
+    at = (now or dt.datetime.now(dt.timezone.utc)).isoformat(timespec="seconds")
+    out: dict[str, am.Confirmation] = {}
+    for record in records:
+        spec = record.spec
+        marks = _marks(spec, layer) if record.state == APPROVED else record.marks
+        body = json.dumps({"spec": spec.record(), "version": record.version, "marks": marks}, ensure_ascii=False)
+        out[record.ident] = am.Confirmation(Q_FIGURE, record.ident, record.state, table=spec.table, name=spec.name,
+                                            words=(body,), by=by, at=at)
+        if record.state != APPROVED or spec.kind not in (TOTAL, RATIO, AVERAGE):
+            continue
+        choice = gm.AVG if spec.kind == AVERAGE else gm.SUM
+        for column in spec.columns:
+            subject = f"{spec.table}.{column}"
+            proposal = layer.proposals.get(subject)
+            if proposal is None or proposal.decision or choice not in proposal.allowed or subject in out:
+                continue
+            out[subject] = gm.decision(subject, choice, by=by, table=spec.table, column=column,
+                                       column_type=proposal.column_type, time_column=spec.date
+                                       if spec.date in proposal.date_columns else "")
+    return list(out.values())
+
+
+def decide(records: Sequence[Record], ident: str, state: str) -> list[Record]:
+    """The record with the admin's tick or cross; a changed decision is a new version."""
+    return [dataclasses.replace(r, state=state, version=r.version + (r.state == APPROVED)) for r in records if r.ident == ident]
+
+
+def stored_records(store: Any) -> list[Record]:
+    from autorag.engine import knowledge_build as kb  # late: the build module imports the answer model
+
+    generation = store.active_generation()
+    if generation is None:
+        return []
+    with store.reader_for(generation) as reader:
+        return records_from(kb.confirmations_from_items(reader.read_items()))
+
+
+def figures_for(knowledge: Any, principal: str, say: Say) -> list[ApprovedFigure]:
+    """THE public function: the confirmed figures this person may use, checked against the layer as it is now.
+    `knowledge`: app_main.AdminKnowledge. A figure with one column the person may not see is not handed out."""
+    records = [r for r in stored_records(knowledge.store) if r.state == APPROVED]
+    if not records:
+        return []
+    build = knowledge._build()  # noqa: SLF001 - the one reader of the stored layer
+    out = []
+    for figure in compile_figures(build, records, say):
+        paths = [f"{p.rpartition('.')[0]}/{p.rpartition('.')[2]}" for p in figure.dependencies]
+        paths = [p if "." in p.split("/")[0] else "main." + p for p in paths]  # "schema.table/column" of the source
+        if figure.state == APPROVED and paths and all(knowledge._may_see(principal, p) for p in paths):  # noqa: SLF001
+            out.append(figure)
+    return out
+
+
+# ------------------------------------------------------------------------------------------------ the layer's own file
+
+def reader(path: Path) -> Read:
+    """One read-only statement on the layer's data file."""
+
+    def read(statement: str) -> tuple[list[str], list[tuple]]:
+        with contextlib.closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True)) as db:
+            cursor = db.execute(statement)
+            return [d[0] for d in cursor.description], cursor.fetchall()
+
+    return read
+
+
+def values_of(read: Read) -> Callable[[str, str], list[str]]:
+    """The different values a column holds (the first thousand), as text."""
+    held: dict[tuple[str, str], list[str]] = {}
+
+    def values(table: str, column: str) -> list[str]:
+        if (table, column) not in held:
+            quoted = table.replace(".", '"."')
+            try:
+                _, rows = read(f'SELECT DISTINCT "{column}" FROM "{quoted}" WHERE "{column}" IS NOT NULL')
+            except sqlite3.Error:
+                rows = []
+            held[(table, column)] = [str(r[0]) for r in rows]
+        return held[(table, column)]
+
+    return values
+
+
+def documents_of(packages: Sequence[Any]) -> list[tuple[str, str]]:
+    """(title, text) of every document the Build read."""
+    out: dict[str, list[str]] = {}
+    for package in packages:
+        if package.payload_kind == "TEXT":
+            out.setdefault(str(package.payload.title), []).extend(str(s.text) for s in package.payload.spans)
+    return [(name, "\n".join(parts)) for name, parts in out.items()]
+
+
+# ------------------------------------------------------------------------------------------------ the AI's proposals
+
+_LOG = logging.getLogger(__name__)
+_RUNNING: dict[str, threading.Thread] = {}
+_LOCK = threading.Lock()
+
+
+def read_proposed(path: Path) -> dict[str, Any]:
+    try:
+        found = json.loads(Path(path).read_text(encoding="utf-8"))
+        return found if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def write_proposed(path: Path, data: Mapping[str, Any]) -> None:
+    work = Path(str(path) + ".new")
+    work.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    os.replace(work, path)
+
+
+def proposed_records(path: Path) -> list[Record]:
+    out = []
+    for data in read_proposed(path).get("figures") or ():
+        with contextlib.suppress(KeyError, TypeError, ValueError):
+            out.append(Record(str(data["ident"]), Spec.read(data["spec"])))
+    return out
+
+
+def listed(store: Any, path: Path) -> list[Record]:
+    """What the page lists: the admin's decisions as the layer holds them, then the proposals not decided yet."""
+    stored = stored_records(store)
+    known = {r.ident for r in stored}
+    return stored + [r for r in proposed_records(path) if r.ident not in known]
+
+
+def save_proposals(path: Path, mark: str, state: str, specs: Sequence[Spec], done: int, total: int) -> None:
+    records = merge([], specs)
+    write_proposed(path, {"mark": mark, "state": state, "done": done, "total": total,
+                          "figures": [{"ident": r.ident, "spec": r.spec.record()} for r in records]})
+
+
+def ensure_proposals(path: Path, mark: str, work: Callable[[], None]) -> dict[str, Any]:
+    """Starts the proposing for this layer in the background once; returns the state as the page shows it."""
+    found = read_proposed(path)
+    with _LOCK:
+        running = _RUNNING.get(str(path))
+        alive = running is not None and running.is_alive()
+        if not alive and (found.get("mark") != mark or found.get("state") == "running"):  # new layer, or broken off
+            save_proposals(path, mark, "running", (), 0, 0)
+            thread = threading.Thread(target=work, name="business-figures", daemon=True)
+            _RUNNING[str(path)] = thread
+            thread.start()
+            found = read_proposed(path)
+    return found
+
+
+def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple[str, str]], ai: Any, say: Say, *,
+                    system: str, limits: Mapping[str, Any], total_words: Sequence[str], read: Read) -> None:
+    """The whole round. The AI asks one list at a time and gives way to people's questions; a list it does not answer is
+    left out and the round says so."""
+    seconds = float(limits["seconds_per_list"])
+    found: list[Spec] = []
+    unanswered = 0
+    progress = {"done": 0, "total": 0}
+
+    def ask(table: str, schema: Mapping[str, Any], text: str) -> Any:
+        nonlocal unanswered
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if ai is not None and ai.ready_adapter() is not None:
+                began = getattr(ai, "gave_way", 0)
+                reply = ai.learn_form(text, system_prompt=system, schema=schema, think=False, seconds=seconds,
+                                      max_tokens=int(limits["max_reply_tokens"]))
+                if reply is not None:
+                    _LOG.info("business_figures_reply list=%s", table)
+                    return reply
+                if getattr(ai, "gave_way", 0) == began:
+                    break  # no usable reply: asked once
+            time.sleep(float(limits["pause_seconds"]))
+        unanswered += 1
+        _LOG.warning("business_figures_no_reply list=%s", table)
+        return None
+
+    def done(at: int, total: int) -> None:
+        progress.update(done=at, total=total)
+        save_proposals(path, mark, "running", app_figures(Layer(build), say, total_words, values_of(read)), at, total)
+
+    try:
+        found = propose(build, documents, ask, say, limits=limits, total_words=total_words, values=values_of(read),
+                        done=done)
+        state = "partly" if unanswered else "done"
+    except Exception:  # noqa: BLE001 - the page says it did not work; the app's own figures stay
+        _LOG.warning("business_figures_failed", exc_info=True)
+        found, state = app_figures(Layer(build), say, total_words, values_of(read)), "failed"
+    save_proposals(path, mark, state, found, progress["done"], progress["total"])

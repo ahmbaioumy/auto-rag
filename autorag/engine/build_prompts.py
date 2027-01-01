@@ -179,3 +179,8 @@ def schema(kind: str, call: Mapping[str, Any]) -> dict[str, Any]:
         listing["items"] = {"anyOf": variants}
     del defs[base_name]
     return result
+
+
+def figures_instruction() -> str:
+    """The one instruction for the list "Your business figures" (business_figures): the reply's form is its schema."""
+    return files("autorag").joinpath("config", "prompts", "build_figures.md").read_text(encoding="utf-8").strip()

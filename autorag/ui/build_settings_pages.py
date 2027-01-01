@@ -35,7 +35,7 @@ _CHAT_PARTS = {"question_plan": "CORE-CHAT-QUESTIONS", "dialog_": "CORE-CHAT-LEA
 GROUPS = {  # page -> (title, sections)
     "reading": ("CORE-GROUP-READING", ("build", "build_route", "report_rules")),
     "joining": ("CORE-GROUP-JOINING", ("topic_table",)),
-    "checks": ("CORE-GROUP-CHECKS", ("generated_measures",)),
+    "checks": ("CORE-GROUP-CHECKS", ("generated_measures", "business_figures")),
     "chat": ("CORE-GROUP-CHAT", ("answer", "chat_history")),
     "copy": ("CORE-GROUP-COPY", ("copy_writer", "update")),
     "pages": ("CORE-GROUP-PAGES", ("doc_ingest", "doc_retrieval", "metadata_exchange")),
@@ -43,7 +43,7 @@ GROUPS = {  # page -> (title, sections)
 }
 _PROMPT_NAMES = {key: "CORE-PROMPT-" + key.removeprefix("build_").removesuffix("_prompt").replace("_", "-").upper()
                  for key in core_options.PROMPTS}
-_WHEN = {"chat_history": "CORE-WHEN-PAGE", "answer": "CORE-WHEN-RESTART", "update": "CORE-WHEN-RESTART", "doc_retrieval": "CORE-WHEN-NOW", "report_rules": "CORE-WHEN-NOW", "metadata_exchange": "CORE-WHEN-RESTART"}
+_WHEN = {"chat_history": "CORE-WHEN-PAGE", "answer": "CORE-WHEN-RESTART", "update": "CORE-WHEN-RESTART", "doc_retrieval": "CORE-WHEN-NOW", "report_rules": "CORE-WHEN-NOW", "business_figures": "CORE-WHEN-NOW", "metadata_exchange": "CORE-WHEN-RESTART"}
 _BLOCKED_NAMES = ("password", "secret", "api_key", "credential", "company_address", "hostname", "email",
                   "server_address", "server", "host", "url", "key", "token")
 _PRIVATE_VALUE = re.compile(  # an address, a sign-in or a key written inside a value

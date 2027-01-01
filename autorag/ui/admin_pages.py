@@ -9,8 +9,12 @@ csv_import (CSV user preview), the active knowledge layer (`app_main.AdminKnowle
 from __future__ import annotations
 
 import csv
+import dataclasses
+import hashlib
 import io
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Callable
 
 from urllib.parse import quote
@@ -19,7 +23,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
+from autorag.engine import build_prompts
+from autorag.engine import build_run
+from autorag.engine import business_figures as bf
 from autorag.engine import finished_layer
+from autorag.engine import knowledge_build as kb
+from autorag.engine import layer_publish
+from autorag.engine.knowledge_store import StoreRefusedError
 from autorag.engine.ai_path import admin_choice, save_choices, setting_entry
 from autorag.engine import value_store
 from autorag.engine.auth_session import AuthError
@@ -343,7 +353,152 @@ def _layer_body(ctx: AdminContext) -> str:
     return "".join(links_view.finished_layer_section(one, said) for one in (found, *found.get("more", ())))
 
 
-def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
+class _Figures:
+    """The layer in use as the list "Your business figures" works on it."""
+
+    def __init__(self, ctx: AdminContext, served: dict[str, Any]) -> None:
+        self.ctx, self.store = ctx, ctx.knowledge.store
+        self.mark = str(served.get("map", ""))
+        self.file = self.store.gen_dir(self.store.active_generation()) / "topic.sqlite"
+        self.proposed = Path(ctx.sources.data_root) / bf.PROPOSED_FILE
+        self.build = ctx.knowledge._build()  # noqa: SLF001 - the one reader of the stored layer
+        self.read = bf.reader(self.file)
+        self.values = bf.values_of(self.read)
+        self.words = tuple(ctx.config.engine_setting("sources_admin", "excel_total_words"))
+
+    @classmethod
+    def open(cls, ctx: AdminContext) -> "_Figures | None":
+        """None = nothing was published by the new Build, or the admin switched the list off."""
+        if ctx.knowledge is None or ctx.sources is None or ctx.config.engine_setting(bf.SECTION, "enabled") is not True:
+            return None
+        store = getattr(ctx.knowledge, "store", None)
+        served = layer_publish.served_record(store) if store is not None else None
+        return None if served is None else cls(ctx, served)
+
+    def say(self, key: str, **values: Any) -> str:
+        return _text(self.ctx.config, key, **values)
+
+    def compiled(self) -> list[Any]:
+        return list(bf.compile_figures(self.build, bf.listed(self.store, self.proposed), self.say,
+                                       total_words=self.words, values=self.values))
+
+    def start(self, ai: Any) -> dict[str, Any]:
+        config = self.ctx.config
+        limits = {key: config.engine_setting(bf.SECTION, key) for key in (
+            "sample_values", "max_definition_chars", "max_figures_per_list", "max_parts", "max_name", "max_meaning",
+            "max_reply_tokens", "seconds_per_list")}
+        limits["pause_seconds"] = config.engine_setting("sources_admin", "progress_poll")
+        root = Path(self.ctx.sources.data_root)
+
+        def work() -> None:
+            try:
+                documents = bf.documents_of(build_run.load_packages(root, config))
+            except (OSError, ValueError):
+                documents = []
+            bf.propose_to_file(self.proposed, self.mark, self.build, documents, ai, self.say,
+                               system=build_prompts.figures_instruction(), limits=limits, total_words=self.words,
+                               read=self.read)
+
+        return bf.ensure_proposals(self.proposed, self.mark, work)
+
+
+def _shown_mark(spec: Any) -> str:
+    return hashlib.sha256(json.dumps(spec.record(), sort_keys=True).encode("utf-8")).hexdigest()[:16]
+
+
+def _figure_row(found: _Figures, layer: Any, figure: Any) -> dict[str, Any]:
+    spec, say = figure.spec, found.say
+    dimensions = {d.id: d for d in found.build.model.dimensions}
+    held = layer.columns.get(spec.table, {})
+
+    def title(column: str) -> str:
+        return held[column].name if column in held else column
+
+    parts = {**{c: "add" for c in spec.add}, **{c: "subtract" for c in spec.subtract},
+             **{c: "over" for c in spec.over_add}, **{c: "less" for c in spec.over_subtract}}
+    columns = [(name, entry.name, parts.get(name, "none")) for name, entry in held.items()
+               if entry.role != bf.gm.R_PERSONAL]
+    source = (say("BF-SOURCE-DOCUMENT", name=spec.source.split(":", 1)[1]) if ":" in spec.source
+              else say("BF-SOURCE-" + spec.source.upper()))
+    value, month = bf.example_value(figure, found.build, found.read)
+    date = figure.date_id.rsplit(".", 1)[-1] if figure.date_id else ""
+    return {"id": figure.id, "shown": _shown_mark(spec), "name": figure.name, "meaning": figure.definition,
+            "calculation": figure.calculation, "unit": say("BF-UNIT-" + spec.unit.upper()) if spec.unit in bf.UNITS else spec.unit,
+            "unit_id": spec.unit, "date": title(date) if date else "", "date_column": date,
+            "dates": [(c, title(c)) for c in figure.dates],
+            "splits": list(dict.fromkeys(bf.gm.spoken(dimensions[i].column) for i in figure.split_ids)),
+            "source": source, "value": value, "month": month, "state": figure.state, "question": figure.question,
+            "blocked": figure.blocked, "columns": columns, "kind": spec.kind, "kinds": list(bf.KINDS),
+            "units": list(bf.UNITS), "leave": spec.leave_out[0] if spec.leave_out else ("", "")}
+
+
+def _figures_body(ctx: AdminContext, request: Request, ai: Any) -> tuple[str, bool]:
+    """(the section, True while a figure still waits for the admin)."""
+    found = _Figures.open(ctx)
+    if found is None:
+        return "", False
+    state = found.start(ai)
+    layer = bf.Layer(found.build)
+    rows = [_figure_row(found, layer, figure) for figure in found.compiled()]
+    view = {"rows": rows, "state": state.get("state", ""), "done": state.get("done", 0), "total": state.get("total", 0),
+            "refresh": ctx.config.engine_setting("sources_admin", "progress_poll")}
+    waiting = view["state"] == "running" or any(r["state"] == bf.WAITING and not r["blocked"] for r in rows)
+    return columns_view.figures_section(view, found.say,
+                                        _hidden("csrf_token", request.cookies.get("csrf", ""))), waiting
+
+
+def _changed_spec(spec: Any, data: dict[str, str]) -> Any:
+    """The opened line as the admin sent it."""
+    parts = {key[5:]: value for key, value in data.items() if key.startswith("part:")}
+
+    def side(wanted: str) -> tuple[str, ...]:
+        return tuple(c for c, v in parts.items() if v == wanted)
+
+    column, value = data.get("leave_column", ""), data.get("leave_value", "").strip()
+    return dataclasses.replace(
+        spec, name=" ".join(data.get("name", "").split()) or spec.name, meaning=" ".join(data.get("meaning", "").split()),
+        kind=data.get("kind", spec.kind), unit=data.get("unit", spec.unit), date=data.get("date", spec.date),
+        add=side("add"), subtract=side("subtract"), over_add=side("over"), over_subtract=side("less"),
+        leave_out=((column, value),) if column and value else (), source=bf.ADMIN)
+
+
+def _decide_figures(ctx: AdminContext, admin: str, action: str, data: dict[str, str]) -> tuple[str, str]:
+    """("saved" or why not, what for the audit). Only what the page showed is decided."""
+    found = _Figures.open(ctx)
+    state = data.get("state", bf.APPROVED)
+    if found is None or state not in (bf.APPROVED, bf.CLOSED, bf.WAITING):
+        return "UI-ADMIN-DATA-CHANGED", ""
+    records = {r.ident: r for r in bf.listed(found.store, found.proposed)}
+    figures = {f.id: f for f in found.compiled()}
+    if action == "all":
+        shown = {key[2:]: value for key, value in data.items() if key.startswith("i:")}
+    else:
+        shown = {data.get("ident", ""): data.get("shown", "")}
+    if not shown or any(i not in figures or _shown_mark(figures[i].spec) != mark for i, mark in shown.items()):
+        return "UI-ADMIN-DATA-CHANGED", ""
+    chosen = []
+    for ident in shown:
+        record, figure = records[ident], figures[ident]
+        spec = figure.spec
+        if action == "change":
+            spec = _changed_spec(spec, data)
+            why = bf.refusal(spec, bf.Layer(found.build), found.say, found.words, found.values)
+            if why:
+                return why, ""
+        else:
+            if state == bf.APPROVED and figure.blocked:
+                return "UI-ADMIN-DATA-CHANGED", ""
+            if data.get("date") in figure.dates and data.get("date") != spec.date:
+                spec = dataclasses.replace(spec, date=data["date"], source=bf.ADMIN)
+        chosen += bf.decide([dataclasses.replace(record, spec=spec)], ident, state)
+    try:
+        kb.save_confirmations(found.store, bf.confirmations_of(chosen, found.build, by=admin))
+    except StoreRefusedError:
+        return "UI-ADMIN-DATA-CHANGED", ""
+    return "saved", ",".join(shown)
+
+
+def _data_body(ctx: AdminContext, request: Request, principal: str, ai: Any = None) -> str:
     """The open source review in simple words: each column with what it is now and what is proposed, each proposed binding, and
     one button. Names and tags only, never a value (hidden entries are left out by AdminKnowledge.review)."""
     source_state = ctx.sources.state() if ctx.sources is not None else {}
@@ -391,14 +546,18 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     listed = links + _columns_body(ctx, request, principal) + _complete_box(ctx, request)
     recommendation_details: list[str] = []
     details_count = len(review["columns"]) + len(review["bindings"]) + len(review["undecided"]) + len(ctx.knowledge.links()) + recommended
-    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal),
-                                    _all_box(ctx, request, recommendation_details))
+    figures, figures_wait = _figures_body(ctx, request, ai)
+    everything = _all_box(ctx, request, recommendation_details)
+    if figures_wait and not recommended:  # "nothing more is recommended" must not stand beside unconfirmed figures
+        everything = ""
+    head = "<h1>{}</h1>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), figures,
+                                      everything)
     details = '<details><summary>{}</summary>{}</details>'.format(
         _t(ctx, "UI-ADMIN-DETAILS", count=details_count), "".join(recommendation_details) + listed)
     doubtful = _doubtful(ctx, request, review)
     if not (review["open"] and (review["columns"] or review["bindings"])):
         waits = any(sum(columns_view.counts(entries)[:2]) for _, entries in ctx.knowledge.columns(principal)["tables"])
-        nothing = "" if asked or waits else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
+        nothing = "" if asked or waits or figures_wait else "<p>{}</p>".format(_t(ctx, "UI-ADMIN-DATA-NOTHING"))
         next_step = ("" if recommended else '<p><a class="button-link source-primary" href="/admin/setup/check">{}</a></p>'.format(
             _t(ctx, "UI-ADMIN-NEXT-CHECK")))
         if review["open"] and not recommended:  # nothing left to list, the proposal itself still waits for the Yes
@@ -657,11 +816,42 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         principal, token, _ = checked
         layer = await run_in_threadpool(_layer_body, ctx)
         # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
-        body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal)
+        ai = getattr(getattr(app.state, "layer_learner", None), "_ai", None)  # the chosen AI, as the learning asks it
+        body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal, ai)
         body += layer
         result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
+
+    async def figures_change(request: Request, action: str) -> Response:
+        checked = await guard(ctx, request, post=True)
+        if isinstance(checked, Response):
+            return checked
+        admin, token, data = checked
+        outcome, target = await run_in_threadpool(_decide_figures, ctx, admin, action, data)
+        if outcome != "saved":
+            if outcome.startswith("UI-"):
+                return refused(ctx, request, token, outcome, 409)
+            result = ctx.page('<p class="notice" role="alert">{}</p><p><a href="/admin/data#figures">{}</a></p>'.format(
+                _t(ctx, "BF-BAD-CHANGE", why=outcome), _t(ctx, "BF-HEADING")), 409)
+            ctx.keep_session(result, token)
+            return result
+        ctx.auth.audit_admin_action(admin, "figure_" + data.get("state", bf.APPROVED), target[:200])
+        if ctx.publish_state is not None:
+            ctx.publish_state.reopen("UI-PUBLISH-STEP-3")
+        return done(ctx, token, "/admin/data#figures")
+
+    @app.post("/admin/data/figures/decide")
+    async def admin_figure_decide(request: Request) -> Response:
+        return await figures_change(request, "decide")
+
+    @app.post("/admin/data/figures/all")
+    async def admin_figures_all(request: Request) -> Response:
+        return await figures_change(request, "all")
+
+    @app.post("/admin/data/figures/change")
+    async def admin_figure_change(request: Request) -> Response:
+        return await figures_change(request, "change")
 
     @app.post("/admin/data/confirm")
     async def admin_data_confirm(request: Request) -> Response:

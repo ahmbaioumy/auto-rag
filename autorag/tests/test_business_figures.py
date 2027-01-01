@@ -1,0 +1,281 @@
+"""figures1: ready business figures on a real Build of a small invented file, every expected number from SQL on that file.
+
+The AI is scripted: what is proved here is what the CODE accepts, refuses and calculates from a checked proposal.
+The names are invented and the code under test holds none of them."""
+
+from __future__ import annotations
+
+import contextlib
+import dataclasses
+import sqlite3
+import unittest
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+
+from autorag.engine import business_figures as bf
+from autorag.engine import generated_measures as gm
+from autorag.engine import knowledge_build as kb
+from autorag.tests import test_app3_rights as tr
+from autorag.tests import test_run_measures as rm
+from autorag.tests.test_build_publish import built  # noqa: F401 - the published layer of 24 monthly lists
+from autorag.ui.server import _text
+
+setUpModule = tr.setUpModule  # noqa: N816
+tearDownModule = tr.tearDownModule  # noqa: N816
+
+WORDS = ("total", "totals")
+LIMITS = {"max_parts": 6, "max_name": 80, "max_meaning": 300, "max_figures_per_list": 8, "max_definition_chars": 3000,
+          "sample_values": 4}
+DOCUMENT = ("company", "service level = in_time / (offered - short), ratio of sums.\nshort hang-ups are left out")
+
+
+def _db(path: Path) -> Path:
+    with sqlite3.connect(path) as conn:
+        conn.execute("CREATE TABLE slots (day DATE NOT NULL, slot TEXT NOT NULL, offered INTEGER NOT NULL, "
+                     "in_time INTEGER NOT NULL, short INTEGER NOT NULL, level_pct REAL NOT NULL)")
+        rows = []
+        for d in range(1, 32):
+            for n, offered in enumerate((1, 200, 7, 90)):  # very unequal half hours: a mean of percentages is wrong
+                in_time = offered // 2 if n != 1 else offered // 10
+                rows.append((f"2026-03-{d:02d}", f"{n:02d}:00", offered + d % 3, in_time, n % 2, 100.0 * in_time / offered))
+        conn.executemany("INSERT INTO slots VALUES (?,?,?,?,?,?)", rows)
+        conn.execute("CREATE TABLE plan_lines (day DATE NOT NULL, line_name TEXT NOT NULL, planned INTEGER NOT NULL)")
+        plan = []
+        for d in range(1, 32):
+            day = f"2026-03-{d:02d}"
+            plan += [(day, "Red", 10 + d), (day, "Blue", 20), (day, "TOTAL", 30 + d)]
+        conn.executemany("INSERT INTO plan_lines VALUES (?,?,?)", plan)
+        conn.execute("CREATE TABLE jobs (job_id INTEGER PRIMARY KEY, opened DATE NOT NULL, hours INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO jobs VALUES (?,?,?)",
+                         [(i, f"2026-03-{(i % 31) + 1:02d}", i % 5 + 1) for i in range(1, 121)])
+    return path
+
+
+class _World(rm._World):  # noqa: SLF001 - the same real Build and engine parts, another file
+    def __init__(self, case: unittest.TestCase) -> None:
+        original = rm._db  # noqa: SLF001
+        rm._db = _db  # noqa: SLF001
+        try:
+            super().__init__(case)
+        finally:
+            rm._db = original  # noqa: SLF001
+        self.hidden = ()
+        self.build()
+
+    def read(self, statement: str) -> tuple[list[str], list[tuple]]:
+        with contextlib.closing(sqlite3.connect(self.db)) as conn:
+            cursor = conn.execute(statement)
+            return [d[0] for d in cursor.description], cursor.fetchall()
+
+    def values(self, table: str, column: str) -> list[str]:
+        return [str(r[0]) for r in self.read(f'SELECT DISTINCT "{column}" FROM "{table}" ORDER BY 1 LIMIT 50')[1]]
+
+    def say(self, key: str, **values: Any) -> str:
+        return _text(self.svc, key, **values)
+
+
+def _figure(name: str, table: str, kind: str, add=(), subtract=(), over=(), over_less=(), unit="number", leave=("", ""),
+            quote="") -> dict[str, Any]:
+    return {"name": name, "meaning": name, "kind": kind, "add": list(add), "subtract": list(subtract),
+            "divide_by_add": list(over), "divide_by_subtract": list(over_less), "unit": unit, "date": "",
+            "leave_out_column": leave[0], "leave_out_value": leave[1], "company_definition": quote}
+
+
+REPLIES = {
+    "slots": [_figure("Service level", "slots", "ratio", ["in_time"], (), ["offered"], ["short"], "percent",
+                      quote="service level = in_time / (offered - short)"),
+              _figure("Number of calls", "slots", "rows"),
+              _figure("Average stored level", "slots", "average", ["level_pct"], unit="percent")],
+    "plan_lines": [_figure("Planned work", "plan_lines", "total", ["planned"], leave=("line_name", "TOTAL"))],
+    "jobs": [_figure("Jobs", "jobs", "rows"), _figure("Hours", "jobs", "total", ["hours"], unit="hours")],
+}
+
+
+def _proposed(world: _World) -> tuple[Any, list[bf.Record], dict[str, bf.ApprovedFigure]]:
+    build = world.model()
+    asked: list[str] = []
+
+    def ask(table: str, schema: Any, text: str) -> dict[str, Any]:
+        asked.append(text)
+        return {"figures": REPLIES.get(table, [])}
+
+    specs = bf.propose(build, [DOCUMENT], ask, world.say, limits=LIMITS, total_words=WORDS, values=world.values)
+    records = bf.merge([], specs)
+    figures = bf.compile_figures(build, records, world.say, total_words=WORDS, values=world.values)
+    return build, records, {f.name: f for f in figures}
+
+
+def _approve(world: _World, names: list[str]) -> tuple[Any, list[bf.Record]]:
+    build, records, figures = _proposed(world)
+    chosen = [r for name in names for r in bf.decide(records, figures[name].id, bf.APPROVED)]
+    kb.save_confirmations(world.store, bf.confirmations_of(chosen, build, by="admin"))
+    return world.model(), bf.stored_records(world.store)
+
+
+class Figures(unittest.TestCase):
+    def test_unequal_half_hours_give_the_ratio_of_sums(self) -> None:
+        world = _World(self)
+        build, _records, figures = _proposed(world)
+        level = figures["Service level"]
+        self.assertEqual((level.blocked, level.question), ("", ""))  # the company's own words say so
+        self.assertEqual(level.spec.source, "document:company")
+        shown, month = bf.example_value(level, build, world.read)
+        true = world.sql("SELECT 100.0 * SUM(in_time) / (SUM(offered) - SUM(short)) FROM slots")
+        mean = world.sql("SELECT AVG(100.0 * in_time / (offered - short)) FROM slots WHERE offered > short")
+        self.assertEqual(month, "2026-03")
+        self.assertAlmostEqual(Decimal(shown.replace(" %", "")), true, delta=Decimal("0.01"))
+        self.assertGreater(abs(true - mean), 1)
+        self.assertIn("level_pct", figures["Average stored level"].spec.add)
+        self.assertTrue(figures["Average stored level"].blocked)  # never a mean of stored percentages
+
+    def test_a_total_line_is_not_counted_twice(self) -> None:
+        world = _World(self)
+        build, _records, figures = _proposed(world)
+        plan = figures["Planned work"]
+        self.assertEqual(plan.blocked, "")
+        self.assertIn(("line_name", "TOTAL"), plan.spec.leave_out)
+        shown, _month = bf.example_value(plan, build, world.read)
+        true = world.sql("SELECT SUM(planned) FROM plan_lines WHERE line_name <> 'TOTAL'")
+        self.assertEqual(Decimal(shown.replace(",", "")), true)
+
+    def test_lines_without_an_own_number_are_never_counted_as_things(self) -> None:
+        world = _World(self)
+        _build, _records, figures = _proposed(world)
+        calls = figures["Number of calls"]
+        self.assertTrue(calls.blocked)
+        self.assertIsNone(calls.metric)
+        self.assertEqual(calls.state, bf.WAITING)  # listed with its reason, not silently dropped
+        jobs = figures["Jobs"]
+        self.assertEqual(jobs.blocked, "")
+        self.assertTrue(jobs.question)  # one line = one job: only the admin says so
+        self.assertEqual(jobs.state, bf.WAITING)
+
+    def test_a_confirmed_figure_is_stored_and_a_changed_column_closes_only_it(self) -> None:
+        world = _World(self)
+        build, records = _approve(world, ["Service level", "Hours"])
+        figures = {f.name: f for f in bf.compile_figures(build, records, world.say, total_words=WORDS)}
+        self.assertEqual({n: f.state for n, f in figures.items()}, {"Service level": bf.APPROVED, "Hours": bf.APPROVED})
+        self.assertEqual(figures["Hours"].version, 1)
+        # the column of one figure is another column now
+        changed = [dataclasses.replace(r, marks=tuple((p, "text" if p == "jobs.hours" else k) for p, k in r.marks))
+                   for r in records]
+        figures = {f.name: f for f in bf.compile_figures(build, changed, world.say, total_words=WORDS)}
+        self.assertEqual((figures["Hours"].state, figures["Service level"].state), (bf.WAITING, bf.APPROVED))
+        self.assertIn("hours", figures["Hours"].question)
+
+    def test_only_who_may_see_every_column_gets_the_figure(self) -> None:
+        world = _World(self)
+        _approve(world, ["Service level"])
+
+        class Knowledge:
+            store = world.store
+
+            def __init__(self, hidden: str) -> None:
+                self.hidden = hidden
+
+            def _build(self) -> Any:
+                return world.model()
+
+            def _may_see(self, principal: str, path: str) -> bool:
+                return principal == "ann" and not path.endswith(self.hidden)
+
+        self.assertEqual([f.name for f in bf.figures_for(Knowledge("nothing"), "ann", world.say)], ["Service level"])
+        self.assertEqual(bf.figures_for(Knowledge("/short"), "ann", world.say), [])
+        self.assertEqual(bf.figures_for(Knowledge("nothing"), "bob", world.say), [])
+
+    def test_the_admins_yes_also_opens_the_columns_it_rests_on(self) -> None:
+        world = _World(self)
+        build, _records = _approve(world, ["Service level"])
+        decided = {p.subject: p.decision for p in gm.list_proposals(build) if p.decision}
+        self.assertEqual(decided, {"slots.in_time": gm.SUM, "slots.offered": gm.SUM, "slots.short": gm.SUM})
+
+    def test_a_definition_naming_other_columns_does_not_carry_a_figure(self) -> None:
+        self.assertEqual(bf.source_of("service level = in_time / (offered - short)", ("in_time", "offered"), [DOCUMENT],
+                                      ("in_time", "offered", "short")), bf.AI)
+        self.assertEqual(bf.source_of("not in the document", ("in_time",), [DOCUMENT], ("in_time",)), bf.AI)
+
+
+def test_twenty_four_monthly_lists_are_one_figure(built) -> None:  # noqa: F811
+    store, source = built["store"], built["source"]
+    hidden = kb.read_hidden_names(store, store.active_generation())
+    from autorag.engine import layer_publish
+
+    svc = built["svc"]
+    prepared = layer_publish.LayerSettings(svc, source.source_id, lambda: store.gen_dir(store.active_generation()) / "topic.sqlite")
+    build = gm.current_build(store, source.source_id, config_service=prepared, pack={}, hidden_names=hidden)
+    say = lambda key, **values: _text(svc, key, **values)  # noqa: E731
+    layer = bf.Layer(build)
+    named = [(t, c) for t in layer.table_names() for c in layer.columns.get(t, {}) if c.endswith("talk_seconds")]
+    assert len(named) == 1, named  # the 24 lists are one table of the layer
+    table, column = named[0]
+    spec = bf.Spec("Talk time", "Talk time", bf.TOTAL, table, add=(column,))
+    figure, = bf.compile_figures(build, bf.merge([], [spec]), say)
+    assert figure.blocked == "" and figure.metric is not None
+
+    def read(statement: str):
+        with contextlib.closing(sqlite3.connect(store.gen_dir(store.active_generation()) / "topic.sqlite")) as conn:
+            cursor = conn.execute(statement)
+            return [d[0] for d in cursor.description], cursor.fetchall()
+
+    shown, month = bf.example_value(figure, build, read)
+    total = 0
+    for path in built["databases"].values():
+        with contextlib.closing(sqlite3.connect(path)) as conn:
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'calls_%'"):
+                total += conn.execute(f"SELECT COALESCE(SUM(talk_seconds), 0) FROM {name} WHERE substr(call_date,1,7)=?",
+                                      (month,)).fetchone()[0]
+    assert month and Decimal(shown.replace(",", "")) == total
+
+
+def test_the_page_lists_the_ais_figures_and_one_click_confirms_the_sure_ones(built, tmp_path) -> None:  # noqa: F811
+    """The Confirm data page on the published layer: the AI's proposal arrives, "tick all" stores the figures in the layer."""
+    import html
+    import re
+    import time
+    from types import SimpleNamespace
+
+    from autorag.engine import layer_publish
+    from autorag.ui import admin_pages
+
+    store, source, svc = built["store"], built["source"], built["svc"]
+    prepared = layer_publish.LayerSettings(svc, source.source_id,
+                                           lambda: store.gen_dir(store.active_generation()) / "topic.sqlite")
+
+    def build() -> Any:
+        return gm.current_build(store, source.source_id, config_service=prepared, pack={},
+                                hidden_names=kb.read_hidden_names(store, store.active_generation()))
+
+    ctx = SimpleNamespace(config=prepared, sources=SimpleNamespace(data_root=built["data"]),
+                          knowledge=SimpleNamespace(store=store, _build=build))
+    request = SimpleNamespace(cookies={"csrf": "x"})
+    layer = bf.Layer(build())
+    table = next(t for t in layer.table_names() if any(c.endswith("talk_seconds") for c in layer.columns.get(t, {})))
+    column = next(c for c in layer.columns[table] if c.endswith("talk_seconds"))
+
+    class Ai:
+        gave_way = 0
+
+        def ready_adapter(self) -> Any:
+            return self
+
+        def learn_form(self, text: str, **_more: Any) -> dict[str, Any]:
+            return {"figures": [_figure("Talk time", table, "total", [column], unit="seconds")]
+                    if column in text else []}
+
+    until = time.monotonic() + 300
+    while True:
+        body, waiting = admin_pages._figures_body(ctx, request, Ai())  # noqa: SLF001
+        if 'http-equiv="refresh"' not in body:
+            break
+        assert time.monotonic() < until, body
+        time.sleep(1)
+    assert waiting and "Talk time" in body
+    form = re.search(r'action="/admin/data/figures/all">(.*?)</form>', body, re.S).group(1)
+    sent = {k: html.unescape(v) for k, v in re.findall(r'name="([^"]+)" value="([^"]*)"', form)}
+    assert sent["state"] == "approved"
+    outcome, _ = admin_pages._decide_figures(ctx, "admin", "all", sent)  # noqa: SLF001
+    assert outcome == "saved"
+    stored = {r.ident: r.state for r in bf.stored_records(store)}
+    assert {stored[k[2:]] for k in sent if k.startswith("i:")} == {bf.APPROVED}
+    assert admin_pages._decide_figures(ctx, "admin", "all", {**sent, "i:bf_none": "x"})[0] != "saved"  # noqa: SLF001
