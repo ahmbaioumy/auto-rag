@@ -357,26 +357,29 @@ def build_app(company: str, path: Path) -> tuple[Any, Any, str]:
     database = A.Database(company, path)
     cat_world.confirm(database.bench.w, everything=True)
     if company == "contact":
-        admin_decisions(database.bench.w)
+        admin_decisions(database)
+        cat_world.confirm(database.bench.w, everything=True)  # the links of the tables that are open now
     database.bench.reload()
     database.prepare(None)
     layer, cards = B.layer_of(database)
     return database, layer, cards
 
 
-def admin_decisions(world: Any) -> None:
-    """What the walk's admin chooses on the data page beside the recommended choices: queue and team names are no persons."""
+def admin_decisions(database: Any) -> None:
+    """What the walk's admin chooses beside the recommended choices (queue and team names are no persons), through the
+    data page's own function: it first lifts the hiding "few values" of such a column."""
+    from autorag import app_main
     from autorag.engine import generated_measures as gm
 
-    done = []
+    world = database.bench.w
+    page = app_main.AdminKnowledge(world.store, database.bench.src, world.svc)
     for proposal in gm.list_proposals(world.model()):
         column = proposal.column
         want = "sum" if column in ADDED else "avg" if column in AVERAGED else "use" if column in NOT_PRIVATE else ""
-        if not want or proposal.decision == want or want not in proposal.allowed:
+        if not want or proposal.decision == want:
             continue
-        gm.confirm_one(world.store, world.model(), proposal.subject, want, by="admin")
-        done.append(f"{proposal.subject}={want}")
-    print("ADMIN " + " ".join(done), flush=True)
+        got = page.choose(proposal.subject, want, by="admin", name="", words=(), time_column="")
+        print(f"ADMIN {proposal.subject} ({proposal.kind}) -> {want}: {got}", flush=True)
 
 
 def exported_layer(database: Any) -> list[dict]:
