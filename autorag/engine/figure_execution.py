@@ -431,7 +431,7 @@ class _Run:
         if lines is None:
             return 0, None, None, 0, frozenset()
         valued = (self.days_of(replace(prepared, filled=columns)) or {}) if columns else lines
-        months = {day[:7] for day in lines} - {day[:7] for day in valued}
+        months = {day.rpartition("-")[0] for day in lines} - {day.rpartition("-")[0] for day in valued}  # "2024-02-15": "2024-02"
         return (len(valued), _dt.date.fromisoformat(min(lines)), _dt.date.fromisoformat(max(lines)),
                 sum(lines.values()) - sum(valued.values()), frozenset(months))
 
