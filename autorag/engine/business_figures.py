@@ -199,6 +199,8 @@ def plain_words(spec: Spec, layer: Layer, say: Say) -> str:
             text = say("BF-LESS", left=text, right=_text_of(layer, spec.table, column))
         return say("BF-BRACKET", inner=text) if len(add) + len(subtract) > 1 and spec.kind == RATIO else text
 
+    if spec.kind != ROWS and not spec.columns:
+        return say("BF-CANNOT")
     if spec.kind == ROWS:
         text = say("BF-CALC-ROWS", one=layer.one(spec.table))
     elif spec.kind == RATIO:
@@ -354,14 +356,15 @@ def question_of(spec: Spec, layer: Layer, say: Say) -> str:
     dated = layer.date_columns(spec.table)
     if len(dated) > 1 and spec.date != layer.usual_date(spec.table):
         return say("BF-ASK-DATE", date=_text_of(layer, spec.table, spec.date or dated[0]))
-    if spec.kind in (RATIO, AVERAGE) and not spec.source.startswith(_DOCUMENT) and spec.source != ADMIN:
+    # what is more than a plain total, and no company document or admin says it, is not something the app is sure of
+    if spec.kind in (RATIO, AVERAGE, DIFFERENT) and not spec.source.startswith(_DOCUMENT) and spec.source != ADMIN:
         return say("BF-ASK-DEFINITION")
     if spec.kind == TOTAL and not spec.source.startswith(_DOCUMENT) and spec.source != ADMIN:
         if len(spec.columns) > 1:
             return say("BF-ASK-DEFINITION")
         proposal = layer.proposals.get(f"{spec.table}.{spec.add[0]}")
         if proposal is not None and proposal.certainty != gm.CLEAR and not proposal.decision:
-            return proposal.reason
+            return say("BF-ASK-MEANING", column=_text_of(layer, spec.table, spec.add[0]))
     return ""
 
 
@@ -435,23 +438,24 @@ def example_value(figure: ApprovedFigure, build: Any, read: Read) -> tuple[str, 
         return "", ""
     spec = figure.spec
     model = model_for(build, (spec,))
-    period, first = None, None
+    period = None
     try:
         if spec.date:
+            dated = 'SELECT {{}}("{0}") FROM "{1}"'.format(spec.date, spec.table.replace(".", '"."'))
             _, rows = read('SELECT MIN("{0}"), MAX("{0}") FROM "{1}"'.format(spec.date, spec.table.replace(".", '"."')))
             if rows and rows[0][0] is not None:
-                period, first = latest_full_month(rows[0][0], rows[0][1]), str(rows[0][0])[:10]
-        while True:
-            built = mb.build(figure.metric, model, period=period)
-            if not built.decision.allowed:
-                return "", ""
-            names, rows = read(built.decision.sql("sqlite"))
-            at = list(names).index(mg.VALUE_COLUMN) if mg.VALUE_COLUMN in names else len(names) - 1
-            value = rows[0][at] if len(rows) == 1 else None
-            if value is not None or period is None or period[0].isoformat() <= first:
-                break
-            # a month without one line: the month before it
-            period = ((period[0] - dt.timedelta(days=1)).replace(day=1), period[0])
+                period = latest_full_month(rows[0][0], rows[0][1])
+            if period:  # a month without one line is no example: the month of the last line up to that one
+                _, rows = read(dated.format("MAX") + """ WHERE "{}" < '{}'""".format(spec.date, period[1].isoformat()))
+                if rows and rows[0][0] is not None:
+                    start = dt.date.fromisoformat(str(rows[0][0])[:10]).replace(day=1)
+                    period = start, start + dt.timedelta(days=calendar.monthrange(start.year, start.month)[1])
+        built = mb.build(figure.metric, model, period=period)
+        if not built.decision.allowed:
+            return "", ""
+        names, rows = read(built.decision.sql("sqlite"))
+        at = list(names).index(mg.VALUE_COLUMN) if mg.VALUE_COLUMN in names else len(names) - 1
+        value = rows[0][at] if len(rows) == 1 else None
     except Exception as exc:  # noqa: BLE001 - an example is never needed to confirm
         _LOG.warning("business_figures_no_example kind=%s", type(exc).__name__)
         return "", ""
@@ -569,6 +573,8 @@ def from_reply(reply: Any, layer: Layer, table: str, documents: Sequence[tuple[s
                         str(item.get("company_definition") or "").strip())
         except (KeyError, TypeError):
             continue
+        if " " not in name:
+            name = " ".join(name.split("_")).strip()  # a model's column-like name, in words
         if not name or kind not in KINDS:
             continue
         if kind == ROWS:
