@@ -315,7 +315,8 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
         t("UI-SOURCE-SQL-LOCKED"), t("UI-SOURCE-SQL-SWITCH-LINK")) if locked and kind != "sql_server" and any(
         str(item.get("dialect") or "") == "sql_server" for item in connections) else ""
     # the connect area: folded away behind "Add" or "Change" once a connection exists
-    choice_rows = (("database", "UI-SOURCE-KIND-DATABASE"), ("excel", "UI-SOURCE-KIND-EXCEL")) if not kind else (
+    choice_rows = (("sqlite", "UI-SOURCE-KIND-SQLITE"), ("database", "UI-SOURCE-KIND-DATABASE"),
+                   ("excel", "UI-SOURCE-KIND-EXCEL")) if not kind else (
         ("sql_server", "UI-SOURCE-KIND-SQL"), ("sqlite", "UI-SOURCE-KIND-SQLITE")) if kind == "database" else ()
     choices = " ".join('<a class="button-link secondary" href="/admin/sources?kind={}{}#connect"{}>{}</a>'.format(
         name, "&edit=" + escape(quote_plus(edit_id)) if edit_id else "", ' aria-current="true"' if name == kind else "", t(label))
@@ -390,15 +391,19 @@ def build_page(connections: Sequence[Mapping[str, Any]], tables: Sequence[Mappin
              '<button>{}</button></form>'.format(
                  csrf, escape(pdf_folder), pdf_rows or t("UI-SOURCE-PDF-EMPTY"), t("UI-SOURCE-PDF-SAVE"))
              if pdf_folder else "")
+    # the documents on the same page as the tables, until a folder is saved; every PDF in it is read
+    documents = "" if pdf_folder else (
+        '<label for="documents-folder">{}</label><input id="documents-folder" name="pdf_folder" type="text" value="">'
+        '<p>{}</p>').format(t("UI-SOURCE-DOCUMENTS-FOLDER"), t("UI-SOURCE-DOCUMENTS-HELP"))
     choose = ("<p>{}</p>".format(t("UI-SOURCE-TABLES-NEED-CONNECTION")) if not connections else (
         '<form method="get" action="/admin/sources">'
         '<label for="table-connection">{}</label><select id="table-connection" name="connection">{}</select>'
         '<label for="table-search">{}</label><input id="table-search" name="search" type="search" value="{}">{}'
         '<button class="secondary">{}</button></form><p>{}</p><form method="post" action="/admin/sources/choice">{}'
-        '<input type="hidden" name="id" value="{}">{}<button class="source-primary">{}</button></form>{} {} {} {}{}').format(
+        '<input type="hidden" name="id" value="{}">{}{}<button class="source-primary">{}</button></form>{} {} {} {}{}').format(
             t("UI-SOURCE-CONNECTION-TO-USE"), connection_options, t("UI-SOURCE-SEARCH"),
             escape(search), edit_field, t("UI-SOURCE-SEARCH-BUTTON"), choice_count, csrf, escape(selected_connection), table_rows,
-            t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
+            documents, t("UI-SOURCE-SAVE-TABLES"), next_prev, next_link, select_all, select_none,
             '<p role="alert">{}</p>'.format(t("MSG-REP-CLI-locked" if state.get("table_error") == "MSG-REP-CLI-locked"
                                               else "UI-SOURCE-TABLES-FAILED")) if state.get("table_error") else ""))
     if connections and not (add or kind or edit_id):

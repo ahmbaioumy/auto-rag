@@ -555,7 +555,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             if ctx.publish_state is not None and (not unchanged or not answers_were_on):
                 ctx.publish_state.reopen("UI-PUBLISH-STEP-1")
             ctx.auth.audit_admin_action(admin, "ai_settings", "answers_questions")
-            return done(ctx, token, "/admin/model")
+            # in the first setup the next step comes by itself
+            first = ctx.sources is not None and not ctx.sources._connections()  # noqa: SLF001
+            return done(ctx, token, "/admin/sources" if first else "/admin/model")
         ctx.auth.audit_admin_action(admin, "model_test_failed", "configured_model")
         result = ctx.page(await model_body(ctx, request), 400)
         ctx.keep_session(result, token)

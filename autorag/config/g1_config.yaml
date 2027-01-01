@@ -3035,7 +3035,7 @@ business_figures:
 
 # Which Build the sources page starts. false: the Build in use until acceptance. true: the new Build (questions; nothing is published).
 build_route:
-  new_build: false
+  new_build: true
   journal_file: build_journal.sqlite
   registry_file: build_ids.sqlite
   copy_file: build_copy.sqlite          # every row of the chosen tables, without the hidden columns

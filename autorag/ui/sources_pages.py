@@ -1706,11 +1706,22 @@ def register(app: FastAPI, ctx: AdminContext, controller: SourcesController | No
             visible = [key.removeprefix("visible:") for key in data if key.startswith("visible:")]
             chosen = [key.removeprefix("chosen:") for key, value in data.items()
                       if key.startswith("chosen:") and value == "1"]
+            folder = str(data.get("pdf_folder") or "").strip()
+            # the documents asked for on the same page: looked at first, so a wrong folder saves nothing
+            documents = await run_in_threadpool(controller.preview_pdf_folder, folder) if folder else None
             await run_in_threadpool(controller.save_visible_choice, data.get("id", ""), visible, chosen)
+            if documents is not None:
+                names = [str(item["name"]) for item in documents["files"]]
+                await run_in_threadpool(controller.save_pdf_selection, documents["folder"], names)
         except Exception as exc:
             return failure(request, token, admin, "source_choice_failed", exc)
         ctx.auth.audit_admin_action(admin, "source_tables", str(data.get("id") or ""))
-        return done(ctx, token, "/admin/sources")
+        if documents is not None:
+            ctx.auth.audit_admin_action(admin, "source_pdfs", str(len(documents["files"])))
+        # in the first setup the next step comes by itself
+        first = ctx.config.engine_setting("build_route", "new_build") and controller.store is not None \
+            and controller.store.active_generation() is None
+        return done(ctx, token, "/admin/data" if first else "/admin/sources")
 
     @app.post("/admin/sources/pdfs")
     async def sources_pdfs(request: Request) -> Response:
