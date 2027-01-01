@@ -248,6 +248,20 @@ def _open_at(layer: dict) -> str:
     return build_review_view.PATH if layer.get("status") == "waiting" else ""
 
 
+def _source_reads(ctx: AdminContext, reads: Any) -> str:
+    """Every source of the published layer: when it was last read and what came of it."""
+    lines = []
+    for one in reads:
+        if one["kind"] == "database":  # a workbook is named by its file, a database by the admin's name for it
+            name = _escape(one["name"]) if one["name"] else _source(ctx, one["id"])
+        else:
+            name = _escape(one["name"])
+        at = _date_time(ctx, one["read_at"]) if one["read_at"] else _escape(_text(ctx.config, "UI-ADMIN-UPDATE-UNKNOWN-TIME"))
+        lines.append("<li><strong>{}</strong> {}</li>".format(
+            name, _t(ctx, "UI-UPDATE-READ-" + one["result"].upper().replace("_", "-"), at=unescape(at))))
+    return "<h3>{}</h3><ul>{}</ul>".format(_t(ctx, "UI-UPDATE-SOURCES"), "".join(lines)) if lines else ""
+
+
 def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> str:
     """What the daily update of the published layer did last, its one sentence, and the question about rows that are gone."""
     def at(key: str) -> str:
@@ -269,6 +283,7 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
         out += '<p class="error-card">{}</p>'.format(_t(ctx, error["key"], **error.get("values", {})))
     if status in ("waiting", "ready") or layer.get("open_questions"):  # published, and the new still waits
         out += '<p><a href="{}">{}</a></p>'.format(build_review_view.PATH, _t(ctx, "UI-UPDATE-WAITING-LINK"))
+    out += _source_reads(ctx, layer.get("source_reads") or ())
     if layer.get("question"):
         choices = '<option value="" selected>{}</option>'.format(_t(ctx, "UI-UPDATE-ANSWER-PROMPT")) + "".join('<option value="{}">{}</option>'.format(
             choice, _t(ctx, "UI-UPDATE-ANSWER-" + choice.upper())) for choice in ("deleted", "kept"))
@@ -282,7 +297,8 @@ def _layer_part(ctx: AdminContext, request: Request, layer: dict, csrf: str) -> 
 
 
 async def update_body(ctx: AdminContext, request: Request, admin: str = "") -> str:
-    layer = bool(getattr(ctx.update, "layer_id", str)()) and bool(ctx.config.load().get("sources.sql_connections"))
+    layer = bool(getattr(ctx.update, "layer_id", str)()) and (bool(ctx.config.load().get("sources.sql_connections"))
+                                                              or ctx.update.layer.has_inputs())
     if ctx.update is None or (ctx.update.source is None and not layer):
         return "<h1>{}</h1>{}<p>{}</p>".format(_t(ctx, "UI-ADMIN-UPDATE"), _pdf_notice(ctx), _t(ctx, "UI-ADMIN-UPDATE-NO-SOURCE"))
     snapshot = await run_in_threadpool(ctx.update.snapshot)

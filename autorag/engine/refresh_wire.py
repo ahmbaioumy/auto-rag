@@ -25,12 +25,14 @@ from autorag.engine import build_layer as layer
 from autorag.engine import build_run
 from autorag.engine import private_codes
 from autorag.engine import total_lines
+from autorag.engine import web_package_adapter
 from autorag.engine.build_contract import Question
 from autorag.engine.build_journal import BuildJournal
 from autorag.engine.build_questions import question_states
 from autorag.engine.build_runner import ModelFailure
 from autorag.engine.copy_writer import CopyWriteError
 from autorag.engine.model_adapter import CancelToken
+from autorag.engine.sensitive import build_policy
 
 _LOG = logging.getLogger(__name__)
 
@@ -103,6 +105,9 @@ def remember_published(data_root: Path, svc: Any, approved: Sequence[Any], *, st
             if date in of:
                 found["date"][member.table_id] = of[date]
     found["confirmed"] = sorted(confirmed_things(approved))
+    run_file = build_run.file_of(root, svc, "run_file")  # what the published layer was made of besides the databases
+    record = json.loads(run_file.read_text(encoding="utf-8")) if run_file.is_file() else {}
+    found.update({key: record[key] for key in ("files", "web", "unread") if key in record})
     _write_json(pending / BASE_INFO, found)
     still_open = _remember_answers(root, pending, svc, approved)
     revision = uuid.uuid4().hex
@@ -711,17 +716,19 @@ def _file_marks(files: Sequence[Path]) -> list[list[str]]:
 def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[Any]], adapter: Any,
                  publish: Callable[[str], None], cancelled: Callable[[], bool], files: Sequence[Path] = (),
                  config: Any = None, audit: Any = None, actor: str = "update",
-                 today: dt.date | None = None) -> Update:
-    """`sources`: () -> the configured sources; `publish`: what the Publish button does. Never raises for a source, a
-    Stop or a full disk: the result says it, and the published layer goes on answering."""
+                 today: dt.date | None = None, addresses: Sequence[str] = (), web: Any = None) -> Update:
+    """`sources`: () -> the configured sources; `publish`: what the Publish button does. `addresses`: the web addresses
+    the admin approved; `web`: their reader, None while web reading is off. Never raises for a source, a Stop or a full
+    disk: the result says it, and the published layer goes on answering."""
     root, today = Path(data_root), today or dt.date.today()
     last_status = read_state(root).get("status")
+    reads: dict[tuple[str, str], dict[str, str]] = {}  # (kind, id) -> what this run did with that source
     try:
         recover_published(root, svc)
         last_status = read_state(root).get("status")
         _save(root, status="running", last_run_at=_now(), error=None)
         made = _update(root, svc, sources, adapter, publish, cancelled, tuple(map(Path, files)), config, audit, actor,
-                       today, last_status)
+                       today, last_status, tuple(addresses), web, reads)
     except UpdateStopped as stop:
         if stop.result == "question":
             _save(root, asked=stop.asked, answer="")
@@ -742,6 +749,8 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
                    Path(at.tb_frame.f_code.co_filename).name, at.tb_lineno)
         made = Update("stopped" if cancelled() else "failed",
                       "UI-UPDATE-STOPPED" if cancelled() else "UI-UPDATE-FAILED")
+    if reads:
+        _keep_reads(root, reads)
     if made.result not in ("published", "unchanged"):
         base = root / BASE
         if made.result == "question" and base.is_file():  # the question pages go on with the published data
@@ -750,6 +759,36 @@ def update_layer(data_root: Path, *, svc: Any, sources: Callable[[], Sequence[An
               ("waiting", "ready") or (root / PENDING).is_dir() else {}, error={"key": made.key, "values": dict(made.values)} if made.key else None,
               question=({"key": made.key, "values": dict(made.values)} if made.result == "question" else None))
     return made
+
+
+def _note(reads: dict, kind: str, ident: str, name: str, result: str, read_at: str = "") -> None:
+    reads[kind, ident] = {"kind": kind, "id": ident, "name": name, "result": result, "read_at": read_at}
+
+
+def _keep_reads(root: Path, reads: Mapping[tuple[str, str], Mapping[str, str]]) -> None:
+    """Per source: when it was last read and with what result. A source not read now keeps its last date."""
+    before = {(r["kind"], r["id"]): r for r in read_state(root).get("source_reads") or ()}
+    _save(root, source_reads=[{**r, "read_at": r["read_at"] or before.get(key, {}).get("read_at", "")}
+                              for key, r in reads.items()])
+
+
+def _file_name(source: Any) -> str:
+    """The file a workbook source was made from, else ""."""
+    held = getattr(source, "workbook", dict)() or {}
+    return Path(str(held.get("original_path") or held.get("file_name") or "")).name
+
+
+def _workbooks_read(chosen: Mapping[str, Any], reads: dict) -> None:
+    """A workbook whose file is missing, locked, damaged or laid out differently still holds its last rows: the update
+    must not call that read."""
+    bad = []
+    for ident, source in chosen.items():
+        held = getattr(source, "workbook", dict)() or {}
+        if held and str(held.get("status") or "") not in ("", "current", "one_time", "refreshing"):
+            bad.append(_file_name(source) or ident)
+            _note(reads, "database", ident, _file_name(source), "failed")
+    if bad:
+        raise UpdateStopped("failed", "UI-UPDATE-FILE-FAILED", file=", ".join(bad))
 
 
 def _with_declared_keys(info: Mapping[str, Any], packages: Sequence[Any]) -> dict[str, Any]:
@@ -761,7 +800,7 @@ def _with_declared_keys(info: Mapping[str, Any], packages: Sequence[Any]) -> dic
 
 def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter: Any, publish: Callable[[str], None],
             cancelled: Callable[[], bool], files: tuple[Path, ...], config: Any, audit: Any, actor: str,
-            today: dt.date, last_status: str | None) -> Update:
+            today: dt.date, last_status: str | None, addresses: tuple[str, ...], web: Any, reads: dict) -> Update:
     copy, base = build_run.file_of(root, svc, "copy_file"), root / BASE
     run_file = build_run.file_of(root, svc, "run_file")
     if not run_file.is_file() or not copy.is_file():
@@ -775,9 +814,37 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         info = {}
     config = config if config is not None else svc.load()
     chosen = {s.source_id: s for s in sources()}
-    lost = sorted(set(last_run.get("sources") or ()) - set(chosen))
-    if lost or not chosen:
+    # web pages: the update reads those the published layer holds; another address comes with the next Build
+    published_web = info.get("web", last_run.get("web"))
+    held_web = any(str(s).startswith("web-") for s in last_run.get("sources") or ())
+    if published_web is not None:
+        approved = {web_package_adapter.address_key(a): a for a in addresses}
+        removed = sorted({page[3] for page in published_web if page[0] not in approved})
+        if removed:
+            raise UpdateStopped("failed", "UI-UPDATE-WEB-REMOVED", page=", ".join(removed))
+        addresses = tuple(approved[k] for k in approved if k in {page[0] for page in published_web})
+    elif not held_web:
+        addresses = ()
+    for ident, source in chosen.items():
+        _note(reads, "database", ident, _file_name(source), "not_reached")
+    for path in files:
+        _note(reads, "file", path.name, path.name, "not_reached")
+    policy = build_policy(config, svc)
+    for address in addresses:
+        _note(reads, "web", web_package_adapter.address_key(address),
+              web_package_adapter.shown_address(address, policy), "not_reached")
+    lost = sorted(s for s in set(last_run.get("sources") or ()) - set(chosen) if not str(s).startswith("web-"))
+    if lost or not (chosen or files or addresses):
         raise UpdateStopped("failed", "UI-UPDATE-SOURCE-FAILED", source=", ".join(lost) or "-")
+    marks, unreadable = [], []
+    for path in files:  # before anything is read: a file that is gone or held by another program is named
+        try:
+            marks += _file_marks((path,))
+        except OSError:
+            unreadable.append(path.name)
+            _note(reads, "file", path.name, path.name, "failed")
+    if unreadable:
+        raise UpdateStopped("failed", "UI-UPDATE-FILE-FAILED", file=", ".join(unreadable))
     for ident, source in chosen.items():
         if cancelled():
             raise UpdateStopped("stopped", "UI-UPDATE-STOPPED")
@@ -792,6 +859,8 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
             _LOG.warning("update_source_not_read err=%s", type(failure).__name__)
             reachable = False
         if not reachable:
+            _note(reads, "database", ident, _file_name(source), "failed")
+            _workbooks_read({ident: source}, reads)
             raise UpdateStopped("failed", "UI-UPDATE-SOURCE-FAILED", source=ident)
     journal = BuildJournal(build_run.file_of(root, svc, "journal_file"))
     before, packages_before = answered_before(journal), build_run.load_packages(root, svc)
@@ -799,7 +868,45 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
     found: dict[str, Any] = {"read": (), "changed": []}
     state = read_state(root)
 
+    published_files = {name: mark for name, mark in info.get("files", last_run.get("files", []))}
+
+    def on_documents(unread: Sequence[str]) -> None:
+        damaged = sorted(n for n in unread if ": " not in n and n not in info.get("unread", ()))
+        for name in damaged:  # "name: ..." is a page of a scan that could not be read, not a lost file
+            _note(reads, "file", name, name, "failed")
+        if damaged:
+            raise UpdateStopped("failed", "UI-UPDATE-FILE-FAILED", file=", ".join(damaged))
+
+    def note_reads(path: Path, packages: Sequence[Any], changed: Sequence[str]) -> bool:
+        """What was read of every source; True: the web pages hold what the published layer holds."""
+        with closing(sqlite3.connect(path)) as db:
+            tables = dict(db.execute("SELECT table_id,source_name FROM copy_tables"))
+        for ident, source in chosen.items():
+            revision = hashlib.sha256(ident.encode("utf-8")).hexdigest()  # build_layer marks a source's packages so
+            names = {tables.get(p.resource_id) for p in packages
+                     if p.payload_kind == "TABLE" and p.rights.revision == revision}
+            held = getattr(source, "workbook", dict)() or {}
+            result = "once" if held.get("status") == "one_time" else "new" if names & set(changed) else "same"
+            _note(reads, "database", ident, _file_name(source), result, read_at)
+        for name, mark in marks:
+            _note(reads, "file", name, name, "same" if published_files.get(name) == mark else "new", read_at)
+        if not addresses:
+            return not published_web
+        kept = web_package_adapter.load_state(Path(root) / str(svc.engine_setting("web_read", "state_file")))
+        now = web_package_adapter.page_marks(kept)
+        for address in addresses:
+            key = web_package_adapter.address_key(address)
+            pages = [p for p in (kept.pages if kept else ()) if p.address == key]
+            then = [page[1:3] for page in published_web or () if page[0] == key]
+            result = ("off" if web is None else "gone" if any(p.state == "missing" for p in pages)
+                      else "failed" if not pages or any(p.state != "read" for p in pages)
+                      else "same" if then == [page[1:3] for page in now if page[0] == key] else "new")
+            _note(reads, "web", key, web_package_adapter.shown_address(address, policy), result,
+                  min((p.read_at for p in pages if p.read_at), default=""))
+        return published_web is not None and [p[:3] for p in now] == [list(p[:3]) for p in published_web]
+
     def after_copy(path: Path, packages: Sequence[Any]) -> None:
+        _workbooks_read(chosen, reads)
         with closing(sqlite3.connect(path)) as db:
             found["read"] = tuple(sorted(r[0] for r in db.execute("SELECT source_name FROM copy_tables")))
         most = int(svc.engine_setting("update", "rolling_window_days"))
@@ -825,12 +932,13 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         if state.get("answer") and not any(seen.get(t) == check for t, (check, _c) in (state.get("consent") or {}).items()):
             _save(root, answer="")  # the comparison the admin answered is gone: nothing counts as approved
         found["changed"] = changed
+        same_web = note_reads(path, packages, changed)
         with closing(sqlite3.connect(base)) as db:
             full = dict(db.execute("SELECT table_id,rows FROM copy_tables"))
         _save(root, removing=gone, read_at=read_at, full={**full, **(state.get("full") or {})})
-        same_files = _file_marks(files) == last_run.get("files", [])
+        same_files = dict(marks) == published_files
         published = last_status not in ("waiting", "ready", "answered")
-        if not changed and same_files and published:
+        if not changed and same_files and same_web and published:
             _save(root, status="unchanged", data_read_at=read_at)
             raise UpdateStopped("unchanged")
 
@@ -841,6 +949,7 @@ def _update(root: Path, svc: Any, sources: Callable[[], Sequence[Any]], adapter:
         # a source without a snapshot: what the admin accepted for the data in use holds for its updates too
         built = layer.build_layer(list(chosen.values()), svc=svc, config=config, data_root=root, adapter=adapter,
                                   token=token, stopped=cancelled, audit=audit, files=files, after_copy=after_copy,
+                                  web=web, addresses=addresses, on_documents=on_documents,
                                   accept_unaligned=build_run.not_one_moment(root, svc))
     except UpdateStopped as stop:
         if stop.result == "unchanged":
@@ -888,15 +997,21 @@ class LayerUpdates:
 
     def __init__(self, data_root: Path, *, svc: Any, store: Any, sources: Callable[[], Sequence[Any]],
                  adapter: Callable[[], Any], publish: Callable[[str], None],
-                 files: Callable[[], Sequence[Path]] = lambda: (), audit: Any = None) -> None:
+                 files: Callable[[], Sequence[Path]] = lambda: (), audit: Any = None,
+                 web: Callable[[], tuple[Sequence[str], Any]] = lambda: ((), None)) -> None:
+        """`web`: () -> (the web addresses the admin approved, their reader or None while web reading is off)."""
         self.root, self.svc, self.store, self.audit = Path(data_root), svc, store, audit
-        self.sources, self.adapter, self.publish, self.files = sources, adapter, publish, files
+        self.sources, self.adapter, self.publish, self.files, self.web = sources, adapter, publish, files, web
 
     def source_id(self) -> str:
         from autorag.engine import layer_publish  # late: that module imports this one
 
         record = layer_publish.served_record(self.store)
         return str(record["source_id"]) if record else ""
+
+    def has_inputs(self) -> bool:
+        """Whether there are files or web pages an update can read (databases are in the settings)."""
+        return bool(self.files() or self.web()[0])
 
     def status(self) -> dict[str, Any]:
         return {**read_state(self.root), "total_rows_open": len(total_lines.open_rows(self.root))}
@@ -922,5 +1037,6 @@ class LayerUpdates:
             _save(self.root, status="failed", last_run_at=_now(), error={"key": made.key, "values": {}})
             return made
         with source_operation_lock(self.store), LEASE.build():
+            addresses, web = self.web()
             return update_layer(self.root, svc=self.svc, sources=self.sources, adapter=adapter, publish=self.publish,
-                                cancelled=cancelled, files=self.files(), audit=self.audit)
+                                cancelled=cancelled, files=self.files(), audit=self.audit, addresses=addresses, web=web)

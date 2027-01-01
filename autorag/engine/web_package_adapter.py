@@ -450,6 +450,18 @@ def ingest_web(reader: WebReader, addresses: Sequence[str], *, registry: Identit
     return result
 
 
+def kept_pages(previous: WebPackageResult | None, addresses: Sequence[str]) -> WebPackageResult:
+    """While web reading is off nothing is tried: what was read last of these addresses stays, with its date."""
+    wanted = {address_key(a) for a in addresses}
+    return WebPackageResult(tuple(replace(page, state="not_read", reason="web_reading_is_off")
+                                  for page in (previous.pages if previous else ()) if page.address in wanted), _coverage(()))
+
+
+def page_marks(result: WebPackageResult | None) -> list[list[str]]:
+    """[address key, page key, fingerprint of what is held, address as it may be shown] of every page."""
+    return sorted([p.address, p.key, p.fingerprint, p.url] for p in (result.pages if result else ()))
+
+
 # ---- kept between Builds: only what was packaged (no personal column, masked text)
 def save_state(path: Path, result: WebPackageResult) -> None:
     def plain(value: Any) -> Any:

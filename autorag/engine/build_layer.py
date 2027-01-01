@@ -165,10 +165,13 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
                 files: Sequence[Path] = (), on_call: Callable[[int], None] = lambda calls: None,
                 accept_unaligned: bool = False,
                 after_copy: Callable[[Path, Sequence[Envelope]], None] | None = None,
-                web: Any = None, addresses: Sequence[str] = ()) -> LayerBuild:
+                web: Any = None, addresses: Sequence[str] = (),
+                on_documents: Callable[[Sequence[str]], None] | None = None) -> LayerBuild:
     """`after_copy` (the daily update): sees the finished copy before anything is read by the AI; what it raises ends the
     Build there. Raises ModelFailure("cancelled") after Stop; the next call goes on from the journal. CopyWriteError
-    "source_changed_during_copy": a table kept changing; the admin chooses on the questions page."""
+    "source_changed_during_copy": a table kept changing; the admin chooses on the questions page. `addresses` without
+    `web`: web reading is off, so what was read last of them is used. `on_documents`: sees the names of the files that
+    could not be read before the copy replaces the old one; what it raises ends the Build there."""
     data_root = Path(data_root)
     registry = SourceRegistry(data_root / str(svc.engine_setting(SECTION, "registry_file")))
     packages: list = []
@@ -188,7 +191,9 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
             documents, unread, ocr_reviews = document_packages(files, svc=svc, config=config, registry=registry,
                                                                 stopped=stopped, copy=copy,
                                                                 scan_cells=scan_cells) if files else ((), [], [])
-            if web is not None and addresses:
+            if on_documents is not None:
+                on_documents(unread)
+            if addresses:
                 if stopped():
                     raise ModelFailure("cancelled")
                 read = web_pages(web, addresses, svc=svc, config=config, data_root=data_root, registry=registry)
@@ -226,7 +231,8 @@ def build_layer(sources: Sequence[KnowledgeSource], *, svc: Any, config: Any, da
     project = "layer-" + hashlib.sha256("|".join(source_ids).encode("utf-8")).hexdigest()[:16]
     inputs = {"update_id": uuid.uuid4().hex, "sources": source_ids,
               "files": [[p.name, hashlib.sha256(p.read_bytes()).hexdigest()] for p in map(Path, files)],
-              "tables": sorted(config.get("sources.selected_tables") or ())}
+              "tables": sorted(config.get("sources.selected_tables") or ()),
+              "web": web_package_adapter.page_marks(read), "unread": sorted(unread)}
     if after_copy is None:  # the administrator's own Build asks about them; a daily update holds them back and goes on
         inputs["held_columns"] = sorted(build_run.held_columns(data_root))
     from autorag.engine.metadata_inventory import build_inventory
@@ -249,7 +255,8 @@ def web_pages(reader: Any, addresses: Sequence[str], *, svc: Any, config: Any, d
     kept = Path(data_root) / str(svc.engine_setting("web_read", "state_file"))
     context = web_package_adapter.WebPackageContext(_rights("web"), build_policy(config, svc),
                                                     preview_rows=int(svc.engine_setting(SECTION, "file_preview_rows")), svc=svc)
-    read = web_package_adapter.ingest_web(reader, addresses, registry=Ids(registry), context=context,
-                                          previous=web_package_adapter.load_state(kept))
+    previous = web_package_adapter.load_state(kept)
+    read = (web_package_adapter.kept_pages(previous, addresses) if reader is None else
+            web_package_adapter.ingest_web(reader, addresses, registry=Ids(registry), context=context, previous=previous))
     web_package_adapter.save_state(kept, read)
     return read

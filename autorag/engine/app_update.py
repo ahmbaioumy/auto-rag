@@ -494,7 +494,7 @@ class AppUpdateService:
             failure_kind="stopped" if made.result == "stopped" else
             {"UI-UPDATE-SOURCE-FAILED": "database_unreachable", "UI-UPDATE-DISK": "disk_full"}.get(made.key, "unknown")
             if failed else ("waiting_for_answer" if made.result in ("question", "waiting") else ""),
-            retryable=made.key == "UI-UPDATE-SOURCE-FAILED")
+            retryable=made.key in ("UI-UPDATE-SOURCE-FAILED", "UI-UPDATE-FILE-FAILED"))
 
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None

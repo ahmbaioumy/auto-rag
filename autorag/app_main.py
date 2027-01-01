@@ -1488,8 +1488,15 @@ def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots:
         reader = getattr(parts.model_service, "answering_adapter", None)
         return reader() if callable(reader) else None
 
+    def web() -> tuple[list[str], Any]:
+        from autorag.engine.web_package_adapter import reader_for
+
+        addresses = controller.web_addresses()
+        reads = addresses and controller.web_enabled()
+        return addresses, reader_for(parts.config_service, addresses, parts.egress) if reads else None
+
     return refresh_wire.LayerUpdates(data_root, svc=parts.config_service, store=parts.store, sources=sources,
-                                     adapter=adapter, publish=publish, files=files, audit=parts.audit)
+                                     adapter=adapter, publish=publish, files=files, audit=parts.audit, web=web)
 
 
 def build_source_components(source: kb.KnowledgeSource, *, store: KnowledgeStore, config: EngineConfig,
