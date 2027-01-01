@@ -372,6 +372,11 @@ class Figures(unittest.TestCase):
         with self.assertRaises(ValueError):
             bf.model_for(build, [f.spec for f in figures.values()])
 
+    def test_the_words_people_say_are_kept_with_the_figure_and_do_not_change_which_one_it_is(self) -> None:
+        plain = bf.Spec("calls", "", bf.TOTAL, "half_hours", add=("offered",))
+        said = bf.Spec.read({**plain.record(), "said_as": ["calls"]})
+        self.assertEqual((said.said_as, said.ident, plain.said_as), (("calls",), plain.ident, ()))
+
     def test_a_definition_naming_other_columns_does_not_carry_a_figure(self) -> None:
         self.assertEqual(bf.source_of("service level = in_time / (offered - short)", ("in_time", "offered"), [DOCUMENT],
                                       ("in_time", "offered", "short")), bf.AI)

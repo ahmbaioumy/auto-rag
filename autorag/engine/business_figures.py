@@ -68,6 +68,7 @@ class Spec:
     leave_out: tuple[tuple[str, str], ...] = ()
     quoted: str = ""  # the words of a company definition the figure is taken from
     source: str = AI
+    said_as: tuple[str, ...] = ()  # words that mean this figure when just said; confirmed by the same tick, filled later
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -85,7 +86,7 @@ class Spec:
 
     @classmethod
     def read(cls, data: Mapping[str, Any]) -> "Spec":
-        many = ("add", "subtract", "over_add", "over_subtract")
+        many = ("add", "subtract", "over_add", "over_subtract", "said_as")
         values = {f.name: data[f.name] for f in dataclasses.fields(cls) if f.name in data}
         for name in many:
             values[name] = tuple(str(x) for x in values.get(name) or ())
@@ -129,6 +130,7 @@ class ApprovedFigure:
     # number columns of the figure's own list that take a number condition ("more than 5"), "table.column" as the layer's
     # entry ids; `filter_ids` are the groups that take "is" / "is not" one of the stored values
     number_ids: tuple[str, ...] = ()
+    said_as: tuple[str, ...] = ()  # "when people just say <word>, this figure is meant"; fixed conditions are in `calculation`
 
 
 Say = Callable[..., str]  # text catalogue: say(key, **values)
@@ -496,7 +498,7 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated,
             state == WAITING and not blocked and _side(spec, layer, averaged),
             spec.kind == ROWS or guessed or bool(changed and record.state == APPROVED),
-            layer.number_columns(spec.table)))
+            layer.number_columns(spec.table), spec.said_as))
     # two lines that can both be ticked under one name can not be told apart: their list is said
     names = [f.name.casefold() for f in out if not f.blocked]
     return tuple(dataclasses.replace(f, name=say("BF-NAME-OF", name=f.name, list=gm.spoken(f.spec.table.split(".")[-1])))
