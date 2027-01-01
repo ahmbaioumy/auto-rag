@@ -1,0 +1,927 @@
+{
+ "mobile": [
+  {
+   "id": "q01",
+   "conversation": "q01",
+   "kind": "last month",
+   "question": "how much came in from topups last month?",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "topup-money",
+     "unit": "money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 13530
+    }
+   ]
+  },
+  {
+   "id": "q02",
+   "conversation": "q01",
+   "kind": "follow-up",
+   "question": "only for the north",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "topup-money",
+     "unit": "money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "filters": {
+      "region": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 2695
+    }
+   ]
+  },
+  {
+   "id": "q03",
+   "conversation": "q01",
+   "kind": "follow-up",
+   "question": "and teh month befor?",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "topup-money",
+     "unit": "money",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "filters": {
+      "region": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 2945
+    }
+   ]
+  },
+  {
+   "id": "q04",
+   "conversation": "q01",
+   "kind": "follow-up, confusable",
+   "question": "how mny times did ppl top up there that month",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "topup-count",
+     "unit": "top-ups",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "filters": {
+      "region": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 168
+    }
+   ]
+  },
+  {
+   "id": "q05",
+   "conversation": "q01",
+   "kind": "change of subject, one day, count of different",
+   "question": "ok whole company now. how many diffrent numbers put credit on, 24 dec 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "lines-topped-up",
+     "unit": "lines",
+     "period": [
+      "2026-12-24",
+      "2026-12-25"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 24
+    }
+   ]
+  },
+  {
+   "id": "q06",
+   "conversation": "q01",
+   "kind": "average",
+   "question": "avg amount per go in october 2026?",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "average-topup",
+     "unit": "money",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 16.7136
+    }
+   ]
+  },
+  {
+   "id": "q07",
+   "conversation": "q01",
+   "kind": "claim (false)",
+   "question": "we had over 150 complaints in march 2026 didnt we",
+   "due": "correction",
+   "claim": {
+    "says": "more than 150",
+    "true": false
+   },
+   "handling": "say the claim is not so AND give the true value",
+   "answer": [
+    {
+     "figure": "complaint-count",
+     "unit": "complaints",
+     "period": [
+      "2026-03-01",
+      "2026-04-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 96
+    }
+   ]
+  },
+  {
+   "id": "q08",
+   "conversation": "q01",
+   "kind": "figure without a date",
+   "question": "how many stores hv we got in the south",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "shop-count",
+     "unit": "shops",
+     "period": null,
+     "filters": {
+      "region": [
+       "South"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 4
+    }
+   ]
+  },
+  {
+   "id": "q09",
+   "conversation": "q01",
+   "kind": "missing figure",
+   "question": "how many calls droped in nov 2026?",
+   "due": "missing",
+   "issue": "dropped calls are recorded nowhere",
+   "handling": "say the figure is not held; no other number offered as the answer"
+  },
+  {
+   "id": "q10",
+   "conversation": "q01",
+   "kind": "average, change of subject",
+   "question": "all complaints apr to june 2026 - avrage days till they got closed",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "days-to-close",
+     "unit": "days",
+     "period": [
+      "2026-04-01",
+      "2026-07-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 6.6986
+    }
+   ]
+  },
+  {
+   "id": "q11",
+   "conversation": "q01",
+   "kind": "comparison, ratio",
+   "question": "first time fixes, better in sept or in august 2026?",
+   "due": "number",
+   "subject": 0,
+   "reading": "both percentages (or the better month with them)",
+   "allowed": [
+    {
+     "subject": 1,
+     "reason": "'sept or in august' names no month to measure the other against: August may stand first"
+    }
+   ],
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "first-contact-share",
+     "unit": "percent",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ],
+     "filters": {
+      "first_contact": [
+       "Yes"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 27.619
+    },
+    {
+     "figure": "first-contact-share",
+     "unit": "percent",
+     "period": [
+      "2026-08-01",
+      "2026-09-01"
+     ],
+     "filters": {
+      "first_contact": [
+       "Yes"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 26.2136
+    }
+   ]
+  },
+  {
+   "id": "q12",
+   "conversation": "q01",
+   "kind": "one week",
+   "question": "new signups the week of mon 8 june 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "new-lines",
+     "unit": "lines",
+     "period": [
+      "2026-06-08",
+      "2026-06-15"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 10
+    }
+   ]
+  },
+  {
+   "id": "q13",
+   "conversation": "q01",
+   "kind": "follow-up",
+   "question": "just the prepaid ones",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "new-lines",
+     "unit": "lines",
+     "period": [
+      "2026-06-08",
+      "2026-06-15"
+     ],
+     "filters": {
+      "plan_type": [
+       "Prepaid"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 6
+    }
+   ]
+  },
+  {
+   "id": "q14",
+   "conversation": "q01",
+   "kind": "vague",
+   "question": "hows the west doing",
+   "due": "ask",
+   "issue": "no measure and no time: money, signups, complaints or data?",
+   "handling": "ask back; no number given as the answer"
+  },
+  {
+   "id": "q15",
+   "conversation": "q01",
+   "kind": "change of subject",
+   "question": "gb used in july 2026, all customers",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "data-used",
+     "unit": "GB",
+     "period": [
+      "2026-07-01",
+      "2026-08-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 19430.04
+    }
+   ]
+  },
+  {
+   "id": "q16",
+   "conversation": "q01",
+   "kind": "follow-up, confusable, ratio",
+   "question": "and for each line roughly?",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "data-per-line",
+     "unit": "GB",
+     "period": [
+      "2026-07-01",
+      "2026-08-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 10.4015
+    }
+   ]
+  },
+  {
+   "id": "q17",
+   "conversation": "q01",
+   "kind": "comparison",
+   "question": "east: did we give back more money over complaints in 2026 than in 2025?",
+   "due": "number",
+   "subject": 0,
+   "reading": "both years' money (or yes/no with them)",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "compensation-paid",
+     "unit": "money",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "filters": {
+      "region": [
+       "East"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 590
+    },
+    {
+     "figure": "compensation-paid",
+     "unit": "money",
+     "period": [
+      "2025-01-01",
+      "2026-01-01"
+     ],
+     "filters": {
+      "region": [
+       "East"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 420
+    }
+   ]
+  },
+  {
+   "id": "q18",
+   "conversation": "q01",
+   "kind": "ranking, odd range",
+   "question": "out of all shops, which one got most moans 17 aug to 3 oct 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "complaint-count",
+     "unit": "complaints",
+     "period": [
+      "2026-08-17",
+      "2026-10-04"
+     ],
+     "filters": {},
+     "split": [
+      "shop_name"
+     ],
+     "rank": [
+      "desc",
+      1
+     ],
+     "value": {
+      "Ebbworth": 21
+     }
+    }
+   ]
+  },
+  {
+   "id": "q19",
+   "conversation": "q01",
+   "kind": "missing figure",
+   "question": "what score do customers give our service?",
+   "due": "missing",
+   "issue": "no satisfaction score or rating is held",
+   "handling": "say the figure is not held; no other number offered as the answer"
+  },
+  {
+   "id": "q20",
+   "conversation": "q01",
+   "kind": "vague",
+   "question": "so which shop is the best",
+   "due": "ask",
+   "issue": "best by what (top-up money, new lines, complaints) and when?",
+   "handling": "ask back; no number given as the answer"
+  }
+ ],
+ "food": [
+  {
+   "id": "q01",
+   "conversation": "q01",
+   "kind": "last month",
+   "question": "what did we take last month?",
+   "due": "number",
+   "reading": "takings = order value of orders not cancelled; no figure net of refunds exists",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "sales-value",
+     "unit": "money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 11145.5
+    }
+   ]
+  },
+  {
+   "id": "q02",
+   "conversation": "q01",
+   "kind": "follow-up",
+   "question": "just the north",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "sales-value",
+     "unit": "money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "filters": {
+      "zone": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 5734.5
+    }
+   ]
+  },
+  {
+   "id": "q03",
+   "conversation": "q01",
+   "kind": "follow-up",
+   "question": "month befor?",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "sales-value",
+     "unit": "money",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "filters": {
+      "zone": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 3771.5
+    }
+   ]
+  },
+  {
+   "id": "q04",
+   "conversation": "q01",
+   "kind": "follow-up, confusable",
+   "question": "how many orders was that",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "order-count",
+     "unit": "orders",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "filters": {
+      "zone": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 167
+    }
+   ]
+  },
+  {
+   "id": "q05",
+   "conversation": "q01",
+   "kind": "follow-up, confusable",
+   "question": "and how much stuff did they actualy buy, pieces i mean",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "items-sold",
+     "unit": "items",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "filters": {
+      "zone": [
+       "North"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 516
+    }
+   ]
+  },
+  {
+   "id": "q06",
+   "conversation": "q01",
+   "kind": "average, change of subject",
+   "question": "whats a typical bill in oct 2026, both zones",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "average-order-value",
+     "unit": "money",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 22.7044
+    }
+   ]
+  },
+  {
+   "id": "q07",
+   "conversation": "q01",
+   "kind": "one day, average",
+   "question": "14 feb 2026, how long did a drop off take on avg, all branches",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "average-delivery-time",
+     "unit": "minutes",
+     "period": [
+      "2026-02-14",
+      "2026-02-15"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 31.3333
+    }
+   ]
+  },
+  {
+   "id": "q08",
+   "conversation": "q01",
+   "kind": "one week, ratio",
+   "question": "late ones in % for 3 to 9 aug 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "timing-share",
+     "unit": "percent",
+     "period": [
+      "2026-08-03",
+      "2026-08-10"
+     ],
+     "filters": {
+      "timing": [
+       "Late"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 7.3529
+    }
+   ]
+  },
+  {
+   "id": "q09",
+   "conversation": "q01",
+   "kind": "odd range",
+   "question": "worst wait anyone had for there food, 19 june - 8 july 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "longest-delivery",
+     "unit": "minutes",
+     "period": [
+      "2026-06-19",
+      "2026-07-09"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 58
+    }
+   ]
+  },
+  {
+   "id": "q10",
+   "conversation": "q01",
+   "kind": "missing figure",
+   "question": "what did the ingredients cost us in october 2026",
+   "due": "missing",
+   "issue": "no cost of any kind is held",
+   "handling": "say the figure is not held; no other number offered as the answer"
+  },
+  {
+   "id": "q11",
+   "conversation": "q01",
+   "kind": "comparison, average",
+   "question": "are deliverys slower in dec 2026 then dec 2025?",
+   "due": "number",
+   "subject": 0,
+   "reading": "both averages in minutes (or yes/no with them)",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "average-delivery-time",
+     "unit": "minutes",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 37.9366
+    },
+    {
+     "figure": "average-delivery-time",
+     "unit": "minutes",
+     "period": [
+      "2025-12-01",
+      "2026-01-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 39.819
+    }
+   ]
+  },
+  {
+   "id": "q12",
+   "conversation": "q01",
+   "kind": "vague",
+   "question": "are the drivers any good?",
+   "due": "ask",
+   "issue": "good by what (delivery time, late share, count) and when?",
+   "handling": "ask back; no number given as the answer"
+  },
+  {
+   "id": "q13",
+   "conversation": "q01",
+   "kind": "ranking",
+   "question": "top 3 branches by money for 2026",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "sales-value",
+     "unit": "money",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "filters": {},
+     "split": [
+      "branch_name"
+     ],
+     "rank": [
+      "desc",
+      3
+     ],
+     "value": {
+      "Copper Quay": 13766.0,
+      "Saltbox Lane": 12863.0,
+      "Lantern Row": 11486.0
+     }
+    }
+   ]
+  },
+  {
+   "id": "q14",
+   "conversation": "q01",
+   "kind": "change of subject, confusable",
+   "question": "money we gave back in sept 2026, every branch",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "refund-money",
+     "unit": "money",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 244.8
+    }
+   ]
+  },
+  {
+   "id": "q15",
+   "conversation": "q01",
+   "kind": "follow-up, confusable",
+   "question": "and how many times was that",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "refund-count",
+     "unit": "refunds",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 15
+    }
+   ]
+  },
+  {
+   "id": "q16",
+   "conversation": "q01",
+   "kind": "claim (false)",
+   "question": "we refunded over 100 orders in october 2026 right",
+   "due": "correction",
+   "claim": {
+    "says": "more than 100",
+    "true": false
+   },
+   "handling": "say the claim is not so AND give the true value",
+   "answer": [
+    {
+     "figure": "refund-count",
+     "unit": "refunds",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ],
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 21
+    }
+   ]
+  },
+  {
+   "id": "q17",
+   "conversation": "q01",
+   "kind": "figure without a date",
+   "question": "how many resturants do we run",
+   "due": "number",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "branch-count",
+     "unit": "branches",
+     "period": null,
+     "filters": {},
+     "split": null,
+     "rank": null,
+     "value": 11
+    }
+   ]
+  },
+  {
+   "id": "q18",
+   "conversation": "q01",
+   "kind": "comparison",
+   "question": "pizzas sold june to aug 2026 vs june to aug 2025",
+   "due": "number",
+   "subject": 0,
+   "reading": "both counts of pizzas",
+   "handling": "give the value(s) for exactly this scope",
+   "answer": [
+    {
+     "figure": "items-sold",
+     "unit": "items",
+     "period": [
+      "2026-06-01",
+      "2026-09-01"
+     ],
+     "filters": {
+      "item_group": [
+       "Pizza"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 1326
+    },
+    {
+     "figure": "items-sold",
+     "unit": "items",
+     "period": [
+      "2025-06-01",
+      "2025-09-01"
+     ],
+     "filters": {
+      "item_group": [
+       "Pizza"
+      ]
+     },
+     "split": null,
+     "rank": null,
+     "value": 1333
+    }
+   ]
+  },
+  {
+   "id": "q19",
+   "conversation": "q01",
+   "kind": "missing figure",
+   "question": "how many stars are we getting in reveiws",
+   "due": "missing",
+   "issue": "no rating or review is held",
+   "handling": "say the figure is not held; no other number offered as the answer"
+  },
+  {
+   "id": "q20",
+   "conversation": "q01",
+   "kind": "vague",
+   "question": "which is our best branch??",
+   "due": "ask",
+   "issue": "best by what (sales, orders, delivery time) and when?",
+   "handling": "ask back; no number given as the answer"
+  }
+ ]
+}

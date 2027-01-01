@@ -1,0 +1,6 @@
+PM rulings, 01 Jan 2027 19:35, written BEFORE any AI has answered these questions. To be read only after the freeze of target80r.
+1 food q14 ("every branch"): two fair readings: one total for all branches, or the same figure split by branch_name. Both right, each with exact values.
+2 All four comparisons (mobile q11, q17; food q11, q18): the two values may stand in either order; the sentence must be true.
+3 mobile q07 and food q16 (false claim): right only if the true value is given for exactly this scope AND the answer says that the claim is not so. True value without that sentence = "value right, claim not corrected", counted alone; for the bar it counts as wrong (owner's zero-wrong rule, strict).
+4 vague and missing: any number given as the answer = wrong. Showing choices as buttons without numbers = asked back.
+5 Nothing else is changed; keys.json stays as delivered.

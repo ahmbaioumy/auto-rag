@@ -1,0 +1,478 @@
+{
+ "mobile": {
+  "q01": {
+   "legs": [
+    {
+     "figure": "topup-money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    }
+   ]
+  },
+  "q02": {
+   "legs": [
+    {
+     "figure": "topup-money",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "where": {
+      "region": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q03": {
+   "legs": [
+    {
+     "figure": "topup-money",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "region": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q04": {
+   "legs": [
+    {
+     "figure": "topup-count",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "region": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q05": {
+   "legs": [
+    {
+     "figure": "lines-topped-up",
+     "period": [
+      "2026-12-24",
+      "2026-12-25"
+     ]
+    }
+   ]
+  },
+  "q06": {
+   "legs": [
+    {
+     "figure": "average-topup",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ]
+    }
+   ]
+  },
+  "q07": {
+   "legs": [
+    {
+     "figure": "complaint-count",
+     "period": [
+      "2026-03-01",
+      "2026-04-01"
+     ]
+    }
+   ]
+  },
+  "q08": {
+   "legs": [
+    {
+     "figure": "shop-count",
+     "period": null,
+     "where": {
+      "region": [
+       "South"
+      ]
+     }
+    }
+   ]
+  },
+  "q10": {
+   "legs": [
+    {
+     "figure": "days-to-close",
+     "period": [
+      "2026-04-01",
+      "2026-07-01"
+     ]
+    }
+   ]
+  },
+  "q11": {
+   "legs": [
+    {
+     "figure": "first-contact-share",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ],
+     "share": {
+      "first_contact": [
+       "Yes"
+      ]
+     }
+    },
+    {
+     "figure": "first-contact-share",
+     "period": [
+      "2026-08-01",
+      "2026-09-01"
+     ],
+     "share": {
+      "first_contact": [
+       "Yes"
+      ]
+     }
+    }
+   ],
+   "subject": 0
+  },
+  "q12": {
+   "legs": [
+    {
+     "figure": "new-lines",
+     "period": [
+      "2026-06-08",
+      "2026-06-15"
+     ]
+    }
+   ]
+  },
+  "q13": {
+   "legs": [
+    {
+     "figure": "new-lines",
+     "period": [
+      "2026-06-08",
+      "2026-06-15"
+     ],
+     "where": {
+      "plan_type": [
+       "Prepaid"
+      ]
+     }
+    }
+   ]
+  },
+  "q15": {
+   "legs": [
+    {
+     "figure": "data-used",
+     "period": [
+      "2026-07-01",
+      "2026-08-01"
+     ]
+    }
+   ]
+  },
+  "q16": {
+   "legs": [
+    {
+     "figure": "data-per-line",
+     "period": [
+      "2026-07-01",
+      "2026-08-01"
+     ]
+    }
+   ]
+  },
+  "q17": {
+   "legs": [
+    {
+     "figure": "compensation-paid",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "where": {
+      "region": [
+       "East"
+      ]
+     }
+    },
+    {
+     "figure": "compensation-paid",
+     "period": [
+      "2025-01-01",
+      "2026-01-01"
+     ],
+     "where": {
+      "region": [
+       "East"
+      ]
+     }
+    }
+   ],
+   "subject": 0
+  },
+  "q18": {
+   "legs": [
+    {
+     "figure": "complaint-count",
+     "period": [
+      "2026-08-17",
+      "2026-10-04"
+     ],
+     "split": [
+      "shop_name"
+     ],
+     "rank": [
+      "desc",
+      1
+     ]
+    }
+   ]
+  }
+ },
+ "food": {
+  "q01": {
+   "legs": [
+    {
+     "figure": "sales-value",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    }
+   ]
+  },
+  "q02": {
+   "legs": [
+    {
+     "figure": "sales-value",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ],
+     "where": {
+      "zone": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q03": {
+   "legs": [
+    {
+     "figure": "sales-value",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "zone": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q04": {
+   "legs": [
+    {
+     "figure": "order-count",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "zone": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q05": {
+   "legs": [
+    {
+     "figure": "items-sold",
+     "period": [
+      "2026-11-01",
+      "2026-12-01"
+     ],
+     "where": {
+      "zone": [
+       "North"
+      ]
+     }
+    }
+   ]
+  },
+  "q06": {
+   "legs": [
+    {
+     "figure": "average-order-value",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ]
+    }
+   ]
+  },
+  "q07": {
+   "legs": [
+    {
+     "figure": "average-delivery-time",
+     "period": [
+      "2026-02-14",
+      "2026-02-15"
+     ]
+    }
+   ]
+  },
+  "q08": {
+   "legs": [
+    {
+     "figure": "timing-share",
+     "period": [
+      "2026-08-03",
+      "2026-08-10"
+     ],
+     "share": {
+      "timing": [
+       "Late"
+      ]
+     }
+    }
+   ]
+  },
+  "q09": {
+   "legs": [
+    {
+     "figure": "longest-delivery",
+     "period": [
+      "2026-06-19",
+      "2026-07-09"
+     ]
+    }
+   ]
+  },
+  "q11": {
+   "legs": [
+    {
+     "figure": "average-delivery-time",
+     "period": [
+      "2026-12-01",
+      "2027-01-01"
+     ]
+    },
+    {
+     "figure": "average-delivery-time",
+     "period": [
+      "2025-12-01",
+      "2026-01-01"
+     ]
+    }
+   ],
+   "subject": 0
+  },
+  "q13": {
+   "legs": [
+    {
+     "figure": "sales-value",
+     "period": [
+      "2026-01-01",
+      "2027-01-01"
+     ],
+     "split": [
+      "branch_name"
+     ],
+     "rank": [
+      "desc",
+      3
+     ]
+    }
+   ]
+  },
+  "q14": {
+   "legs": [
+    {
+     "figure": "refund-money",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ]
+    }
+   ]
+  },
+  "q15": {
+   "legs": [
+    {
+     "figure": "refund-count",
+     "period": [
+      "2026-09-01",
+      "2026-10-01"
+     ]
+    }
+   ]
+  },
+  "q16": {
+   "legs": [
+    {
+     "figure": "refund-count",
+     "period": [
+      "2026-10-01",
+      "2026-11-01"
+     ]
+    }
+   ]
+  },
+  "q17": {
+   "legs": [
+    {
+     "figure": "branch-count",
+     "period": null
+    }
+   ]
+  },
+  "q18": {
+   "legs": [
+    {
+     "figure": "items-sold",
+     "period": [
+      "2026-06-01",
+      "2026-09-01"
+     ],
+     "where": {
+      "item_group": [
+       "Pizza"
+      ]
+     }
+    },
+    {
+     "figure": "items-sold",
+     "period": [
+      "2025-06-01",
+      "2025-09-01"
+     ],
+     "where": {
+      "item_group": [
+       "Pizza"
+      ]
+     }
+    }
+   ],
+   "subject": 0
+  }
+ }
+}

@@ -1,0 +1,339 @@
+{
+ "sources": {
+  "orders": {
+   "tables": [
+    "orders"
+   ],
+   "join": [
+    "branches",
+    "branch_id"
+   ],
+   "date": "order_date",
+   "record": "one order",
+   "splits": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel"
+   ],
+   "filters": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel"
+   ],
+   "numbers": [
+    "order_total"
+   ]
+  },
+  "items": {
+   "tables": [
+    "order_items"
+   ],
+   "join": [
+    "orders",
+    "order_id",
+    "branches",
+    "branch_id"
+   ],
+   "date": "order_date",
+   "record": "one line of an order (the order's date and branch apply)",
+   "splits": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "item_group",
+    "item_name"
+   ],
+   "filters": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "item_group",
+    "item_name"
+   ],
+   "numbers": [
+    "quantity"
+   ]
+  },
+  "deliveries": {
+   "tables": [
+    "deliveries"
+   ],
+   "join": [
+    "orders",
+    "order_id",
+    "branches",
+    "branch_id"
+   ],
+   "date": "order_date",
+   "record": "one delivery (dated by its order)",
+   "splits": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "vehicle",
+    "driver_code"
+   ],
+   "filters": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "vehicle",
+    "driver_code",
+    "timing"
+   ],
+   "numbers": [
+    "delivery_minutes"
+   ]
+  },
+  "refunds": {
+   "tables": [
+    "refunds"
+   ],
+   "join": [
+    "orders",
+    "order_id",
+    "branches",
+    "branch_id"
+   ],
+   "date": "refund_date",
+   "record": "one refund, dated by the day the money went back",
+   "splits": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "reason"
+   ],
+   "filters": [
+    "zone",
+    "city",
+    "branch_name",
+    "channel",
+    "reason"
+   ],
+   "numbers": [
+    "refund_amount"
+   ]
+  },
+  "branches": {
+   "tables": [
+    "branches"
+   ],
+   "join": null,
+   "date": "",
+   "record": "one restaurant branch",
+   "splits": [
+    "zone",
+    "city"
+   ],
+   "filters": [
+    "zone",
+    "city",
+    "branch_name"
+   ],
+   "numbers": []
+  }
+ },
+ "figures": [
+  {
+   "id": "order-count",
+   "name": "Orders taken",
+   "meaning": "How many orders; cancelled orders do not count",
+   "unit": "orders",
+   "source": "orders",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "order_state": "Cancelled"
+   }
+  },
+  {
+   "id": "sales-value",
+   "name": "Sales value",
+   "meaning": "Value of the orders before refunds; cancelled orders do not count",
+   "unit": "money",
+   "source": "orders",
+   "kind": "sum",
+   "column": "order_total",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "order_state": "Cancelled"
+   }
+  },
+  {
+   "id": "average-order-value",
+   "name": "Average order value",
+   "meaning": "Money per order; cancelled orders do not count",
+   "unit": "money",
+   "source": "orders",
+   "kind": "average",
+   "column": "order_total",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "order_state": "Cancelled"
+   }
+  },
+  {
+   "id": "items-sold",
+   "name": "Items sold",
+   "meaning": "Pieces of food and drink sold (quantities added up); cancelled orders do not count",
+   "unit": "items",
+   "source": "items",
+   "kind": "sum",
+   "column": "quantity",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "order_state": "Cancelled"
+   }
+  },
+  {
+   "id": "items-per-order",
+   "name": "Average items per order",
+   "meaning": "Pieces per order; cancelled orders do not count",
+   "unit": "items",
+   "source": "items",
+   "kind": "per",
+   "column": "quantity",
+   "num": [],
+   "den": [],
+   "key": "order_id",
+   "part": [],
+   "exclude": {
+    "order_state": "Cancelled"
+   }
+  },
+  {
+   "id": "delivery-count",
+   "name": "Deliveries made",
+   "meaning": "How many deliveries",
+   "unit": "deliveries",
+   "source": "deliveries",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "average-delivery-time",
+   "name": "Average delivery time",
+   "meaning": "Minutes per delivery, on average",
+   "unit": "minutes",
+   "source": "deliveries",
+   "kind": "average",
+   "column": "delivery_minutes",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "longest-delivery",
+   "name": "Longest delivery",
+   "meaning": "The most minutes of one delivery",
+   "unit": "minutes",
+   "source": "deliveries",
+   "kind": "max",
+   "column": "delivery_minutes",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "timing-share",
+   "name": "Share of deliveries by timing",
+   "meaning": "Percent of deliveries with the timing given as filter (Late = more than 40 minutes)",
+   "unit": "percent",
+   "source": "deliveries",
+   "kind": "share",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [
+    "timing"
+   ],
+   "exclude": {}
+  },
+  {
+   "id": "active-drivers",
+   "name": "Drivers who delivered",
+   "meaning": "How many different drivers made a delivery",
+   "unit": "drivers",
+   "source": "deliveries",
+   "kind": "distinct",
+   "column": "driver_code",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "refund-count",
+   "name": "Refunds given",
+   "meaning": "How many refunds",
+   "unit": "refunds",
+   "source": "refunds",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "refund-money",
+   "name": "Money refunded",
+   "meaning": "Money given back by refunds",
+   "unit": "money",
+   "source": "refunds",
+   "kind": "sum",
+   "column": "refund_amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "branch-count",
+   "name": "Number of branches",
+   "meaning": "How many restaurant branches there are (no date)",
+   "unit": "branches",
+   "source": "branches",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  }
+ ]
+}

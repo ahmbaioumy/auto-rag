@@ -1,0 +1,317 @@
+{
+ "sources": {
+  "topups": {
+   "tables": [
+    "topups"
+   ],
+   "join": [
+    "lines",
+    "line_id",
+    "shops",
+    "shop_id"
+   ],
+   "date": "topup_date",
+   "record": "one top-up of a prepaid line",
+   "splits": [
+    "region",
+    "shop_name",
+    "plan_type",
+    "channel"
+   ],
+   "filters": [
+    "region",
+    "shop_name",
+    "plan_type",
+    "channel"
+   ],
+   "numbers": [
+    "amount"
+   ]
+  },
+  "lines": {
+   "tables": [
+    "lines"
+   ],
+   "join": [
+    "shops",
+    "shop_id"
+   ],
+   "date": "activated_date",
+   "record": "one phone line, dated by its activation",
+   "splits": [
+    "region",
+    "shop_name",
+    "plan_type"
+   ],
+   "filters": [
+    "region",
+    "shop_name",
+    "plan_type"
+   ],
+   "numbers": []
+  },
+  "usage": {
+   "tables": [
+    "usage_months"
+   ],
+   "join": [
+    "lines",
+    "line_id",
+    "shops",
+    "shop_id"
+   ],
+   "date": "usage_month",
+   "record": "what one line used in one month (dated the 1st of the month)",
+   "splits": [
+    "region",
+    "shop_name",
+    "plan_type"
+   ],
+   "filters": [
+    "region",
+    "shop_name",
+    "plan_type"
+   ],
+   "numbers": []
+  },
+  "complaints": {
+   "tables": [
+    "complaints"
+   ],
+   "join": [
+    "lines",
+    "line_id",
+    "shops",
+    "shop_id"
+   ],
+   "date": "opened_date",
+   "record": "one complaint, dated by the day it was opened",
+   "splits": [
+    "region",
+    "shop_name",
+    "plan_type",
+    "category"
+   ],
+   "filters": [
+    "region",
+    "shop_name",
+    "plan_type",
+    "category",
+    "first_contact"
+   ],
+   "numbers": [
+    "days_to_close"
+   ]
+  },
+  "shops": {
+   "tables": [
+    "shops"
+   ],
+   "join": null,
+   "date": "",
+   "record": "one shop",
+   "splits": [
+    "region"
+   ],
+   "filters": [
+    "region",
+    "shop_name"
+   ],
+   "numbers": []
+  }
+ },
+ "figures": [
+  {
+   "id": "topup-money",
+   "name": "Top-up money",
+   "meaning": "Money paid in by top-ups; reversed top-ups do not count",
+   "unit": "money",
+   "source": "topups",
+   "kind": "sum",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "topup_state": "Reversed"
+   }
+  },
+  {
+   "id": "topup-count",
+   "name": "Number of top-ups",
+   "meaning": "How many top-ups were made; reversed ones do not count",
+   "unit": "top-ups",
+   "source": "topups",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "topup_state": "Reversed"
+   }
+  },
+  {
+   "id": "average-topup",
+   "name": "Average top-up amount",
+   "meaning": "Money per single top-up; reversed ones do not count",
+   "unit": "money",
+   "source": "topups",
+   "kind": "average",
+   "column": "amount",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "topup_state": "Reversed"
+   }
+  },
+  {
+   "id": "lines-topped-up",
+   "name": "Lines that topped up",
+   "meaning": "How many different lines made a top-up that was not reversed",
+   "unit": "lines",
+   "source": "topups",
+   "kind": "distinct",
+   "column": "line_id",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {
+    "topup_state": "Reversed"
+   }
+  },
+  {
+   "id": "new-lines",
+   "name": "New lines",
+   "meaning": "Lines activated",
+   "unit": "lines",
+   "source": "lines",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "data-used",
+   "name": "Data used",
+   "meaning": "Total mobile data used by all lines",
+   "unit": "GB",
+   "source": "usage",
+   "kind": "sum",
+   "column": "data_gb",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "data-per-line",
+   "name": "Data per line",
+   "meaning": "Mobile data used per line that has a usage record in the chosen time",
+   "unit": "GB",
+   "source": "usage",
+   "kind": "per",
+   "column": "data_gb",
+   "num": [],
+   "den": [],
+   "key": "line_id",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "voice-minutes",
+   "name": "Voice minutes",
+   "meaning": "Minutes of calls made",
+   "unit": "minutes",
+   "source": "usage",
+   "kind": "sum",
+   "column": "voice_minutes",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "complaint-count",
+   "name": "Complaints received",
+   "meaning": "How many complaints were opened",
+   "unit": "complaints",
+   "source": "complaints",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "days-to-close",
+   "name": "Average days to close a complaint",
+   "meaning": "Days from opening to closing, per closed complaint; open ones have no days yet",
+   "unit": "days",
+   "source": "complaints",
+   "kind": "average",
+   "column": "days_to_close",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "first-contact-share",
+   "name": "Share solved at first contact",
+   "meaning": "Percent of complaints whose first_contact is the value given as filter (Yes = solved at first contact)",
+   "unit": "percent",
+   "source": "complaints",
+   "kind": "share",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [
+    "first_contact"
+   ],
+   "exclude": {}
+  },
+  {
+   "id": "compensation-paid",
+   "name": "Compensation paid",
+   "meaning": "Money given to customers because of complaints",
+   "unit": "money",
+   "source": "complaints",
+   "kind": "sum",
+   "column": "compensation",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  },
+  {
+   "id": "shop-count",
+   "name": "Number of shops",
+   "meaning": "How many shops the company has (no date)",
+   "unit": "shops",
+   "source": "shops",
+   "kind": "count",
+   "column": "",
+   "num": [],
+   "den": [],
+   "key": "",
+   "part": [],
+   "exclude": {}
+  }
+ ]
+}
