@@ -69,6 +69,7 @@ class _Prepared(cg.Prepared):
     texts: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, comparison, a thing's own code as stored)
     day_list: bool = False  # only the days with data are asked (`_Run.data_days`)
     filled: tuple[str, ...] = ()  # columns a line needs a value of, when read from the source
+    fixed: frozenset[tuple[str, str]] = frozenset()  # (dimension, value) of the figure's own exclusions
 
     @property
     def asked(self) -> tuple[str, ...]:
@@ -209,7 +210,8 @@ class _Run:
         measured = tuple((bf.measure_id(spec.table, c), gm.spoken(c)) for c in spec.columns) \
             if spec.kind in (bf.TOTAL, bf.RATIO, bf.AVERAGE) else ()
         return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places, walk=walk,
-                         measured=measured, texts=tuple(texts))
+                         measured=measured, texts=tuple(texts),
+                         fixed=frozenset((c.dimension, v) for c in operand.conditions if c.fixed for v in c.values))
 
     @staticmethod
     def covered(topic: Any, table: str, period: Any) -> Any:
@@ -270,7 +272,17 @@ class _Run:
         units = getattr(self.engine.catalogue_now().topic, "units", {})
         return shown_units.same(units.get((spec.table, c), "") for c in spec.columns) or get_message("FIG-UNIT-NUMBER")
 
-    def claim(self, operand: fc.Operand) -> ae.AnswerNote:
+    def claims(self) -> list[ae.AnswerNote]:
+        """One per number. A share (a part of the same figure and days as its whole) is one number: it says the
+        condition of its upper part and the per cent, never "no filters"."""
+        part, whole = self.plan.primary, self.plan.other
+        if self.plan.operation == fc.PERCENT_OF and whole is not None \
+                and (part.figure.id, part.period) == (whole.figure.id, whole.period) \
+                and set(whole.conditions) <= set(part.conditions):
+            return [self.claim(part, unit="%")]
+        return [self.claim(o) for o in self.plan.operands]
+
+    def claim(self, operand: fc.Operand, unit: str = "") -> ae.AnswerNote:
         """Figure, days, filters, split, unit and layer version of one side: as data and as one sentence."""
         binding, clean = self.plan.binding, self.engine._clean  # noqa: SLF001
         said = []
@@ -282,14 +294,16 @@ class _Run:
             said.append(get_message("UI-SOURCE-FILTER-IS", name=word, value=value) if op == "="
                         else f"{word} {cg.shown(value, op)}")
         split = ", ".join(s if s in fc.TIME_SPLITS else gm.spoken(binding.dimensions[s].column) for s in operand.splits)
-        values = (("figure", operand.figure.name), ("period", self.periods[operand]),
+        values = (("figure_id", operand.figure.id), ("figure", operand.figure.name), ("period", self.periods[operand]),
                   ("filters", "; ".join(said) or get_message(ae._NO_FILTERS)),  # noqa: SLF001
-                  ("split", split or get_message("FIG-NONE")), ("unit", self.unit(operand.figure.spec)),
+                  ("split", split or get_message("FIG-NONE")), ("unit", unit or self.unit(operand.figure.spec)),
                   ("version", str(binding.generation if binding.generation is not None else binding.data_revision)))
-        return ae.AnswerNote("claim", tuple((key, clean(value)) for key, value in values), "FIG-CLAIM")
+        # the app's own id of the confirmed figure is no stored value: not cleaned like one
+        return ae.AnswerNote("claim", tuple((key, value if key == "figure_id" else clean(value)) for key, value in values),
+                             "FIG-CLAIM")
 
     def claimed(self, side: _Side) -> _Side:
-        notes = [*side.answer.answer_notes, *(self.claim(o) for o in self.plan.operands), *self.gaps]
+        notes = [*side.answer.answer_notes, *self.claims(), *self.gaps]
         if self.verdict is not None:
             notes.append(self.verdict)
         if self.plan.operation in (fc.DIFFERENCE, fc.CHANGE, fc.PERCENT_OF):
@@ -341,7 +355,7 @@ class _Run:
             name = next((d for d, c in dims.items() if (c.table, c.column) == (spec.table, column)), None)
             if name is None:
                 raise _no(fc.STALE)
-            left.append(fc.Condition(name, fc.NOT_IN, (value,)))
+            left.append(fc.Condition(name, fc.NOT_IN, (value,), fixed=True))
         return replace(operand, conditions=(*operand.conditions, *left))
 
     def zero(self, operand: fc.Operand) -> ae.Answer | None:

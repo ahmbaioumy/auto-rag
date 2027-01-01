@@ -307,6 +307,7 @@ class Condition:
     dimension: str  # a dimension id, or "table.column" of a number condition
     op: str
     values: tuple[Any, ...]
+    fixed: bool = False  # the figure's own exclusion, not something somebody asked for
 
 
 @dataclass(frozen=True)

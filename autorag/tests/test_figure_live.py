@@ -29,8 +29,9 @@ from autorag.tests.figcap.test_figcap import _cases
 from autorag.tests.figcap.test_figcap_app import REASONS
 from autorag.tests.figure_layer_world import SQL, USER, LayerWorld, Server
 
-setUpModule = tr.setUpModule  # noqa: N816
-tearDownModule = tr.tearDownModule  # noqa: N816
+if not SQL:  # the socket guard of the other tests; with an SQL Server the app's own guard has to let that one through
+    setUpModule = tr.setUpModule  # noqa: N816
+    tearDownModule = tr.tearDownModule  # noqa: N816
 
 WAYS = (False, True) if SQL else (False,)
 

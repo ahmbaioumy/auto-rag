@@ -12,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
 from autorag.engine import answer_engine as ae
 from autorag.engine import answer_model as am
@@ -350,7 +351,8 @@ class Execution(unittest.TestCase):
         self.assertIsNone(result.answer.message_id, result.answer.message)
         found = [dict(n.values) for n in result.answer.answer_notes if n.kind == "claim"]
         for claim in found:  # as data and readable: every part of it stands in one sentence of the answer
-            self.assertTrue(any(all(v in text for v in claim.values()) for text in result.answer.note_texts),
+            self.assertTrue(any(all(v in text for k, v in claim.items() if k != "figure_id")  # the id is data only
+                                for text in result.answer.note_texts),
                             (claim, result.answer.note_texts))
         return found
 
@@ -449,6 +451,15 @@ class Execution(unittest.TestCase):
             for word in ("Figure", "Period", "Filters", "Split by", "Unit", "Layer version", *wanted):
                 self.assertIn(word, card.split("</dl>")[0])
 
+    def test_a_share_says_the_condition_of_its_upper_part_on_its_one_card_and_as_data(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        result = self.run_choice(self.choice("Offered", FEB, _filter(dim, "in", "Amber"),
+                                             self.compare("percent_of", "Offered", FEB)))
+        said = self.claims(result)
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("Amber", said[0]["filters"])
+        self.assertEqual((said[0]["unit"], said[0]["figure_id"]), ("%", self.figures["Offered"].id))
+
     # ------------------------------------------------------------------------------------------------ statements
     def claim(self, relation: str, *, number: Any = None, other: tuple[str, tuple[dict, ...]] | None = None) -> dict[str, Any]:
         part: dict[str, Any] = {"t": "claim", "relation": relation, "e": []}
@@ -526,6 +537,18 @@ class Execution(unittest.TestCase):
         self.assertEqual(self.days_said(self.run_choice(self.choice("Offered", FEB, _filter(dim, "in", "Amber")))), [])
 
     # ------------------------------------------------------------------------------------------------ stored items
+    def test_a_fixed_exclusion_whose_line_the_layer_no_longer_holds_does_not_refuse(self) -> None:
+        # the Build can leave stored total lines out of the layer while the source still has them: a condition the
+        # figure itself carries is not a value somebody asked for, so it is not looked up among the stored values
+        figure = self.figures["Planned"]
+        spec = dataclasses.replace(figure.spec, leave_out=(("line_name", "TOTAL"), ("line_name", "GRAND TOTAL")))
+        plan = self.plan(self.choice("Planned", FEB))
+        operand = dataclasses.replace(plan.primary, figure=dataclasses.replace(figure, spec=spec))
+        with mock.patch.object(fx._Run, "whole", lambda run: run.column_sum(operand, "planned")), \
+                mock.patch.object(fx._Run, "claimed", lambda run, side: side):  # noqa: SLF001
+            result = fx.execute_rows(plan, "ann", self.engine)
+        self.same(result, "SELECT SUM(planned) FROM plan_lines WHERE line_name <> 'TOTAL' AND day LIKE '2026-02%'")
+
     def test_a_stored_total_line_is_another_thing_than_the_calculated_total(self) -> None:
         dim = self.dimension("plan_lines", "line_name")
         for values in (("TOTAL",), ("Amber", "total")):

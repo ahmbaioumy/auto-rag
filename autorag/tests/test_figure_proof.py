@@ -18,6 +18,7 @@ import os
 import re
 import sqlite3
 import sys
+import traceback
 import unittest
 from pathlib import Path
 from typing import Any
@@ -335,6 +336,24 @@ class LayerApp(App):
         self.figures, self.engine, self.user = self.world.figures, self.world.engine, USER
 
 
+@contextlib.contextmanager
+def _why_live(ident: str):
+    """Print where a statement for the source was refused: the sentence on the page names only the kind of reason."""
+    from unittest import mock
+
+    from autorag.engine import live_sql
+
+    given = live_sql.refusal
+
+    def noted(code: str, *more: Any) -> Any:
+        at = traceback.extract_stack(limit=2)[0]
+        print("LIVEWHY", ident, code, at.name, at.lineno, flush=True)
+        return given(code, *more)
+
+    with mock.patch.object(live_sql, "refusal", noted):
+        yield
+
+
 def _published(name: str, plain: Any, company: Any, path: Path, folder: Path, choices: dict[str, dict]) -> None:
     """Each choice from the layer, and with `SQL` from the source: the plain calculator's number or a reason."""
     app = LayerApp(path, folder, list(company.figures.values()), company.sources)
@@ -348,7 +367,8 @@ def _published(name: str, plain: Any, company: Any, path: Path, folder: Path, ch
             for ident, choice in choices.items():
                 truth = plain.calculate(company, {**choice, "share_of": choice.get("share_of", "")})
                 app.world.live_on = live
-                got, why = app.answer(choice)
+                with _why_live(ident):
+                    got, why = app.answer(choice)
                 app.world.live_on = False
                 if got is None:
                     refused.append(f"{ident}: {why}")

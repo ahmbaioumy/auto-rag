@@ -2600,6 +2600,8 @@ class AnswerEngine:
             found = []
             for value in values:
                 spelled = [raw for name, raw in listed if name == dimension and raw.strip().casefold() == value.strip().casefold()]
+                if not spelled and (dimension, value) in getattr(plan, "fixed", ()):
+                    spelled = [value]  # a stored total line the layer no longer holds and the source still does
                 if not spelled:
                     column = next((d.column for d in self._catalogue.model.dimensions if d.id == dimension), dimension)
                     raise _Stop(Answer(route.kind, message_id=cg.VALUE, message=get_message(
