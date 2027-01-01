@@ -42,7 +42,23 @@ def walk(source: str) -> dict:
 def repairs() -> dict:
     business = MANIFEST["businesses"]["repairs"]
     return {"company": "repairs", "source": "sqlite", "model": "8b", "commit": "a" * 40, "layer_version": "2",
-            "rounds": {label: [entry(business, q, label) for q in business["questions"]] for label in ("off", "on")}}
+            "steps": walk("sqlite")["steps"],
+            "rounds": {label: [entry(business, q, label) for q in business["questions"]] for label in ("off", "on")},
+            "update": [{"how": how, "row": [], "answer": entry(business, "u", how, business.get("update_expected"))}
+                       for how in ("now", "daily", "weekly")]}
+
+
+REPAIRS = MANIFEST["businesses"]["repairs"]
+
+
+def named(ident: str, figure: str, said: str = "", filters: dict | None = None, **more) -> tuple[str, str]:
+    """The judge on one right value whose page names `figure`; the other parts are the expected ones."""
+    want = copy.deepcopy(REPAIRS["expected"][ident])
+    got = {**want[0], "figure": figure, **more}
+    if filters is not None:
+        got["filters"] = filters
+    found = {"at_once": "right", "after": "", "said": said, "scope": [got]}
+    return ac.outcome(found, want, REPAIRS["figures"], REPAIRS["tables"])
 
 
 class Acceptance(unittest.TestCase):
@@ -136,6 +152,63 @@ class Acceptance(unittest.TestCase):
 
     def test_repairs_walk_that_stopped_before_the_switch_is_not_measured(self):
         self.refused(lambda f: f["repairs"]["rounds"].pop("on"), "switch on: not every question", code=2)
+
+    def test_unknown_figure_name_is_not_proven_and_never_right(self):
+        for ident, shown in (("r32", "hours"), ("r34", "average of the job totals (pieces)"),
+                             ("r23", "pieces, by the job's date")):
+            self.assertEqual(named(ident, shown), ("unproven", "figure name"), ident)
+
+    def test_name_of_another_figure_is_wrong_only_with_another_calculation(self):
+        share = "The share: the number of jobs, only where state of jobs is Finished - out of - the number of jobs"
+        self.assertEqual(named("r20", "jobs", share), ("unproven", "figure name"))
+        self.assertEqual(named("r20", "jobs", "How I read it: the number of jobs, over all dates"), ("wrong", "figure"))
+        self.assertEqual(named("r20", "jobs"), ("wrong", "figure"))
+        distinct = "How I read it: the number of different values of workshop id of jobs, in March 2018"
+        self.assertEqual(named("r28", "workshops", distinct), ("unproven", "figure name"))
+        self.assertEqual(named("r28", "workshops", share), ("wrong", "figure"))
+
+    def test_filter_column_with_its_table_in_front_is_the_same_column(self):
+        self.assertEqual(named("r07", "Number of workshops", filters={"workshops town": ["Alderby"]}), ("right", ""))
+        for filters in ({"workshops town": ["Brackwell"]}, {"depot town": ["Alderby"]}, {},
+                        {"workshops town": ["Alderby"], "state": ["Waiting"]},
+                        {"town": ["Alderby"], "jobs town": ["Alderby"]}):
+            self.assertEqual(named("r07", "Number of workshops", filters=filters), ("wrong", "filter"), str(filters))
+
+    def test_unknown_name_does_not_hide_a_wrong_period(self):
+        self.assertEqual(named("r23", "pieces, by the job's date", period=["2019-01-01", "2020-01-01"]),
+                         ("wrong", "period"))
+
+    def test_a_figure_id_alone_counts(self):
+        self.assertEqual(named("r32", "hours", figure_id="job-hours"), ("right", ""))
+        self.assertEqual(named("r32", "Hours worked on jobs", figure_id="longest-job"), ("wrong", "figure"))
+
+    def test_sections_are_shown_apart_and_unused_ones_do_not_count(self):
+        def change(found):
+            found["sqlite"]["steps"][5].update(sections_opened=3, sections_opened_unused=70)
+
+        code, said = self.judge(change)
+        self.assertEqual(code, 0, said["reasons"])
+        result = next(r for r in said["results"] if r["source"] == "sqlite" and r["business"] == "contact")
+        self.assertEqual((result["clicks_without_sections"], result["clicks"]), (14, 17))
+        self.assertIn("14 admin clicks without sections, 17 with", ac.table(said))
+
+    def test_repairs_steps_clicks_and_update_are_judged(self):
+        self.refused(lambda f: f["repairs"]["steps"][8]["failed"].append("x"), "repairs, sqlite: step 8")
+        self.refused(lambda f: f["repairs"]["steps"][4].update(clicks=92), "repairs, sqlite: 104 admin clicks")
+        self.refused(lambda f: f["repairs"]["update"].pop(), "repairs, sqlite: update: 2 of 3", code=2)
+
+    def test_value_right_after_a_click_is_one_more_line(self):
+        def change(found):
+            answer = found["repairs"]["rounds"]["on"][1]
+            answer.update(at_once="asked", after="right")
+            found["repairs"]["rounds"]["on"][2].update(at_once="refused")
+
+        said = self.judge(change)[1]
+        result = next(r for r in said["results"] if r["business"] == "repairs")
+        with_value = sum(1 for e in REPAIRS["questions"] if REPAIRS["expected"].get(e))
+        self.assertEqual(result["value_right"]["on"], with_value - 1)
+        self.assertIn(f"repairs | sqlite | on | value right after a click: {with_value - 1} of 40 (information)",
+                      ac.table(said))
 
     def test_mixed_commits_are_refused(self):
         said = self.refused(lambda f: f["sqlserver"].update(commit="b" * 40), "different commits", code=2)

@@ -126,7 +126,8 @@ class Page:
 
     def eval_on_selector_all(self, selector, expression):
         self.ran.append(selector)
-        if selector == "details":
+        if selector in ("details", "details:not([open])"):
+            self.marked = "walkOpened" in expression or getattr(self, "marked", False)
             self.closed = 0
 
     def locator(self, _selector):
@@ -136,21 +137,50 @@ class Page:
 class Sections(unittest.TestCase):
     def test_each_closed_section_the_walk_opens_is_counted_once(self):
         walk = bw.Base.__new__(bw.Base)
-        walk.counts = {"click": 0, "typed": 0, "sections": 0}
+        walk.counts = {"click": 0, "typed": 0, "sections": 0, "opened": 0}
         page = Page(3)
         walk.count_sections(page)
         page.eval_on_selector_all("details", "open")
         page.eval_on_selector_all("details", "open")
         page.eval_on_selector_all("li", "other")
-        self.assertEqual((walk.counts["sections"], page.ran), (3, ["details", "details", "li"]))
+        self.assertEqual((walk.counts["opened"], walk.counts["sections"], page.marked), (3, 0, True))
+
+    def test_a_section_counts_only_when_something_inside_it_is_used(self):
+        from playwright.sync_api import sync_playwright
+
+        walk = bw.Base.__new__(bw.Base)
+        walk.counts = {"click": 0, "typed": 0, "sections": 0, "opened": 0}
+        with sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page()
+            page.expose_binding("walkDid", lambda _s, kind: walk.counts.__setitem__(kind, walk.counts[kind] + 1))
+            page.add_init_script(bw.CLICKS)
+            page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=(
+                "<details><summary>a</summary><input type=checkbox id=a1><input type=checkbox id=a2></details>"
+                "<details><summary>b</summary><details><summary>c</summary><input id=c></details></details>"
+                "<details><summary>d</summary><p>read only</p></details>"
+                "<details open><summary>e</summary><button id=e>e</button></details>")))
+            walk.count_sections(page)
+            for _visit in range(2):
+                page.goto("http://127.0.0.1/walk")
+                page.eval_on_selector_all("details", "els => els.forEach(e => e.open = true)")
+                page.check("#a1")
+                page.check("#a2")
+                page.fill("#c", "x")
+                page.click("#e")
+                page.inner_text("main, body")
+            page.wait_for_timeout(500)
+            browser.close()
+        self.assertEqual((walk.counts["sections"], walk.counts["opened"]), (6, 8))
 
     def test_the_step_and_the_result_carry_the_new_fields(self):
         with tempfile.TemporaryDirectory() as folder:
             walk = bw.Base(Path(folder), "8b", "sqlite")
             with walk.step("1", "connect"):
+                walk.counts["opened"] += 5
                 walk.counts["sections"] += 2
             body = json.loads((Path(folder) / "base.json").read_text(encoding="utf-8"))
-        self.assertEqual(body["steps"][0]["sections_opened"], 2)
+        self.assertEqual((body["steps"][0]["sections_opened"], body["steps"][0]["sections_opened_unused"]), (2, 3))
         self.assertEqual(body["company"], "contact")
         self.assertRegex(body["commit"], r"^[0-9a-f]{40}$")
 
