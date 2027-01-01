@@ -818,17 +818,24 @@ def propose_to_file(path: Path, mark: str, build: Any, documents: Sequence[tuple
     def ask(table: str, schema: Mapping[str, Any], text: str) -> Any:
         nonlocal unanswered
         until = time.monotonic() + seconds
+        pause = float(limits["pause_seconds"])
+        failed = False
         while time.monotonic() < until:
             if ai is not None and ai.ready_adapter() is not None:
-                began = getattr(ai, "gave_way", 0)
+                # the admin waits for this list on a page that reloads itself: the same as "Learn now", or every look at
+                # the page would keep the AI quiet; a person's question still stops the call and is answered first
+                getattr(ai, "learn_at_once", lambda: None)()
+                began, gave_way = time.monotonic(), getattr(ai, "gave_way", 0)
                 reply = ai.learn_form(text, system_prompt=system, schema=schema, think=False, seconds=seconds,
                                       max_tokens=int(limits["max_reply_tokens"]))
                 if reply is not None:
                     _LOG.info("business_figures_reply list=%s", table)
                     return reply
-                if getattr(ai, "gave_way", 0) == began:
-                    break  # no usable reply: asked once
-            time.sleep(float(limits["pause_seconds"]))
+                if getattr(ai, "gave_way", 0) == gave_way and time.monotonic() - began > pause:
+                    if failed:  # asked twice and nothing usable; a busy line is refused at once and not counted
+                        break
+                    failed = True
+            time.sleep(pause)
         unanswered += 1
         _LOG.warning("business_figures_no_reply list=%s", table)
         return None

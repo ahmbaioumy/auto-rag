@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
+import re
 import sqlite3
 import unittest
 from decimal import Decimal
@@ -196,6 +197,38 @@ class Figures(unittest.TestCase):
         self.assertEqual(bf.source_of("not in the document", ("in_time",), [DOCUMENT], ("in_time",)), bf.AI)
 
 
+def test_a_page_somebody_looks_at_does_not_keep_the_ai_from_proposing(monkeypatch, tmp_path) -> None:
+    """The app keeps the AI's background work quiet while pages are looked at; the admin waits on such a page."""
+    asked = []
+
+    class Quiet:
+        gave_way = 0
+        now = False
+
+        def ready_adapter(self) -> Any:
+            return self
+
+        def learn_at_once(self) -> None:
+            self.now = True
+
+        def learn_form(self, text: str, **_more: Any) -> dict[str, Any] | None:
+            if not self.now:
+                self.gave_way += 1
+                return None
+            return {"figures": []}
+
+    def propose(build, documents, ask, say, **_more: Any) -> list[Any]:
+        asked.append(ask("jobs", {}, "text"))
+        return []
+
+    monkeypatch.setattr(bf, "propose", propose)
+    monkeypatch.setattr(bf, "values_of", lambda read: None)
+    path = tmp_path / "proposed.json"
+    bf.propose_to_file(path, "mark", None, [], Quiet(), None, system="", total_words=(), read=None,
+                       limits={"seconds_per_list": 5, "pause_seconds": 0.01, "max_reply_tokens": 10})
+    assert asked == [{"figures": []}] and bf.read_proposed(path)["state"] == "done"
+
+
 def test_twenty_four_monthly_lists_are_one_figure(built) -> None:  # noqa: F811
     store, source = built["store"], built["source"]
     hidden = kb.read_hidden_names(store, store.active_generation())
@@ -207,7 +240,11 @@ def test_twenty_four_monthly_lists_are_one_figure(built) -> None:  # noqa: F811
     say = lambda key, **values: _text(svc, key, **values)  # noqa: E731
     layer = bf.Layer(build)
     named = [(t, c) for t in layer.table_names() for c in layer.columns.get(t, {}) if c.endswith("talk_seconds")]
-    assert len(named) == 1, named  # the 24 lists are one table of the layer
+    # the 24 month lists of the two databases are one table of the layer; the source's other lists (a yearly running
+    # snapshot, wide report sheets) are no months and stay their own
+    assert not [t for t, _ in named if re.search(r"\d{4}_\d{2}", t)], named
+    named = [(t, c) for t, c in named if t == "calls"]
+    assert len(named) == 1, layer.table_names()
     table, column = named[0]
     spec = bf.Spec("Talk time", "Talk time", bf.TOTAL, table, add=(column,))
     figure, = bf.compile_figures(build, bf.merge([], [spec]), say)
@@ -222,10 +259,10 @@ def test_twenty_four_monthly_lists_are_one_figure(built) -> None:  # noqa: F811
     total = 0
     for path in built["databases"].values():
         with contextlib.closing(sqlite3.connect(path)) as conn:
-            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'calls_%'"):
+            for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='table' AND name GLOB 'calls_[0-9][0-9][0-9][0-9]_[0-9][0-9]'"):
                 total += conn.execute(f"SELECT COALESCE(SUM(talk_seconds), 0) FROM {name} WHERE substr(call_date,1,7)=?",
                                       (month,)).fetchone()[0]
-    assert month and Decimal(shown.replace(",", "")) == total
+    assert month and Decimal(shown.replace(",", "")) == total, (month, shown, total)
 
 
 def test_the_page_lists_the_ais_figures_and_one_click_confirms_the_sure_ones(built, tmp_path) -> None:  # noqa: F811
