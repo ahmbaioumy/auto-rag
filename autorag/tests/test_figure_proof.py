@@ -34,6 +34,7 @@ from autorag.engine import generated_measures as gm  # noqa: E402
 from autorag.engine import knowledge_build as kb  # noqa: E402
 
 BENCH = os.environ.get("FIGEXEC_BENCH", "")
+SQL = os.environ.get("FIGEXEC_SQL", "") == "1"
 pytestmark = pytest.mark.skipif(not BENCH, reason="FIGEXEC_BENCH: the folder with the bench's plain calculator")
 TODAY = dt.date(2027, 1, 1)
 LOOKUP_LINES = 200  # more than the app's smallest number of lines for a short column
@@ -127,6 +128,28 @@ def _admin_decisions(world: Any) -> None:
             page.choose(proposal.subject, "use", by="admin", name="", words=(), time_column="")
 
 
+def _specs(figures: list[dict], sources: dict[str, dict]) -> dict[str, bf.Spec]:
+    specs = {}
+    for figure in figures:
+        if figure["kind"] not in KINDS:
+            continue
+        source = sources[figure["source"]]
+        table = figure["source"]
+        kind = KINDS[figure["kind"]]
+        num, den = figure["num"], figure["den"]
+        column = (figure["column"],) if figure["column"] else ()
+        specs[figure["id"]] = bf.Spec(
+            figure["name"], figure["meaning"], kind, table,
+            add=tuple(c for c in num if not c.startswith("-")) if kind == bf.RATIO else column,
+            subtract=tuple(c[1:] for c in num if c.startswith("-")),
+            over_add=tuple(c for c in den if not c.startswith("-")),
+            over_subtract=tuple(c[1:] for c in den if c.startswith("-")),
+            unit=bf.PERCENT if figure["unit"] == "percent" else bf.NUMBER,
+            date=DATES.get(table, "") if source["date"] else "",
+            leave_out=tuple(figure["exclude"].items()), source=bf.ADMIN)
+    return specs
+
+
 class App:
     """The app's Build of one file with every column confirmed and the bench's figures confirmed as business figures."""
 
@@ -149,24 +172,7 @@ class App:
             if entry.column in ("queue_name", "queue_id"):
                 print("COLUMN", entry.id, entry.role, entry.operations)
         print("HIDDEN", sorted(kb.read_hidden_names(self.world.store, self.world.store.active_generation())))
-        specs = {}
-        for figure in figures:
-            if figure["kind"] not in KINDS:
-                continue
-            source = sources[figure["source"]]
-            table = figure["source"]
-            kind = KINDS[figure["kind"]]
-            num, den = figure["num"], figure["den"]
-            column = (figure["column"],) if figure["column"] else ()
-            specs[figure["id"]] = bf.Spec(
-                figure["name"], figure["meaning"], kind, table,
-                add=tuple(c for c in num if not c.startswith("-")) if kind == bf.RATIO else column,
-                subtract=tuple(c[1:] for c in num if c.startswith("-")),
-                over_add=tuple(c for c in den if not c.startswith("-")),
-                over_subtract=tuple(c[1:] for c in den if c.startswith("-")),
-                unit=bf.PERCENT if figure["unit"] == "percent" else bf.NUMBER,
-                date=DATES.get(table, "") if source["date"] else "",
-                leave_out=tuple(figure["exclude"].items()), source=bf.ADMIN)
+        specs = _specs(figures, sources)
         records = bf.merge([], list(specs.values()))
         chosen = [r for record in records for r in bf.decide(records, record.ident, bf.APPROVED)]
         build = self.world.model()
@@ -317,6 +323,66 @@ def _report(name: str, lines: list[str], wrong: list[str], right: int) -> None:
     print(f"\nPROOF {name}: {right} right, {len(lines)} refused, {len(wrong)} wrong", flush=True)
     for line in [*(f"REFUSED {name} {x}" for x in lines), *(f"WRONG {name} {x}" for x in wrong)]:
         print(line, flush=True)
+
+
+class LayerApp(App):
+    """The same choices on the published layer of the app's own Build, and with `SQL` also read from the source."""
+
+    def __init__(self, path: Path, folder: Path, figures: list[dict], sources: dict[str, dict]) -> None:
+        from autorag.tests.figure_layer_world import USER, LayerWorld, Server
+
+        self.world = LayerWorld(folder, path, _specs(figures, sources), server=Server(path) if SQL else None)
+        self.figures, self.engine, self.user = self.world.figures, self.world.engine, USER
+
+
+def _published(name: str, plain: Any, company: Any, path: Path, folder: Path, choices: dict[str, dict]) -> None:
+    """Each choice from the layer, and with `SQL` from the source: the plain calculator's number or a reason."""
+    app = LayerApp(path, folder, list(company.figures.values()), company.sources)
+    wrong: list[str] = []
+    try:
+        for figure, found in app.figures.items():
+            print("PUBLISHED FIGURE", name, figure, found and (found.state, found.blocked))
+        for live in ((False, True) if SQL else (False,)):
+            way = "live" if live else "layer"
+            refused, right, before = [], 0, len(wrong)
+            for ident, choice in choices.items():
+                truth = plain.calculate(company, {**choice, "share_of": choice.get("share_of", "")})
+                app.world.live_on = live
+                got, why = app.answer(choice)
+                app.world.live_on = False
+                if got is None:
+                    refused.append(f"{ident}: {why}")
+                elif difference := _differs(got, truth["rows"], choice.get("split") or ""):
+                    wrong.append(f"{way} {ident}: {difference}")
+                else:
+                    right += 1
+            _report(f"{name}-published-{way}", refused, wrong[before:], right)
+    finally:
+        app.world.close()
+    assert not wrong
+
+
+def test_the_sixteen_contact_choices_on_the_published_layer(tmp_path):
+    with _bench() as plain:
+        from scripts.fields import base as fields_base
+        from scripts.fields import sets
+
+        original = (tmp_path / "monthly.sqlite").resolve()
+        fields_base.write_sqlite(original, sets.generate("cc_a"))
+        company = plain.Company("contact", original)
+        choices = {item["id"]: item["choice"] for item in plain.read_data("hand_choices.json")}
+        _published("contact", plain, company, _contact_file(tmp_path, False), tmp_path, choices)
+
+
+def test_the_thirty_four_repair_choices_on_the_published_layer(tmp_path):
+    from autorag.tests.test_confirm_way import _make
+
+    with _bench() as plain:
+        path = (tmp_path / "repairs.sqlite").resolve()
+        _make(path)
+        company = plain.Company("repairs", path)
+        checked = {ident: {"action": "figure", **choice, "compare": []} for ident, choice in repair_choices().items()}
+        _published("repairs", plain, company, path, tmp_path, checked)
 
 
 @pytest.mark.parametrize("variant", ["contact", "contact-rebuilt", "contact-lookup"])

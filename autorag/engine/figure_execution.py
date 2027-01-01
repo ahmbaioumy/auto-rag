@@ -40,12 +40,20 @@ def binding_of(engine: ae.AnswerEngine, today: Any = None) -> fc.LayerBinding:
     numbers = {e.id: fc.Column(e.table, e.column, True) for e in catalogue.entries
                if e.kind == gm.COLUMN and str(e.column_type).split("(")[0].strip().lower() in mg._NUMERIC_TYPES  # noqa: SLF001
                and e.role not in (gm.R_ID, gm.R_LINK, gm.R_DATE, gm.R_PERSONAL)}
+    keys = {}
+    tables = {t.name: t for t in catalogue.model.tables}
+    columns = {e.id: e for e in catalogue.entries if e.kind == gm.COLUMN}
+    for d in catalogue.model.dimensions:
+        grain = tables[d.table].grain if d.table in tables else ()
+        if len(grain) == 1 and grain[0] != d.column and (own := columns.get(f"{d.table}.{grain[0]}")) is not None:
+            kind = str(own.column_type).split("(")[0].strip().lower()
+            keys[d.id] = fc.Column(d.table, grain[0], kind in mg._NUMERIC_TYPES)  # noqa: SLF001
     dated = frozenset(t.name for t in catalogue.model.tables
                       if not t.time_column and cg._parent_date(catalogue, t) is not None)  # noqa: SLF001
     return fc.LayerBinding(
         catalogue.source_id, engine._store.active_generation(), str(catalogue.read_at or ""),  # noqa: SLF001
         hashlib.sha256(json.dumps(records).encode("utf-8")).hexdigest(), today or engine._today(),  # noqa: SLF001
-        {d.id: fc.Column(d.table, d.column) for d in catalogue.model.dimensions}, numbers, dated)
+        {d.id: fc.Column(d.table, d.column) for d in catalogue.model.dimensions}, numbers, dated, keys)
 
 
 @dataclass(frozen=True)
@@ -58,6 +66,9 @@ class _Prepared(cg.Prepared):
     measured: tuple[tuple[str, str], ...] = ()  # (measure id, its words) whose values must be there in every month asked
     places: tuple[tuple[str, str, int], ...] = ()  # (table, column, decimals) of columns kept as whole numbers
     walk: bool = False  # asked for each day, month or year, or for the first and last day with data
+    texts: tuple[tuple[str, str, tuple[str, ...]], ...] = ()  # (dimension, comparison, a thing's own code as stored)
+    day_list: bool = False  # only the days with data are asked (`_Run.data_days`)
+    filled: tuple[str, ...] = ()  # columns a line needs a value of, when read from the source
 
     @property
     def asked(self) -> tuple[str, ...]:
@@ -70,12 +81,12 @@ class _Prepared(cg.Prepared):
 
     @property
     def shown_filters(self) -> tuple[tuple[str, str], ...]:
-        return (*((d, cg.shown(", ".join(v), op)) for d, op, v in self.several),
-                *((d, cg.shown(", ".join(v), op)) for d, op, v in self.numbers))
+        return tuple((d, cg.shown(", ".join(v), op)) for d, op, v in (*self.several, *self.numbers, *self.texts))
 
     @property
     def key(self) -> str:
-        return json.dumps([super().key, self.spec.formula, self.spec.where, self.several, self.numbers], ensure_ascii=False)
+        return json.dumps([super().key, self.spec.formula, self.spec.where, self.several, self.numbers, self.texts,
+                           self.day_list, self.filled], ensure_ascii=False)
 
     def extend(self, catalogue: Any) -> Any:
         """The catalogue of this one answer: the figure's columns open for adding up (`business_figures.model_for`)."""
@@ -113,6 +124,9 @@ class _Run:
     def __init__(self, engine: ae.AnswerEngine, plan: fc.FigurePlan, principal_id: str) -> None:
         self.engine, self.plan, self.principal = engine, plan, principal_id
         self.periods: dict[fc.Operand, str] = {}  # the days each side was calculated over, both ends inside
+        self.gaps: list[ae.AnswerNote] = []  # "data on n of m days", for each side that misses some
+        self.incomplete: list[str] = []  # why a statement about these numbers can not be checked
+        self.verdict: ae.AnswerNote | None = None
 
     @property
     def live(self) -> bool:
@@ -141,7 +155,7 @@ class _Run:
         asked = cg.Plan(operation, column, split=split, date_column=f"{spec.table}.{spec.date}" if spec.date else "",
                         days=operand.period)
         # rights first: without them nothing about the figure's columns is said
-        conditions = [binding.numbers.get(c.dimension) or dims.get(c.dimension) for c in operand.conditions]
+        conditions = [fc.column_of(binding, c.dimension) for c in operand.conditions]
         if any(found is None for found in conditions):
             raise _no(fc.STALE)
         used = tuple(dict.fromkeys([*((spec.table, c) for c in (*spec.columns, *(c for c, _ in spec.leave_out))),
@@ -157,26 +171,30 @@ class _Run:
             raise _no(fc.BAD_SPLIT)
         shapes.proven(engine, catalogue, base, self.principal)
         if catalogue.topic is not None:
-            catalogue.topic.require(base, engine._ending_today(operand.period))  # noqa: SLF001
+            catalogue.topic.require(base, self.covered(catalogue.topic, spec.table, engine._ending_today(operand.period)))  # noqa: SLF001
         walk = ranged or bool(set(operand.splits) & set(fc.TIME_SPLITS))
         if (operand.period or walk) and not base.time_column:
             base = self.dated_by_parent(catalogue, base, spec.table)
 
         scales = catalogue.topic.scales if catalogue.topic is not None else {}
-        live = self.live
         places = tuple((spec.table, c, scales[(spec.table, c)]) for c in spec.columns
                        if operation not in (gm.ROWS, gm.DIFFERENT) and scales.get((spec.table, c)))
-        several, numbers, extra, literal = [], [], list(base.extra), {}
+        several, numbers, texts, extra, literal = [], [], [], list(base.extra), {}
         for at, (condition, found) in enumerate(zip(operand.conditions, conditions)):
-            if condition.dimension not in binding.numbers:
+            key = condition.dimension.startswith(fc.KEY)
+            if not key and condition.dimension not in binding.numbers:
                 several.append((condition.dimension, "=" if condition.op == fc.IN else "!=", condition.values))
                 literal[condition.dimension] = ("", False)  # looked up among the stored values by `_plan_filters`
                 continue
             name = _NUMBER_DIMENSION.format(at)
-            # the layer keeps decimals as whole numbers; the source holds the value itself
-            places_of = 0 if live else scales.get((found.table, found.column), 0)
-            extra.append(mg.Dimension(name, found.table, found.column, entries[condition.dimension].column_type))
+            extra.append(mg.Dimension(name, found.table, found.column, entries[f"{found.table}.{found.column}"].column_type))
             op = {fc.IN: "=", fc.NOT_IN: "!="}.get(condition.op, condition.op)
+            if key and not found.number:
+                texts.append((name, op, tuple(str(v) for v in condition.values)))
+                literal[name] = ("", False)
+                continue
+            # the layer keeps decimals as whole numbers (the switch "live" takes that back: `_live_conditions`)
+            places_of = scales.get((found.table, found.column), 0)
             numbers.append((name, op, tuple(format(Decimal(v).scaleb(places_of), "f") for v in condition.values)))
             literal[name] = ("", True)
         opened = bf.model_for(types.SimpleNamespace(model=catalogue.model, entries=catalogue.entries), (spec,))
@@ -191,7 +209,20 @@ class _Run:
         measured = tuple((bf.measure_id(spec.table, c), gm.spoken(c)) for c in spec.columns) \
             if spec.kind in (bf.TOTAL, bf.RATIO, bf.AVERAGE) else ()
         return _Prepared(**values, figure=spec, several=tuple(several), numbers=tuple(numbers), places=places, walk=walk,
-                         measured=measured)
+                         measured=measured, texts=tuple(texts))
+
+    @staticmethod
+    def covered(topic: Any, table: str, period: Any) -> Any:
+        """A period that reaches over the first or last day the list covers is answered for the days it has, and the
+        answer says how many those are (`coverage`); a hole inside the list stays a hole and is refused by its reason."""
+        facts = topic.of(table) if period is not None else None
+        spans = facts.ready.proven.get(facts.ready.date_column_id) if facts is not None else None
+        if not spans:
+            return period
+        start, end = max(period[0], min(s for s, _ in spans)), min(period[1], max(e for _, e in spans))
+        if start >= end:
+            raise _no(ae.MSG_NO_DATA)
+        return start, end
 
     @staticmethod
     def dated_by_parent(catalogue: Any, base: cg.Prepared, name: str) -> cg.Prepared:
@@ -208,6 +239,7 @@ class _Run:
     # -------------------------------------------------------------------------------------------- one side of the plan
     def side(self, operand: fc.Operand, top: int = 0) -> _Side:
         spec = operand.figure.spec
+        self.same_name(operand)
         if self.live and self.added_alone(spec):
             side = self.added_up(operand, top)
         else:
@@ -225,6 +257,7 @@ class _Run:
         if walk:
             lines = tuple(dict.fromkeys(replace(line, period=asked) for line in lines))
             side = replace(side, answer=replace(side.answer, source_lines=lines))
+        self.coverage(operand)
         return side
 
     # -------------------------------------------------------------------------------------- what each number says of itself
@@ -242,7 +275,7 @@ class _Run:
         binding, clean = self.plan.binding, self.engine._clean  # noqa: SLF001
         said = []
         for name, op, values in (*((c.dimension, c.op, c.values) for c in operand.conditions), *operand.fixed_scope):
-            column = binding.numbers.get(name) or binding.dimensions.get(name)
+            column = fc.column_of(binding, name)
             word = gm.spoken(column.column if column else name.rpartition(".")[2])
             value = ", ".join(str(v) for v in values)
             op = {fc.IN: "=", fc.NOT_IN: "!="}.get(op, op)
@@ -256,7 +289,9 @@ class _Run:
         return ae.AnswerNote("claim", tuple((key, clean(value)) for key, value in values), "FIG-CLAIM")
 
     def claimed(self, side: _Side) -> _Side:
-        notes = [*side.answer.answer_notes, *(self.claim(o) for o in self.plan.operands)]
+        notes = [*side.answer.answer_notes, *(self.claim(o) for o in self.plan.operands), *self.gaps]
+        if self.verdict is not None:
+            notes.append(self.verdict)
         if self.plan.operation in (fc.DIFFERENCE, fc.CHANGE, fc.PERCENT_OF):
             unit = self.unit(self.plan.primary.figure.spec) if self.plan.operation == fc.DIFFERENCE else "%"
             notes.append(ae.AnswerNote("claim_result", (
@@ -358,26 +393,85 @@ class _Run:
         out = self.joined(list(sides.values()), [row for row, _ in kept], places)
         return _Side(out, tuple(row for row, _ in kept), tuple(who for _, who in kept), places)
 
-    def days(self, operand: fc.Operand) -> tuple[_dt.date, _dt.date] | None:
-        """The first and last day with data of one side, inside its period."""
-        engine, spec, metric = self.engine, operand.figure.spec, operand.figure.metric
-        side = replace(operand, splits=())
-        if self.live and self.added_alone(spec) and spec.columns:  # the same list, one column of it
-            spec = replace(spec, kind=bf.TOTAL, add=spec.columns[:1], subtract=(), over_add=(), over_subtract=(), leave_out=())
-            metric = replace(metric, formula=f"SUM({bf.measure_id(spec.table, spec.add[0])})", where=None, unit="")
-        prepared = self.prepared(side, spec, metric, ranged=True)
-        _, call = engine._calculate_one(replace(prepared, range_only=True), self.principal, prepared.plan.period())  # noqa: SLF001
-        found = call.date_range
-        if found is None or operand.period is None:
-            return found
-        return max(found[0], operand.period[0]), min(found[1], operand.period[1] - _dt.timedelta(days=1))
+    def data_days(self, operand: fc.Operand) -> tuple[int, Any, Any, int, frozenset[str]]:
+        """(days with a value of every column the figure adds up, first and last day with a line, lines without such a
+        value, months that have lines and not one value: read from the source only) of one side, inside its period. Read
+        under the same guards as the number."""
+        spec, metric, side = operand.figure.spec, operand.figure.metric, replace(operand, splits=())
+        columns = spec.columns if spec.kind in (bf.TOTAL, bf.RATIO, bf.AVERAGE) else ()
+        live = self.live
+        if live:  # the source lists one column at a time, the fixed exclusions as conditions
+            if spec.leave_out:
+                side, spec = self.without(side), replace(spec, leave_out=())
+                metric = replace(metric, where=None)
+            if self.added_alone(spec) and spec.columns:
+                spec = replace(spec, kind=bf.TOTAL, add=spec.columns[:1], subtract=(), over_add=(), over_subtract=())
+                metric = replace(metric, formula=f"SUM({bf.measure_id(spec.table, spec.add[0])})", where=None, unit="")
+        prepared = replace(self.prepared(side, spec, metric, ranged=True), range_only=True, day_list=True)
+        if not live:
+            found = self.days_of(prepared)
+            return (0, None, None, 0, frozenset()) if found is None else (*found, frozenset())
+        lines = self.days_of(prepared)
+        if lines is None:
+            return 0, None, None, 0, frozenset()
+        valued = (self.days_of(replace(prepared, filled=columns)) or {}) if columns else lines
+        months = {day[:7] for day in lines} - {day[:7] for day in valued}
+        return (len(valued), _dt.date.fromisoformat(min(lines)), _dt.date.fromisoformat(max(lines)),
+                sum(lines.values()) - sum(valued.values()), frozenset(months))
+
+    def days_of(self, prepared: _Prepared) -> Any:
+        out, call = self.engine._calculate_one(prepared, self.principal, prepared.plan.period())  # noqa: SLF001
+        if out.message_id and out.message_id != ae.MSG_NO_DATA:
+            raise _No(out)
+        return call.days
+
+    def coverage(self, operand: fc.Operand) -> None:
+        """Says how many of the days asked have data, and refuses a month with lines and no value where nothing else
+        has looked yet (read from the source)."""
+        binding, period = self.plan.binding, operand.period
+        if not fc._has_date(operand.figure, binding) or period is None and not self.plan.claim and not self.live:  # noqa: SLF001
+            return
+        # the list itself, not the asker's conditions: "no late parcel that day" is no missing day
+        have, _, _, without, months = self.data_days(replace(operand, conditions=()))
+        if months:
+            raise _No(ae.Answer(ar.REFUSAL, message_id="FIG-INCOMPLETE", message=get_message(
+                "FIG-INCOMPLETE", measure=", ".join(gm.spoken(c) for c in operand.figure.spec.columns),
+                period=sorted(months)[0])))
+        if without:
+            self.incomplete.append(get_message("FIG-LINES-WITHOUT", name=operand.figure.name, count=without))
+        if period is None:
+            return
+        whole = (period[1] - period[0]).days
+        if have < whole:
+            self.incomplete.append(get_message("FIG-DAYS", name=operand.figure.name, period=self.periods[operand],
+                                               have=have, asked=whole))
+        asked = (min(period[1], binding.today + _dt.timedelta(days=1)) - period[0]).days
+        if have < asked:
+            note = ae.AnswerNote("days_with_data", (("name", self.engine._clean(operand.figure.name)),  # noqa: SLF001
+                                 ("period", self.periods[operand]), ("have", have), ("asked", asked)), "FIG-DAYS")
+            if note not in self.gaps:
+                self.gaps.append(note)
+
+    def same_name(self, operand: fc.Operand) -> None:
+        """A name that two different things carry is not one thing: the app asks which one is meant."""
+        binding, spec = self.plan.binding, operand.figure.spec
+        for condition in operand.conditions:
+            if condition.dimension not in binding.keys or condition.dimension in operand.splits:
+                continue
+            probe = replace(operand, conditions=(replace(condition, op=fc.IN),), splits=(condition.dimension,))
+            found = self.added_up(probe, 0) if self.live and self.added_alone(spec) \
+                else self.calculated(probe, spec, operand.figure.metric, check_zero=False)
+            if len(found.rows) > len({str(v).strip().casefold() for v in condition.values}):
+                raise _No(ae.Answer(ar.REFUSAL, message_id="FIG-SAME-NAME", message=get_message(
+                    "FIG-SAME-NAME", value=self.engine._clean(", ".join(str(v) for v in condition.values)),  # noqa: SLF001
+                    count=len(found.rows))))
 
     def same_days(self) -> None:
         """Two different figures are set against each other only when their data start and end alike."""
         one, other = self.plan.operands
         if one.figure.id == other.figure.id or not all(fc._has_date(o.figure, self.plan.binding) for o in (one, other)):  # noqa: SLF001
             return
-        if self.days(one) != self.days(other):
+        if self.data_days(one)[1:3] != self.data_days(other)[1:3]:
             raise _no(fc.SCOPE)
 
     # -------------------------------------------------------------------------------------------- the whole plan
@@ -405,8 +499,72 @@ class _Run:
             resources=tuple(dict.fromkeys(r for o in outs for r in o.resources)),
             source_lines=tuple(dict.fromkeys(line for o in outs for line in o.source_lines)))
 
+    # ------------------------------------------------------------------------------------------------ a statement
+    def unchecked(self, reason: str) -> _Side:
+        return _Side(ae.Answer(ar.REFUSAL, message_id="FIG-VERDICT-UNKNOWN",
+                               message=get_message("FIG-VERDICT-UNKNOWN", reason=reason)), (), ())
+
+    def statement(self) -> _Side:
+        """Both sides by the same guarded way; right, not right, or can not be checked. Never right with data missing."""
+        plan = self.plan
+        sides = []
+        try:
+            for operand in plan.operands:
+                side = self.side(operand)
+                if side.answer.message_id:
+                    return self.unchecked(side.answer.message or get_message(side.answer.message_id))
+                sides.append(side)
+            if plan.other is not None:
+                self.same_days()
+        except _No as no:
+            return self.unchecked(no.answer.message or get_message(no.answer.message_id))
+        except cg.Refused as refused:
+            return self.unchecked(self.engine._refusal(refused, self.principal).message)  # noqa: SLF001
+        if not all(len(s.rows) == 1 and ae._is_number(s.rows[0][1]) for s in sides):  # noqa: SLF001
+            return self.unchecked(get_message(ae.MSG_NO_DATA))
+        values = [av.exact_number(s.rows[0][1]) for s in sides]
+        shown = av.VerifierSettings.from_config(self.engine._config).display_decimals  # noqa: SLF001
+
+        def written(value: Decimal, places: int | None) -> str:
+            kept = value.quantize(Decimal(1).scaleb(-(shown if places is None else places)), rounding="ROUND_HALF_UP")
+            if places is None and kept == kept.to_integral_value():
+                kept = kept.to_integral_value()
+            return format(kept, ",f")
+
+        def named(operand: fc.Operand, side: _Side, value: Decimal) -> str:
+            return get_message("FIG-VERDICT-SIDE", name=self.engine._clean(operand.figure.name),  # noqa: SLF001
+                               period=self.periods[operand], value=written(value, side.places),
+                               unit=self.unit(operand.figure.spec))
+
+        left = values[0]
+        if plan.other is not None:
+            right, against = values[1], named(plan.other, sides[1], values[1])
+        else:
+            right, against = plan.number, format(plan.number, ",f")
+            if plan.claim in ("eq", "ne"):  # compared at the places the statement names
+                left = left.quantize(Decimal(1).scaleb(min(0, plan.number.as_tuple().exponent)), rounding="ROUND_HALF_UP")
+        truth = {"eq": left == right, "ne": left != right, "lt": left < right, "le": left <= right, "gt": left > right,
+                 "ge": left >= right}[plan.claim]
+        first = named(plan.primary, sides[0], values[0])
+        if self.incomplete:
+            verdict = "unknown"
+            said = get_message("FIG-VERDICT-UNKNOWN", reason=" ".join(
+                (*dict.fromkeys(self.incomplete), get_message("FIG-VERDICT-NUMBERS", left=first, right=against))))
+        else:
+            stands = "EQ" if left == right else "GT" if left > right else "LT"
+            verdict = "true" if truth else "false"
+            said = get_message("FIG-VERDICT-TRUE" if truth else "FIG-VERDICT-FALSE", left=first, right=against,
+                               relation=get_message("FIG-REL-" + (plan.claim.upper() if truth else stands)))
+        self.verdict = ae.AnswerNote("claim_verdict", (("verdict", verdict), ("said", said)), "FIG-VERDICT-SAID")
+        labels = [self.part_label(o, plan) or o.figure.name for o in plan.operands] if plan.other is not None \
+            else [plan.primary.figure.name]
+        rows = [((label,), side.rows[0][1]) for label, side in zip(labels, sides)]
+        return _Side(self.joined(sides, rows, sides[0].places), tuple(rows), ())
+
     def whole(self) -> _Side:
         plan = self.plan
+        if plan.claim:
+            return self.statement()
         if plan.other is None:
             side = self.side(plan.primary, plan.top)
             if plan.top and not side.answer.message_id and side.answer.row_limited:
@@ -511,6 +669,8 @@ def execute_rows(plan: fc.FigurePlan, principal_id: str, engine: ae.AnswerEngine
             except cg.Refused as refused:
                 return ae.Calculation(engine._refusal(refused, principal_id))  # noqa: SLF001
             if side.answer.message_id:
+                if side.answer.message_id == "FIG-VERDICT-UNKNOWN":
+                    engine._record(principal_id, side.answer, ae._Call())  # noqa: SLF001
                 return ae.Calculation(side.answer)
             result = engine._calculation(side.answer, side.rows)  # noqa: SLF001
             result = engine._one_release(result, access, principal_id, tuple(dict.fromkeys(tls.part_resources)))  # noqa: SLF001

@@ -17,6 +17,7 @@ DAY, MONTH, YEAR = "day", "month", "year"
 TIME_SPLITS = (DAY, MONTH, YEAR)
 UNSUPPORTED_TIME = ("weekday", "hour", "minute", "second", "week", "quarter")  # no declared projection yet: refused with exactly this reason
 IN, NOT_IN = "in", "not_in"
+KEY = "key:"  # before a dimension id: the condition is on the own number of the thing, not on its name
 MEMBER_OPS = (IN, NOT_IN)
 NUMBER_OPS = ("<", "<=", ">", ">=")
 VALUES, DIFFERENCE, CHANGE, PERCENT_OF = "values", "difference", "percent_change", "percent_of"
@@ -29,6 +30,8 @@ TIME_UNSUPPORTED, BAD_SPLIT, BAD_FILTER = "FIG-TIME", "FIG-SPLIT", "FIG-FILTER"
 TWO_PERIODS, BAD_PERIOD, BAD_RANK, NO_DATE = "FIG-CONTRADICT", "FIG-PERIOD", "FIG-RANK", "FIG-NO-DATE"
 ZERO, SCOPE, UNITS, CUT, STOCK, OPEN = "FIG-ZERO", "FIG-SCOPE", "FIG-UNITS", "FIG-CUT", "FIG-STOCK", "FIG-ASK"
 EMPTY = "FIG-EMPTY"
+STORED = "FIG-STORED"  # a line the figure leaves out, asked for as if it were part of it
+RELATIONS = ("eq", "ne", "lt", "le", "gt", "ge")
 
 
 @dataclass(frozen=True)
@@ -100,6 +103,34 @@ class Leg:
 class Compare:
     op: str
     other: Leg
+    e: tuple[Span, ...] = ()
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A statement of the asker: the chosen figure, how it is said to stand, and another figure or a number."""
+
+    relation: str
+    other: Leg | None = None
+    number: Decimal | None = None
+    e: tuple[Span, ...] = ()
+
+
+@dataclass(frozen=True)
+class Stored:
+    """A line the source keeps itself (a total line, say) that the figure leaves out: another thing than the figure."""
+
+    dimension: str
+    value: str
+    e: tuple[Span, ...] = ()
+
+
+@dataclass(frozen=True)
+class Item:
+    """One thing of a group by its own number, where two things may carry one name."""
+
+    dimension: str
+    key: Any
     e: tuple[Span, ...] = ()
 
 
@@ -186,14 +217,43 @@ def _part(raw: Any, *, leg: bool) -> Any:
         if found["direction"] not in ("asc", "desc") or number < 1 or found["ties"] != "all":
             raise _Refused(BAD_CHOICE)
         return Rank(found["direction"], number, _spans(found["e"]))
+    if kind == "stored":
+        found = _fields(raw, "t", "dimension", "value", "e")
+        return Stored(_text(found["dimension"]), _text(found["value"]), _spans(found["e"]))
+    if kind == "item":
+        found = _fields(raw, "t", "dimension", "key", "e")
+        key = found["key"]
+        if isinstance(key, bool) or not isinstance(key, (str, int)) or key == "":
+            raise _Refused(BAD_CHOICE)
+        return Item(_text(found["dimension"]), key, _spans(found["e"]))
+    if kind == "claim" and not leg:
+        against = "number" if "number" in raw else "other"
+        found = _fields(raw, "t", "relation", against, "e")
+        if found["relation"] not in RELATIONS:
+            raise _Refused(BAD_CHOICE)
+        if against == "other":
+            return Claim(found["relation"], _leg(found["other"]), None, _spans(found["e"]))
+        if isinstance(found["number"], bool) or not isinstance(found["number"], (str, int, float)):
+            raise _Refused(BAD_CHOICE)
+        try:
+            number = Decimal(str(found["number"]))
+        except ArithmeticError:
+            raise _Refused(BAD_CHOICE) from None
+        if not number.is_finite():
+            raise _Refused(BAD_CHOICE)
+        return Claim(found["relation"], None, number, _spans(found["e"]))
     if kind == "compare" and not leg:
         found = _fields(raw, "t", "op", "other", "e")
-        other = _fields(found["other"], "figure", "e", "parts")
         if found["op"] not in COMPARISONS:
             raise _Refused(BAD_CHOICE)
-        parts = tuple(_part(p, leg=True) for p in _items(other["parts"], _MAX_PARTS))
-        return Compare(found["op"], Leg(_text(other["figure"]), _spans(other["e"]), parts), _spans(found["e"]))
+        return Compare(found["op"], _leg(found["other"]), _spans(found["e"]))
     raise _Refused(BAD_CHOICE)
+
+
+def _leg(raw: Any) -> Leg:
+    found = _fields(raw, "figure", "e", "parts")
+    parts = tuple(_part(p, leg=True) for p in _items(found["parts"], _MAX_PARTS))
+    return Leg(_text(found["figure"]), _spans(found["e"]), parts)
 
 
 def _choice(raw: Any) -> Choice:
@@ -204,7 +264,9 @@ def _choice(raw: Any) -> Choice:
         raise _Refused(BAD_CHOICE)
     found = _fields(raw, "action", "figure", "e", "parts")
     parts = tuple(_part(p, leg=False) for p in _items(found["parts"], _MAX_PARTS))
-    if sum(isinstance(p, Compare) for p in parts) > 1 or sum(isinstance(p, Rank) for p in parts) > 1:
+    if sum(isinstance(p, Compare) for p in parts) > 1 or sum(isinstance(p, Rank) for p in parts) > 1 \
+            or sum(isinstance(p, Claim) for p in parts) > 1 \
+            or any(isinstance(p, Claim) for p in parts) and any(isinstance(p, (Compare, Rank)) for p in parts):
         raise _Refused(BAD_CHOICE)
     return Choice(ANSWER, _text(found["figure"]), _spans(found["e"]), parts)
 
@@ -237,6 +299,7 @@ class LayerBinding:
     dimensions: Mapping[str, Column] = field(default_factory=dict)  # dimension id -> its column
     numbers: Mapping[str, Column] = field(default_factory=dict)  # "table.column" that takes a number condition
     dated: frozenset[str] = frozenset()  # tables without a date of their own, dated by the one line each line belongs to
+    keys: Mapping[str, Column] = field(default_factory=dict)  # dimension id -> the own number of the things it names
 
 
 @dataclass(frozen=True)
@@ -270,6 +333,8 @@ class FigurePlan:
     operation: str = ""  # of COMPARISONS
     top: int = 0
     low: bool = False
+    claim: str = ""  # of RELATIONS: the statement to check, of `primary` against `other` or against `number`
+    number: Decimal | None = None
 
     @property
     def operands(self) -> tuple[Operand, ...]:
@@ -300,8 +365,10 @@ def _operand(figure_id: str, parts: Sequence[Any], figures: Mapping[str, bf.Appr
     figure = figures.get(figure_id)
     if figure is None or figure.state != bf.APPROVED or figure.metric is None:
         raise _Refused(NOT_APPROVED)
+    stored = [p for p in parts if isinstance(p, Stored)]
+    confirmed, figure = figure, _with_stored(figure, stored, binding)
     period: tuple[_dt.date, _dt.date] | None = None
-    conditions: list[Condition] = []
+    conditions: list[Condition] = _stored_conditions(confirmed, stored, binding)
     splits: list[str] = []
     for part in parts:
         if isinstance(part, (Period, Relative)):
@@ -317,6 +384,8 @@ def _operand(figure_id: str, parts: Sequence[Any], figures: Mapping[str, bf.Appr
                 raise _Refused(NO_DATE)
         elif isinstance(part, Filter):
             conditions.append(_condition(part, figure, binding))
+        elif isinstance(part, Item):
+            conditions.append(_item(part, figure, binding))
         elif isinstance(part, Split):
             splits += part.dimensions
     _not_excluding(conditions)
@@ -331,6 +400,53 @@ def _operand(figure_id: str, parts: Sequence[Any], figures: Mapping[str, bf.Appr
         elif name not in figure.split_ids or name not in binding.dimensions:
             raise _Refused(BAD_SPLIT)
     return Operand(figure, period, tuple(conditions), tuple(splits))
+
+
+def _column_of(figure: bf.ApprovedFigure, dimension: str, binding: LayerBinding) -> str:
+    found = binding.dimensions.get(dimension)
+    return found.column if found is not None and found.table == figure.spec.table else ""
+
+
+def _with_stored(figure: bf.ApprovedFigure, stored: Sequence[Stored], binding: LayerBinding) -> bf.ApprovedFigure:
+    """The figure as it reads the stored lines asked for: its exclusions lifted (the other ones become conditions), and
+    its name says that this is the stored line and not the calculated figure."""
+    if not stored:
+        return figure
+    for part in stored:
+        column = _column_of(figure, part.dimension, binding)
+        if (column, part.value.casefold()) not in {(c, v.casefold()) for c, v in figure.spec.leave_out}:
+            raise _Refused(BAD_FILTER)
+    name = get_message("FIG-STORED-LINE", name=figure.name, value=", ".join(p.value for p in stored))
+    return replace(figure, name=name, spec=replace(figure.spec, leave_out=()), metric=replace(figure.metric, where=None))
+
+
+def _stored_conditions(confirmed: bf.ApprovedFigure, stored: Sequence[Stored], binding: LayerBinding) -> list[Condition]:
+    if not stored:
+        return []
+    asked: dict[str, list[str]] = {}
+    for part in stored:
+        asked.setdefault(part.dimension, []).append(part.value)
+    out = [Condition(dimension, IN, tuple(values)) for dimension, values in asked.items()]
+    lifted = {_column_of(confirmed, d, binding) for d in asked}
+    for column, value in confirmed.spec.leave_out:
+        if column in lifted:
+            continue
+        name = next((d for d, c in binding.dimensions.items() if (c.table, c.column) == (confirmed.spec.table, column)), None)
+        if name is None:
+            raise _Refused(STALE)
+        out.append(Condition(name, NOT_IN, (value,)))
+    return out
+
+
+def _item(part: Item, figure: bf.ApprovedFigure, binding: LayerBinding) -> Condition:
+    if part.dimension not in figure.filter_ids or part.dimension not in binding.keys:
+        raise _Refused(BAD_FILTER)
+    if binding.keys[part.dimension].number:
+        try:
+            return Condition(KEY + part.dimension, IN, (Decimal(str(part.key)),))
+        except ArithmeticError:
+            raise _Refused(BAD_FILTER) from None
+    return Condition(KEY + part.dimension, IN, (str(part.key),))
 
 
 def _not_excluding(conditions: Sequence[Condition]) -> None:
@@ -353,9 +469,16 @@ def _scope(operand: Operand, binding: LayerBinding) -> tuple[Any, ...]:
     """The period and the conditions of one side, comparable between tables (a condition by its column's name)."""
     said = set()
     for c in operand.conditions:
-        column = binding.numbers.get(c.dimension) or binding.dimensions.get(c.dimension)
+        column = column_of(binding, c.dimension)
         said.add((column.column if column else c.dimension, c.op, frozenset(str(v).strip().casefold() for v in c.values)))
     return operand.period, frozenset(said)
+
+
+def column_of(binding: LayerBinding, dimension: str) -> Column | None:
+    """The column a condition compares."""
+    if dimension.startswith(KEY):
+        return binding.keys.get(dimension[len(KEY):])
+    return binding.numbers.get(dimension) or binding.dimensions.get(dimension)
 
 
 def _has_date(figure: bf.ApprovedFigure, binding: LayerBinding) -> bool:
@@ -366,6 +489,11 @@ def _condition(part: Filter, figure: bf.ApprovedFigure, binding: LayerBinding) -
     if part.dimension in UNSUPPORTED_TIME:
         raise _Refused(TIME_UNSUPPORTED)
     column = binding.numbers.get(part.dimension)
+    if part.op == IN:  # a line the figure leaves out is not a part of it: never read as 0 or "no data"
+        name = _column_of(figure, part.dimension, binding)
+        for left, value in figure.spec.leave_out:
+            if left == name and value.casefold() in {str(v).strip().casefold() for v in part.values}:
+                raise _Refused(STORED, value=value, name=figure.name)
     if column is None and part.op in MEMBER_OPS:
         if part.dimension not in figure.filter_ids or part.dimension not in binding.dimensions:
             raise _Refused(BAD_FILTER)
@@ -397,6 +525,18 @@ def compile_choice(choice: Choice | Mapping[str, Any], figures: Sequence[bf.Appr
         primary = _operand(choice.figure, choice.parts, known, binding)
         compare = next((p for p in choice.parts if isinstance(p, Compare)), None)
         rank = next((p for p in choice.parts if isinstance(p, Rank)), None)
+        claim = next((p for p in choice.parts if isinstance(p, Claim)), None)
+        if claim is not None:  # one number against one number
+            against = None
+            if claim.other is not None:
+                against = _operand(claim.other.figure, claim.other.parts, known, binding)
+                if against.figure.spec.unit != primary.figure.spec.unit:
+                    raise _Refused(UNITS)
+                if against.figure.id != primary.figure.id and _scope(against, binding) != _scope(primary, binding):
+                    raise _Refused(SCOPE)
+            if primary.splits or against is not None and against.splits:
+                raise _Refused(BAD_CHOICE)
+            return FigurePlan(binding, primary, against, claim=claim.relation, number=claim.number)
         if rank is not None and not primary.splits:
             raise _Refused(BAD_RANK)
         other = None

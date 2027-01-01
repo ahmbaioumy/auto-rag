@@ -149,11 +149,11 @@ _SOURCE_NOTES = {"source_refreshing": "UI-SOURCE-EXCEL-REFRESHING", "source_miss
                  "source_changed_during_read": "UI-SOURCE-EXCEL-CHANGED-DURING-READ",
                  "source_unavailable": "UI-SOURCE-EXCEL-UNAVAILABLE"}
 _NOTE_IDS = {
-    "claim": "FIG-CLAIM", "claim_result": "FIG-CLAIM-RESULT",  # what each figure of a typed choice says of itself
+    "claim": "FIG-CLAIM", "claim_result": "FIG-CLAIM-RESULT", "claim_verdict": "FIG-VERDICT-SAID", "days_with_data": "FIG-DAYS",  # what each figure of a typed choice says of itself
     "gap_empty": "GAP-NOTE-EMPTY", "gap_negative": "GAP-NOTE-NEGATIVE", "gap_left_out": "GAP-NOTE-LEFT-OUT",
     "share_negative": "CAT-NOTE-SHARE-NEGATIVE", "share_no_total": "CAT-NOTE-SHARE-NO-TOTAL",
     "share_total": "CAT-NOTE-SHARE-TOTAL", "share_rounded": "CAT-NOTE-SHARE-ROUNDED",
-    "filter_elsewhere": MSG_FILTER_ELSEWHERE, "coverage_unchecked": "FIG-COVERAGE-UNKNOWN",
+    "filter_elsewhere": MSG_FILTER_ELSEWHERE,
     "latest_available_day": MSG_LATEST_AVAILABLE, "partial_data_range": "MSG-SEM-19", "ratio_empty_rows": "MSG-SEM-20",
     "ratio_empty_rows_not_measured": "MSG-SEM-21", "completeness_unconfirmed": "MSG-SEM-22",
     "group_member_unknown": "MSG-SEM-24", "group_rows_limited": "MSG-SEM-25", "rows_after_today": MSG_ROWS_AFTER_TODAY,
@@ -623,6 +623,7 @@ class _Call:
     plan: cg.Prepared | None = None  # run-catalog: a plan instead of a question
     rows: list[tuple[tuple[str, ...], Any]] = field(default_factory=list)  # the released rows of a plan
     date_range: tuple[_dt.date, _dt.date] | None = None  # first and last day with data (a split by year or month)
+    days: Any = None  # a confirmed figure's days with data: (days with values, first, last, lines without) or {day: lines}
     restricted_names: tuple[str, ...] = ()
     # onecore O1: a call of the AI loop's tools: the plan comes from the tool (the question's words are not parsed again, but every
     # guard that reads the question gets the user's ORIGINAL question); `latest_forced` = the tool asked for the newest day
@@ -1895,6 +1896,49 @@ class AnswerEngine:
             raise _Stop(Answer(route.kind, message_id=MSG_NO_DATA))
         call.date_range = (min(days), max(days))
 
+    def _layer_days(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
+                    period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter], call: _Call) -> Any:
+        """Over the rows the number reads: (days with a value of every measure, first day, last day, lines without one)."""
+        words = dict(getattr(call.plan, "measured", ()))
+        for _, sources in self._probe_groups(route, builds, principal_id, period, filters):
+            if sources is None:
+                raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+            for source in sources:
+                if source.time is None:
+                    raise _Stop(Answer(route.kind, message_id=av.MSG_REFUSED))
+                filled = [exp.Not(this=exp.Is(this=column.copy(), expression=exp.Null()))
+                          for ident, column in source.measures if ident in words]
+                day = exp.Substring(this=source.time.copy(), start=exp.Literal.number(1), length=exp.Literal.number(10)) \
+                    if self._connector.dialect == "sqlite" else exp.Cast(this=source.time.copy(), to=exp.DataType.build("date"))
+                valued = day if not filled else exp.Case(ifs=[exp.If(this=exp.and_(*filled), true=day)])
+                full = exp.Star() if not filled else exp.Case(ifs=[exp.If(this=exp.and_(*filled), true=exp.Literal.number(1))])
+                row, columns = self._probe(source, [
+                    ("days", exp.Count(this=exp.Distinct(expressions=[valued]))),
+                    ("first_day", exp.Min(this=source.time.copy())), ("last_day", exp.Max(this=source.time.copy())),
+                    ("all_rows", exp.Count(this=exp.Star())), ("filled_rows", exp.Count(this=full))],
+                    where=(exp.LT(this=source.time.copy(), expression=mg._day(self._today_limit())),))  # noqa: SLF001
+                have, first, last, rows, there = (row.get(column) for column in columns)
+                if not _count(rows):
+                    return None
+                return _count(have), _as_day(first), _as_day(last), _count(rows) - _count(there)
+        return None
+
+    def _source_days(self, call: _Call, period: tuple[_dt.date, _dt.date] | None) -> Any:
+        """The same read from the source: {day: lines}; with `filled` only the lines that have those values."""
+        limit = self._today_limit()
+        filters, _name = self._live_conditions(call)
+        try:
+            rows, _, _ = self.live.figures(
+                table=self._live_table(call), operation=gm.ROWS, measure="",
+                filters=[*filters, *((column, "filled", "") for column in call.plan.filled)], groups=("day",),
+                period=None if period is None else (period[0], min(period[1], limit)),
+                principal=getattr(call, "principal", ""))
+        except LiveRefusal as refused:
+            raise _Stop(self._live_refusal(refused.code, str(refused))) from None
+        found = {str(labels[0]): int(value) for labels, value in rows
+                 if labels[0] is not None and str(labels[0]) < limit.isoformat()}
+        return found or None
+
     def _measure_gaps(self, route: ar.Route, builds: Sequence[tuple[mb.MetricSpec, mb.Built]], principal_id: str,
                       period: tuple[_dt.date, _dt.date] | None, filters: Sequence[mg.Filter],
                       measured: Sequence[tuple[str, str]]) -> None:
@@ -2304,6 +2348,10 @@ class AnswerEngine:
             call.latest_day = period[0].isoformat()
             span = (period[0].isoformat(), period[1].isoformat())
             builds = self._plans(route, question, principal_id, period, span, filters, applied, call)
+        if call.plan is not None and getattr(call.plan, "day_list", False):  # a confirmed figure: which days have data
+            call.days = self._source_days(call, period) if live else \
+                self._layer_days(route, builds, principal_id, period, filters, call)
+            raise _Stop(Answer(route.kind))
         if call.plan is not None and call.plan.range_only:  # a split by year or month: only the days with data are asked here
             if live and call.plan.edge:
                 raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
@@ -2404,8 +2452,6 @@ class AnswerEngine:
             answer_notes.append(AnswerNote("completeness_unconfirmed", (("source", self._catalogue.source_id),), "MSG-SEM-22"))
         if answer_notes:
             scope["answer_notes"] = tuple(answer_notes)
-        if live and builds and getattr(call.plan, "measured", ()):  # the source says nothing about missing values: said
-            answer_notes.append(AnswerNote("coverage_unchecked", (), "FIG-COVERAGE-UNKNOWN"))
         claims = self._claims(builds, span, applied, call)
         answer_notes.extend(_link_answer_notes(builds))
         if call.live:
@@ -2477,21 +2523,37 @@ class AnswerEngine:
         found = next((table for table, _ in call.plan.columns), "") or str(call.plan.plan.column).partition(".")[0]
         return found.rpartition(".")[2]
 
+    def _live_conditions(self, call: _Call) -> tuple[list[tuple[str, str, Any]], Callable[[str], str]]:
+        """The plan's filters by column name, with the value as the source holds it; and the name of an entry."""
+        prepared = call.plan
+        dims = {d.id: (getattr(d, "table", ""), d.column)
+                for d in (*self._catalogue.model.dimensions, *getattr(prepared, "extra", ()))}
+
+        def name(entry: str) -> str:
+            return dims[entry][1] if entry in dims else entry.rpartition(".")[2]
+
+        several = {dimension for dimension, _, _ in (*getattr(prepared, "several", ()), *getattr(prepared, "numbers", ()),
+                                                     *getattr(prepared, "texts", ()))}
+        scales = getattr(getattr(self._catalogue, "topic", None), "scales", {})
+        filters: list[tuple[str, str, Any]] = []
+        for found in call.live_filters:
+            values = [str(value) for value in found.raw_values]  # `number` only says how it is compared, never the value
+            if found.number and (places := scales.get(dims.get(found.dimension, ("", "")), 0)):
+                # the layer keeps this column in whole parts and the plan says the number so; the source holds the value
+                values = [format(Decimal(value).scaleb(-places), "f") for value in values]
+            if len(values) == 1:
+                filters.append((name(found.dimension), found.op, values[0]))
+            elif found.dimension in several and found.op in ("=", "!="):  # a confirmed figure: every value asked
+                filters.append((name(found.dimension), "in" if found.op == "=" else "not_in", tuple(values)))
+            else:  # several spellings counted as one: only the layer can
+                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
+        return filters, name
+
     def _live_rows(self, built: mb.Built, call: _Call) -> list[dict[str, Any]]:
         """The rows of the plan as the statement on the layer would give them, calculated in the source."""
         prepared = call.plan
         assert prepared is not None
-        names = {d.id: d.column for d in self._catalogue.model.dimensions}
-
-        def name(entry: str) -> str:
-            return names.get(entry, entry.rpartition(".")[2])
-
-        filters = []
-        for found in call.live_filters:
-            if len(found.raw_values) != 1:  # several spellings counted as one: only the layer can
-                raise _Stop(self._live_refusal("PLAN_UNSUPPORTED"))
-            value = str(found.raw_values[0])  # `number` only says how it is compared, never the value
-            filters.append((name(found.dimension), found.op, value))
+        filters, name = AnswerEngine._live_conditions(self, call)
         operation = prepared.operation
         try:
             rows, snapshot, at = self.live.figures(
@@ -2547,6 +2609,8 @@ class AnswerEngine:
             out.append(mg.Filter(dimension, cg.shown(said, op), tuple(dict.fromkeys(found)), op=op))
         for dimension, op, values in getattr(plan, "numbers", ()):
             out.append(mg.Filter(dimension, cg.shown(", ".join(values), op), tuple(values), True, op))
+        for dimension, op, values in getattr(plan, "texts", ()):
+            out.append(mg.Filter(dimension, cg.shown(", ".join(values), op), tuple(values), False, op))
         return tuple(out)
 
     def _plan_rows(self, built: mb.Built, raw: Sequence[Mapping[str, Any]], rows: Sequence[Mapping[str, Any]],

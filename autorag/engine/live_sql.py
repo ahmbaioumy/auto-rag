@@ -23,6 +23,7 @@ _TEXT = ("char", "varchar", "nchar", "nvarchar")
 _INTEGER = ("tinyint", "smallint", "int", "bigint", "bit")
 _EXACT = ("decimal", "numeric", "money", "smallmoney")
 _FLOAT = ("float", "real")
+_TIMES = {"day": 10, "month": 7, "year": 4}  # characters of the date written as year-month-day
 _TEXT_PLACES = 12  # decimals a number written as text may have; more is refused, never rounded
 
 
@@ -38,11 +39,12 @@ class Member:
 
 @dataclass(frozen=True)
 class Ask:
-    """One calculation in canonical ids. `filters`: (column id, comparison, stored value); `groups`: column id | month | year."""
+    """One calculation in canonical ids. `filters`: (column id, comparison, stored value; "in" and "not_in" take several);
+    `groups`: column id | day | month | year."""
 
     operation: str
     measure: str = ""
-    filters: tuple[tuple[str, str, str], ...] = ()
+    filters: tuple[tuple[str, str, str | tuple[str, ...]], ...] = ()
     groups: tuple[str, ...] = ()
     start: dt.date | None = None
     end: dt.date | None = None
@@ -199,7 +201,7 @@ def compile_live(approved: ApprovedMap, tables: dict[str, SourceTable], members:
         raise refusal("DATED_MAPPING_UNSUPPORTED")
     marker = correction.order_column_ids[0] if correction.mode == "latest" and correction.order_column_ids else ""
     linked = {c.id: (rule.via_column_id, c) for rule in approved.lookups for c in rule.columns}
-    asked = [ask.measure, *(f[0] for f in ask.filters), *(g for g in ask.groups if g not in ("month", "year"))]
+    asked = [ask.measure, *(f[0] for f in ask.filters), *(g for g in ask.groups if g not in _TIMES)]
     wanted_links = {c for c in asked if c in linked}
     collapse = policy.repeat_action == "collapse_equal_same_identity"
     compared = list(policy.comparison_column_ids) if collapse else []
@@ -325,6 +327,16 @@ def compile_live(approved: ApprovedMap, tables: dict[str, SourceTable], members:
         if comparison == "filled":
             where.append(f"{of(column_id)} IS NOT NULL")
             continue
+        if comparison in ("in", "not_in"):
+            if is_text(column_id):
+                any_of = " OR ".join(f"({_same_text(of(column_id), one)})" for one in value)
+            else:
+                numbers = [Decimal(one) for one in value]
+                if not all(number.is_finite() for number in numbers):
+                    raise refusal("PLAN_UNSUPPORTED")
+                any_of = f"{of(column_id)} IN ({', '.join(f'{number:f}' for number in numbers)})"
+            where.append(f"({any_of})" if comparison == "in" else f"{of(column_id)} IS NOT NULL AND NOT ({any_of})")
+            continue
         if comparison not in ("=", "!=", "<", "<=", ">", ">="):
             raise refusal("PLAN_UNSUPPORTED")
         if is_text(column_id):
@@ -341,8 +353,8 @@ def compile_live(approved: ApprovedMap, tables: dict[str, SourceTable], members:
             where.append(f"{of(column_id)} {'<>' if comparison == '!=' else comparison} {number:f}")
     groups, lengths_of_groups = [], []
     for index, item in enumerate(ask.groups):
-        if item in ("month", "year"):
-            expression = f"CONVERT(NVARCHAR({7 if item == 'month' else 4}), kp.{name[date_id]}, 23)"
+        if item in _TIMES:
+            expression = f"CONVERT(NVARCHAR({_TIMES[item]}), kp.{name[date_id]}, 23)"
             groups.append(f"{expression} AS g{index}")
             continue
         expression = of(item)

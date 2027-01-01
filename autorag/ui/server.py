@@ -618,6 +618,8 @@ def _released_answer(answer: Any, config: Any) -> dict[str, Any]:
     return {
         "text": str(text),
         "sources": source_lines,
+        "figures": [dict(note.values) for note in _answer_value(answer, "answer_notes", ()) or ()
+                    if getattr(note, "kind", "") == "claim"],  # what each number of a confirmed figure says of itself
         "period": period,
         "reading_time": str(reading_time),
         "steps": steps,
@@ -2262,6 +2264,12 @@ def _evidence_html(answer: Any, source: Any, config: Any) -> str:
             if figure + own not in seen:
                 seen.add(figure + own)
                 cards.append(figure + own)
+    if said := _answer_value(answer, "figures", None):  # one card per number: the statement of the figure itself
+        shared = (("UI-SOURCES", _unique(_source_place(config, item) for item in lines)),
+                  ("UI-READING-TIME", _local_time(config, str((lines[0].get("read_at") if lines else "") or read))))
+        cards = [(("UI-SOURCE-FIGURE", one["figure"]), ("UI-PERIOD", _readable_days(config, one["period"])),
+                  ("UI-SOURCE-FILTERS", one["filters"]), ("UI-SOURCE-SPLIT", one["split"]),
+                  ("UI-SOURCE-UNIT", one["unit"]), ("UI-SOURCE-VERSION", one["version"]), *shared) for one in said]
     card = ""
     if not lines or _number_source_shown(config):  # off hides only the display; the answer and the audit keep it
         for found in cards:

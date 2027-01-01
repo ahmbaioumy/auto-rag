@@ -155,7 +155,7 @@ class LiveSwitch:
                 raise refusal("PLAN_UNSUPPORTED")
             ask = Ask(operation, "" if operation == gm.ROWS else column_id(measure),
                       tuple((column_id(c), op, value) for c, op, value in filters),
-                      tuple(column_id(g) for g in groups), *(period or (None, None)))
+                      tuple(g if g == "day" else column_id(g) for g in groups), *(period or (None, None)))
             live = LiveCalculator(None, approved, packages, self._places(), svc=self.svc, moving_data_accepted=True)
             rows, snapshot = live.run(ask, stop)
             return rows, snapshot, self.clock()

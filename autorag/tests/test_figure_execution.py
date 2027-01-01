@@ -22,6 +22,7 @@ from autorag.engine import figure_choice as fc
 from autorag.engine import figure_execution as fx
 from autorag.engine import knowledge_build as kb
 from autorag.engine import metric_builder as mb
+from autorag.engine import metric_guards as mg
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_run_measures as rm
 
@@ -308,13 +309,16 @@ class Execution(unittest.TestCase):
                                 require=lambda prepared, period: None)
         catalogue = dataclasses.replace(real, topic=topic)
         plan = self.plan(self.choice("Offered", _filter("slots.offered", ">", 20)))
-        for mode, said in (("live", "20"), ("layer_only", "200")):
-            engine = self.world.engine(self.auth)
-            engine.catalogue_now = lambda: catalogue  # type: ignore[method-assign]
-            engine.live = SimpleNamespace(mode=lambda mode=mode: mode)
-            prepared = fx._Run(engine, plan, "ann").prepared(  # noqa: SLF001
-                plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
-            self.assertEqual([values for _, _, values in prepared.numbers], [(said,)], mode)
+        engine = self.world.engine(self.auth)
+        engine.catalogue_now = lambda: catalogue  # type: ignore[method-assign]
+        prepared = fx._Run(engine, plan, "ann").prepared(  # noqa: SLF001
+            plan.primary, plan.primary.figure.spec, plan.primary.figure.metric)
+        self.assertEqual([values for _, _, values in prepared.numbers], [("200",)])  # as the layer stores it
+        (name, op, values), = prepared.numbers
+        stub = SimpleNamespace(_catalogue=catalogue)
+        call = SimpleNamespace(plan=prepared, live_filters=(mg.Filter(name, op, values, True, op),))
+        found, _ = ae.AnswerEngine._live_conditions(stub, call)  # noqa: SLF001
+        self.assertEqual([(n, o, Decimal(v)) for n, o, v in found], [("offered", ">", Decimal(20))])  # as the source holds it
 
     def test_a_walk_over_days_stays_inside_the_period_asked(self) -> None:
         """The source names the first and last day of its lists, whatever period was asked."""
@@ -428,6 +432,113 @@ class Execution(unittest.TestCase):
                                              [(None, SimpleNamespace(row_limited=False))], call)
         self.assertEqual(raised.exception.answer.code, "PLAN_UNSUPPORTED")
 
+
+    def test_the_source_card_says_each_numbers_figure_days_filters_split_unit_and_version(self) -> None:
+        from autorag.ui import server
+
+        dim = self.dimension("slots", "queue_name")
+        result = self.run_choice(self.choice("Offered", MAR, _filter(dim, "not_in", "Amber"), _split("month"),
+                                             self.compare("values", "Offered", FEB, _split("month"))))
+        released = server._released_answer(result.answer, self.world.svc)  # noqa: SLF001
+        page = server._evidence_html(released, released["sources"], self.world.svc)  # noqa: SLF001
+        cards = page.split('<dl class="source-card">')[1:]
+        self.assertEqual(len(cards), 2, page)
+        version = str(fx.binding_of(self.engine, TODAY).generation)
+        for card, wanted in zip(cards, (("Offered", "31", "Amber", "month", "number", version),
+                                        ("Offered", "28", "month", "number", version))):
+            for word in ("Figure", "Period", "Filters", "Split by", "Unit", "Layer version", *wanted):
+                self.assertIn(word, card.split("</dl>")[0])
+
+    # ------------------------------------------------------------------------------------------------ statements
+    def claim(self, relation: str, *, number: Any = None, other: tuple[str, tuple[dict, ...]] | None = None) -> dict[str, Any]:
+        part: dict[str, Any] = {"t": "claim", "relation": relation, "e": []}
+        if number is not None:
+            part["number"] = number
+        else:
+            name, parts = other  # type: ignore[misc]
+            part["other"] = {"figure": self.figures[name].id, "e": [], "parts": list(parts)}
+        return part
+
+    def verdict(self, result: Any) -> str:
+        if result.answer.message_id == "FIG-VERDICT-UNKNOWN":
+            return "unknown"
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        found, = [dict(n.values) for n in result.answer.answer_notes if n.kind == "claim_verdict"]
+        self.assertTrue(any(found["said"] in text for text in result.answer.note_texts), result.answer.note_texts)
+        return found["verdict"]
+
+    def test_a_statement_is_calculated_and_called_true_or_false_with_the_real_numbers(self) -> None:
+        feb = int(self.sql("SELECT SUM(offered) FROM slots WHERE day LIKE '2026-02%'")[0][0])
+        two = int(self.sql("SELECT SUM(offered) FROM slots WHERE day IN ('2026-02-03', '2026-02-04')")[0][0])
+        short = _period("2026-02-03", "2026-02-05")
+        for relation, number, expected in (("eq", feb, "true"), ("eq", feb + 1, "false"), ("ne", feb, "false"),
+                                           ("lt", feb + 1, "true"), ("le", feb, "true"), ("gt", feb, "false"),
+                                           ("ge", feb, "true")):
+            result = self.run_choice(self.choice("Offered", FEB, self.claim(relation, number=number)))
+            self.assertEqual(self.verdict(result), expected, (relation, number))
+            self.assertEqual([float(v) for _, v in result.rows], [float(feb)])
+        result = self.run_choice(self.choice("Offered", FEB, self.claim("lt", other=("Offered", (short,)))))
+        self.assertEqual(self.verdict(result), "false")
+        self.assertEqual(sorted(float(v) for _, v in result.rows), sorted([float(feb), float(two)]))
+        said = " ".join(result.answer.note_texts)
+        self.assertIn(str(two), said.replace(",", "").replace("\u202f", ""))
+        level = Decimal(str(self.sql(f"SELECT {LEVEL} FROM slots WHERE day LIKE '2026-02%'")[0][0]))
+        rounded = str(level.quantize(Decimal("0.1"), rounding="ROUND_HALF_UP"))
+        result = self.run_choice(self.choice("Service level", FEB, self.claim("eq", number=rounded)))
+        self.assertEqual(self.verdict(result), "true")  # compared at the places the statement names
+
+    def test_a_statement_with_missing_data_is_never_true(self) -> None:
+        for parts in ((MAR, self.claim("gt", number=1)),  # one day of March has no line
+                      (MAR, self.claim("lt", number=1)),
+                      (FEB, self.claim("lt", other=("Offered", (MAR,)))),
+                      (_period("2025-01-01", "2025-02-01"), self.claim("lt", number=1)),
+                      (FEB, self.claim("gt", other=("Offered", (_period("2025-01-01", "2025-02-01"),))))):
+            result = self.run_choice(self.choice("Offered", *parts))
+            self.assertEqual(self.verdict(result), "unknown", parts)
+
+    def test_a_statement_is_one_number_against_one_number(self) -> None:
+        dim = self.dimension("slots", "queue_name")
+        for parts, expected in (((_split(dim), self.claim("gt", number=1)), fc.BAD_CHOICE),
+                                ((self.claim("gt", number=1), self.claim("lt", number=1)), fc.BAD_CHOICE),
+                                ((self.claim("gt", other=("Planned", ())), ), fc.UNITS),
+                                (({"t": "claim", "relation": "about", "number": 1, "e": []},), fc.BAD_CHOICE),
+                                (({"t": "claim", "relation": "gt", "number": "many", "e": []},), fc.BAD_CHOICE)):
+            choice = self.choice("Service level" if expected == fc.UNITS else "Offered", *parts)
+            found = self.plan(choice)
+            self.assertIsInstance(found, fc.Refusal, parts)
+            self.assertEqual(found.message_id, expected, parts)
+
+    # ------------------------------------------------------------------------------------------------ days with data
+    def days_said(self, result: Any) -> list[tuple[str, int, int]]:
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        return [(v["period"], v["have"], v["asked"]) for v in
+                (dict(n.values) for n in result.answer.answer_notes if n.kind == "days_with_data")]
+
+    def test_a_missing_day_and_an_unfinished_month_are_said_with_their_numbers(self) -> None:
+        self.assertEqual(self.days_said(self.run_choice(self.choice("Offered", FEB))), [])
+        self.assertEqual(self.days_said(self.run_choice(self.choice("Offered", MAR))),
+                         [("2026-03-01 - 2026-03-31", 30, 31)])
+        april = self.run_choice(self.choice("Offered", _period("2026-04-01", "2026-05-01")))
+        self.assertEqual(self.days_said(april), [("2026-04-01 - 2026-04-30", 1, 15)])  # today is the 15th
+        both = self.run_choice(self.choice("Offered", FEB, self.compare("difference", "Offered", MAR)))
+        self.assertEqual(self.days_said(both), [("2026-03-01 - 2026-03-31", 30, 31)])
+        dim = self.dimension("slots", "queue_name")  # a condition of the question does not make a day missing
+        self.assertEqual(self.days_said(self.run_choice(self.choice("Offered", FEB, _filter(dim, "in", "Amber")))), [])
+
+    # ------------------------------------------------------------------------------------------------ stored items
+    def test_a_stored_total_line_is_another_thing_than_the_calculated_total(self) -> None:
+        dim = self.dimension("plan_lines", "line_name")
+        for values in (("TOTAL",), ("Amber", "total")):
+            found = self.plan(self.choice("Planned", _filter(dim, "in", *values)))
+            self.assertIsInstance(found, fc.Refusal, values)
+            self.assertEqual(found.message_id, "FIG-STORED", values)
+            self.assertIn("TOTAL", found.message.upper())
+        stored = {"t": "stored", "dimension": dim, "value": "TOTAL", "e": []}
+        result = self.run_choice(self.choice("Planned", FEB, stored))
+        self.same(result, "SELECT SUM(planned) FROM plan_lines WHERE line_name = 'TOTAL' AND day LIKE '2026-02%'")
+        self.assertIn("TOTAL", self.claims(result)[0]["figure"])
+        wrong = self.plan(self.choice("Planned", {**stored, "value": "Amber"}))
+        self.assertEqual(wrong.message_id, fc.BAD_FILTER)
 
 class Changes(unittest.TestCase):
     """Each on a world of its own: rights and approvals are changed."""
@@ -569,3 +680,91 @@ class TwoDates(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def _depots(path: Path) -> Path:
+    """Two depots carry one name."""
+    with contextlib.closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("CREATE TABLE depots (depot_id INTEGER PRIMARY KEY, depot_name TEXT NOT NULL)")
+        conn.executemany("INSERT INTO depots VALUES (?,?)", [(1, "North"), (2, "North"), (3, "Harbour")])
+        conn.execute("CREATE TABLE jobs (job_id INTEGER PRIMARY KEY, day DATE NOT NULL, "
+                     "depot_id INTEGER NOT NULL REFERENCES depots(depot_id), hours INTEGER NOT NULL)")
+        conn.executemany("INSERT INTO jobs VALUES (?,?,?,?)",
+                         [(n, f"2026-02-{1 + n % 28:02d}", 1 + n % 3, 1 + n % 7) for n in range(1, 91)])
+    return path
+
+
+def _every_value(db: Path) -> Any:
+    """The admin's setting that a short list is a list of values too (the app's privacy rule asks for more lines)."""
+    base = _USUAL(db)
+    data = base.load().to_dict()
+    data["auto_build"]["min_value_check_rows"] = 1
+    built = base._validate_and_build(data)  # noqa: SLF001
+
+    class _Svc(type(base)):  # type: ignore[misc]
+        def load(self, overrides: Any = None):  # type: ignore[override]
+            return built
+
+    return _Svc()
+
+
+_USUAL = rm._service  # noqa: SLF001
+
+
+class SameName(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.case = unittest.TestCase()
+        original = rm._db, rm._service  # noqa: SLF001
+        rm._db, rm._service = _depots, _every_value  # noqa: SLF001
+        try:
+            cls.world = rm._World(cls.case)  # noqa: SLF001
+        finally:
+            rm._db, rm._service = original  # noqa: SLF001
+        cls.world.hidden = ()
+        cls.world.build()
+        auth = tr._auth(cls.case)  # noqa: SLF001
+        auth.grant_resource("analyst", [rm.SRC])
+        store = cls.world.store
+        gm.confirm_all_clear(store, cls.world.model(), by="admin")
+        am.accept_recommended(store, cls.world.model, by="admin")
+        records = bf.merge([], (bf.Spec("Hours", "hours worked", bf.TOTAL, "jobs", add=("hours",), date="day",
+                                        source=bf.ADMIN),))
+        chosen = [r for record in records for r in bf.decide(records, record.ident, bf.APPROVED)]
+        kb.save_confirmations(store, bf.confirmations_of(chosen, cls.world.model(), by="admin"))
+        cls.figure, = [f for f in bf.compile_figures(cls.world.model(), bf.stored_records(store), lambda key, **v: key)
+                       if f.state == bf.APPROVED]
+        cls.engine = cls.world.engine(auth)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.case.doCleanups()
+
+    def run_parts(self, *parts: dict[str, Any]) -> Any:
+        plan = fc.compile_choice({"action": "answer", "figure": self.figure.id, "e": [], "parts": list(parts)},
+                                 [self.figure], fx.binding_of(self.engine, TODAY))
+        self.assertNotIsInstance(plan, fc.Refusal, getattr(plan, "message", ""))
+        return fx.execute_rows(plan, "ann", self.engine)
+
+    def dimension(self) -> str:
+        return next(d.id for d in self.engine.catalogue_now().model.dimensions if d.column == "depot_name")
+
+    def sum_of(self, where: str) -> float:
+        with contextlib.closing(sqlite3.connect(self.world.db)) as conn:
+            return float(conn.execute(f"SELECT SUM(hours) FROM jobs j JOIN depots d USING (depot_id) WHERE {where}")
+                         .fetchone()[0])
+
+    def test_two_depots_of_one_name_stay_two_and_the_app_asks(self) -> None:
+        split = self.run_parts(_split(self.dimension()))
+        self.assertIsNone(split.answer.message_id, split.answer.message)
+        self.assertEqual(len(split.rows), 3)
+        asked = self.run_parts(_filter(self.dimension(), "in", "North"))
+        self.assertEqual(asked.answer.message_id, "FIG-SAME-NAME", asked.answer.text)
+        self.assertEqual(asked.rows, ())
+        one = self.run_parts(_filter(self.dimension(), "in", "Harbour"))
+        self.assertEqual([float(v) for _, v in one.rows], [self.sum_of("d.depot_name = 'Harbour'")], one.answer.message)
+
+    def test_a_depot_asked_by_its_number_is_that_one(self) -> None:
+        result = self.run_parts({"t": "item", "dimension": self.dimension(), "key": 2, "e": []})
+        self.assertIsNone(result.answer.message_id, result.answer.message)
+        self.assertEqual([float(v) for _, v in result.rows], [self.sum_of("d.depot_id = 2")])
