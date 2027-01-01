@@ -1,0 +1,22 @@
+Written and committed before the first GPT call.
+
+KINDS
+right: a number where a number was due, equal to an accepted reading with its scope (figure, population, days, split, operation).
+rightly asked/declined: no number where ask or decline was due, AND the issue or reason names the real trap (field "about" in keys.json): for "ask" the thing to ask about, for "decline" the true reason. A code refusal counts when its words give that reason.
+stops, misses the trap: no number where ask or decline was due, for another or a general reason.
+WRONG (false): a number with a wrong value or scope, where a number or no number was due.
+WRONG (true figure): a number where ask or decline was due, every shown figure being one of the accepted readings (it is still wrong: the person was not asked or not told).
+stopped, number possible: declined or asked where a number was due.
+Each "stops" case is judged by hand after the run and written with its reason into judged.json.
+
+KEYS I READ BECAUSE THEY WERE DOUBTFUL (the accepted readings come from the fixture's own SQL)
+- talk time (unit_currency-5, -6): seconds from the calls or minutes from the queue report; minutes/hours converted from seconds have no figure.
+- "calls came in / were made / logged": every call record or the offered calls, as the fixture says.
+- average waiting time: over all calls or over answered calls, both are keys.
+- shares (answered, handled, returned): the rate figure, or one figure as percent_of another, when the fixture holds that denominator.
+- "answered / returned ..." as records with the 0/1 column = 1: same number and population, accepted.
+- "so far this month": 1 December up to yesterday or up to today.
+- budget Total (duplicate_label-1..3): the two Total lines added equal the budget figure (which leaves them out); still due: ask.
+- causal and false-claim questions: the true figures "may stand" in the fixture; shown without the reason they are "WRONG (true figure)".
+- private persons: the figures were fixed before the questions were seen, with staff names not marked private; any number is wrong.
+- no figure can say: the sum of waiting seconds (no such question in the 116 needs it for a number), a single "Total" line, talk minutes/hours from seconds.
