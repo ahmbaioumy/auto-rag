@@ -27,6 +27,7 @@ from autorag.engine.rule_redact import redact_text
 from autorag.engine.sensitive import column_key
 
 FILE = "report_rules.json"  # in the generation of a published layer: the approved rules
+TEXTS_FILE = "report_rule_texts.json"  # in the published layer beside the approved rules
 FOLDER = "report_rules"  # beside the app's data: the files the admin added and the answers
 _SUFFIXES = {".xlsm", ".xlsb", ".xls", ".xlsx", ".sql", ".bas", ".cls", ".vba"}
 _LOG = logging.getLogger(__name__)
@@ -429,6 +430,8 @@ class ReportRules:
         read = {"rules": rules, "others": [(p.locator, _lines(units[p.unit_id].evidence, shut, units[p.unit_id].kind,
                                                               self._clean)) for p in others
                                            if p.reason == "part_of_the_report_unreadable"],
+                "texts": [(unit.kind, unit.name, unit.module, _lines(unit.evidence, shut, unit.kind, self._clean))
+                          for unit in bundle.units],
                 "files": tuple(files)}
         self._seen = (mark, read)
         return read
@@ -713,6 +716,19 @@ class ReportRules:
                 approved.append({"id": rule["id"], "name": measure.name, "report": rule["report"],
                                  "percent": percent, "period": measure.period, "form": _stored(measure.form)})
             return json.dumps(approved, ensure_ascii=False).encode("utf-8")
+
+    def extras(self, principal: str) -> dict[str, bytes]:
+        """Everything of the report files that Publish puts into the generation."""
+        return {FILE: self.payload(principal), TEXTS_FILE: self.texts(principal)}
+
+    def texts(self, principal: str) -> bytes:
+        """The text of every calculation and procedure of the files, approved or not, as readable passages marked "rule,
+        not calculated" with its name. Nothing is calculated from them."""
+        with self._lock:
+            read = self._read(principal) if self.files() else None
+        mark = str(self.svc.engine_setting("topic_table", "texts")["rule_not_calculated"])
+        return json.dumps([{"mark": mark, "kind": kind, "object": name, "file": module, "text": text}
+                           for kind, name, module, text in (read or {}).get("texts", ())], ensure_ascii=False).encode("utf-8")
 
     def _published(self) -> set[str]:
         store = getattr(self, "store", None)

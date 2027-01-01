@@ -833,7 +833,7 @@ def approve_rules(app: App, path: Path) -> list[dict]:
     for one in shown:
         if one["state"] not in ("approved", "in_chat"):
             app.hide_reason(one["name"], f"report-rules page: {one['state']} {one['why']}".strip())
-    extra = {report_rules.FILE: rules.payload("ann")}
+    extra = rules.extras("ann")
     app.served = layer_publish.publish_run(app.data, svc=app.svc, store=app.store, egress=app.egress, actor="admin",
                                            audit=app.audit, extra=extra)
     return json.loads(extra[report_rules.FILE].decode("utf-8"))

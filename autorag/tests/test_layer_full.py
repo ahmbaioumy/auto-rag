@@ -2,6 +2,7 @@
 real Publish on invented data."""
 from __future__ import annotations
 
+import json
 import sqlite3
 import sys
 from contextlib import closing
@@ -217,14 +218,16 @@ def server_measure(work: Path, monkeypatch, *, sees_definitions: bool):
         pytest.skip("needs the SQL Server of the GitHub runner")
     import sqlsrv
 
-    if sees_definitions:
-        loaded = sqlsrv.load
+    loaded = sqlsrv.load
 
-        def load(path, database):
-            loaded(path, database)
+    def load(path, database):  # the checker's database has one name: the one of the test before goes first
+        sqlsrv._admin(f"IF DB_ID(N'{database}') IS NOT NULL BEGIN ALTER DATABASE {sqlsrv.q(database)} "  # noqa: SLF001
+                      f"SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE {sqlsrv.q(database)}; END")
+        loaded(path, database)
+        if sees_definitions:
             sqlsrv._admin(f"GRANT VIEW DEFINITION TO {sqlsrv.READER};", database)  # noqa: SLF001
 
-        monkeypatch.setattr(sqlsrv, "load", load)
+    monkeypatch.setattr(sqlsrv, "load", load)
     return checker.measure("sql_server", work)
 
 
@@ -253,3 +256,12 @@ def test_sql_server_names_what_the_sign_in_cannot_read(tmp_path, monkeypatch):
     assert "cannot read" in listed["column", "dbo.call.total_seconds"]
     assert ("object", "view dbo.v_answered_calls") in listed
     assert ("object", "procedure, function, trigger (any not listed here)") in listed
+
+
+# ---- 6 for report files: the text of every calculation and procedure is kept ---------------------------------------------
+
+def test_the_procedures_of_a_report_file_are_kept_as_rules_not_calculated(tmp_path):
+    result = checker.measure("sql_files", tmp_path)
+    assert {r["status"] for r in result["results"] if r["kind"] == "procedure"} == {"in"}
+    held = next(path for path in result["folder"].rglob("report_rule_texts.json"))
+    assert {one["mark"] for one in json.loads(held.read_text(encoding="utf-8"))} == {"rule, not calculated"}
