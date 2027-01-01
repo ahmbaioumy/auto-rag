@@ -2,7 +2,7 @@
 name: Layer fast
 on:
   push:
-    branches: ['ci/layfast-m*']
+    branches: ['ci/layfast-n*']
 permissions:
   contents: read
 concurrency:
@@ -22,7 +22,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        what: [parts, profile]
+        what: [clicks, update]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false, fetch-depth: 0}
@@ -50,21 +50,18 @@ jobs:
         shell: pwsh
         run: |
           foreach ($side in "base","head") { Push-Location "$env:RUNNER_TEMP/$side"; ./scripts/web/fetch_htmx.ps1; Pop-Location }
-      - name: Base, then head (${{ matrix.what }})
+      - name: The head only (${{ matrix.what }})
         shell: pwsh
         env:
-          LAYFAST_PROFILE: ${{ matrix.what == 'profile' && '1' || '' }}
+          LAYFAST_SHORT: "1"
         run: |
           $out = "$env:GITHUB_WORKSPACE/out"
-          foreach ($side in "base","head") {
-            $env:PYTHONPATH = "$env:RUNNER_TEMP/$side;$env:RUNNER_TEMP/plug"
-            $env:LAYFAST_OUT = "$out/$side-${{ matrix.what }}.txt"
-            $env:TMP = "$env:RUNNER_TEMP/tmp-$side"; $env:TEMP = $env:TMP
-            New-Item -ItemType Directory -Force $env:TMP | Out-Null
-            Push-Location "$env:RUNNER_TEMP/$side"
-            python -u -m pytest -v -s -rfE --durations=0 -p no:cacheprovider -p layfast_timing --log-level=CRITICAL autorag/tests/test_build_publish.py -k data_page 2>&1 | Tee-Object "$out/$side-${{ matrix.what }}.log"
-            Pop-Location
-          }
+          $env:PYTHONPATH = "$env:RUNNER_TEMP/head;$env:RUNNER_TEMP/plug"
+          $env:LAYFAST_OUT = "$out/head-${{ matrix.what }}.txt"
+          Push-Location "$env:RUNNER_TEMP/head"
+          if ("${{ matrix.what }}" -eq "clicks") { $file = "autorag/tests/test_build_publish.py"; $select = "data_page" }
+          else { $file = "autorag/tests/test_refresh_wire.py"; $select = "test_01 or test_02" }
+          python -u -m pytest -v -s -rfE --durations=0 -p no:cacheprovider -p layfast_timing --log-level=CRITICAL $file -k $select 2>&1 | Tee-Object "$out/head-${{ matrix.what }}.log"
           exit 0
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
