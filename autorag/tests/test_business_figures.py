@@ -236,6 +236,38 @@ class Figures(unittest.TestCase):
         self.assertEqual(right.blocked, "")
         self.assertEqual(wrong.blocked, world.say("BF-OTHERWISE-WRITTEN", name="service level"))
 
+    def test_a_different_count_is_offered_only_for_a_named_column_or_a_counted_things_number(self) -> None:
+        world = _World(self)
+        replies = {"slots": [_figure("Different slots", "slots", "different", ["slot"])],
+                   "jobs": [_figure("Different jobs", "jobs", "different", ["job_id"])],
+                   "plan_lines": [_figure("Different lines", "plan_lines", "different", ["line_name"])]}
+
+        def asked(documents: list[tuple[str, str]]) -> set[str]:
+            specs = bf.propose(world.model(), documents, lambda t, s, x: {"figures": replies.get(t, [])}, world.say,
+                               limits=LIMITS, total_words=WORDS, values=world.values, read=world.read)
+            return {s.name for s in specs if s.kind == bf.DIFFERENT}
+
+        self.assertEqual(asked([]), {"Different jobs"})
+        self.assertEqual(asked([("company", "lines in use = different line_name")]), {"Different jobs", "Different lines"})
+
+    def test_a_total_no_company_definition_uses_is_seldom_needed(self) -> None:
+        world = _World(self)
+        replies = {"slots": [_figure("Calls", "slots", "total", ["offered"]),
+                             _figure("Short ones", "slots", "total", ["short"])],
+                   "jobs": [_figure("Hours", "jobs", "total", ["hours"], unit="hours")]}
+
+        def listed(documents: list[tuple[str, str]]) -> dict[str, bool]:
+            build = world.model()
+            specs = bf.propose(build, documents, lambda t, s, x: {"figures": replies.get(t, [])}, world.say,
+                               limits=LIMITS, total_words=WORDS, values=world.values, read=world.read)
+            return {f.name: f.extra for f in bf.compile_figures(build, bf.merge([], specs), world.say,
+                                                                  total_words=WORDS, values=world.values)}
+
+        with_rules = listed([("company", "calls = sum of offered")])
+        self.assertEqual((with_rules["Calls"], with_rules["Short ones"], with_rules["Hours"]), (False, True, True))
+        without = listed([])  # nothing is written down: nothing is put aside for that
+        self.assertEqual((without["Calls"], without["Short ones"], without["Hours"]), (False, False, False))
+
     def test_unequal_half_hours_give_the_ratio_of_sums(self) -> None:
         world = _World(self)
         build, _records, figures = _proposed(world)

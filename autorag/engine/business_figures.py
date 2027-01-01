@@ -69,6 +69,7 @@ class Spec:
     quoted: str = ""  # the words of a company definition the figure is taken from
     source: str = AI
     said_as: tuple[str, ...] = ()  # words that mean this figure when just said; confirmed by the same tick, filled later
+    seldom: bool = False  # a total no written company definition uses: listed apart
 
     @property
     def columns(self) -> tuple[str, ...]:
@@ -496,7 +497,7 @@ def compile_figures(build: Any, records: Sequence[Record], say: Say, *, total_wo
             say("BF-GRAIN", one=layer.one(spec.table)) if spec.table in layer.model_tables else "",
             f"{spec.table}.{spec.date}" if spec.date else "", splits, splits,
             tuple(place for place, _ in _marks(spec, layer)), state, spec, calculation, question, blocked, dated,
-            state == WAITING and not blocked and _side(spec, layer, averaged),
+            state == WAITING and not blocked and (spec.seldom or _side(spec, layer, averaged)),
             spec.kind == ROWS or guessed or bool(changed and record.state == APPROVED),
             layer.number_columns(spec.table), spec.said_as))
     # two lines that can both be ticked under one name can not be told apart: their list is said
@@ -853,7 +854,27 @@ def propose(build: Any, documents: Sequence[tuple[str, str]], ask: Callable[[str
         reply = ask(table, schema, json.dumps(sent, ensure_ascii=False, default=str))
         specs += from_reply(reply, layer, table, documents, total_words, values)
     done(len(inputs), len(inputs))
-    return specs
+    return without_noise(specs, layer, documents)
+
+
+def without_noise(specs: Sequence[Spec], layer: Layer, documents: Sequence[tuple[str, str]]) -> list[Spec]:
+    """Of what the AI and the app made up themselves. A count of different values stays only for a column a written company
+    definition names, or for the number of a thing that is counted. Where the company wrote definitions down, a total of
+    a column none of them uses is seldom needed."""
+    columns = {c.casefold() for found in layer.columns.values() for c in found}
+    written = {word.casefold() for _name, text in documents for line in text.splitlines() if "=" in line
+               for word in re.findall(r"[A-Za-z0-9_]+", line)} & columns
+    keys = {layer.own_key(t) for t in layer.table_names()} - {""}
+    out = []
+    for spec in specs:
+        if spec.source in (AI, APP) and spec.kind == DIFFERENT:
+            if not spec.add or (spec.add[0].casefold() not in written and spec.add[0] not in keys):
+                continue
+        if spec.source in (AI, APP) and spec.kind == TOTAL and written:
+            if not written & {c.casefold() for c in spec.columns}:
+                spec = dataclasses.replace(spec, seldom=True)
+        out.append(spec)
+    return out
 
 
 # ------------------------------------------------------------------------------------------------ storing and reading
