@@ -1,7 +1,7 @@
 name: Layer completeness
 on:
   push:
-    branches: ['ci/layerproof-*', 'ci/layerfull-1*']
+    branches: ['ci/layerproof-*', 'ci/layerfull-1*', 'ci/layerfull2-*']
 permissions:
   contents: read
 concurrency:

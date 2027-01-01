@@ -1,7 +1,7 @@
 name: Layer full
 on:
   push:
-    branches: ['ci/layerfull-*']
+    branches: ['ci/layerfull-*', 'ci/layerfull2-*']
 permissions:
   contents: read
 concurrency:
@@ -84,10 +84,15 @@ jobs:
         with: {path: artifacts, pattern: touched-*}
       - name: Red here and red on the base
         run: |
+          for s in head base; do
+            n=$(ls artifacts/touched-$s-*/red.txt | wc -l)  # a job that left no result must not read as green
+            [ "$n" = 6 ] || { echo "only $n of 6 results for $s"; exit 1; }
+          done
           for s in head base; do cat artifacts/touched-$s-*/red.txt | tr '\\' '/' | sort -u > $s.txt; echo "$s red: $(wc -l < $s.txt)"; done
           echo "== red here, not on the base"; comm -23 head.txt base.txt
           echo "== red on the base, not here"; comm -13 head.txt base.txt
           echo "== red on both"; comm -12 head.txt base.txt
+          [ -z "$(comm -23 head.txt base.txt)" ] || { echo "::error::red here, green on the base"; exit 1; }
   # the new named tests with the SQL Server of the runner
   named:
     runs-on: windows-2022
