@@ -72,6 +72,10 @@ PLACES = {
 }
 
 
+# left out by a choice written in the code, and no page of the admin says so
+ON_PURPOSE = ("view", "sql_text", "calculation_text", "formula", "cell_comment")
+
+
 def place(key: str) -> str:
     if key not in PLACES:
         return ""
@@ -285,10 +289,11 @@ def count_pdf(path: Path) -> list[dict]:
         cells = {cell for row in made.PARTS for cell in row}
         for number in range(len(pdf)):
             text = pdf[number].get_textpage().get_text_range()
-            lines = [line.strip() for line in text.splitlines() if line.strip() and line.strip() not in cells
+            every = [line.strip() for line in text.splitlines() if line.strip()]
+            lines = [line for line in every if line not in cells
                      and not all(part in cells for part in line.split("  ") if part.strip())]
             lines = [line for line in lines if line.endswith(".") or " " in line and not any(c in line for c in cells)]
-            out.append(item("page", f"{path.name} page {number + 1}", lines=lines))
+            out.append(item("page", f"{path.name} page {number + 1}", lines=every))
             out += [item("paragraph", f"page {number + 1}: {line[:60]}", text=line) for line in lines]
         out += [item("heading", mark.get_title(), text=mark.get_title()) for mark in pdf.get_toc()]
     finally:
@@ -301,7 +306,7 @@ def count_web(html: str) -> list[dict]:
 
     tree = parser.fromstring(html)
     out = [item("page", "the web page", lines=[p.text_content().strip() for p in tree.iter("p")])]
-    out += [item("heading", h.text_content(), text=h.text_content()) for h in tree.iter("h1", "h2", "h3")]
+    out += [item("web_heading", h.text_content(), text=h.text_content()) for h in tree.iter("h1", "h2", "h3")]
     out += [item("paragraph", p.text_content()[:60], text=p.text_content()) for p in tree.iter("p")]
     for table in tree.iter("table"):
         rows = tuple(tuple(c.text_content() for c in row) for row in table.iter("tr"))
@@ -440,7 +445,7 @@ def find_column(saved: dict, table: str, column: str, values: list, others: set[
 
 
 def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list[dict]:
-    """One result per thing of the source. status: in | changed | visible | silent."""
+    """One result per thing of the source. status: in | changed | visible | quiet | silent."""
     out = []
     text, cards, tables = saved["text"], saved["cards"], saved["tables"]
     others = {simple(t["table"]) for t in inventory if t["kind"] == "row"}
@@ -510,6 +515,8 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
         elif kind == "procedure":
             status = "in" if said(name) else "silent"
             lost = "calculation_text"
+        elif kind == "web_heading":
+            status, lost = ("in" if said(thing.get("text", "")) else "silent"), "web_text"
         elif kind == "total_row":
             status, lost = "silent", "note"
         else:
@@ -524,7 +531,25 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
                 status = "visible"
         out.append({"kind": kind, "name": name, "status": status, "why": why, "count": count,
                     "missing": missing if kind == "row" else int(status != "in"),
-                    "lost_at": "" if status == "in" else place(lost)})
+                    "lost_at": "" if status == "in" else place(lost), "_thing": thing, "_lost": lost})
+    closed: dict[str, list[dict]] = {}
+    for result in out:
+        if result["kind"] == "column":
+            closed.setdefault(result["_thing"]["table"], []).append(result)
+    for result in out:
+        thing, lost = result.pop("_thing"), result.pop("_lost")
+        if result["status"] != "silent":
+            continue
+        name = thing.get("table", thing["name"])
+        columns = closed.get(name, [])
+        if result["kind"] in ("table", "sheet", "row") and columns and all(c["status"] == "visible" for c in columns):
+            result.update(status="visible", why=f"all its columns are listed as kept private: {columns[0]['why']}")
+        elif thing.get("as_text") and all(said(cell) for cell in thing["as_text"]):
+            result.update(status="changed", why="kept as page text only, not as a table", missing=0, lost_at=result["lost_at"])
+        elif result["kind"] == "calculation" and simple(Path(thing["file"]).stem) in visible:
+            result.update(status="visible", why=visible[simple(Path(thing["file"]).stem)] + " (names the file only)")
+        elif lost in ON_PURPOSE:
+            result["status"] = "quiet"
     return out
 
 
@@ -658,6 +683,9 @@ class App:
         published = service.publish("admin") if finished == "saved" else "not_finished"
         if published != "saved":
             self.notes.append(f"NOT PUBLISHED: finish={finished} publish={published}")
+            if not service.overview().get("can_publish", True):
+                self.notes.append("the page offers no Publish button: no table can be answered "
+                                  "(autorag/engine/build_review_service.py:151)")
         return published == "saved"
 
     def chat_engine(self) -> Any:
@@ -868,7 +896,8 @@ def measure(kind: str, work: Path) -> dict[str, Any]:
     elif kind in ("pdf", "scanned_pdf"):
         if kind == "pdf":
             path = made.repair_pdf(sources / "handbook.pdf")
-            inventory = count_pdf(path) + grid("handbook", made.PARTS)
+            inventory = count_pdf(path) + [{**t, "as_text": [c for row in made.PARTS for c in row]}
+                                           for t in grid("handbook", made.PARTS)]
         else:
             path = made.scanned_pdf(sources / "sheet.pdf")
             inventory = [item("page", "sheet.pdf page 1", lines=list(made.SCAN_LINES))]
@@ -975,11 +1004,11 @@ def summary(result: dict) -> dict[str, Any]:
     rows = [r for r in result["results"] if r["kind"] == "row"]
     status = Counter(r["status"] for r in things)
     total_rows = sum(r["count"] for r in rows)
-    lost_rows = {s: sum(r["missing"] for r in rows if r["status"] == s) for s in ("silent", "visible", "unsupported")}
+    lost_rows = {s: sum(r["missing"] for r in rows if r["status"] == s) for s in ("silent", "visible", "quiet", "unsupported")}
     return {"source": result["source"], "supported": result["supported"], "things": len(things), "rows": total_rows,
             "in": status["in"], "rows_in": total_rows - sum(lost_rows.values()), "silent": status["silent"],
             "rows_silent": lost_rows["silent"], "changed": status["changed"], "visible": status["visible"],
-            "rows_visible": lost_rows["visible"]}
+            "rows_visible": lost_rows["visible"], "quiet": status["quiet"], "rows_quiet": lost_rows["quiet"]}
 
 
 def write(result: dict, out: Path) -> None:
@@ -991,20 +1020,21 @@ def write(result: dict, out: Path) -> None:
 def combine(folder: Path, out: Path) -> str:
     found = {name: json.loads(p.read_text(encoding="utf-8"))
              for name in EVERY for p in Path(folder).rglob(f"{name}.json")}
-    lines = ["| source type | in the source | in the layer | missing silently | changed | left out, reason shown |",
-             "|---|---|---|---|---|---|"]
+    lines = ["| source type | in the source | in the layer | missing silently | left out on purpose, no reason shown | "
+             "left out, reason shown | changed |", "|---|---|---|---|---|---|---|"]
     for name in EVERY:
         if name not in found:
-            lines.append(f"| {name} | NOT MEASURED | | | | |")
+            lines.append(f"| {name} | NOT MEASURED | | | | | |")
             continue
         s = summary(found[name])
         cell = lambda things, rows: f"{things} + {rows} rows" if s["rows"] else str(things)  # noqa: E731
         if not s["supported"]:
-            lines.append(f"| {name} | {cell(s['things'], s['rows'])} | not supported | | | |")
+            lines.append(f"| {name} | {cell(s['things'], s['rows'])} | not supported | | | | |")
             continue
         crash = " (page crashes as shipped)" if any("CRASHES" in n for n in found[name]["notes"]) else ""
         lines.append(f"| {name}{crash} | {cell(s['things'], s['rows'])} | {cell(s['in'], s['rows_in'])} | "
-                     f"{cell(s['silent'], s['rows_silent'])} | {s['changed']} | {cell(s['visible'], s['rows_visible'])} |")
+                     f"{cell(s['silent'], s['rows_silent'])} | {cell(s['quiet'], s['rows_quiet'])} | "
+                     f"{cell(s['visible'], s['rows_visible'])} | {s['changed']} |")
     lines += ["", "## Not in the layer, per source"]
     for name in EVERY:
         if name not in found or not found[name]["supported"]:
