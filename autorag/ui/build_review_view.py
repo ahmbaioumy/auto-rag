@@ -129,7 +129,7 @@ def _not_in_layer(found: Mapping[str, Any], t: Callable[..., str]) -> str:
     if found.get("rules"):
         body += '<details><summary>{}</summary>{}</details>'.format(
             _say(t, "BUILD-REVIEW-LAYER-RULES", count=len(found["rules"])),
-            "".join("<p><strong>{}</strong>, {}</p><pre class="excel-preview">{}</pre>".format(_e("{} {}".format(kind, name)), _e(mark), _e(body_))
+            "".join('<p><strong>{}</strong>, {}</p><pre class="excel-preview">{}</pre>'.format(_e("{} {}".format(kind, name)), _e(mark), _e(body_))
                     for kind, name, mark, body_ in found["rules"]))
     return body
 
