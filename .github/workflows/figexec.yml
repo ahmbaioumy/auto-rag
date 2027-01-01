@@ -38,7 +38,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Named tests of the figure calculation
         shell: pwsh
-        run: python -m pytest -q -rf -p no:cacheprovider autorag/tests/test_figure_execution.py
+        run: python -m pytest -q -s -rf -p no:cacheprovider autorag/tests/test_figure_execution.py
       - name: The 16 contact and 34 repair hand choices against the plain calculator
         if: always()
         shell: bash

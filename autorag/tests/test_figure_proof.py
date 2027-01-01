@@ -108,6 +108,25 @@ def repair_choices() -> dict[str, dict[str, Any]]:
     }
 
 
+def _admin_decisions(world: Any) -> None:
+    """The bench's admin (`target80_probe.admin_decisions`): queue and team names are no persons, "use" on the data
+    page, through the page's own functions."""
+    from autorag import app_main
+    from autorag.engine import answer_model as am
+    from autorag.tests import test_run_measures as trm
+
+    page = app_main.AdminKnowledge(world.store, world.source, world.svc)
+    page.confirm(page.review("admin")["fingerprint"])
+    snapshot = kb.read_structure(world.store, world.store.active_generation(), trm.SRC)
+    for table in snapshot.tables:
+        for column in table.columns:
+            if column.name in ("queue_name", "team"):
+                page._accept_column(f"{am.physical_name(snapshot.dialect, table.schema_name, table.name)}.{column.name}")  # noqa: SLF001
+    for proposal in gm.list_proposals(world.model()):
+        if proposal.column in ("queue_name", "team") and proposal.decision != "use":
+            page.choose(proposal.subject, "use", by="admin", name="", words=(), time_column="")
+
+
 class App:
     """The app's Build of one file with every column confirmed and the bench's figures confirmed as business figures."""
 
@@ -116,6 +135,8 @@ class App:
 
         self.world, auth = cat_world.start(path)
         cat_world.confirm(self.world, everything=True)
+        _admin_decisions(self.world)
+        cat_world.confirm(self.world, everything=True)  # the links of the columns that are open now
         specs = {}
         for figure in figures:
             if figure["kind"] not in KINDS:

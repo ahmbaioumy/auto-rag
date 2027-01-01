@@ -326,7 +326,7 @@ class Execution(unittest.TestCase):
         self.assertTrue(prepared.composite)
         call = SimpleNamespace(plan=prepared, latest_forced=False)
         stub = SimpleNamespace(_row_rules=lambda builds, principal: {}, _crowd_columns=set, _state_of=lambda builds: None,
-                               _live_refusal=lambda code: SimpleNamespace(code=code))
+                               _live_refusal=lambda code: SimpleNamespace(code=code, message_id=None))
         with self.assertRaises(ae._Stop) as raised:  # noqa: SLF001
             ae.AnswerEngine._live_possible(stub, None, "how many", "ann",  # noqa: SLF001
                                              [(None, SimpleNamespace(row_limited=False))], call)
