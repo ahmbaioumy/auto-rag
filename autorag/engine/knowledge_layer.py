@@ -238,7 +238,7 @@ def read(store: Any, generation: int, source_id: str, *, config_service: ConfigS
         written = (folder / FILE).stat()
         mark = (str(folder / FILE), written.st_mtime_ns, written.st_size, source_id, key)
         kept = _KEPT[:]  # one look: another thread may replace it
-        if False:
+        if kept and kept[0][0] == mark:
             return kept[0][1]
         found = json.loads((folder / FILE).read_text(encoding="utf-8"))["sources"].get(source_id)
         if found is None or found["key"] != key:
