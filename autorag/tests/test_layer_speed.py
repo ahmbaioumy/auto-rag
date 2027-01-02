@@ -17,6 +17,7 @@ from autorag import app_main
 from autorag.app_main import AdminKnowledge
 from autorag.engine import answer_model as am
 from autorag.engine import build_run
+from autorag.engine import app_update
 from autorag.engine.app_update import AppUpdateService
 from autorag.engine import formula_ast as fa
 from autorag.engine import generated_measures as gm
@@ -428,7 +429,7 @@ def test_a_damaged_draft_is_kept_announced_and_stops_publishing_until_the_admin_
     assert any(p.read_text(encoding="utf-8") == "{broken" for p in store.root.iterdir() if p.is_file() and "set-aside" in p.name)
 
 
-def test_a_refused_publish_is_remembered_and_stops_the_build(published, monkeypatch, caplog):
+def test_a_refused_publish_is_remembered_and_stops_the_build(published, monkeypatch):
     store, served, _svc, _hidden = published
     admin, _subject = _draft_a_yes(store, served)
 
@@ -441,8 +442,9 @@ def test_a_refused_publish_is_remembered_and_stops_the_build(published, monkeypa
             app_main.publish_waiting_first(admin)
         assert admin.waiting() == 1 and admin.refused()
         said = []
+        patched.setattr(app_update._LOG, "error", lambda text, *args: said.append(text % args))  # noqa: SLF001
         AppUpdateService._publish_waiting(SimpleNamespace(before_run=admin.publish_changes))  # noqa: SLF001
-    assert "draft_not_published" in caplog.text
+    assert said == ["draft_not_published id=MSG-SEC-13"], said
     assert admin.publish_changes() == "saved" and not admin.refused()
 
 

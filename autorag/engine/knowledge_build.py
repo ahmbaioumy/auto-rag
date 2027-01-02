@@ -430,7 +430,8 @@ class DraftUnreadable(Exception):
 
 def _set_aside(store: KnowledgeStore) -> None:
     path = Path(store.root) / DRAFT_FILE
-    os.replace(path, path.with_name(f"{DRAFT_DAMAGED}-{time.time_ns()}"))
+    with contextlib.suppress(FileNotFoundError):  # already set aside, or nothing waited
+        os.replace(path, path.with_name(f"{DRAFT_DAMAGED}-{time.time_ns()}"))
 
 
 def read_draft(store: KnowledgeStore) -> tuple[am.Confirmation, ...]:
