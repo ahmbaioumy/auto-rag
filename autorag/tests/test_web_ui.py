@@ -866,7 +866,7 @@ class WebUiTests(unittest.TestCase):
         }
         admin_posts = ("/admin/users/create", "/admin/users/reset", "/admin/users/block", "/admin/users/import",
                        "/admin/roles/create", "/admin/rights", "/admin/data/confirm", "/admin/data/column",
-                       "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/data/publish", "/admin/update/run",
+                       "/admin/data/recommended", "/admin/data/binding", "/admin/data/link", "/admin/data/way", "/admin/data/complete", "/admin/data/publish", "/admin/data/draft-discard", "/admin/update/run",
                        "/admin/update/schedule", "/admin/update/changes", "/admin/update/missing", "/admin/update/missing-rows", "/admin/model/folder", "/admin/model/test", "/admin/model/settings", "/admin/model/sql-server",
                        "/admin/understood/ai-columns", "/admin/understood/answer", "/admin/understood/change", "/admin/understood/learn", "/admin/understood/pause", "/admin/understood/sums", "/admin/understood/names",
                        "/admin/understood/take-back", "/admin/understood/pair", "/admin/understood/share",

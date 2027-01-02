@@ -222,15 +222,20 @@ def _mode(knowledge: Any, name: str) -> Any:
 
 
 def _waiting_box(ctx: AdminContext, request: Request) -> str:
-    """What waits for the admin's "Publish changes"; "" when nothing does."""
+    """What waits for the admin's "Publish changes", or could not be read; "" when neither."""
     count = getattr(ctx.knowledge, "waiting", lambda: 0)()
+    if getattr(ctx.knowledge, "unreadable", lambda: False)():  # no publish until the admin chooses
+        return '<div class="card"><p class="notice" role="alert">{}</p>{}</div>'.format(
+            _t(ctx, "UI-DRAFT-DAMAGED"), form(ctx, request, "/admin/data/draft-discard", "", "UI-DRAFT-DISCARD"))
     if not count:
         return ""
     publish = form(ctx, request, "/admin/data/publish", "", "UI-DRAFT-PUBLISH").replace(
         '<button type="submit">', '<button class="source-primary" type="submit">').replace(
         _t(ctx, "UI-DRAFT-PUBLISH"), _t(ctx, "UI-DRAFT-PUBLISH", count=count))
-    return '<div class="card"><p class="notice" role="status">{}</p>{}</div>'.format(
-        _t(ctx, "UI-DRAFT-BANNER", count=count), publish)
+    failed = '<p class="notice" role="alert">{}</p>'.format(_t(ctx, "UI-DRAFT-REFUSED")) \
+        if getattr(ctx.knowledge, "refused", lambda: False)() else ""
+    return '<div class="card">{}<p class="notice" role="status">{}</p>{}</div>'.format(
+        failed, _t(ctx, "UI-DRAFT-BANNER", count=count), publish)
 
 
 def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
@@ -743,6 +748,13 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
 
     def publish_waiting(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
         return ctx.knowledge.publish_changes(), "data_publish", str(ctx.knowledge.source_id), "/admin/data?published=1"
+
+    def discard_unreadable(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        return ctx.knowledge.discard_unreadable(), "data_draft_discard", str(ctx.knowledge.source_id), "/admin/data"
+
+    @app.post("/admin/data/draft-discard")
+    async def admin_data_draft_discard(request: Request) -> Response:
+        return await column_change(request, discard_unreadable)
 
     @app.post("/admin/data/publish")
     async def admin_data_publish(request: Request) -> Response:

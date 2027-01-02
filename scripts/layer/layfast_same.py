@@ -79,13 +79,16 @@ def database(path: Path) -> dict:
 
 def generation_files(store: KnowledgeStore) -> dict:
     folder, out = store.gen_dir(store.active_generation()), {}
-    for path in sorted(p for p in folder.rglob("*") if p.is_file() and p.name != ks.MANIFEST_NAME):
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
         name = path.relative_to(folder).as_posix()
         if path.suffix == ".sqlite":
             out[name] = database(path)
         elif path.suffix == ".json":
             held = json.loads(path.read_text(encoding="utf-8"))
-            if name == kl.FILE:  # `key` holds a digest of the program: the stored model itself is compared
+            if name == kl.FILE:  # the stored model decoded, and beside it everything else the file holds (its keys)
+                out["layer_envelope"] = {ident: {k: v for k, v in one.items() if k != "build"}
+                                         for ident, one in held["sources"].items()} | {
+                    "": {k: v for k, v in held.items() if k != "sources"}}
                 held = {ident: plain(kl.decode(one["build"])) for ident, one in held["sources"].items()}
             out[name] = held
             if name == vs.VALUES_FILE:  # the generation holds the name only; the values stand in the file it names

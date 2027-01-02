@@ -40,6 +40,7 @@ from autorag.engine import app_sources as src
 from autorag.engine import discovery
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_build as kb
+from autorag.engine import build_run
 from autorag.engine import layer_publish
 from autorag.engine import live_switch
 from autorag.engine import refresh_wire
@@ -1109,10 +1110,22 @@ class AdminKnowledge:
     def waiting(self) -> int:
         return len(kb.read_draft(self.store))
 
+    def unreadable(self) -> bool:
+        return kb.draft_damaged(self.store)
+
+    def discard_unreadable(self) -> str:
+        kb.discard_damaged(self.store)
+        return "saved"
+
+    def refused(self) -> bool:
+        return kb.draft_refused(self.store)
+
     def publish_changes(self) -> str:
-        """"saved" (also when nothing waits) or a message id; then the waiting decisions stay."""
+        """"saved" (also when nothing waits), "UI-DRAFT-DAMAGED" or a message id; then the waiting decisions stay."""
         try:
             kb.publish_draft(self.store)
+        except kb.DraftUnreadable:
+            return "UI-DRAFT-DAMAGED"
         except StoreRefusedError as exc:
             return exc.message_id
         return "saved"
@@ -1299,6 +1312,7 @@ class AdminKnowledge:
                        for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
         else:
             columns = column.split("*")
+        kb.supersede_draft(self.store, {(gm.Q_MEASURE, f"{table}.{c}") for c in columns})
         kb.republish(self.store, generation, add_items=[kb.confirmation_item(am.Confirmation(
             am.Q_CLOSED, f"{table}.{c}", secrets.token_hex(8))) for c in columns])
         value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
@@ -1317,6 +1331,7 @@ class AdminKnowledge:
             return
         if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
             return
+        kb.supersede_draft(self.store, {(gm.Q_MEASURE, subject)})
         add = [kb.confirmation_item(am.Confirmation(am.Q_OPENED, subject, gm.OPENED_CLOSED))]
         if opened is not None:
             accepted = src_review.accepted(items, self.source_id)
@@ -1577,6 +1592,14 @@ def configured_sources(parts: Any, data_root: Path, protected_roots: Any) -> Cal
     return sources
 
 
+def publish_waiting_first(admin: Any) -> None:
+    """Before a Build publishes: the waiting decisions. build_run.RunError when they stay unpublished - never a success."""
+    said = admin.publish_changes() if admin is not None else "saved"
+    if said != "saved":
+        logging.getLogger(__name__).error("draft_not_published id=%s", said)
+        raise build_run.RunError("draft_not_published")
+
+
 def layer_updates(parts: Any, controller: Any, data_root: Path, protected_roots: Any,
                   publish: Callable[[str], None]) -> refresh_wire.LayerUpdates:
     """The daily update of the published layer: the sources and files the Build reads, and the Publish button."""
@@ -1757,8 +1780,7 @@ class WebServer:
             "report_rules", "enabled") is True else None
         if review is not None:
             def publish(principal: str) -> None:
-                if parts.admin is not None:
-                    parts.admin.publish_changes()  # what waits goes into the layer that is published again
+                publish_waiting_first(parts.admin)  # what waits goes into the layer that is published again
                 source, settings = layer_publish.publish_run(
                     data_root, svc=parts.config_service, store=parts.store,
                     egress=parts.egress, actor=principal, audit=parts.audit,

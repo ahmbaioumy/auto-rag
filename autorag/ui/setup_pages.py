@@ -101,12 +101,13 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
         return bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
 
-    async def publish_waiting() -> bool:
-        """The check tries what the admin decided: waiting changes are published first. False = refused, they stay."""
+    async def publish_waiting() -> str:
+        """The check tries what the admin decided: waiting changes are published first. "" or why they stay."""
         publish = getattr(ctx.knowledge, "publish_changes", None)
-        if publish is None or not ctx.knowledge.waiting():
-            return True
-        return await run_in_threadpool(publish) == "saved"
+        if publish is None or not (ctx.knowledge.waiting() or ctx.knowledge.unreadable()):
+            return ""
+        said = await run_in_threadpool(publish)
+        return "" if said == "saved" else "UI-ADMIN-DATA-CHANGED" if said.startswith("MSG-") else said
 
     @app.get("/admin/setup/check")
     async def setup_check_page(request: Request) -> Response:
@@ -114,8 +115,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         _admin, token, _data = checked
-        if not await publish_waiting():
-            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
+        why = await publish_waiting()
+        if why:
+            return refused(ctx, request, token, why, 409)
         csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", "")))
         body = '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/check">{}<button>{}</button></form>' \
                '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/own-number">{}{}{}{}<button class="secondary">{}</button></form>'.format(
@@ -139,8 +141,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         admin, token, _data = checked
-        if not await publish_waiting():
-            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
+        why = await publish_waiting()
+        if why:
+            return refused(ctx, request, token, why, 409)
         checks = getattr(app.state, "flow_checks", None)
         result = (dict(_NO_RIGHTS) if _no_rights(admin) else
                   await run_in_threadpool(checks.benchmark, admin) if checks is not None else

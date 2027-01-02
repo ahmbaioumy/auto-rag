@@ -497,14 +497,23 @@ class AppUpdateService:
             if failed else ("waiting_for_answer" if made.result in ("question", "waiting") else ""),
             retryable=made.key == "UI-UPDATE-SOURCE-FAILED")
 
+    def _publish_waiting(self) -> None:
+        """The admin's waiting decisions are published with the daily reading. The reading runs either way; a refusal is
+        logged, and the data page says so (`knowledge_build.draft_refused`)."""
+        if self.before_run is None:
+            return
+        try:
+            said = self.before_run()
+        except Exception as exc:  # noqa: BLE001 - they stay waiting
+            _LOG.error("draft_not_published err=%s", type(exc).__name__)
+            return
+        if said not in (None, "saved"):
+            _LOG.error("draft_not_published id=%s", said)
+
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None
         daily_time = schedule.daily_time
-        if self.before_run is not None:  # the admin's waiting decisions are published with the daily reading
-            try:
-                self.before_run()
-            except Exception as exc:  # noqa: BLE001 - the reading still runs; they stay waiting
-                _LOG.error("draft_not_published err=%s", type(exc).__name__)
+        self._publish_waiting()
         ident = self.layer_id()
         if ident:
             return self._run_layer(ident, trigger, cancelled)

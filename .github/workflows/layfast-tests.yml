@@ -216,4 +216,4 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: |
           ./scripts/web/fetch_htmx.ps1
-          python -m pytest -q -rfE -p no:cacheprovider autorag/tests/test_columns_page.py autorag/tests/test_app8_admin_data.py
+          python -B -m pytest -q -rfE -p no:cacheprovider autorag/tests/test_layer_speed.py autorag/tests/test_columns_page.py autorag/tests/test_setup_pages.py autorag/tests/test_report_rules.py autorag/tests/test_build_review_service.py autorag/tests/test_app_update.py autorag/tests/test_app8_admin_data.py
