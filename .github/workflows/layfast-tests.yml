@@ -2,7 +2,7 @@
 name: Layer fast tests
 on:
   push:
-    branches: ['ci/layfast-t*']
+    branches: ['ci/layfast-t*', 'ci/layfast-p*']
 permissions:
   contents: read
 concurrency:
@@ -15,6 +15,7 @@ env:
   HEAD_BEFORE: "c6f92d8d"
 jobs:
   tests:
+    if: startsWith(github.ref_name, 'ci/layfast-t')
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
@@ -40,3 +41,35 @@ jobs:
         run: |
           ./scripts/web/fetch_htmx.ps1
           python -m pytest -v -rfE --durations=0 -p no:cacheprovider --log-level=CRITICAL autorag/tests/test_layer_speed.py
+  whole:
+    if: startsWith(github.ref_name, 'ci/layfast-p')
+    name: ${{ matrix.file }}
+    runs-on: windows-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        file: [test_build_publish, test_refresh_wire]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with: {persist-credentials: false, fetch-depth: 0}
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with: {python-version: "3.12"}
+      - name: Install hash-pinned requirements
+        shell: pwsh
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: -r autorag/requirements-ci.txt -r scripts/web/requirements-real-start.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-nodeps.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          python -m pip install --no-deps --require-hashes --only-binary=:all: -r autorag/requirements-rules.txt
+          if ($LASTEXITCODE -ne 0) { throw "install failed" }
+          $site = python -c "import oletools,pathlib;print(pathlib.Path(oletools.__file__).parent)"
+          Remove-Item -Recurse -Force "$site/thirdparty/xxxswf", "$site/pyxswf.py"
+      - name: The whole file, no test left out
+        shell: pwsh
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          ./scripts/web/fetch_htmx.ps1
+          python -u -m pytest -v -rfE --durations=0 -p no:cacheprovider --log-level=CRITICAL autorag/tests/${{ matrix.file }}.py
