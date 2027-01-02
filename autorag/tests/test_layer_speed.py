@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import pytest
 
+from autorag.engine import answer_model as am
 from autorag.engine import formula_ast as fa
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -176,6 +177,68 @@ def test_the_collector_works_again_after_a_refused_save(published, monkeypatch):
     with pytest.raises(StoreRefusedError):
         kb.save_confirmations(store, [gm.decision("a.b", gm.OP_SUM, by="admin")])
     assert gc.isenabled()
+
+
+# ---- the layer read once is kept, and one click publishes once ---------------------------------------------------------
+
+def _decoded(monkeypatch):
+    calls = []
+    made = kl.decode
+
+    def counted(value):
+        if isinstance(value, dict) and value.get("!") == "ModelBuild":
+            calls.append(1)
+        return made(value)
+
+    monkeypatch.setattr(kl, "decode", counted)
+    return calls
+
+
+def test_the_layer_in_use_is_read_from_its_file_once(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    first = _model(store, served)
+    calls = _decoded(monkeypatch)
+    again = _model(store, served)
+    assert not calls and kl.encode(again) == kl.encode(first)
+
+
+def test_the_kept_layer_is_left_for_a_new_generation_setting_and_hidden_name(published, monkeypatch):
+    store, served, svc, _hidden = published
+    build = _model(store, served)
+    one = next(p for p in gm.list_proposals(build) if not p.decision and gm.OP_SUM in p.allowed)
+    gm.confirm_one(store, build, one.subject, gm.OP_SUM, by="admin", config_service=served)  # a saved decision
+    calls = _decoded(monkeypatch)
+    assert {p.subject: p.decision for p in gm.list_proposals(_model(store, served))}[one.subject] == gm.OP_SUM and calls
+    computed = _computed(monkeypatch)
+    rows = int(svc.load().get("auto_build.min_value_check_rows"))
+    svc.save({"auto_build": {"min_value_check_rows": rows + 1}})
+    _model(store, served)
+    assert len(computed) == 1
+    svc.save({"auto_build": {"min_value_check_rows": rows}})
+    assert not any(p.column == "amount" for p in gm.list_proposals(_model(store, served, hidden=("amount",))))
+    assert len(computed) == 2
+
+
+def test_a_damaged_layer_file_is_not_answered_from_the_kept_one(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    _model(store, served)
+    (store.gen_dir(store.active_generation()) / kl.FILE).write_text("{}", encoding="utf-8")
+    computed = _computed(monkeypatch)
+    _model(store, served)
+    assert computed
+
+
+def test_figures_and_links_of_one_click_are_published_together(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    build = _model(store, served)
+    one = next(p for p in gm.list_proposals(build) if not p.decision and gm.OP_SUM in p.allowed)
+    record = gm.decision(one.subject, gm.OP_SUM, by="admin", table=one.table, column=one.column, column_type=one.column_type)
+    saves = []
+    made = kb.save_confirmations
+    monkeypatch.setattr(kb, "save_confirmations", lambda s, records: saves.append(len(records)) or made(s, records))
+    assert am.accept_recommended(store, lambda: _model(store, served), by="admin", also=[record]) == 0  # no link here
+    assert saves == [1]
+    assert {p.subject: p.decision for p in gm.list_proposals(_model(store, served))}[one.subject] == gm.OP_SUM
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
