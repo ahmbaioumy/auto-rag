@@ -154,6 +154,8 @@ def _card(number: int, entry: Mapping[str, Any], say: Callable[..., str], form_g
     kind = value_kind(entry["type"], time_types, group_types)
     ident = "column-{}".format(number)
     status = (say("UI-COLUMNS-DECIDED", choice=_unescaped(choice_text(say, stored, kind, proposal.kind))) if stored else say("UI-COLUMNS-NOT-ASKED" if quiet else "UI-COLUMNS-WAITING"))
+    if entry.get("waiting"):
+        status += " <strong>{}</strong>".format(say("UI-DRAFT-MARK"))
     head = ('<p><strong>{}</strong> <span class="muted">{}</span></p><p>{} {}. {}</p><p>{}</p>').format(
         escape(proposal.name), say("UI-COLUMNS-RAW", name=proposal.column), say("UI-COLUMNS-KIND"), say(kind),
         escape(proposal.reason), status)

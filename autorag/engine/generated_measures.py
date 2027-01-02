@@ -1319,15 +1319,21 @@ def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, con
 def confirm_one(store: Any, build: Any, subject: str, choice: str, *, by: str, name: str = "", words: Sequence[str] = (),
                 time_column: str = "", audit: Any = None, config_service: ConfigService | None = None) -> Any:
     """Confirm or change one column's decision (choice in sum / avg / last / hidden). A choice the rules forbid is refused."""
+    record = one_decision(build, subject, choice, by=by, name=name, words=words, time_column=time_column)
+    _save(store, [record], audit, config_service, "confirm_one", by)
+    return record
+
+
+def one_decision(build: Any, subject: str, choice: str, *, by: str, name: str = "", words: Sequence[str] = (),
+                 time_column: str = "") -> Any:
+    """The record `confirm_one` saves, checked but not yet saved."""
     found = next((p for p in list_proposals(build) if p.subject == subject), None)
     if found is None or (choice not in found.allowed and choice != HIDDEN):
         raise ValueError(subject)
     if found.date_columns and time_column and time_column not in found.date_columns:
         raise ValueError(time_column)
-    record = decision(subject, choice, by=by, table=found.table, column=found.column, column_type=found.column_type,
-                      name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
-    _save(store, [record], audit, config_service, "confirm_one", by)
-    return record
+    return decision(subject, choice, by=by, table=found.table, column=found.column, column_type=found.column_type,
+                    name=name, words=words, time_column=time_column)  # only a name the admin typed; else the Build's
 
 
 change = confirm_one  # changing a decision = storing the new one under the same subject (same id = replaced)

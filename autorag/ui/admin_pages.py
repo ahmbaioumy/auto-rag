@@ -8,6 +8,7 @@ csv_import (CSV user preview), the active knowledge layer (`app_main.AdminKnowle
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 from dataclasses import dataclass
@@ -214,6 +215,24 @@ def rights_notice(ctx: AdminContext) -> str:
     return '<p class="notice">{} <a href="/admin/users">{}</a></p>'.format(_t(ctx, "UI-NO-TABLE-RIGHTS"), _t(ctx, "UI-ADMIN-USERS"))
 
 
+def _mode(knowledge: Any, name: str) -> Any:
+    """`knowledge.drafting()` / `knowledge.one_view()`; a stand-in without them (tests) changes nothing."""
+    make = getattr(knowledge, name, None)
+    return make() if make is not None else contextlib.nullcontext()
+
+
+def _waiting_box(ctx: AdminContext, request: Request) -> str:
+    """What waits for the admin's "Publish changes"; "" when nothing does."""
+    count = getattr(ctx.knowledge, "waiting", lambda: 0)()
+    if not count:
+        return ""
+    publish = form(ctx, request, "/admin/data/publish", "", "UI-DRAFT-PUBLISH").replace(
+        '<button type="submit">', '<button class="source-primary" type="submit">').replace(
+        _t(ctx, "UI-DRAFT-PUBLISH"), _t(ctx, "UI-DRAFT-PUBLISH", count=count))
+    return '<div class="card"><p class="notice" role="status">{}</p>{}</div>'.format(
+        _t(ctx, "UI-DRAFT-BANNER", count=count), publish)
+
+
 def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:
     """The Columns part: the rights sentence, then one fold per table with one choice per column."""
     data = ctx.knowledge.columns(principal)
@@ -275,6 +294,8 @@ def _types(ctx: AdminContext) -> tuple[frozenset[str], frozenset[str]]:
 def _saved_notice(ctx: AdminContext, request: Request, principal: str) -> str:
     """What the last click saved, said at the top of the page."""
     params = request.query_params
+    if params.get("published") == "1":
+        return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-DRAFT-PUBLISHED"))
     if params.get("all", "").isdigit():
         return '<p class="notice" role="status">{}</p>'.format(_t(ctx, "UI-COLUMNS-SAVED-ALL", count=params["all"]))
     if params.get("link") == "1":
@@ -370,7 +391,14 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     # once the new Build has asked, "Answer the questions" is the one red button: those below are quiet
     quiet = "questions" in source_state
 
+    waiting = _waiting_box(ctx, request)
+
     def page(html: str) -> str:
+        if waiting:  # publishing the waiting changes is then the one red button
+            before, _, after = html.partition(waiting)
+            quieten = lambda part: part.replace("button-link source-primary", "button-link secondary").replace(  # noqa: E731
+                ' class="source-primary"', "")
+            html = quieten(before) + waiting + quieten(after)
         if not quiet:
             return html
         head, _, rest = html.partition(build)
@@ -391,8 +419,8 @@ def _data_body(ctx: AdminContext, request: Request, principal: str) -> str:
     listed = links + _columns_body(ctx, request, principal) + _complete_box(ctx, request)
     recommendation_details: list[str] = []
     details_count = len(review["columns"]) + len(review["bindings"]) + len(review["undecided"]) + len(ctx.knowledge.links()) + recommended
-    head = "<h1>{}</h1>{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal),
-                                    _all_box(ctx, request, recommendation_details))
+    head = "<h1>{}</h1>{}{}{}".format(_t(ctx, "UI-ADMIN-DATA"), _saved_notice(ctx, request, principal), waiting,
+                                      _all_box(ctx, request, recommendation_details))
     details = '<details><summary>{}</summary>{}</details>'.format(
         _t(ctx, "UI-ADMIN-DETAILS", count=details_count), "".join(recommendation_details) + listed)
     doubtful = _doubtful(ctx, request, review)
@@ -656,10 +684,11 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             return checked
         principal, token, _ = checked
         layer = await run_in_threadpool(_layer_body, ctx)
-        # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
-        body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal)
-        body += layer
-        result = ctx.page(body, 200)
+        with _mode(ctx.knowledge, "one_view"):  # one shared model for everything this page asks
+            # the figures of a published Build are confirmed here too: without the admin's yes no question is answered
+            body = "" if layer and ctx.knowledge is None else await run_in_threadpool(_data_body, ctx, request, principal)
+            body += layer
+            result = ctx.page(body, 200)
         ctx.keep_session(result, token)
         return result
 
@@ -687,7 +716,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         admin, token, data = checked
         if ctx.knowledge is None:
             return refused(ctx, request, token, "UI-ADMIN-NO-DATA", 409)
-        outcome, action, target, back = await run_in_threadpool(change, admin, data)
+        with _mode(ctx.knowledge, "drafting"):
+            outcome, action, target, back = await run_in_threadpool(change, admin, data)
         if outcome != "saved":
             return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED" if outcome.startswith("MSG-") else outcome, 409)
         target = target or str(ctx.knowledge.source_id)
@@ -710,6 +740,13 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
     def one_binding(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
         outcome = ctx.knowledge.accept_binding(data.get("fingerprint", ""), data.get("field", ""))
         return ("saved" if outcome == "confirmed" else outcome), "data_binding", data.get("field", ""), "/admin/data"
+
+    def publish_waiting(admin: str, data: dict[str, str]) -> tuple[str, str, str, str]:
+        return ctx.knowledge.publish_changes(), "data_publish", str(ctx.knowledge.source_id), "/admin/data?published=1"
+
+    @app.post("/admin/data/publish")
+    async def admin_data_publish(request: Request) -> Response:
+        return await column_change(request, publish_waiting)
 
     @app.post("/admin/data/column")
     async def admin_data_column(request: Request) -> Response:
@@ -749,8 +786,9 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
             ctx.auth.audit_admin_action(admin, "data_complete", ctx.knowledge.source_id)
             return done(ctx, token, "/admin/data#complete")
         shown = [(key[len(_ASKED):], value) for key, value in data.items() if key.startswith(_ASKED)]
-        said = await run_in_threadpool(lambda: ctx.knowledge.set_completeness(
-            data.get("complete") == "yes", by=admin, shown=shown))
+        with _mode(ctx.knowledge, "drafting"):
+            said = await run_in_threadpool(lambda: ctx.knowledge.set_completeness(
+                data.get("complete") == "yes", by=admin, shown=shown))
         if said != "saved" and not said.startswith("new:"):
             return refused(ctx, request, token, said, 409)
         ctx.auth.audit_admin_action(admin, "data_complete", ctx.knowledge.source_id)

@@ -10,6 +10,7 @@ show the existing first-run page; the token, any password and the session key ar
 
 from __future__ import annotations
 
+import functools
 import collections
 import contextlib
 import dataclasses
@@ -21,7 +22,8 @@ import os
 import re
 import secrets
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterator, Callable, Mapping, Sequence
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1052,6 +1054,26 @@ def _shown_texts(out: ae.Answer) -> tuple[str, ...]:
     return tuple(dict.fromkeys(texts))
 
 
+# set by the admin page's own routes only: everything else (the Build's steps, reports, learning) uses a decision at once
+_DRAFTING: ContextVar[bool] = ContextVar("admin_drafting", default=False)
+_VIEW: ContextVar[dict[Any, Any] | None] = ContextVar("admin_view", default=None)
+
+
+def _once_per_view(method: Callable[..., Any]) -> Callable[..., Any]:
+    """While one page is made (`AdminKnowledge.one_view`), a question asked again gets the same answer without new work."""
+    @functools.wraps(method)
+    def run(self: Any, *args: Any) -> Any:
+        view = _VIEW.get()
+        if view is None:
+            return method(self, *args)
+        key = (id(self), method.__name__, args)
+        if key not in view:
+            view[key] = method(self, *args)
+        return view[key]
+
+    return run
+
+
 class AdminKnowledge:
     """What the admin pages read from the active knowledge layer: the data source and its tables (rights boxes). Names only,
     never a value; hidden tables are left out."""
@@ -1061,6 +1083,51 @@ class AdminKnowledge:
         self.store, self.source_id, self._svc, self._gate = store, source_id, config_service, gate
         self._model_provider, self._pack = model_provider, pack or {}
 
+    @contextlib.contextmanager
+    def drafting(self) -> Iterator[None]:
+        """Inside: a Yes or a choice waits for `publish_changes`; a hide, a No or a take-back is still used at once."""
+        token = _DRAFTING.set(True)
+        try:
+            yield
+        finally:
+            _DRAFTING.reset(token)
+
+    @contextlib.contextmanager
+    def one_view(self) -> Iterator[None]:
+        token = _VIEW.set({})
+        try:
+            yield
+        finally:
+            _VIEW.reset(token)
+
+    def waiting(self) -> int:
+        return len(kb.read_draft(self.store))
+
+    def publish_changes(self) -> str:
+        """"saved" (also when nothing waits) or a message id; then the waiting decisions stay."""
+        try:
+            kb.publish_draft(self.store)
+        except StoreRefusedError as exc:
+            return exc.message_id
+        return "saved"
+
+    def _draft(self, kind: str) -> dict[str, Any]:
+        return {c.subject: c for c in kb.read_draft(self.store) if c.kind == kind}
+
+    def _with_draft(self, build: Any) -> Any:
+        """The model as the page shows it: the published one with the waiting decisions marked on it (no recalculation;
+        what only follows from them appears after the publish)."""
+        columns, links = self._draft(gm.Q_MEASURE), self._draft(am.Q_LINK)
+        if build is None or not (columns or links):
+            return build
+        return dataclasses.replace(
+            build,
+            proposals=tuple(dataclasses.replace(p, decision=columns[p.subject].choice, decided_by=columns[p.subject].by)
+                            if p.subject in columns else p for p in build.proposals),
+            link_states=tuple(dataclasses.replace(s, state=am.L_CONFIRMED, clear=False, can_accept=False)
+                              if s.subject in links else s for s in build.link_states))
+
+    @_once_per_view
     def resources(self) -> list[tuple[str, str]]:
         """(ACL path, label): the source itself, then every table of its structure in the active generation."""
         generation = self.store.active_generation()
@@ -1076,6 +1143,7 @@ class AdminKnowledge:
         """Whether the rights rules give this user at least one of the tables (`resources()`; the first path is the source)."""
         return self._gate is not None and any(self._gate.check(principal_id, (path,)).allowed for path in paths[1:])
 
+    @_once_per_view
     def review(self, principal_id: str = "") -> dict[str, Any]:
         """The source review of the active generation for the "Confirm data" page: {"open", "fingerprint", "columns": [(column,
         current tag, proposed tag)], "bindings": [(pack field, table.column)], "undecided": [column name, or "" when this admin has
@@ -1111,6 +1179,7 @@ class AdminKnowledge:
         share = float(self._svc.engine_setting("generated_measures", "pack_min_fit"))
         return self._pack if am.pack_fits(self._pack, snapshot, share) else {}
 
+    @_once_per_view
     def columns(self, principal_id: str) -> dict[str, Any]:
         """The "Columns" list of the Confirm data page: {"tables": [(table, [column entry])], "protected": [name or ""],
         "pack_dropped": bool}. Names, types and words only, never a value; hidden names are in no entry."""
@@ -1122,9 +1191,11 @@ class AdminKnowledge:
         pack = self._fitting_pack(snapshot)
         out["pack_dropped"] = bool(self._pack) and not pack
         hidden = kb.read_hidden_names(self.store, generation)
-        build = gm.current_build(self.store, self.source_id, config_service=self._svc, pack=pack, hidden_names=hidden)
+        build = self._build()
+        draft = self._draft(gm.Q_MEASURE)
         with self.store.reader_for(generation) as reader:
             decided = {c.subject: c for c in kb.confirmations_from_items(reader.read_items()) if c.kind == gm.Q_MEASURE}
+        decided.update(draft)
         visible = kb.allowed_tables(snapshot, hidden)
         listed = {p.subject: p for p in gm.list_proposals(build)}
         for table in snapshot.tables:
@@ -1151,25 +1222,28 @@ class AdminKnowledge:
                 entries.append({"proposal": proposal, "type": str(column.type_name or ""),
                                 "words": tuple(decision.words) if decision is not None and choice else (),
                                 "time_column": decision.time_column if decision is not None and choice else "",
-                                "choice": choice})
+                                "choice": choice, "waiting": subject in draft})
             # price times quantity of this table: offered beside its columns, only when both columns are listed
             names = {e["proposal"].column for e in entries}
             for proposal in listed.values():
                 if proposal.table == plan and (proposal.kind == gm.P_NAMES or proposal.column == "*persons" or (
                         proposal.kind == gm.P_PRODUCT and set(proposal.column.split("*")) <= names)):
                     stored = proposal.decision
-                    entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored})
+                    entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored,
+                                    "waiting": proposal.subject in draft})
             if entries:
                 out["tables"].append((plan, entries))
         return out
 
+    @_once_per_view
     def _build(self) -> Any:
         generation = self.store.active_generation()
         snapshot = kb.read_structure(self.store, generation, self.source_id) if generation is not None else None
         if snapshot is None:
             raise ValueError(self.source_id)
-        return gm.current_build(self.store, self.source_id, config_service=self._svc, pack=self._fitting_pack(snapshot),
-                                hidden_names=kb.read_hidden_names(self.store, generation))
+        return self._with_draft(gm.current_build(self.store, self.source_id, config_service=self._svc,
+                                                 pack=self._fitting_pack(snapshot),
+                                                 hidden_names=kb.read_hidden_names(self.store, generation)))
 
     def choose(self, subject: str, choice: str, *, by: str, name: str, words: Sequence[str], time_column: str) -> str:
         """One column's decision (also a change): "saved" or a message id (nothing stored)."""
@@ -1183,6 +1257,12 @@ class AdminKnowledge:
                 self._record_closed(found)
             if name.strip() == (found.name if found is not None else ""):
                 name = ""  # the Build's own name: nothing typed
+            # a hide, a take-back and whatever opens or re-opens a protected column is never left waiting
+            if _DRAFTING.get() and found is not None and choice not in (gm.HIDDEN, gm.WITHDRAWN) \
+                    and found.kind not in (gm.P_FEW_VALUES, gm.P_PERSONAL, gm.P_NAMES) and found.decision != gm.HIDDEN:
+                kb.add_draft(self.store, [gm.one_decision(build, subject, choice, by=by, name=name, words=words,
+                                                          time_column=time_column)])
+                return "saved"
             gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
                            config_service=self._svc)
         except StoreRefusedError as exc:
@@ -1248,6 +1328,7 @@ class AdminKnowledge:
         table, _, column = subject.rpartition(".")
         value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, column)])
 
+    @_once_per_view
     def links(self) -> dict[str, Any]:
         """The "How your tables belong together" list: every link with the one state the answer model itself gives it, and the
         places where two certain ways exist. Names, states and shares only; a hidden column name is in no entry."""
@@ -1260,6 +1341,7 @@ class AdminKnowledge:
         shown = lambda column: "" if not column or src_review.redacted(column, hidden) else column  # noqa: E731
         listed = {state.subject for state in am.listed_links(build.link_states)}
         low = int(self._svc.engine_setting("answer_model", "decide_min_match_percent")) / 100
+        draft, draft_ways = self._draft(am.Q_LINK), self._draft(am.Q_WAY)
         for state in build.link_states:
             out["links"].append({
                 "reference": km.sha256_hex(state.subject), "state": state.state, "why": state.why,
@@ -1267,7 +1349,7 @@ class AdminKnowledge:
                 "weak": state.why in am.WEAK or (state.state == am.L_WAITING and state.share is not None and state.share < low),
                 "child": state.child, "child_column": shown(state.child_column), "parent": state.parent,
                 "parent_column": shown(state.parent_column), "can_accept": state.can_accept, "clear": state.clear,
-                "proven": state.proven,
+                "proven": state.proven, "waiting": state.subject in draft,
                 "percent": None if state.share is None else int(state.share * 100)})  # rounded down: never more than measured
         self._free_text_links(build, generation, out["links"])
         endings = wording.words(self._svc)
@@ -1275,9 +1357,11 @@ class AdminKnowledge:
         for row in out["links"]:
             row["child_one"], row["parent_one"] = one(row["child"]), one(row["parent"])
         chosen = {f"{start}>{goal}": key for start, goal, key in build.model.usual_ways}
+        chosen.update({subject: c.choice for subject, c in draft_ways.items()})
         for start, goal, paths in mg.usual_way_questions(build.model):
             subject = f"{start}>{goal}"
-            out["ways"].append({"subject": subject, "start": start, "goal": goal, "start_one": one(start), "goal_one": one(goal), "chosen": chosen.get(subject, ""), "options": [
+            out["ways"].append({"subject": subject, "start": start, "goal": goal, "start_one": one(start), "goal_one": one(goal), "chosen": chosen.get(subject, ""),
+                                "waiting": subject in draft_ways, "options": [
                 {"key": mg.way_key(path), "path": [{"child": k.child_table, "parent": k.parent_table,
                                                     "child_column": "" if k.private else shown(k.child_column)} for k in path]}
                 for path in paths]})
@@ -1303,26 +1387,36 @@ class AdminKnowledge:
                     and state.why != am.W_DECLARED and free(state):
                 row["weak"], row["listed"] = True, False
 
+    def _open_tables(self, build: Any) -> list[tuple[str, str]]:
+        """(table, mark) of the tables nobody has called complete, a waiting Yes counted."""
+        marks = dict(build.marks)
+        said = self._draft(am.Q_COMPLETENESS).get("source")
+        covered = am.bound_tables(said) if said is not None else {}
+        return [(t.name, marks.get(t.name, "")) for t in build.model.tables if t.completeness == "unknown"
+                and not (t.name in covered and covered[t.name].split("|")[0] == marks.get(t.name, "").split("|")[0])]
+
+    @_once_per_view
     def completeness(self) -> str:
         """"open": the admin has not said that the database holds all data (a note stands under numbers); "complete"; "" = no data."""
         try:
             build = self._build()
         except ValueError:
             return ""
-        return "open" if any(t.completeness == "unknown" for t in build.model.tables) else "complete"
+        return "open" if self._open_tables(build) else "complete"
 
+    @_once_per_view
     def completeness_asked(self) -> dict[str, Any]:
         """{"open": [(table, mark)] the tables the admin is asked about, "said": a Yes was given before}."""
         try:
             build = self._build()
         except ValueError:
             return {"open": [], "said": False}
-        marks = dict(build.marks)
-        said = self._said_complete()
-        return {"open": [(t.name, marks.get(t.name, "")) for t in build.model.tables if t.completeness == "unknown"],
-                "said": said is not None}
+        return {"open": self._open_tables(build), "said": self._said_complete() is not None}
 
     def _said_complete(self) -> Any:
+        waiting = self._draft(am.Q_COMPLETENESS).get("source")
+        if waiting is not None:
+            return waiting
         generation = self.store.active_generation()
         with self.store.reader_for(generation) as reader:
             found = [c for c in kb.confirmations_from_items(reader.read_items())
@@ -1348,9 +1442,9 @@ class AdminKnowledge:
                 words = tuple(sorted(f"{name}|{mark}" for name, mark in kept.items()))
                 if not words:
                     return "new:{}".format(new) if new else "saved"
-            kb.save_confirmations(self.store, [am.Confirmation(am.Q_COMPLETENESS, "source",
-                                                               "complete_all" if complete else "not_confirmed",
-                                                               words=words, by=by)])
+            said = [am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all" if complete else "not_confirmed",
+                                    words=words, by=by)]
+            (kb.add_draft if complete and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
@@ -1368,7 +1462,8 @@ class AdminKnowledge:
             state = next((s for s in self._build().link_states if km.sha256_hex(s.subject) == reference), None)
             if state is None or (choice == am.ACCEPT and not state.can_accept):
                 return "UI-LINKS-CHANGED"
-            kb.save_confirmations(self.store, [am.Confirmation(am.Q_LINK, state.subject, choice)])
+            said = [am.Confirmation(am.Q_LINK, state.subject, choice)]
+            (kb.add_draft if choice == am.ACCEPT and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
         except StoreRefusedError as exc:
             return exc.message_id
         return "saved"
@@ -1381,7 +1476,8 @@ class AdminKnowledge:
             found = next((w for w in mg.usual_way_questions(self._build().model) if f"{w[0]}>{w[1]}" == subject), None)
             if found is None or (choice and choice not in {mg.way_key(path) for path in found[2]}):
                 return "UI-LINKS-CHANGED"
-            kb.save_confirmations(self.store, [am.Confirmation(am.Q_WAY, subject, choice)])
+            said = [am.Confirmation(am.Q_WAY, subject, choice)]
+            (kb.add_draft if choice and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
         except StoreRefusedError as exc:
             return exc.message_id
         return "saved"
@@ -1394,16 +1490,19 @@ class AdminKnowledge:
                                                      *am.listed_links(build.link_states))}
         links = [row for row in self.links()["links"] if row["reference"] in chosen and not row["weak"]]
         # the ways as they are once these links are in use: named before the click, never added by it
+        waiting = self._draft(am.Q_LINK)
         named = {(s.child, s.child_column, s.parent, s.parent_column) for s in build.link_states
-                 if km.sha256_hex(s.subject) in {row["reference"] for row in links}}
+                 if km.sha256_hex(s.subject) in {row["reference"] for row in links} or s.subject in waiting}
         after = dataclasses.replace(build.model, links=tuple(
             dataclasses.replace(k, accepted=True, found=False)
             if (k.child_table, k.child_column, k.parent_table, k.parent_column) in named else k for k in build.model.links))
-        ways = list(mg.recommended_ways(after))
+        chosen_ways = self._draft(am.Q_WAY)
+        ways = [way for way in mg.recommended_ways(after) if way[0] not in chosen_ways]
         shown = km.sha256_hex(km.canonical_json([[[p.subject, p.proposal] for p in columns],
                                                  sorted(row["reference"] for row in links), sorted(map(list, ways))]))
         return columns, links, ways, shown
 
+    @_once_per_view
     def recommendation(self) -> dict[str, Any]:
         """Everything the page's one button would confirm, so the page can name it: {"columns": [(table, name, choice,
         column type)], "links": [entries of links()], "ways": [(start, goal)], "shown": the list's fingerprint}. Names only."""
@@ -1431,7 +1530,7 @@ class AdminKnowledge:
             figures = gm.clear_decisions(build, by=by) if columns else []
             count = len(figures)
             if figures or more:  # one publish for the whole click
-                kb.save_confirmations(self.store, [*figures, *more])
+                (kb.add_draft if _DRAFTING.get() else kb.save_confirmations)(self.store, [*figures, *more])
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
@@ -1655,6 +1754,8 @@ class WebServer:
             "report_rules", "enabled") is True else None
         if review is not None:
             def publish(principal: str) -> None:
+                if parts.admin is not None:
+                    parts.admin.publish_changes()  # what waits goes into the layer that is published again
                 source, settings = layer_publish.publish_run(
                     data_root, svc=parts.config_service, store=parts.store,
                     egress=parts.egress, actor=principal, audit=parts.audit,
@@ -1662,6 +1763,8 @@ class WebServer:
                 source_ready(source, settings=settings)
 
             review.publisher = rules.publisher = publish
+            if parts.update_service is not None:
+                parts.update_service.before_run = lambda: parts.admin.publish_changes() if parts.admin is not None else None
             if parts.update_service is not None:
                 parts.update_service.layer = layer_updates(parts, source_controller, data_root, protected_roots,
                                                            publish)

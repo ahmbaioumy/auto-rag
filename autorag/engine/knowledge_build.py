@@ -14,6 +14,9 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import json
+import threading
+import os
+import logging
 import time
 from datetime import datetime, timezone
 from collections.abc import Callable, Mapping, Sequence
@@ -411,6 +414,57 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
     return tuple(restored)
 
 
+_LOG = logging.getLogger(__name__)
+
+# Decisions of the admin page that wait for "Publish changes": a file beside the generations, read by no answer.
+DRAFT_FILE = "draft_decisions.json"
+_DRAFT_LOCK = threading.RLock()
+
+
+def read_draft(store: KnowledgeStore) -> tuple[am.Confirmation, ...]:
+    """The waiting decisions; no file or a damaged one = nothing waits."""
+    try:
+        docs = json.loads((Path(store.root) / DRAFT_FILE).read_text(encoding="utf-8"))
+        return tuple(am.Confirmation(**{k: tuple(v) if isinstance(v, list) else v for k, v in doc.items()}) for doc in docs)
+    except FileNotFoundError:
+        return ()
+    except Exception:  # noqa: BLE001 - the pages still open; the admin decides again
+        _LOG.warning("draft_not_read", exc_info=True)
+        return ()
+
+
+def _write_draft(store: KnowledgeStore, records: Sequence[am.Confirmation]) -> None:
+    path = Path(store.root) / DRAFT_FILE
+    temporary = path.with_name(path.name + ".tmp")
+    temporary.write_text(json.dumps([dataclasses.asdict(r) for r in records], ensure_ascii=False), encoding="utf-8")
+    os.replace(temporary, path)
+
+
+def drop_draft(store: KnowledgeStore, keys: Collection[tuple[str, str]]) -> None:
+    """Forget what waits for these (kind, subject): a newer decision was used at once."""
+    with _DRAFT_LOCK:
+        waiting = read_draft(store)
+        left = [r for r in waiting if (r.kind, r.subject) not in keys]
+        if len(left) != len(waiting):
+            _write_draft(store, left)
+
+
+def add_draft(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> None:
+    """Keep these decisions for the next publish (same kind and subject = replaced)."""
+    with _DRAFT_LOCK:
+        keys = {(c.kind, c.subject) for c in confirmations}
+        _write_draft(store, [*(r for r in read_draft(store) if (r.kind, r.subject) not in keys), *confirmations])
+
+
+def publish_draft(store: KnowledgeStore) -> int:
+    """One publish with every waiting decision; how many there were. Refused = they stay waiting."""
+    with _DRAFT_LOCK:
+        waiting = read_draft(store)
+        if waiting:
+            save_confirmations(store, waiting)
+        return len(waiting)
+
+
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
     """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
     MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
@@ -424,9 +478,11 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
         with store.reader_for(generation) as reader:
             held = reader.read_items()
         closed_changes = lc.resolve(held, confirmations)
-    with kl.collector_resting():
-        return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes],
-                         held=held)
+    with _DRAFT_LOCK, kl.collector_resting():
+        published = republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes],
+                              held=held)
+        drop_draft(store, {(c.kind, c.subject) for c in confirmations})  # an older waiting one must not undo this
+    return published
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:

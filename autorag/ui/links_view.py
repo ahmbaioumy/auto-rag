@@ -56,6 +56,8 @@ def _item(row: Mapping[str, Any], say: Callable[..., str], t: Callable[..., str]
         '<button type="submit">{}</button></form>'.format(guard, escape(row["reference"]), generation, choice,
                                                           say("UI-LINKS-YES" if choice == "accept" else "UI-LINKS-NO"))
         for choice in buttons)
+    if row.get("waiting"):
+        share += " <strong>{}</strong>".format(say("UI-DRAFT-MARK"))
     return '<li data-state="{}" data-reference="{}"><p>{}</p><p class="muted">{}: {}{}</p><div class="button-row">{}</div></li>'.format(
         row["state"], escape(row["reference"]), line(row, say, t), say(_STATE_KEYS[row["state"]]),
         say("UI-LINKS-WHY-" + row["why"]), share, forms)
@@ -99,10 +101,11 @@ def _way(number: int, way: Mapping[str, Any], say: Callable[..., str], t: Callab
                                                   _way_label(o["path"], say)) for o in way["options"])
     question = escape(_sentence(t("UI-LINKS-WAY-QUESTION", start=way.get("start_one") or words(way["start"]),
                                 goal=way.get("goal_one") or words(way["goal"]))))
-    return ('<li data-way="{}"><form method="post" action="/admin/data/way">{}<input type="hidden" name="subject" value="{}">'
+    mark = " <strong>{}</strong>".format(say("UI-DRAFT-MARK")) if way.get("waiting") else ""
+    return ('<li data-way="{}">{}<form method="post" action="/admin/data/way">{}<input type="hidden" name="subject" value="{}">'
             '<input type="hidden" name="generation" value="{}"><label for="{}">{}</label><div class="button-row"><select id="{}" name="choice">{}</select>'
             '<button type="submit">{}</button></div></form></li>').format(
-                escape(way["subject"]), guard, escape(way["subject"]), generation, ident, question, ident, options,
+                escape(way["subject"]), mark, guard, escape(way["subject"]), generation, ident, question, ident, options,
                 say("UI-LINKS-WAY-SAVE"))
 
 

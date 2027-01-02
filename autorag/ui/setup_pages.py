@@ -8,13 +8,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from autorag.ui.admin_pages import AdminContext, guard
+from autorag.ui.admin_pages import AdminContext, guard, refused
 from autorag.ui.server import _escape, _local_time, _log_fault, _text
 
 
 _NO_RIGHTS = {"status": "no_rights", "message_id": "UI-FLOW-OWN-NO-RIGHTS"}
 
-
+
 
 def _reader(config: Any, said: str) -> str:
     """The check gives the reader as a sentence; where only a text id is known, its sentence is shown."""
@@ -101,12 +101,21 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         resources = ctx.knowledge.resources() if ctx.knowledge is not None else []
         return bool(resources) and not ctx.knowledge.may_see_any(admin, [path for path, _label in resources])
 
+    async def publish_waiting() -> bool:
+        """The check tries what the admin decided: waiting changes are published first. False = refused, they stay."""
+        publish = getattr(ctx.knowledge, "publish_changes", None)
+        if publish is None or not ctx.knowledge.waiting():
+            return True
+        return await run_in_threadpool(publish) == "saved"
+
     @app.get("/admin/setup/check")
     async def setup_check_page(request: Request) -> Response:
         checked = await guard(ctx, request, post=False)
         if isinstance(checked, Response):
             return checked
         _admin, token, _data = checked
+        if not await publish_waiting():
+            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
         csrf = '<input type="hidden" name="csrf_token" value="{}">'.format(_escape(request.cookies.get("csrf", "")))
         body = '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/check">{}<button>{}</button></form>' \
                '<h2>{}</h2><p>{}</p><form method="post" action="/admin/setup/own-number">{}{}{}{}<button class="secondary">{}</button></form>'.format(
@@ -130,6 +139,8 @@ def register(app: FastAPI, ctx: AdminContext) -> None:
         if isinstance(checked, Response):
             return checked
         admin, token, _data = checked
+        if not await publish_waiting():
+            return refused(ctx, request, token, "UI-ADMIN-DATA-CHANGED", 409)
         checks = getattr(app.state, "flow_checks", None)
         result = (dict(_NO_RIGHTS) if _no_rights(admin) else
                   await run_in_threadpool(checks.benchmark, admin) if checks is not None else

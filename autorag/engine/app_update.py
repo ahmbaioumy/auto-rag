@@ -478,6 +478,7 @@ class AppUpdateService:
                                              daily_time=self.supervisor.daily_time, exc=exc)
 
     layer: Any = None  # refresh_wire.LayerUpdates: the daily update of a published layer
+    before_run: Any = None  # called at the start of every update
 
     def layer_id(self) -> str:
         """The id of the published layer the daily update works on; "" while there is none."""
@@ -499,6 +500,11 @@ class AppUpdateService:
     def _run(self, trigger: str, cancelled: Callable[[], bool]) -> RefreshRun:
         schedule, source = self.supervisor.schedule, None
         daily_time = schedule.daily_time
+        if self.before_run is not None:  # the admin's waiting decisions are published with the daily reading
+            try:
+                self.before_run()
+            except Exception as exc:  # noqa: BLE001 - the reading still runs; they stay waiting
+                _LOG.error("draft_not_published err=%s", type(exc).__name__)
         ident = self.layer_id()
         if ident:
             return self._run_layer(ident, trigger, cancelled)
