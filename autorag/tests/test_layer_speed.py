@@ -393,18 +393,58 @@ def test_an_interrupted_cleanup_never_lets_an_older_yes_undo_a_hide(published, m
     assert _answers_hold(store, served, subject) == gm.HIDDEN, "older draft undid newer hide"
 
 
-def test_the_waiting_yes_is_gone_before_the_closing_is_saved(published, monkeypatch):
+def test_a_yes_paused_while_the_column_is_hidden_is_not_queued(published, monkeypatch):
+    """The reviewer's case (layfast-3 finding 1): checked before the hide, added to the draft after it."""
+    store, served, _svc, _hidden = published
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    original = kb.add_draft
+
+    def delayed_approval(store_arg, records):
+        assert _say(admin, subject, gm.HIDDEN) == "saved"
+        assert _answers_hold(store, served, subject) == gm.HIDDEN
+        return original(store_arg, records)
+
+    with admin.drafting(), monkeypatch.context() as patched:
+        patched.setattr(kb, "add_draft", delayed_approval)
+        assert _say(admin, subject, gm.OP_SUM) == "UI-DRAFT-REPLACED"
+    assert admin.waiting() == 0
+    admin.publish_changes()
+    assert _answers_hold(store, served, subject) == gm.HIDDEN, "stale approval undid newer hide"
+
+
+def test_a_waiting_yes_older_than_a_saved_closing_is_not_published_and_the_admin_is_told(published, monkeypatch):
+    """The process stopped between the closing's publish and the removal of the waiting record."""
     store, served, _svc, _hidden = published
     admin, subject = _draft_a_yes(store, served)
 
-    def stopped(*_args, **_kwargs):
-        raise KeyboardInterrupt  # the process stops while the generation is being written
+    with monkeypatch.context() as patched:
+        patched.setattr(kb, "supersede_draft", lambda *_args: None)
+        assert _say(admin, subject, gm.HIDDEN) == "saved"
+    assert admin.waiting() == 1
+    assert admin.publish_changes() == "saved"
+    assert admin.waiting() == 0 and admin.replaced()
+    assert _answers_hold(store, served, subject) == gm.HIDDEN
+
+
+@pytest.mark.parametrize("failure", [StoreRefusedError("MSG-SEC-13"), KeyboardInterrupt()])
+def test_a_closing_that_is_not_saved_leaves_the_waiting_yes_and_says_so(published, monkeypatch, failure):
+    """The reviewer's case (layfast-3 finding 2): refused, or the process stops, before the generation is written."""
+    store, served, _svc, _hidden = published
+    admin, subject = _draft_a_yes(store, served)
+    generation = store.active_generation()
+
+    def failing(*_args, **_kwargs):
+        raise failure
 
     with monkeypatch.context() as patched:
-        patched.setattr(kb, "republish", stopped)
-        with pytest.raises(KeyboardInterrupt):
-            _say(admin, subject, gm.HIDDEN)
-    assert admin.waiting() == 0
+        patched.setattr(kb, "republish", failing)
+        try:
+            assert _say(admin, subject, gm.HIDDEN) == "MSG-SEC-13"
+        except KeyboardInterrupt:
+            pass
+    assert store.active_generation() == generation and admin.waiting() == 1
+    assert isinstance(failure, KeyboardInterrupt) or admin.kept()
+    assert admin.publish_changes() == "saved" and _answers_hold(store, served, subject) == gm.OP_SUM
 
 
 def test_the_draft_is_written_through_to_the_disk(published, monkeypatch):
