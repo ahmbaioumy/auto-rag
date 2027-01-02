@@ -23,6 +23,7 @@ from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_layer as kl
 from autorag.engine import knowledge_store as ks
 from autorag.engine import layer_publish
+from autorag.engine import value_store as vs
 from autorag.engine.audit import AuditStore
 from autorag.engine.build_review_service import BuildReviewService
 from autorag.engine.config import ConfigService
@@ -87,6 +88,8 @@ def generation_files(store: KnowledgeStore) -> dict:
             if name == kl.FILE:  # `key` holds a digest of the program: the stored model itself is compared
                 held = {ident: plain(kl.decode(one["build"])) for ident, one in held["sources"].items()}
             out[name] = held
+            if name == vs.VALUES_FILE:  # the generation holds the name only; the values stand in the file it names
+                out["member_values"] = plain(vs.load(store, path.read_bytes()))
         else:
             out[name] = path.read_bytes().hex()
     return out

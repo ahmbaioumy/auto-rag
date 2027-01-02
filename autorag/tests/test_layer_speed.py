@@ -191,13 +191,19 @@ def test_only_one_items_file_is_kept(published, monkeypatch):
 # ---- the same result as before -----------------------------------------------------------------------------------------
 
 # Every field that may differ between two publishes of the same prepared data, one by one: the file, then the exact
-# field. "[]" stands for the position in a list, "<source>" for the one source's id. Nothing else is left out.
+# field. "[]" stands for the position in a list, "<source>" for a source's id. Nothing else is left out.
 MAY_DIFFER = {
     "items.json[]/content/at": "when the admin gave a decision",
     "items.json[]/content_sha256": "only of an admin decision: a hash taken over that time",
     "items.json[]/provenance/item_sha256": "only of an admin decision: the same hash",
     "layer.json/<source>/entries[]/version": "a digest of the program that made the entry",
     "layer.json/<source>/layer[]/version": "a digest of the program that made the entry",
+    "layer.json/<source>/proposals[]/decided_at": "when the admin gave a decision",
+    "/page/tables[][][]/proposal/decided_at": "the same time, as the admin's page holds it",
+    "binding_proof.json/measured_on/at": "when the proof was measured",
+    "source_snapshots.json/<source>": "when that source was read",
+    "source_classifications.json/<source>/hidden_values/salt": "a random key made at every publish",
+    "member_values.json/ref": "the random name of the values file; the values in it are compared (member_values)",
 }
 _ONLY_OF_A_DECISION = ("items.json[]/content_sha256", "items.json[]/provenance/item_sha256")
 
@@ -205,7 +211,7 @@ _ONLY_OF_A_DECISION = ("items.json[]/content_sha256", "items.json[]/provenance/i
 def _named(place):
     """"/files/items.json[3]/content/at" -> "items.json[]/content/at"; the one source's id in layer.json -> "<source>"."""
     named = re.sub(r"\[\d+\]", "[]", place).removeprefix("/files/")
-    return re.sub(r"^layer\.json/[^/]+/", "layer.json/<source>/", named)
+    return re.sub(r"^(layer|source_snapshots|source_classifications)\.json/[^/]+", r"\1.json/<source>", named)
 
 
 def _differences(before, after, place="", item=None):
