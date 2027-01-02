@@ -235,19 +235,44 @@ def count_workbook(path: Path) -> list[dict]:
         names = [str(c.value) for c in rows[head] if c.value is not None]
         width = len(names)
         body = []
+        formulas_by_column: dict[int, list[tuple[str, str, int]]] = {}
+        total_formulas: list[tuple[str, str, int, int]] = []
         for row in rows[head + 1:]:
             total = str(row[0].value).casefold() == "total"
             held = []
             for cell in row[:width]:
                 raw = cell.value
                 if isinstance(raw, str) and raw.startswith("="):
-                    out.append(item("formula", f"{sheet.title}!{cell.coordinate}", text=raw))
+                    if total:
+                        total_formulas.append((cell.coordinate, raw, cell.row, cell.column))
+                    else:
+                        formulas_by_column.setdefault(cell.column, []).append((cell.coordinate, raw, cell.row))
                     raw = values[sheet.title][cell.coordinate].value
                 held.append(raw)
             if total:
                 out.append(item("total_row", f"{sheet.title} total row", table=sheet.title))
             else:
                 body.append(tuple(held))
+        for column, found in formulas_by_column.items():
+            first_cell, first_formula, _first_row = found[0]
+            header = str(rows[head][column - 1].value)
+            shape = re.sub(r"(?<=[A-Z])\d+", "#", first_formula)
+            same = [entry for entry in found if re.sub(r"(?<=[A-Z])\d+", "#", entry[1]) == shape]
+            out.append(item("formula", f"{sheet.title}!{first_cell}", text=first_formula, column=header,
+                            coverage=tuple(entry[2] for entry in same)))
+            for cell, formula, row_number in found:
+                if cell == first_cell:
+                    continue
+                if re.sub(r"(?<=[A-Z])\d+", "#", formula) == shape:
+                    reason = f"same formula as column {rows[head][column - 1].column_letter}"
+                    out.append(item("formula_repeat", f"{sheet.title}!{cell}", text=formula, column=header,
+                                    coverage=tuple(entry[2] for entry in same), reason=reason))
+                else:
+                    out.append(item("formula", f"{sheet.title}!{cell}", text=formula, column=header,
+                                    coverage=(row_number,)))
+        out += [item("formula", f"{sheet.title}!{cell}", text=formula,
+                     column=str(rows[head][column - 1].value), coverage=(row_number,))
+                for cell, formula, row_number, column in total_formulas]
         types = []
         for at in range(width):
             held = [r[at] for r in body if r[at] is not None and not isinstance(r[at], str)]
@@ -515,6 +540,14 @@ def compare(inventory: list[dict], saved: dict, visible: dict[str, str]) -> list
             status = "in" if declared or joined else "silent"
         elif kind == "view":
             status = "in" if any(simple(t) == simple(name) for t in tables) else "silent"
+        elif kind == "formula":
+            status = "in" if said(thing.get("text", "")) else "silent"
+        elif kind == "formula_repeat":
+            span = thing.get("coverage", ())
+            covered = (norm(thing.get("column", "")) in text and len(span) > 1 and
+                       f"rows {span[0]}-{span[-1]}" in text)
+            status, why = ("visible", thing["reason"]) if covered else ("silent", "")
+            lost = "formula"
         elif kind == "calculation":
             rules = thing.get("_rules", ())
             if any(simple(r["name"]) in simple(name) or simple(name) in simple(r["name"]) for r in rules

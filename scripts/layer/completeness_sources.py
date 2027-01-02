@@ -68,7 +68,7 @@ SERVER_OBJECTS = (
 
 
 def shop_workbook(path: Path) -> Path:
-    from openpyxl import Workbook
+    from openpyxl import Workbook, load_workbook
     from openpyxl.comments import Comment
 
     book = Workbook()
@@ -93,6 +93,17 @@ def shop_workbook(path: Path) -> Path:
     book.save(path)
     keep_results(path, {"Sales": {**{f"F{n + 2}": (n % 5 + 1) * (10 + n % 7) for n in range(1, 41)},
                                   "D43": sum(n % 5 + 1 for n in range(1, 41))}})
+    formulas = load_workbook(path, data_only=False, read_only=True)
+    try:
+        sales = formulas["Sales"]
+        header = next(row[0].row for row in sales.iter_rows()
+                      if any(cell.value == "Sale No" for cell in row))
+        total = sales.max_row
+        data_rows = range(header + 1, total)
+        assert all(sales[f"F{row}"].value == f"=D{row}*E{row}" for row in data_rows)
+        assert sales[f"D{total}"].value == f"=SUM(D{header + 1}:D{total - 1})"
+    finally:
+        formulas.close()
     return path
 
 

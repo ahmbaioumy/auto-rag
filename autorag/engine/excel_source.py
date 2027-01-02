@@ -589,6 +589,7 @@ def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
                                            for number, row in populated if number < header_row],
                                  "formulas": {}, "others": [], "further": [], "comments": []}
         shapes: dict[str, set[str]] = {}
+        formula_rows: dict[str, list[int]] = {}
         for cells in sheet.iter_rows():
             for cell in cells:
                 if cell.row in hidden or getattr(cell, "column_letter", None) in shut:
@@ -598,17 +599,25 @@ def sheet_notes(content: bytes) -> dict[str, dict[str, Any]]:
                 value = cell.value
                 if cell.row <= header_row or not isinstance(value, str) or not value.startswith("="):
                     continue
-                if _SUM_DOWN.match(value):  # a total line of the column itself, not how the column is calculated
+                if _SUM_DOWN.match(value):  # a total line is its own cell passage, not a column formula
+                    notes["further"].append((cell.coordinate, column_of(cell), value))
                     continue
                 name, shape = column_of(cell), re.sub(r"(?<=[A-Z])\d+", "#", value)
                 if name not in shapes:
                     shapes[name] = {shape}
                     notes["formulas"][name] = value
+                    formula_rows[name] = [cell.row]
+                elif shape in shapes[name]:
+                    formula_rows[name].append(cell.row)
                 elif shape not in shapes[name]:
                     shapes[name].add(shape)
                     notes["further"].append((cell.coordinate, name, value))
                     if name not in notes["others"]:
                         notes["others"].append(name)
+        for name, rows in formula_rows.items():
+            formula = notes["formulas"][name]
+            span = f"rows {min(rows)}-{max(rows)}" if len(rows) > 1 else f"row {rows[0]}"
+            notes["formulas"][name] = f"{formula} ({span})"
         found[sheet.title] = notes
     return found
 
