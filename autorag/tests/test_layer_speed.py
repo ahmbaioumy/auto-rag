@@ -453,6 +453,12 @@ def test_a_refused_publish_is_remembered_and_stops_the_build(published, monkeypa
 # Every field that may differ between two publishes of the same prepared data, one by one: the file, then the exact
 # field. "[]" stands for the position in a list, "<source>" for a source's id. Nothing else is left out.
 MAY_DIFFER = {
+    "layer_envelope//version": "a digest of the program that wrote the layer file",
+    "layer_envelope/layer/key": "a digest over that program and over the digests of the files of this publish",
+    "manifest.json/files/items.json": "the file's digest: it holds the decision times (compared field by field above)",
+    "manifest.json/files/layer.json": "the file's digest: program digests and decision times (the model is compared)",
+    "manifest.json/files/binding_proof.json": "the file's digest: it holds the proof time (compared field by field)",
+    "manifest.json/files/member_values.json": "the file's digest: it holds the random file name (the values are compared)",
     "items.json[]/version": "the number of the publish that wrote the items: one click publishes once where it did twice",
     "items.json[]/content/at": "when the admin gave a decision",
     "items.json[]/content_sha256": "only of an admin decision: a hash taken over that time",
@@ -514,5 +520,6 @@ def test_the_published_layer_is_the_same_as_before():
                      for name in ("LAYFAST_BEFORE", "LAYFAST_AFTER"))
     assert before["files"]["items.json"] and before["page"]["tables"] and before["files"]["layer.json"]
     found = list(_differences(before, after))
+    print("FIELDS THAT DIFFER", *sorted({_named(line.split(":")[0]) for line in found}), sep="\n")
     print(f"compared: {len(before['files'])} files, {len(before['page']['tables'])} tables on the page")
     assert not found, (len(found), sorted({_named(line.split(":")[0]) for line in found}), found[:20])

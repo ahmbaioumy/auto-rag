@@ -75,13 +75,13 @@ jobs:
           python -u -m pytest -v -rfE --durations=0 -p no:cacheprovider --log-level=CRITICAL autorag/tests/${{ matrix.file }}.py
   g3:
     if: startsWith(github.ref_name, 'ci/layfast-g')
-    name: g3 snapshot at ${{ matrix.ref }}
+    name: one test at ${{ matrix.ref }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        ref: [c6f92d8d5a, head]
+        ref: [c6f92d8d, 5ab9cef2, c35817ff, head]
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with: {persist-credentials: false, fetch-depth: 0}
@@ -103,9 +103,10 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: |
-          if ("${{ matrix.ref }}" -ne "head") { git checkout --detach c6f92d8d }
+          if ("${{ matrix.ref }}" -ne "head") { git checkout --detach ${{ matrix.ref }} }
           git log --oneline -1
-          python -m unittest -v autorag.tests.test_g3_fixture.G3SnapshotTest.test_committed_snapshot_equals_fresh_scan
+          ./scripts/web/fetch_htmx.ps1
+          python -B -m pytest -q -rfE -p no:cacheprovider autorag/tests/test_report_rules.py -k looks_like_people
   profile:
     if: startsWith(github.ref_name, 'ci/layfast-q')
     runs-on: windows-latest
