@@ -155,21 +155,6 @@ def clicks():
     one("use the recommended choices", lambda: admin.recommended(by="admin"))
 
 
-def key_parts():
-    """Why a stored layer is not used: what each side puts into its key."""
-    kl = importlib.import_module("autorag.engine.knowledge_layer")
-    made = kl._key  # noqa: SLF001
-
-    def key(files, source_id, pack, hidden, service, confirm_groups):
-        found = made(files, source_id, pack, hidden, service, confirm_groups)
-        settings = hash(str(service.load().to_dict()))
-        say(f"KEY {found[:8]} files={sorted((n, v[:6]) for n, v in files.items() if n != kl.FILE)} pack={len(pack)} "
-            f"hidden={sorted(set(hidden))[:20]} ({len(set(hidden))}) settings={settings} groups={confirm_groups}")
-        return found
-
-    kl._key = key  # noqa: SLF001
-
-
 def only_the_clear_ones(module):
     gm = importlib.import_module("autorag.engine.generated_measures")
     kb = importlib.import_module("autorag.engine.knowledge_build")
@@ -230,11 +215,10 @@ def pytest_fixture_setup(fixturedef, request):
             setattr(update_tests.Chain, name, timed(getattr(update_tests.Chain, name), label))
             PARTS.append(("", name, label))
     else:
-        if SHORT:
-            only_the_clear_ones(request.module)
-            key_parts()
-        elif os.environ.get("LAYFAST_NOLOOP"):
+        if os.environ.get("LAYFAST_NOLOOP"):
             all_at_once(request.module)
+        elif SHORT:
+            only_the_clear_ones(request.module)
         wrap(PARTS, request.module)
     profile = cProfile.Profile() if os.environ.get("LAYFAST_PROFILE") else None
     began = time.perf_counter()
