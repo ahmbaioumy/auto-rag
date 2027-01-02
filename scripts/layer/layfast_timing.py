@@ -3,6 +3,7 @@ read, what one click of the admin costs, and (LAYFAST_PROFILE=1) the 25 dearest 
 the checkout, so the same file measures two trees. Changes nothing: every function is called as before."""
 from __future__ import annotations
 
+import contextlib
 import cProfile
 import gc
 import functools
@@ -157,6 +158,12 @@ if os.environ.get("LAYFAST_GC_ON"):  # the measurement of the memory without the
     gc.disable = lambda: None
 
 
+def mode(admin, name):
+    """The app's own context of that name; the trees before the draft have none."""
+    make = getattr(admin, name, None)
+    return make() if make else contextlib.nullcontext()
+
+
 def clicks():
     """What the admin waits for: the page, one click, the next page."""
     if not ADMIN:
@@ -165,6 +172,11 @@ def clicks():
 
     def whole_page():
         """The knowledge calls one view of /admin/data makes, in its order (ui/admin_pages._data_body)."""
+        with mode(admin, "one_view"):
+            page_calls()
+
+    def page_calls():
+        getattr(admin, "waiting", int)()
         admin.review("admin")
         admin.recommendation()
         admin.links()
@@ -194,17 +206,22 @@ def clicks():
     say(f"columns on the page {sum(len(listed) for _t, listed in page['tables'])}, decided {len(entries)}")
     if entries:
         entry = entries[0]
-        answer = one("one decision", lambda: admin.choose(entry["proposal"].subject, entry["choice"], by="admin", name="",
-                                                          words=(), time_column=""))
-        say(f"answer: {answer}")
+        with mode(admin, "drafting"):
+            answer = one("one decision", lambda: admin.choose(entry["proposal"].subject, entry["choice"], by="admin", name="",
+                                                              words=(), time_column=""))
+        say(f"answer: {answer}, waiting {getattr(admin, 'waiting', int)()}")
         one("the next page", lambda: admin.columns("admin"))
         one("the whole data page", whole_page)
+        if hasattr(admin, "publish_changes"):
+            one("publish changes", admin.publish_changes)
     if os.environ.get("LAYFAST_BUTTON"):  # the page's one button itself (the route calls accept_all)
         offered = admin.recommendation()
         say("offered: " + " ".join(f"{name} {len(offered[name])}" for name in ("columns", "links", "ways")))
         generation = str(admin.store.active_generation())
-        answer = one("the page's one button", lambda: admin.accept_all(generation, offered["shown"], by="admin"))
-        say(f"answer: {answer}")
+        with mode(admin, "drafting"):
+            answer = one("the page's one button", lambda: admin.accept_all(generation, offered["shown"], by="admin"))
+        say(f"answer: {answer}, waiting {getattr(admin, 'waiting', int)()}")
+        one("the page after the button", whole_page)
     else:
         one("use the recommended choices", lambda: admin.recommended(by="admin"))
 
