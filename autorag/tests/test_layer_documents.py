@@ -196,7 +196,7 @@ def test_a_connected_workbook_keeps_its_formulas_at_the_column(tmp_path):
                for t in proposal["tables"]}
     made = excel_source.materialize_workbook(path, tmp_path / "shop.sqlite", proposal, choices)
     notes = next(iter(made["tables"].values()))
-    assert notes["formulas"] == {"Line Total": "=A3*B3"} and notes["above"] == ["Shop sales of the first half year"]
+    assert notes["formulas"] == {"Line Total": "=A3*B3 (rows 3-12)"} and notes["above"] == ["Shop sales of the first half year"]
     assert notes["comments"][0][:2] == ("A2", "Units")
 
 
