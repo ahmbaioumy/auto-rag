@@ -183,6 +183,8 @@ def clicks():
         with Peak() as peak:
             began = time.perf_counter()
             result = profiled(label, call) if SHORT else call()
+            took = time.perf_counter() - began
+        say(f"CLICK {label}: {took:.2f} s")
         say(f"MEMORY {label}: {peak.most / 1e6:.0f} MB highest, {peak.start / 1e6:.0f} MB before")
         table()
         return result
