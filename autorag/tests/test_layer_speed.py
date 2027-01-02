@@ -9,11 +9,15 @@ import re
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 
+from autorag import app_main
 from autorag.app_main import AdminKnowledge
 from autorag.engine import answer_model as am
+from autorag.engine import build_run
+from autorag.engine.app_update import AppUpdateService
 from autorag.engine import formula_ast as fa
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
@@ -295,25 +299,26 @@ def test_hiding_is_used_at_once_and_ends_the_waiting_yes(published):
     assert _answers_hold(store, served, subject) == gm.HIDDEN
 
 
-def test_a_published_draft_gives_the_same_layer_as_the_same_choices_at_once(published, tmp_path):
-    store, served, _svc, _hidden = published
-    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
-    build = _model(store, served)
-    later = gm.one_decision(build, subject, gm.OP_SUM, by="admin")
-    with admin.drafting():
-        _say(admin, subject, gm.OP_SUM)
-    admin.publish_changes()
-    drafted = _model(store, served)
-    kb.save_confirmations(store, [later])  # the same choice saved at once
-    at_once = _model(store, served)
-    assert drafted.model == at_once.model and [replace(p, decided_at="") for p in drafted.proposals] == \
-        [replace(p, decided_at="") for p in at_once.proposals]
-
-
-def test_a_damaged_draft_file_holds_nothing(published):
-    store = published[0]
-    (store.root / kb.DRAFT_FILE).write_text("{broken", encoding="utf-8")
-    assert kb.read_draft(store) == ()
+def test_a_published_draft_gives_the_same_layer_as_the_same_choices_at_once(tmp_path):
+    seen = {}
+    for way in ("at once", "drafted"):
+        folder = tmp_path / way.replace(" ", "_")
+        folder.mkdir()
+        store, served, _svc, _hidden = published.__wrapped__(folder)
+        admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+        if way == "drafted":
+            with admin.drafting():
+                _say(admin, subject, gm.OP_SUM)
+            assert admin.publish_changes() == "saved"
+        else:
+            _say(admin, subject, gm.OP_SUM)
+        generation = store.active_generation()
+        with store.reader_for(generation) as reader:
+            items = [i.model_dump(mode="json") for i in reader.read_items()]
+        layer = json.loads((store.gen_dir(generation) / kl.FILE).read_text(encoding="utf-8"))["sources"][IDENT]["build"]
+        seen[way] = {"files": {"items.json": items, "layer.json": {IDENT: kl.encode(kl.decode(layer))}}}
+    found = [line for line in _differences(seen["at once"], seen["drafted"]) if "decided_at" not in line]
+    assert not found, found[:10]
 
 
 def test_a_waiting_link_is_shown_as_confirmed_and_not_offered_again(published):
@@ -357,6 +362,88 @@ def test_one_page_view_reads_the_items_file_once_for_the_page(published, monkeyp
             admin.recommendation()
             admin.completeness_asked()
     assert len(reads) == 1, len(reads)
+
+
+# ---- nothing that waits may undo a newer closing, get lost silently or stay unpublished unnoticed --------------------
+
+def _draft_a_yes(store, served):
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    with admin.drafting():
+        assert _say(admin, subject, gm.OP_SUM) == "saved"
+    return admin, subject
+
+
+def test_an_interrupted_cleanup_never_lets_an_older_yes_undo_a_hide(published, monkeypatch):
+    """The reviewer's case (layfast-2 finding 1): removing the waiting record fails while the hide is saved."""
+    store, served, _svc, _hidden = published
+    admin, subject = _draft_a_yes(store, served)
+
+    def interrupted(*_args):
+        raise OSError("cleanup interrupted")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(kb, "drop_draft", interrupted)
+        try:
+            _say(admin, subject, gm.HIDDEN)
+        except OSError:
+            pass
+    assert _answers_hold(store, served, subject) == gm.HIDDEN
+    admin.publish_changes()
+    assert _answers_hold(store, served, subject) == gm.HIDDEN, "older draft undid newer hide"
+
+
+def test_the_waiting_yes_is_gone_before_the_closing_is_saved(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    admin, subject = _draft_a_yes(store, served)
+
+    def stopped(*_args, **_kwargs):
+        raise KeyboardInterrupt  # the process stops while the generation is being written
+
+    with monkeypatch.context() as patched:
+        patched.setattr(kb, "republish", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            _say(admin, subject, gm.HIDDEN)
+    assert admin.waiting() == 0
+
+
+def test_the_draft_is_written_through_to_the_disk(published, monkeypatch):
+    synced = []
+    made = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda handle: synced.append(handle) or made(handle))
+    store = published[0]
+    kb.add_draft(store, [am.Confirmation(am.Q_LINK, "rel-1", am.ACCEPT, by="admin")])
+    assert synced
+
+
+def test_a_damaged_draft_is_kept_announced_and_stops_publishing_until_the_admin_chooses(published):
+    store, served, _svc, _hidden = published
+    admin, _subject = _draft_a_yes(store, served)
+    (store.root / kb.DRAFT_FILE).write_text("{broken", encoding="utf-8")
+    generation = store.active_generation()
+    assert admin.publish_changes() == "UI-DRAFT-DAMAGED" and admin.unreadable()
+    assert store.active_generation() == generation
+    assert [p.read_text(encoding="utf-8") for p in store.root.glob(kb.DRAFT_DAMAGED + "*")] == ["{broken"]
+    admin.discard_unreadable()
+    assert not admin.unreadable() and admin.publish_changes() == "saved"
+    assert any(p.read_text(encoding="utf-8") == "{broken" for p in store.root.iterdir() if p.is_file() and "set-aside" in p.name)
+
+
+def test_a_refused_publish_is_remembered_and_stops_the_build(published, monkeypatch, caplog):
+    store, served, _svc, _hidden = published
+    admin, _subject = _draft_a_yes(store, served)
+
+    def refused(*_args, **_kwargs):
+        raise StoreRefusedError("MSG-SEC-13")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(kb, "republish", refused)
+        with pytest.raises(build_run.RunError):
+            app_main.publish_waiting_first(admin)
+        assert admin.waiting() == 1 and admin.refused()
+        said = []
+        AppUpdateService._publish_waiting(SimpleNamespace(before_run=admin.publish_changes))  # noqa: SLF001
+    assert "draft_not_published" in caplog.text
+    assert admin.publish_changes() == "saved" and not admin.refused()
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
