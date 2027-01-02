@@ -1058,12 +1058,13 @@ def _checked(measures: list[mg.Measure], specs: list[GeneratedSpec]) -> list[mg.
     """Every formula through the existing formula check (the same as pack formulas); a measure only used by refused formulas goes."""
     by_id = {m.id: m for m in measures}
     good: set[str] = set()
-    for spec in specs:
-        if spec.state != READY:
-            continue
-        check = fa.check_formula(spec.formula, measures=by_id, dimensions={})
-        if check.ok:
-            good |= _formula_names(spec.formula)
+    with fa.one_context():  # the schema and defaults files are read once for all formulas, not three times for each
+        for spec in specs:
+            if spec.state != READY:
+                continue
+            check = fa.check_formula(spec.formula, measures=by_id, dimensions={})
+            if check.ok:
+                good |= _formula_names(spec.formula)
     return [m for m in measures if m.id in good]
 
 
