@@ -1,6 +1,7 @@
 """Order layfast: the same prepared data published by two trees. `prepare` runs the app's Build and the admin's answers
 once; `publish` publishes that folder, confirms the recommended choices and one figure, and writes every table and
-field of the generation in use, the stored layer and the admin's page as one JSON file.
+field of the generation in use, the stored layer and the admin's page as one JSON file, nothing blanked: what may
+differ is named field by field in `test_layer_speed.MAY_DIFFER`.
 
     python layfast_same.py prepare <work folder>
     python layfast_same.py publish <work folder> <out.json>        (on a fresh copy of the prepared folder each time)
@@ -8,7 +9,6 @@ field of the generation in use, the stored layer and the admin's page as one JSO
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import sys
 import unittest
@@ -32,11 +32,6 @@ from autorag.engine.rights import AuthPolicySource
 from autorag.tests import test_app3_rights as tr
 from autorag.tests import test_build_publish as bp
 from autorag.tests import topic_calls as tc
-
-# when something was written and the id of a run: the only things that may differ
-_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(\.\d+)?([+-]\d{2}:\d{2}|Z)?")
-_RUN = re.compile(r"\b([0-9a-f]{32}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b")
-
 
 def setup(work: Path):
     svc = ConfigService.for_settings_file(work / "settings.yaml")
@@ -77,22 +72,8 @@ def database(path: Path) -> dict:
             cursor = db.execute(f'SELECT * FROM "{name}"')
             heads = [d[0] for d in cursor.description]
             out[name] = {"definition": sql, "columns": heads,
-                         "rows": sorted((plain(list(row)) for row in cursor.fetchall()), key=repr)}
+                         "rows": [dict(zip(heads, plain(list(row)))) for row in cursor.fetchall()]}  # the stored order
     return out
-
-
-def without_program(value):
-    if isinstance(value, dict):
-        return {k: "<program>" if k == "version" and v == kl.program_version() else without_program(v)
-                for k, v in value.items()}
-    return [without_program(v) for v in value] if isinstance(value, list) else value
-
-
-def without_stamped_hashes(item: dict) -> dict:
-    """An admin decision holds the time it was given (`at`), and both hashes of the item are taken over it."""
-    if item["kind"] != "admin_confirmation" or "at" not in item["content"]:
-        return item
-    return {**item, "content_sha256": "<of a time>", "provenance": {**item["provenance"], "item_sha256": "<of a time>"}}
 
 
 def generation_files(store: KnowledgeStore) -> dict:
@@ -103,11 +84,8 @@ def generation_files(store: KnowledgeStore) -> dict:
             out[name] = database(path)
         elif path.suffix == ".json":
             held = json.loads(path.read_text(encoding="utf-8"))
-            if name == kl.FILE:  # `key` and each entry's `version` are digests of the program: they differ between trees
+            if name == kl.FILE:  # `key` holds a digest of the program: the stored model itself is compared
                 held = {ident: plain(kl.decode(one["build"])) for ident, one in held["sources"].items()}
-                held = without_program(held)
-            elif name == ks.ITEMS_FILE_NAME:
-                held = [without_stamped_hashes(item) for item in held]
             out[name] = held
         else:
             out[name] = path.read_bytes().hex()
@@ -136,9 +114,7 @@ def publish(work: Path, target: Path) -> None:
     assert service.publish("admin") == "saved"  # the same prepared figures once more: the decisions stay
     _outcome, _packages, approved = build_run.approve(work / "data", svc)
     seen = {"files": generation_files(store), "page": plain(admin.columns("admin")), "table": approved.table_name}
-    text = json.dumps(seen, ensure_ascii=False, sort_keys=True, indent=0)
-    text = _RUN.sub("<run id>", _STAMP.sub("<time>", text))
-    target.write_text(text, encoding="utf-8")
+    target.write_text(json.dumps(seen, ensure_ascii=False, sort_keys=True, indent=0), encoding="utf-8")  # nothing blanked
     case.doCleanups()
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -189,18 +190,54 @@ def test_only_one_items_file_is_kept(published, monkeypatch):
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
 
-def _differences(before, after, place=""):
+# Every field that may differ between two publishes of the same prepared data, one by one: the file, then the exact
+# field. "[]" stands for the position in a list, "<source>" for the one source's id. Nothing else is left out.
+MAY_DIFFER = {
+    "items.json[]/content/at": "when the admin gave a decision",
+    "items.json[]/content_sha256": "only of an admin decision: a hash taken over that time",
+    "items.json[]/provenance/item_sha256": "only of an admin decision: the same hash",
+    "layer.json/<source>/entries[]/version": "a digest of the program that made the entry",
+    "layer.json/<source>/layer[]/version": "a digest of the program that made the entry",
+}
+_ONLY_OF_A_DECISION = ("items.json[]/content_sha256", "items.json[]/provenance/item_sha256")
+
+
+def _named(place):
+    """"/files/items.json[3]/content/at" -> "items.json[]/content/at"; the one source's id in layer.json -> "<source>"."""
+    named = re.sub(r"\[\d+\]", "[]", place).removeprefix("/files/")
+    return re.sub(r"^layer\.json/[^/]+/", "layer.json/<source>/", named)
+
+
+def _differences(before, after, place="", item=None):
     if isinstance(before, dict) and isinstance(after, dict):
+        if "kind" in before and "content" in before:
+            item = before
         for name in sorted({*before, *after}):
             if name not in before or name not in after:
                 yield f"{place}/{name}: only {'before' if name in before else 'after'}"
             else:
-                yield from _differences(before[name], after[name], f"{place}/{name}")
+                yield from _differences(before[name], after[name], f"{place}/{name}", item)
     elif isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
         for number, (one, other) in enumerate(zip(before, after)):
-            yield from _differences(one, other, f"{place}[{number}]")
+            yield from _differences(one, other, f"{place}[{number}]", item)
     elif before != after:
-        yield f"{place}: {str(before)[:80]} -> {str(after)[:80]}"
+        named = _named(place)
+        stamped = item is not None and item["kind"] == "admin_confirmation" and "at" in item["content"]
+        if named not in MAY_DIFFER or (named in _ONLY_OF_A_DECISION and not stamped):
+            yield f"{place}: {str(before)[:80]} -> {str(after)[:80]}"
+
+
+def test_the_comparison_leaves_out_only_the_named_fields():
+    def dump(at, version, name, kind="admin_confirmation"):
+        return {"files": {"items.json": [{"kind": kind, "content": {"at": at, "name": name}, "content_sha256": at}],
+                          "layer.json": {"layer-1": {"entries": [{"version": version, "name": name}]}},
+                          "topic.sqlite": {"t": {"rows": [{"at": at}]}}}}
+
+    same_but_named = dump("1", "p1", "a"), dump("1", "p2", "a")
+    assert not list(_differences(*same_but_named))
+    assert len(list(_differences(dump("1", "p1", "a"), dump("1", "p1", "b")))) == 2  # a name, in both places
+    assert len(list(_differences(dump("1", "p1", "a"), dump("2", "p1", "a")))) == 1  # the same word in another place
+    assert len(list(_differences(dump("1", "p1", "a", "grain"), dump("2", "p1", "a", "grain")))) == 2
 
 
 @pytest.mark.skipif(not os.environ.get("LAYFAST_BEFORE"), reason="needs the two dumps of the workflow layfast")
@@ -208,8 +245,7 @@ def test_the_published_layer_is_the_same_as_before():
     """Written by scripts/layer/layfast_same.py from the same prepared data, once by each tree."""
     before, after = (json.loads(open(os.environ[name], encoding="utf-8").read())
                      for name in ("LAYFAST_BEFORE", "LAYFAST_AFTER"))
-    held = next(name for name in before["files"] if name.endswith("items.json"))
-    assert before["files"][held] and before["page"]["tables"] and "layer.json" in before["files"]
+    assert before["files"]["items.json"] and before["page"]["tables"] and before["files"]["layer.json"]
     found = list(_differences(before, after))
     print(f"compared: {len(before['files'])} files, {len(before['page']['tables'])} tables on the page")
-    assert not found, (len(found), found[:40])
+    assert not found, (len(found), sorted({_named(line.split(":")[0]) for line in found}), found[:20])

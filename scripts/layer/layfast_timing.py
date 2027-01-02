@@ -185,6 +185,27 @@ def only_the_clear_ones(module):
     module.confirm_figures = confirm_figures
 
 
+def all_at_once(module):
+    """LAYFAST_NOLOOP: the same decisions as the test's one-by-one loop, saved in one step (the loop alone takes 20 to
+    35 minutes and measures nothing the clicks below do not measure)."""
+    gm = importlib.import_module("autorag.engine.generated_measures")
+    kb = importlib.import_module("autorag.engine.knowledge_build")
+
+    def confirm_figures(store, ident, shown):
+        def model():
+            hidden = kb.read_hidden_names(store, store.active_generation())
+            return gm.current_build(store, ident, config_service=shown, pack={}, hidden_names=hidden)
+
+        gm.confirm_all_clear(store, model(), by="admin")
+        records = [gm.decision(p.subject, gm.OP_SUM, by="admin", table=p.table, column=p.column,
+                               column_type=p.column_type)
+                   for p in gm.list_proposals(model()) if not p.decision and gm.OP_SUM in p.allowed]
+        kb.save_confirmations(store, records)
+        return {p.subject: p.decision for p in gm.list_proposals(model()) if p.decision}
+
+    module.confirm_figures = confirm_figures
+
+
 def wrap(parts, test_module):
     for module, name, label in parts:
         owner = importlib.import_module(module) if module != TEST else test_module
@@ -201,6 +222,8 @@ def pytest_fixture_setup(fixturedef, request):
     if chain:
         update_tests = request.module
         test_module = importlib.import_module(TEST)
+        if os.environ.get("LAYFAST_NOLOOP"):
+            all_at_once(test_module)
         wrap(UPDATE, None)
         wrap([p for p in PARTS if p[0] != TEST], test_module)
         for name, label in (("check", "the test's own check of the answers"), ("answer_the_questions", "answering")):
@@ -210,6 +233,8 @@ def pytest_fixture_setup(fixturedef, request):
         if SHORT:
             only_the_clear_ones(request.module)
             key_parts()
+        elif os.environ.get("LAYFAST_NOLOOP"):
+            all_at_once(request.module)
         wrap(PARTS, request.module)
     profile = cProfile.Profile() if os.environ.get("LAYFAST_PROFILE") else None
     began = time.perf_counter()
