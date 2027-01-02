@@ -936,9 +936,17 @@ class KnowledgeStore:
                                 hashlib.sha256((folder / MANIFEST_NAME).read_bytes()).hexdigest(),
                                 sorted(manifest["files"]),
                             )
+            read: list[list[km.KnowledgeItem]] = []
+
+            def active_items() -> list[km.KnowledgeItem]:
+                """The items of the generation in use, parsed once: under the commit lock it can not change."""
+                if not read:
+                    read.append(self._active_items())
+                return list(read[0])
+
             if _merge is not None:
                 active_for_merge = self.active_generation()
-                existing_items = self._active_items()
+                existing_items = active_items()
                 existing_marks = self.watermarks(active_for_merge) if active_for_merge is not None else {}
 
                 def _read_active_file(name: str) -> bytes | None:
@@ -959,11 +967,11 @@ class KnowledgeStore:
                 payload, watermarks = _merge(existing_items, existing_marks, _read_active_file)
                 self._check_payload_names([*payload, *large])
             if _carry is not None:
-                payload = {**payload, ITEMS_FILE_NAME: _carry(self._active_items())}
+                payload = {**payload, ITEMS_FILE_NAME: _carry(active_items())}
             active = self.active_generation()
             requested_items = payload.get(ITEMS_FILE_NAME)
             if active is not None and isinstance(requested_items, list):
-                current_items = self._active_items()
+                current_items = active_items()
                 same_items = items_to_bytes([i.model_copy(update={"version": 0}) for i in requested_items]) == items_to_bytes(
                     [i.model_copy(update={"version": 0}) for i in current_items]
                 )

@@ -270,14 +270,18 @@ def _plan_tables(snapshot: discovery.Snapshot, classes: Mapping[tuple[str, str, 
 
 
 def republish(store: KnowledgeStore, generation: int | None, *, add_items: Sequence[km.KnowledgeItem] = (),
-              add_files: Mapping[str, bytes] | None = None, build_started_at: float | None = None) -> PublishResult:
-    """Publish `generation` again with every file it holds and its watermarks, plus `add_files` (same name = replaced) and
+              add_files: Mapping[str, bytes] | None = None, build_started_at: float | None = None,
+              held: Sequence[km.KnowledgeItem] | None = None) -> PublishResult:
+    """`held`: the items of `generation` where the caller has just read them (a generation never changes).
+    Publish `generation` again with every file it holds and its watermarks, plus `add_files` (same name = replaced) and
     `add_items` (same id = replaced). The files and watermarks are carried by the store UNDER its commit lock, after it checked
     that `generation` is still the active one; otherwise MSG-SEC-13 and nothing changes (seam 7)."""
     if generation is None:
         raise BuildFailed(_CONFIRM_STEP, _NO_GENERATION)
-    with store.reader_for(generation) as reader:
-        items = reader.read_items()
+    items = held
+    if items is None:
+        with store.reader_for(generation) as reader:
+            items = reader.read_items()
     new = {i.item_id: i for i in add_items}
     kept = [i for i in items if i.item_id not in new]
     from autorag.engine import layer_changes as lc  # late import: it imports the answer model
@@ -414,10 +418,13 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
 
     generation = store.active_generation()
     closed_changes: list[km.KnowledgeItem] = []
+    held = None
     if generation is not None:  # run-layer L6: a new decision answers what a change left open
         with store.reader_for(generation) as reader:
-            closed_changes = lc.resolve(reader.read_items(), confirmations)
-    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes])
+            held = reader.read_items()
+        closed_changes = lc.resolve(held, confirmations)
+    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes],
+                     held=held)
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:
