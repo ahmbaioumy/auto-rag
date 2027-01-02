@@ -457,6 +457,22 @@ def test_a_repeated_no_is_a_newer_closing_too(published):
     assert admin.waiting() == 0
 
 
+def test_a_hide_saved_between_the_check_and_the_publish_of_the_draft_is_not_undone(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    admin, subject = _draft_a_yes(store, served)
+    original = kb._revisions
+
+    def then_hidden(*args):
+        out = original(*args)
+        monkeypatch.setattr(kb, "_revisions", original)
+        assert _say(admin, subject, gm.HIDDEN) == "saved"
+        return out
+
+    monkeypatch.setattr(kb, "_revisions", then_hidden)
+    admin.publish_changes()
+    assert _answers_hold(store, served, subject) == gm.HIDDEN
+
+
 def test_the_draft_is_written_through_to_the_disk(published, monkeypatch):
     synced = []
     made = os.fsync
