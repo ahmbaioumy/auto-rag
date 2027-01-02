@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import functools
+import gc
 import json
 import logging
 from collections.abc import Callable, Collection, Mapping, Sequence
@@ -235,6 +236,20 @@ def read(store: Any, generation: int, source_id: str, *, config_service: ConfigS
         return None
 
 
+@contextlib.contextmanager
+def collector_resting():
+    """Reading or calculating a layer makes a great many objects that all stay; Python's cycle collector would look through
+    them again and again and free nothing. It rests for that piece of work only; nothing else changes."""
+    was = gc.isenabled()
+    gc.disable()
+    try:
+        yield
+    finally:
+        if was:  # two threads: only one that found it working starts it again, so it never stays off
+            gc.enable()
+
+
+@collector_resting()
 def current(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any] | None = None,
             hidden_names: Sequence[str] = (), confirm_groups: bool | None = None) -> Any:
     """The one reader: the stored layer of the generation, calculated in memory when it does not fit."""

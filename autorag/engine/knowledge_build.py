@@ -414,6 +414,7 @@ def confirmations_from_items(items: Sequence[km.KnowledgeItem]) -> tuple[am.Conf
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
     """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
     MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
+    from autorag.engine import knowledge_layer as kl  # late import: it imports this module
     from autorag.engine import layer_changes as lc  # late import: it imports the answer model
 
     generation = store.active_generation()
@@ -423,8 +424,9 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
         with store.reader_for(generation) as reader:
             held = reader.read_items()
         closed_changes = lc.resolve(held, confirmations)
-    return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes],
-                     held=held)
+    with kl.collector_resting():
+        return republish(store, generation, add_items=[*(confirmation_item(c) for c in confirmations), *closed_changes],
+                         held=held)
 
 
 def read_structure(store: KnowledgeStore, generation: int | None, source_id: str) -> discovery.Snapshot | None:
