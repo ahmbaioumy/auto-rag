@@ -2,6 +2,7 @@
 generation, a saved decision, a setting or a hidden name changed."""
 from __future__ import annotations
 
+import gc
 import json
 import os
 import re
@@ -19,7 +20,7 @@ from autorag.engine import knowledge_store as ks
 from autorag.engine import layer_publish
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
-from autorag.engine.knowledge_store import KnowledgeStore, StoreSettings
+from autorag.engine.knowledge_store import KnowledgeStore, StoreRefusedError, StoreSettings
 
 IDENT = "layer-speed"
 
@@ -146,6 +147,35 @@ def test_the_formula_files_are_read_once_for_all_formulas_of_a_model(published, 
     monkeypatch.setattr(fa, "shared_proof_config", counted)
     model()
     assert formulas > 1 and len(reads) <= 3, (formulas, len(reads))
+
+
+def test_the_collector_rests_during_a_save_and_a_page_and_works_again_after(published, monkeypatch):
+    """The cycle collector runs again and again over the many new objects of one layer and frees none of them."""
+    store, served, _svc, _hidden = published
+    build = _model(store, served)
+    one = next(p for p in gm.list_proposals(build) if not p.decision and gm.OP_SUM in p.allowed)
+    seen = []
+    made, reading = kl.compute, kl.read
+
+    monkeypatch.setattr(kl, "compute", lambda *a, **k: seen.append(gc.isenabled()) or made(*a, **k))
+    monkeypatch.setattr(kl, "read", lambda *a, **k: seen.append(gc.isenabled()) or reading(*a, **k))
+    assert gc.isenabled()
+    gm.confirm_one(store, build, one.subject, gm.OP_SUM, by="admin", config_service=served)
+    _model(store, served)
+    assert seen and not any(seen), seen
+    assert gc.isenabled()
+
+
+def test_the_collector_works_again_after_a_refused_save(published, monkeypatch):
+    store = published[0]
+
+    def refused(*args, **kwargs):
+        raise StoreRefusedError("MSG-SEC-13")
+
+    monkeypatch.setattr(kb, "republish", refused)
+    with pytest.raises(StoreRefusedError):
+        kb.save_confirmations(store, [gm.decision("a.b", gm.OP_SUM, by="admin")])
+    assert gc.isenabled()
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
