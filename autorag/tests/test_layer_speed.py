@@ -269,12 +269,12 @@ def test_a_yes_waits_until_publish_and_the_page_shows_it(published):
         assert _say(admin, subject, gm.OP_SUM) == "saved"
     assert store.active_generation() == generation and admin.waiting() == 1
     entry = _page_entry(admin, subject)
-    assert entry["choice"] == gm.OP_SUM and entry["waiting"]
+    assert entry["choice"] == gm.OP_SUM and entry.get("waiting")
     assert subject not in [c for c, *_rest in admin.recommendation()["columns"]]
     assert _answers_hold(store, served, subject) == ""  # the answers do not use it yet
     assert admin.publish_changes() == "saved"
     assert admin.waiting() == 0 and store.active_generation() == generation + 1
-    assert _answers_hold(store, served, subject) == gm.OP_SUM and not _page_entry(admin, subject)["waiting"]
+    assert _answers_hold(store, served, subject) == gm.OP_SUM and not _page_entry(admin, subject).get("waiting")
 
 
 def test_without_the_draft_mode_a_choice_is_used_at_once(published):
@@ -340,6 +340,23 @@ def test_one_page_view_calculates_the_model_once(published, monkeypatch):
     assert len(calls) == 1, calls
     admin.columns("admin")
     assert len(calls) == 2  # outside the view nothing is kept
+
+
+def test_one_page_view_reads_the_items_file_once_for_the_page(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    admin = AdminKnowledge(store, IDENT, served)
+    _model(store, served)
+    reads = []
+    made = ks.Reader.read_items
+    monkeypatch.setattr(ks.Reader, "read_items", lambda self: reads.append(1) or made(self))
+    with admin.one_view():
+        admin.review("admin")
+        for _ in range(3):
+            admin.columns("admin")
+            admin.links()
+            admin.recommendation()
+            admin.completeness_asked()
+    assert len(reads) == 1, len(reads)
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
