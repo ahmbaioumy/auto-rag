@@ -589,8 +589,6 @@ def publish_draft(store: KnowledgeStore) -> int:
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
     """These admin decisions are used at once. Only when they are saved do older waiting ones for the same go."""
-    now = datetime.now(timezone.utc).isoformat()
-    confirmations = [c if c.at else dataclasses.replace(c, at=now) for c in confirmations]  # each one a new revision
     with _DRAFT_LOCK:
         published = _publish_decisions(store, confirmations)
         supersede_draft(store, {(c.kind, c.subject) for c in confirmations})

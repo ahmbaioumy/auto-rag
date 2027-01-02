@@ -447,6 +447,16 @@ def test_a_closing_that_is_not_saved_leaves_the_waiting_yes_and_says_so(publishe
     assert admin.publish_changes() == "saved" and _answers_hold(store, served, subject) == gm.OP_SUM
 
 
+def test_a_repeated_no_is_a_newer_closing_too(published):
+    store, served, _svc, _hidden = published
+    admin = AdminKnowledge(store, IDENT, served)
+    assert admin.set_completeness(False, by="admin") == "saved"
+    with kb.validating(store):  # a Yes checked now ...
+        assert admin.set_completeness(False, by="admin") == "saved"  # ... and the same No said again
+        assert kb.add_draft(store, [am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all", by="admin")])
+    assert admin.waiting() == 0
+
+
 def test_the_draft_is_written_through_to_the_disk(published, monkeypatch):
     synced = []
     made = os.fsync

@@ -24,6 +24,7 @@ import secrets
 import threading
 from collections.abc import Iterator, Callable, Mapping, Sequence
 from contextvars import ContextVar
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -1060,6 +1061,11 @@ _DRAFTING: ContextVar[bool] = ContextVar("admin_drafting", default=False)
 _VIEW: ContextVar[dict[Any, Any] | None] = ContextVar("admin_view", default=None)
 
 
+def _said_at() -> str:
+    """A No or a take-back carries its time: said twice it is still a newer closing (`knowledge_build._revisions`)."""
+    return datetime.now(timezone.utc).isoformat()
+
+
 def _checked_click(method: Callable[..., Any]) -> Callable[..., Any]:
     """One click of the admin: what it drafts counts as checked over the layer in use when it began."""
     @functools.wraps(method)
@@ -1484,7 +1490,7 @@ class AdminKnowledge:
                 if not words:
                     return "new:{}".format(new) if new else "saved"
             said = [am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all" if complete else "not_confirmed",
-                                    words=words, by=by)]
+                                    words=words, by=by, at="" if complete else _said_at())]
             if complete and _DRAFTING.get():
                 if kb.add_draft(self.store, said):
                     return "UI-DRAFT-REPLACED"
@@ -1510,7 +1516,7 @@ class AdminKnowledge:
             state = next((s for s in self._build().link_states if km.sha256_hex(s.subject) == reference), None)
             if state is None or (choice == am.ACCEPT and not state.can_accept):
                 return "UI-LINKS-CHANGED"
-            said = [am.Confirmation(am.Q_LINK, state.subject, choice)]
+            said = [am.Confirmation(am.Q_LINK, state.subject, choice, at="" if choice == am.ACCEPT else _said_at())]
             if choice == am.ACCEPT and _DRAFTING.get():
                 if kb.add_draft(self.store, said):
                     return "UI-DRAFT-REPLACED"
@@ -1531,7 +1537,7 @@ class AdminKnowledge:
             found = next((w for w in mg.usual_way_questions(self._build().model) if f"{w[0]}>{w[1]}" == subject), None)
             if found is None or (choice and choice not in {mg.way_key(path) for path in found[2]}):
                 return "UI-LINKS-CHANGED"
-            said = [am.Confirmation(am.Q_WAY, subject, choice)]
+            said = [am.Confirmation(am.Q_WAY, subject, choice, at="" if choice else _said_at())]
             if choice and _DRAFTING.get():
                 if kb.add_draft(self.store, said):
                     return "UI-DRAFT-REPLACED"
