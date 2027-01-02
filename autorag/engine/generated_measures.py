@@ -1301,11 +1301,16 @@ def _save(store: Any, records: Sequence[Any], audit: Any, config_service: Config
     return result
 
 
+def clear_decisions(build: Any, *, by: str) -> list[Any]:
+    """The records `confirm_all_clear` saves, not yet saved: for a click that saves links in the same publish."""
+    return [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
+                     time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
+            for p in list_proposals(build) if p.certainty == CLEAR and p.proposal not in ("", HIDDEN) and not p.decision]  # never hides
+
+
 def confirm_all_clear(store: Any, build: Any, *, by: str, audit: Any = None, config_service: ConfigService | None = None) -> tuple[str, ...]:
     """"Use the recommended choices": every CLEAR proposal without a decision gets its proposal. Doubtful ones stay one by one."""
-    records = [decision(p.subject, p.proposal, by=by, table=p.table, column=p.column, column_type=p.column_type,
-                        time_column=p.date_columns[0] if len(p.date_columns) == 1 else "")
-               for p in list_proposals(build) if p.certainty == CLEAR and p.proposal not in ("", HIDDEN) and not p.decision]  # never hides
+    records = clear_decisions(build, by=by)
     if records:
         _save(store, records, audit, config_service, "confirm_all_clear", by)
     return tuple(r.subject for r in records)

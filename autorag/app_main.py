@@ -1428,9 +1428,10 @@ class AdminKnowledge:
             more = [am.Confirmation(am.Q_LINK, s.subject, am.ACCEPT, by=by)
                     for s in build.link_states if km.sha256_hex(s.subject) in named]
             more += [am.Confirmation(am.Q_WAY, subject, key, by=by) for subject, key in ways]
-            count = len(gm.confirm_all_clear(self.store, build, by=by, config_service=self._svc)) if columns else 0
-            if more:
-                kb.save_confirmations(self.store, more)
+            figures = gm.clear_decisions(build, by=by) if columns else []
+            count = len(figures)
+            if figures or more:  # one publish for the whole click
+                kb.save_confirmations(self.store, [*figures, *more])
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
@@ -1441,8 +1442,8 @@ class AdminKnowledge:
         """"Use the recommended choices": the clear figures and the clear links in one click; the number confirmed, or a message
         id. Doubtful and personal ones stay as they are."""
         try:
-            figures = len(gm.confirm_all_clear(self.store, self._build(), by=by, config_service=self._svc))
-            return figures + am.accept_recommended(self.store, self._build, by=by)
+            figures = gm.clear_decisions(self._build(), by=by)
+            return len(figures) + am.accept_recommended(self.store, self._build, by=by, also=figures)
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:

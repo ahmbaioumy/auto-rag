@@ -4,12 +4,14 @@ the checkout, so the same file measures two trees. Changes nothing: every functi
 from __future__ import annotations
 
 import cProfile
+import gc
 import functools
 import importlib
 import io
 import os
 import pstats
 import sqlite3
+import threading
 import sys
 import time
 
@@ -129,17 +131,59 @@ def read_and_columns(built):
         f"AI calls {built['made'].calls} (scripted, no AI time); figures decided {len(built['decisions'])}")
 
 
+class Peak:
+    """The highest resident memory of this process while one click runs (looked at every 20 ms)."""
+
+    def __enter__(self):
+        import psutil
+
+        process, self.done = psutil.Process(), threading.Event()
+        self.start = self.most = process.memory_info().rss
+
+        def watch():
+            while not self.done.wait(0.02):
+                self.most = max(self.most, process.memory_info().rss)
+
+        self.thread = threading.Thread(target=watch, daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.done.set()
+        self.thread.join()
+
+
+if os.environ.get("LAYFAST_GC_ON"):  # the measurement of the memory without the collector's rest
+    gc.disable = lambda: None
+
+
 def clicks():
     """What the admin waits for: the page, one click, the next page."""
     if not ADMIN:
         return say("no admin object")
     admin = ADMIN[-1]
 
+    def whole_page():
+        """The knowledge calls one view of /admin/data makes, in its order (ui/admin_pages._data_body)."""
+        admin.review("admin")
+        admin.recommendation()
+        admin.links()
+        admin.columns("admin")
+        admin.completeness()
+        admin.completeness_asked()
+        admin.columns("admin")
+        admin.links()
+        admin.recommendation()
+        admin.resources()
+        admin.columns("admin")
+        admin.columns("admin")
+
     def one(label, call):
         SPENT.clear()
-        began = time.perf_counter()
-        result = profiled(label, call) if SHORT else call()
-        say(f"CLICK {label}: {time.perf_counter() - began:.2f} s")
+        with Peak() as peak:
+            began = time.perf_counter()
+            result = profiled(label, call) if SHORT else call()
+        say(f"MEMORY {label}: {peak.most / 1e6:.0f} MB highest, {peak.start / 1e6:.0f} MB before")
         table()
         return result
 
@@ -152,6 +196,7 @@ def clicks():
                                                           words=(), time_column=""))
         say(f"answer: {answer}")
         one("the next page", lambda: admin.columns("admin"))
+        one("the whole data page", whole_page)
     one("use the recommended choices", lambda: admin.recommended(by="admin"))
 
 

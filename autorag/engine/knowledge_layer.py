@@ -214,6 +214,12 @@ def from_workbook(build: Any, snapshot: Any, workbook: Mapping[str, Any], *, con
     return dataclasses.replace(build, entries=tuple(stamp(e) for e in build.entries), layer=tuple(stamp(e) for e in build.layer))
 
 
+# The one layer last read from its file, ready to use: ((file, time, size, source, key), model). A page asks for the same
+# model many times and reading it takes about a second. `key` holds what `_key` holds (the generation's files with its saved
+# decisions, the settings, the hidden names, the program); the file part names the generation.
+_KEPT: list[tuple[tuple[Any, ...], Any]] = []
+
+
 def read(store: Any, generation: int, source_id: str, *, config_service: ConfigService, pack: Mapping[str, Any],
          hidden: Sequence[str], confirm_groups: bool) -> Any:
     """The stored model of a generation, or None (none stored, other program, other inputs, damaged)."""
@@ -224,13 +230,22 @@ def read(store: Any, generation: int, source_id: str, *, config_service: ConfigS
         folder = store.gen_dir(generation)
         if not (folder / FILE).exists():
             return None
-        found = json.loads((folder / FILE).read_text(encoding="utf-8"))["sources"].get(source_id)
         snapshot = kb.read_structure(store, generation, source_id)
-        if found is None or snapshot is None:
+        if snapshot is None:
             return None
         files = json.loads((folder / ks.MANIFEST_NAME).read_text(encoding="utf-8"))["files"]
         key = _key(files, source_id, _effective_pack(pack, snapshot, config_service), hidden, config_service, confirm_groups)
-        return decode(found["build"]) if found["key"] == key else None
+        written = (folder / FILE).stat()
+        mark = (str(folder / FILE), written.st_mtime_ns, written.st_size, source_id, key)
+        kept = _KEPT[:]  # one look: another thread may replace it
+        if kept and kept[0][0] == mark:
+            return kept[0][1]
+        found = json.loads((folder / FILE).read_text(encoding="utf-8"))["sources"].get(source_id)
+        if found is None or found["key"] != key:
+            return None
+        build = decode(found["build"])
+        _KEPT[:] = [(mark, build)]
+        return build
     except Exception:  # noqa: BLE001 - a stored layer is never needed to answer: it is calculated again
         _LOG.warning("layer_not_read", exc_info=True)
         return None

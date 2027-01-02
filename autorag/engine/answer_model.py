@@ -723,14 +723,15 @@ def listed_links(states: Sequence[LinkState]) -> tuple[LinkState, ...]:
                  or (s.state == L_UNCONFIRMED and s.can_accept and not s.proven and s.share == 1 and fits(s)))
 
 
-def accept_recommended(store: Any, build: Any, *, by: str) -> int:
+def accept_recommended(store: Any, build: Any, *, by: str, also: Sequence[Confirmation] = ()) -> int:
     """The link half of "use the recommended choices": the links, then the usual way wherever one declared way is the shortest.
-    `build()`: the answer model as it is now. Returns how many links were confirmed."""
+    `build()`: the answer model as it is now. `also`: decisions of the same click, saved in the same one publish as the links.
+    Returns how many links were confirmed."""
     from autorag.engine import knowledge_build as kb  # late import: the build module imports this one
 
     links = [Confirmation(Q_LINK, s.subject, ACCEPT, by=by) for s in recommended_links(build().link_states)]
-    if links:
-        kb.save_confirmations(store, links)
+    if also or links:
+        kb.save_confirmations(store, [*also, *links])
     ways = [Confirmation(Q_WAY, subject, key, by=by) for subject, key in mg.recommended_ways(build().model)]
     if ways:
         kb.save_confirmations(store, ways)
