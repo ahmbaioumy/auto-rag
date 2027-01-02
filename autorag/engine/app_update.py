@@ -499,7 +499,7 @@ class AppUpdateService:
 
     def _publish_waiting(self) -> None:
         """The admin's waiting decisions are published with the daily reading. The reading runs either way; a refusal is
-        logged, and the data page says so (`knowledge_build.draft_refused`)."""
+        logged, and the data page says so (`knowledge_build.draft_note`)."""
         if self.before_run is None:
             return
         try:

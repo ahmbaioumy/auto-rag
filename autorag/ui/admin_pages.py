@@ -227,15 +227,16 @@ def _waiting_box(ctx: AdminContext, request: Request) -> str:
     if getattr(ctx.knowledge, "unreadable", lambda: False)():  # no publish until the admin chooses
         return '<div class="card"><p class="notice" role="alert">{}</p>{}</div>'.format(
             _t(ctx, "UI-DRAFT-DAMAGED"), form(ctx, request, "/admin/data/draft-discard", "", "UI-DRAFT-DISCARD"))
+    notes = "".join('<p class="notice" role="alert">{}</p>'.format(_t(ctx, key)) for name, key in (
+        ("refused", "UI-DRAFT-REFUSED"), ("replaced", "UI-DRAFT-REPLACED"), ("kept", "UI-DRAFT-KEPT"))
+        if getattr(ctx.knowledge, name, lambda: False)())
     if not count:
-        return ""
+        return '<div class="card">{}</div>'.format(notes) if notes else ""
     publish = form(ctx, request, "/admin/data/publish", "", "UI-DRAFT-PUBLISH").replace(
         '<button type="submit">', '<button class="source-primary" type="submit">').replace(
         _t(ctx, "UI-DRAFT-PUBLISH"), _t(ctx, "UI-DRAFT-PUBLISH", count=count))
-    failed = '<p class="notice" role="alert">{}</p>'.format(_t(ctx, "UI-DRAFT-REFUSED")) \
-        if getattr(ctx.knowledge, "refused", lambda: False)() else ""
     return '<div class="card">{}<p class="notice" role="status">{}</p>{}</div>'.format(
-        failed, _t(ctx, "UI-DRAFT-BANNER", count=count), publish)
+        notes, _t(ctx, "UI-DRAFT-BANNER", count=count), publish)
 
 
 def _columns_body(ctx: AdminContext, request: Request, principal: str) -> str:

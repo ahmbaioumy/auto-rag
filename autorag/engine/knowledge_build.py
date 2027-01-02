@@ -18,8 +18,9 @@ import threading
 import os
 import logging
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Iterator, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Collection, ContextManager
 
@@ -420,8 +421,14 @@ _LOG = logging.getLogger(__name__)
 DRAFT_FILE = "draft_decisions.json"
 DRAFT_DAMAGED = "draft_decisions.damaged"  # a waiting file that could not be read: kept, and publishing stops
 _DRAFT_SET_ASIDE = "draft_decisions.set-aside"  # the same file after the admin chose to go on without it
-_DRAFT_REFUSED = "draft_decisions.refused"  # the last publish of the waiting decisions did not work
+# notes the data page shows
+REFUSED = "refused"  # the last publish of the waiting decisions did not work
+REPLACED = "replaced"  # a waiting decision was older than a closing or decision used since, and was not used
+KEPT = "kept"  # a change used at once was not saved; the earlier waiting one for the same is still waiting
+_DRAFT_NOTE = "draft_decisions."
 _DRAFT_LOCK = threading.RLock()
+# the generation in use when the click was checked (`validating`); None = the one in use now
+_VALIDATED: ContextVar[int | None] = ContextVar("draft_validated", default=None)
 
 
 class DraftUnreadable(Exception):
@@ -435,14 +442,21 @@ def _set_aside(store: KnowledgeStore) -> None:
 
 
 def read_draft(store: KnowledgeStore) -> tuple[am.Confirmation, ...]:
-    """The waiting decisions. A damaged file is set aside (never deleted, never read as "nothing waits": `draft_damaged`)."""
+    """The waiting decisions."""
+    return tuple(record for record, _over in _read_waiting(store))
+
+
+def _read_waiting(store: KnowledgeStore) -> tuple[tuple[am.Confirmation, str], ...]:
+    """(decision, revision it was checked over). A damaged file is set aside (never deleted, never read as "nothing waits":
+    `draft_damaged`)."""
     with _DRAFT_LOCK:
         try:
             docs = json.loads((Path(store.root) / DRAFT_FILE).read_text(encoding="utf-8"))
-            return tuple(am.Confirmation(**{k: tuple(v) if isinstance(v, list) else v for k, v in doc.items()}) for doc in docs)
+            return tuple((am.Confirmation(**{k: tuple(v) if isinstance(v, list) else v for k, v in doc["record"].items()}),
+                          str(doc["over"])) for doc in docs)
         except FileNotFoundError:
             return ()
-        except (ValueError, TypeError, AttributeError):
+        except (ValueError, TypeError, AttributeError, KeyError):
             _LOG.warning("draft_not_read", exc_info=True)
             _set_aside(store)
             return ()
@@ -460,15 +474,51 @@ def discard_damaged(store: KnowledgeStore) -> None:
             os.replace(path, path.with_name(path.name.replace(DRAFT_DAMAGED, _DRAFT_SET_ASIDE)))
 
 
-def draft_refused(store: KnowledgeStore) -> bool:
-    return (Path(store.root) / _DRAFT_REFUSED).exists()
+def draft_note(store: KnowledgeStore, note: str) -> bool:
+    return (Path(store.root) / (_DRAFT_NOTE + note)).exists()
 
 
-def _write_draft(store: KnowledgeStore, records: Sequence[am.Confirmation]) -> None:
+def set_draft_note(store: KnowledgeStore, note: str, on: bool = True) -> None:
+    path = Path(store.root) / (_DRAFT_NOTE + note)
+    if on:
+        path.touch()
+    else:
+        path.unlink(missing_ok=True)
+
+
+@contextlib.contextmanager
+def validating(store: KnowledgeStore) -> Iterator[None]:
+    """Around one click: what it adds to the draft counts as checked over the generation in use at its start."""
+    token = _VALIDATED.set(store.active_generation())
+    try:
+        yield
+    finally:
+        _VALIDATED.reset(token)
+
+
+def _revisions(store: KnowledgeStore, generation: int | None, keys: Collection[tuple[str, str]]) -> dict[tuple[str, str], str]:
+    """The revision of each (kind, subject) in one generation: a digest of the admin's published decision for it and, for a
+    column, of its closing and opening records. It lives in the generation itself, so it changes in the same step as the
+    publish that closes, and a Build carries it with the decisions."""
+    held: dict[tuple[str, str], list[str]] = {}
+    if generation is not None:
+        with store.reader_for(generation) as reader:
+            for item in reader.read_items():
+                if item.kind == _ADMIN_KIND and item.owner == "admin":
+                    held.setdefault((str(item.scope.get(_ADMIN_KIND)), item.subject), []).append(
+                        km.canonical_json(item.content))
+    out = {}
+    for kind, subject in keys:
+        kinds = (kind, am.Q_CLOSED, am.Q_OPENED) if kind == am.gm.Q_MEASURE else (kind,)
+        out[(kind, subject)] = km.sha256_hex(km.canonical_json([sorted(held.get((k, subject), ())) for k in kinds]))
+    return out
+
+
+def _write_draft(store: KnowledgeStore, records: Sequence[tuple[am.Confirmation, str]]) -> None:
     path = Path(store.root) / DRAFT_FILE
     temporary = path.with_name(path.name + ".tmp")
     with temporary.open("w", encoding="utf-8") as stream:
-        stream.write(json.dumps([dataclasses.asdict(r) for r in records], ensure_ascii=False))
+        stream.write(json.dumps([{"record": dataclasses.asdict(r), "over": over} for r, over in records], ensure_ascii=False))
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(temporary, path)
@@ -477,16 +527,15 @@ def _write_draft(store: KnowledgeStore, records: Sequence[am.Confirmation]) -> N
 def drop_draft(store: KnowledgeStore, keys: Collection[tuple[str, str]]) -> None:
     """Forget what waits for these (kind, subject)."""
     with _DRAFT_LOCK:
-        waiting = read_draft(store)
-        left = [r for r in waiting if (r.kind, r.subject) not in keys]
+        waiting = _read_waiting(store)
+        left = [(r, over) for r, over in waiting if (r.kind, r.subject) not in keys]
         if len(left) != len(waiting):
             _write_draft(store, left)
 
 
 def supersede_draft(store: KnowledgeStore, keys: Collection[tuple[str, str]]) -> None:
-    """BEFORE a newer decision is used at once: what waits for the same (kind, subject) goes, so no later publish can undo
-    it. A closing is never held up by the draft: a file that can not be changed is set aside whole (then nothing of it is
-    published); only if that fails too, the closing is refused."""
+    """AFTER a newer decision was saved: what waits for the same (kind, subject) goes. It could not be published anyway (its
+    revision is old now). A file that can not be changed is set aside whole, and then nothing of it is published."""
     with _DRAFT_LOCK:
         try:
             drop_draft(store, keys)
@@ -495,11 +544,22 @@ def supersede_draft(store: KnowledgeStore, keys: Collection[tuple[str, str]]) ->
             _set_aside(store)
 
 
-def add_draft(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> None:
-    """Keep these decisions for the next publish (same kind and subject = replaced)."""
+def add_draft(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> tuple[am.Confirmation, ...]:
+    """Keep these decisions for the next publish (same kind and subject = replaced). Returns those NOT kept: something for the
+    same was closed or decided since the click was checked."""
     with _DRAFT_LOCK:
         keys = {(c.kind, c.subject) for c in confirmations}
-        _write_draft(store, [*(r for r in read_draft(store) if (r.kind, r.subject) not in keys), *confirmations])
+        active, validated = store.active_generation(), _VALIDATED.get()
+        now = _revisions(store, active, keys)
+        over = now if validated in (None, active) else _revisions(store, validated, keys)
+        stale = tuple(c for c in confirmations if over[(c.kind, c.subject)] != now[(c.kind, c.subject)])
+        fresh = [(c, over[(c.kind, c.subject)]) for c in confirmations if c not in stale]
+        if fresh:
+            kept = {(c.kind, c.subject) for c, _over in fresh}
+            _write_draft(store, [*((r, o) for r, o in _read_waiting(store) if (r.kind, r.subject) not in kept), *fresh])
+        set_draft_note(store, REPLACED, bool(stale))
+        set_draft_note(store, KEPT, False)
+        return stale
 
 
 def publish_draft(store: KnowledgeStore) -> int:
@@ -507,24 +567,34 @@ def publish_draft(store: KnowledgeStore) -> int:
     with _DRAFT_LOCK:
         if draft_damaged(store):
             raise DraftUnreadable
-        waiting = read_draft(store)
-        note = Path(store.root) / _DRAFT_REFUSED
-        if waiting:
+        waiting = _read_waiting(store)
+        if not waiting:
+            set_draft_note(store, REFUSED, False)
+            return 0
+        keys = {(c.kind, c.subject) for c, _over in waiting}
+        now = _revisions(store, store.active_generation(), keys)
+        fresh = [c for c, over in waiting if now[(c.kind, c.subject)] == over]
+        if fresh:
             try:
-                _publish_decisions(store, waiting)
+                _publish_decisions(store, fresh)
             except Exception:
-                note.touch()
+                set_draft_note(store, REFUSED)
                 raise
-            drop_draft(store, {(c.kind, c.subject) for c in waiting})
-        note.unlink(missing_ok=True)
-        return len(waiting)
+        drop_draft(store, keys)
+        set_draft_note(store, REPLACED, len(fresh) != len(waiting))
+        set_draft_note(store, REFUSED, False)
+        set_draft_note(store, KEPT, False)
+        return len(fresh)
 
 
 def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
-    """These admin decisions are used at once: older waiting ones for the same go first (`supersede_draft`), then publish."""
+    """These admin decisions are used at once. Only when they are saved do older waiting ones for the same go."""
+    now = datetime.now(timezone.utc).isoformat()
+    confirmations = [c if c.at else dataclasses.replace(c, at=now) for c in confirmations]  # each one a new revision
     with _DRAFT_LOCK:
+        published = _publish_decisions(store, confirmations)
         supersede_draft(store, {(c.kind, c.subject) for c in confirmations})
-        return _publish_decisions(store, confirmations)
+    return published
 
 
 def _publish_decisions(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:

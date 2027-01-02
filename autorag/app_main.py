@@ -1060,6 +1060,16 @@ _DRAFTING: ContextVar[bool] = ContextVar("admin_drafting", default=False)
 _VIEW: ContextVar[dict[Any, Any] | None] = ContextVar("admin_view", default=None)
 
 
+def _checked_click(method: Callable[..., Any]) -> Callable[..., Any]:
+    """One click of the admin: what it drafts counts as checked over the layer in use when it began."""
+    @functools.wraps(method)
+    def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        with kb.validating(self.store):
+            return method(self, *args, **kwargs)
+
+    return run
+
+
 def _once_per_view(method: Callable[..., Any]) -> Callable[..., Any]:
     """While one page is made (`AdminKnowledge.one_view`), a question asked again gets the same answer without new work."""
     @functools.wraps(method)
@@ -1118,7 +1128,18 @@ class AdminKnowledge:
         return "saved"
 
     def refused(self) -> bool:
-        return kb.draft_refused(self.store)
+        return kb.draft_note(self.store, kb.REFUSED)
+
+    def replaced(self) -> bool:
+        return kb.draft_note(self.store, kb.REPLACED)
+
+    def kept(self) -> bool:
+        return kb.draft_note(self.store, kb.KEPT)
+
+    def _note_kept(self, kind: str, subject: str) -> None:
+        """A change used at once was refused: say that the earlier waiting one is still there."""
+        if subject in self._draft(kind):
+            kb.set_draft_note(self.store, kb.KEPT)
 
     def publish_changes(self) -> str:
         """"saved" (also when nothing waits), "UI-DRAFT-DAMAGED" or a message id; then the waiting decisions stay."""
@@ -1262,6 +1283,7 @@ class AdminKnowledge:
                                                  pack=self._fitting_pack(snapshot),
                                                  hidden_names=kb.read_hidden_names(self.store, generation)))
 
+    @_checked_click
     def choose(self, subject: str, choice: str, *, by: str, name: str, words: Sequence[str], time_column: str) -> str:
         """One column's decision (also a change): "saved" or a message id (nothing stored)."""
         try:
@@ -1277,12 +1299,12 @@ class AdminKnowledge:
             # a hide, a take-back and whatever opens or re-opens a protected column is never left waiting
             if _DRAFTING.get() and found is not None and choice not in (gm.HIDDEN, gm.WITHDRAWN) \
                     and found.kind not in (gm.P_FEW_VALUES, gm.P_PERSONAL, gm.P_NAMES) and found.decision != gm.HIDDEN:
-                kb.add_draft(self.store, [gm.one_decision(build, subject, choice, by=by, name=name, words=words,
-                                                          time_column=time_column)])
-                return "saved"
+                record = gm.one_decision(build, subject, choice, by=by, name=name, words=words, time_column=time_column)
+                return "UI-DRAFT-REPLACED" if kb.add_draft(self.store, [record]) else "saved"
             gm.confirm_one(self.store, build, subject, choice, by=by, name=name, words=words, time_column=time_column,
                            config_service=self._svc)
         except StoreRefusedError as exc:
+            self._note_kept(gm.Q_MEASURE, subject)
             return exc.message_id
         except ValueError:
             return "UI-COLUMNS-REFUSED"
@@ -1312,9 +1334,9 @@ class AdminKnowledge:
                        for c in gm.name_columns(t.name, t, gm.Settings.read(self._svc))]
         else:
             columns = column.split("*")
-        kb.supersede_draft(self.store, {(gm.Q_MEASURE, f"{table}.{c}") for c in columns})
         kb.republish(self.store, generation, add_items=[kb.confirmation_item(am.Confirmation(
             am.Q_CLOSED, f"{table}.{c}", secrets.token_hex(8))) for c in columns])
+        kb.supersede_draft(self.store, {(gm.Q_MEASURE, f"{table}.{c}") for c in columns})
         value_store.purge_quietly(self.store, [value_store.column_path(value_store.ANY_SOURCE, table, c) for c in columns])
 
     def close_column(self, subject: str) -> None:
@@ -1331,7 +1353,6 @@ class AdminKnowledge:
             return
         if opened is None and (found is None or found.kind not in (gm.P_PERSONAL, gm.P_FEW_VALUES)):
             return
-        kb.supersede_draft(self.store, {(gm.Q_MEASURE, subject)})
         add = [kb.confirmation_item(am.Confirmation(am.Q_OPENED, subject, gm.OPENED_CLOSED))]
         if opened is not None:
             accepted = src_review.accepted(items, self.source_id)
@@ -1342,6 +1363,7 @@ class AdminKnowledge:
                 columns[opened.name] = opened.choice
             add.append(src_review.review_item({**accepted, "source_id": self.source_id, "columns": columns}))
         kb.republish(self.store, generation, add_items=add)
+        kb.supersede_draft(self.store, {(gm.Q_MEASURE, subject)})
         if found is not None:
             self._record_closed(found)
         table, _, column = subject.rpartition(".")
@@ -1441,6 +1463,7 @@ class AdminKnowledge:
                      if c.kind == am.Q_COMPLETENESS and c.subject == "source" and c.choice == "complete_all"]
         return found[-1] if found else None
 
+    @_checked_click
     def set_completeness(self, complete: bool, *, by: str, shown: Sequence[tuple[str, str]] = ()) -> str:
         """`shown`: the (table, mark) pairs the page named. The Yes counts for these as they were shown, and for nothing that
         is new or changed since: "saved", "new:N" (N tables still to look at) or a message id."""
@@ -1462,8 +1485,13 @@ class AdminKnowledge:
                     return "new:{}".format(new) if new else "saved"
             said = [am.Confirmation(am.Q_COMPLETENESS, "source", "complete_all" if complete else "not_confirmed",
                                     words=words, by=by)]
-            (kb.add_draft if complete and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
+            if complete and _DRAFTING.get():
+                if kb.add_draft(self.store, said):
+                    return "UI-DRAFT-REPLACED"
+            else:
+                kb.save_confirmations(self.store, said)
         except StoreRefusedError as exc:
+            self._note_kept(am.Q_COMPLETENESS, "source")
             return exc.message_id
         except ValueError:
             return "UI-COLUMNS-REFUSED"
@@ -1472,20 +1500,29 @@ class AdminKnowledge:
     def _current(self, generation: str) -> bool:
         return generation == str(self.store.active_generation())
 
+    @_checked_click
     def choose_link(self, reference: str, choice: str, generation: str) -> str:
         """Yes or No on one link: "saved", "UI-LINKS-CHANGED" (read the page again) or a message id; nothing else stores."""
         if not self._current(generation) or choice not in (am.ACCEPT, am.REJECT):
             return "UI-LINKS-CHANGED"
+        state = None
         try:
             state = next((s for s in self._build().link_states if km.sha256_hex(s.subject) == reference), None)
             if state is None or (choice == am.ACCEPT and not state.can_accept):
                 return "UI-LINKS-CHANGED"
             said = [am.Confirmation(am.Q_LINK, state.subject, choice)]
-            (kb.add_draft if choice == am.ACCEPT and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
+            if choice == am.ACCEPT and _DRAFTING.get():
+                if kb.add_draft(self.store, said):
+                    return "UI-DRAFT-REPLACED"
+            else:
+                kb.save_confirmations(self.store, said)
         except StoreRefusedError as exc:
+            if state is not None:
+                self._note_kept(am.Q_LINK, state.subject)
             return exc.message_id
         return "saved"
 
+    @_checked_click
     def choose_way(self, subject: str, choice: str, generation: str) -> str:
         """The usual way between two tables ("" = none, the app asks again): "saved" or why not."""
         if not self._current(generation):
@@ -1495,8 +1532,13 @@ class AdminKnowledge:
             if found is None or (choice and choice not in {mg.way_key(path) for path in found[2]}):
                 return "UI-LINKS-CHANGED"
             said = [am.Confirmation(am.Q_WAY, subject, choice)]
-            (kb.add_draft if choice and _DRAFTING.get() else kb.save_confirmations)(self.store, said)
+            if choice and _DRAFTING.get():
+                if kb.add_draft(self.store, said):
+                    return "UI-DRAFT-REPLACED"
+            else:
+                kb.save_confirmations(self.store, said)
         except StoreRefusedError as exc:
+            self._note_kept(am.Q_WAY, subject)
             return exc.message_id
         return "saved"
 
@@ -1532,6 +1574,7 @@ class AdminKnowledge:
         return {"columns": [(p.table, p.name, p.proposal, p.column_type) for p in columns], "links": links,
                 "ways": [tuple(subject.split(">", 1)) for subject, _key in ways], "shown": shown}
 
+    @_checked_click
     def accept_all(self, generation: str, shown: str, *, by: str) -> int | str:
         """The page's one button: exactly the list the admin read; anything else since then stores nothing."""
         if not self._current(generation):
@@ -1548,7 +1591,11 @@ class AdminKnowledge:
             figures = gm.clear_decisions(build, by=by) if columns else []
             count = len(figures)
             if figures or more:  # one publish for the whole click
-                (kb.add_draft if _DRAFTING.get() else kb.save_confirmations)(self.store, [*figures, *more])
+                if _DRAFTING.get():
+                    if kb.add_draft(self.store, [*figures, *more]):
+                        return "UI-DRAFT-REPLACED"
+                else:
+                    kb.save_confirmations(self.store, [*figures, *more])
         except StoreRefusedError as exc:
             return exc.message_id
         except ValueError:
