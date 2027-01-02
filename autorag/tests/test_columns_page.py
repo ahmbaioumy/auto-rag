@@ -46,6 +46,33 @@ class ConfirmDataPage(unittest.TestCase):
         out = answers.ask("ann", "c", _AMOUNT_Q)
         self.assertNotIn(total, _numbers(out.text), out)
 
+    def test_a_yes_waits_is_announced_and_the_publish_button_uses_it(self) -> None:
+        admin = self.world.signed_in("ada")
+        before = self.app.store.active_generation()
+        self.assertNotIn("/admin/data/publish", admin.get("/admin/data", headers=_HOST).text)
+        result = self._post(admin, "/admin/data/column", subject="refund.refund_amount", choice=gm.SUM)
+        self.assertEqual(result.status_code, 303, result.text)
+        page = admin.get(result.headers["location"], headers=_HOST).text
+        self.assertEqual(self.app.store.active_generation(), before)  # nothing published yet
+        self.assertIn("Changes waiting: 1.", page)
+        self.assertIn("Publish changes (1 waiting)", page)
+        self.assertIn("Waiting: updates on publish.", page)
+        self.assertEqual(page.count('class="source-primary"'), 1)  # the one red button
+        sent = self._post(admin, "/admin/data/publish")
+        self.assertEqual((sent.status_code, sent.headers.get("location")), (303, "/admin/data?published=1"), sent.text)
+        self.assertEqual(self.app.store.active_generation(), before + 1)
+        page = admin.get(sent.headers["location"], headers=_HOST).text
+        self.assertIn("The changes were published", page)
+        self.assertNotIn("Changes waiting", page)
+
+    def test_opening_the_check_step_publishes_what_waits(self) -> None:
+        admin = self.world.signed_in("ada")
+        before = self.app.store.active_generation()
+        self._post(admin, "/admin/data/column", subject="refund.refund_amount", choice=gm.SUM)
+        self.assertEqual(admin.get("/admin/setup/check", headers=_HOST).status_code, 200)
+        self.assertEqual(self.app.store.active_generation(), before + 1)
+        self.assertNotIn("Changes waiting", admin.get("/admin/data", headers=_HOST).text)
+
     def test_a_choice_the_rules_forbid_stores_nothing(self) -> None:
         admin = self.world.signed_in("ada")
         result = self._post(admin, "/admin/data/column", subject="sale.zone", choice=gm.SUM)
