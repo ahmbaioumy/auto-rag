@@ -186,7 +186,7 @@ def _decoded(monkeypatch):
     made = kl.decode
 
     def counted(value):
-        if isinstance(value, dict) and value.get("!") == "ModelBuild":
+        if isinstance(value, dict) and value.get("c") == "ModelBuild":
             calls.append(1)
         return made(value)
 
