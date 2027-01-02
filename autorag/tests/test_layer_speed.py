@@ -12,6 +12,7 @@ from dataclasses import replace
 
 import pytest
 
+from autorag.app_main import AdminKnowledge
 from autorag.engine import answer_model as am
 from autorag.engine import formula_ast as fa
 from autorag.engine import generated_measures as gm
@@ -239,6 +240,106 @@ def test_figures_and_links_of_one_click_are_published_together(published, monkey
     assert am.accept_recommended(store, lambda: _model(store, served), by="admin", also=[record]) == 0  # no link here
     assert saves == [1]
     assert {p.subject: p.decision for p in gm.list_proposals(_model(store, served))}[one.subject] == gm.OP_SUM
+
+
+# ---- the draft: a Yes or a choice waits for "Publish changes", a closing does not --------------------------------------
+
+def _page_entry(admin, subject):
+    return next(e for _t, entries in admin.columns("admin")["tables"] for e in entries if e["proposal"].subject == subject)
+
+
+def _a_column(store, served):
+    return next(p for p in gm.list_proposals(_model(store, served)) if not p.decision and gm.OP_SUM in p.allowed
+                and p.kind not in (gm.P_PERSONAL, gm.P_NAMES, gm.P_FEW_VALUES)).subject
+
+
+def _answers_hold(store, served, subject):
+    return {p.subject: p.decision for p in gm.list_proposals(_model(store, served))}[subject]
+
+
+def _say(admin, subject, choice):
+    return admin.choose(subject, choice, by="admin", name="", words=(), time_column="")
+
+
+def test_a_yes_waits_until_publish_and_the_page_shows_it(published):
+    store, served, _svc, _hidden = published
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    generation = store.active_generation()
+    with admin.drafting():
+        assert _say(admin, subject, gm.OP_SUM) == "saved"
+    assert store.active_generation() == generation and admin.waiting() == 1
+    entry = _page_entry(admin, subject)
+    assert entry["choice"] == gm.OP_SUM and entry["waiting"]
+    assert subject not in [c for c, *_rest in admin.recommendation()["columns"]]
+    assert _answers_hold(store, served, subject) == ""  # the answers do not use it yet
+    assert admin.publish_changes() == "saved"
+    assert admin.waiting() == 0 and store.active_generation() == generation + 1
+    assert _answers_hold(store, served, subject) == gm.OP_SUM and not _page_entry(admin, subject)["waiting"]
+
+
+def test_without_the_draft_mode_a_choice_is_used_at_once(published):
+    store, served, _svc, _hidden = published
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    assert _say(admin, subject, gm.OP_SUM) == "saved"
+    assert admin.waiting() == 0 and _answers_hold(store, served, subject) == gm.OP_SUM
+
+
+def test_hiding_is_used_at_once_and_ends_the_waiting_yes(published):
+    store, served, _svc, _hidden = published
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    with admin.drafting():
+        _say(admin, subject, gm.OP_SUM)
+        assert _say(admin, subject, gm.HIDDEN) == "saved"
+    assert admin.waiting() == 0
+    admin.publish_changes()
+    assert _answers_hold(store, served, subject) == gm.HIDDEN
+
+
+def test_a_published_draft_gives_the_same_layer_as_the_same_choices_at_once(published, tmp_path):
+    store, served, _svc, _hidden = published
+    admin, subject = AdminKnowledge(store, IDENT, served), _a_column(store, served)
+    build = _model(store, served)
+    later = gm.one_decision(build, subject, gm.OP_SUM, by="admin")
+    with admin.drafting():
+        _say(admin, subject, gm.OP_SUM)
+    admin.publish_changes()
+    drafted = _model(store, served)
+    kb.save_confirmations(store, [later])  # the same choice saved at once
+    at_once = _model(store, served)
+    assert drafted.model == at_once.model and [replace(p, decided_at="") for p in drafted.proposals] == \
+        [replace(p, decided_at="") for p in at_once.proposals]
+
+
+def test_a_damaged_draft_file_holds_nothing(published):
+    store = published[0]
+    (store.root / kb.DRAFT_FILE).write_text("{broken", encoding="utf-8")
+    assert kb.read_draft(store) == ()
+
+
+def test_a_waiting_link_is_shown_as_confirmed_and_not_offered_again(published):
+    store, served, _svc, _hidden = published
+    admin = AdminKnowledge(store, IDENT, served)
+    state = am.LinkState("rel-1", "a", "b_id", "b", "id", am.L_WAITING, am.W_DECLARED, 1.0, True, True)
+    kb.add_draft(store, [am.Confirmation(am.Q_LINK, "rel-1", am.ACCEPT, by="admin")])
+    shown = admin._with_draft(replace(_model(store, served), link_states=(state,))).link_states[0]  # noqa: SLF001
+    assert shown.state == am.L_CONFIRMED and not am.recommended_links((shown,))
+
+
+def test_one_page_view_calculates_the_model_once(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    admin = AdminKnowledge(store, IDENT, served)
+    calls = []
+    made = gm.current_build
+    monkeypatch.setattr(gm, "current_build", lambda *a, **k: calls.append(1) or made(*a, **k))
+    with admin.one_view():
+        for _ in range(3):
+            admin.columns("admin")
+            admin.links()
+            admin.recommendation()
+            admin.completeness()
+    assert len(calls) == 1, calls
+    admin.columns("admin")
+    assert len(calls) == 2  # outside the view nothing is kept
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
