@@ -572,11 +572,12 @@ def publish_draft(store: KnowledgeStore) -> int:
             set_draft_note(store, REFUSED, False)
             return 0
         keys = {(c.kind, c.subject) for c, _over in waiting}
-        now = _revisions(store, store.active_generation(), keys)
+        checked = store.active_generation()
+        now = _revisions(store, checked, keys)
         fresh = [c for c, over in waiting if now[(c.kind, c.subject)] == over]
         if fresh:
             try:
-                _publish_decisions(store, fresh)
+                _publish_decisions(store, fresh, checked)
             except Exception:
                 set_draft_note(store, REFUSED)
                 raise
@@ -595,13 +596,15 @@ def save_confirmations(store: KnowledgeStore, confirmations: Sequence[am.Confirm
     return published
 
 
-def _publish_decisions(store: KnowledgeStore, confirmations: Sequence[am.Confirmation]) -> PublishResult:
+def _publish_decisions(store: KnowledgeStore, confirmations: Sequence[am.Confirmation],
+                       checked: int | None = None) -> PublishResult:
     """Publish the active generation again with these admin decisions added (same id = replaced); its files are kept. Refused with
-    MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats."""
+    MSG-SEC-13 if the generation changed between this read and the publish (seam 7): the caller reads again and repeats.
+    `checked`: the generation the caller compared the waiting decisions with; the publish goes over that one or not at all."""
     from autorag.engine import knowledge_layer as kl  # late import: it imports this module
     from autorag.engine import layer_changes as lc  # late import: it imports the answer model
 
-    generation = store.active_generation()
+    generation = store.active_generation() if checked is None else checked
     closed_changes: list[km.KnowledgeItem] = []
     held = None
     if generation is not None:  # run-layer L6: a new decision answers what a change left open
