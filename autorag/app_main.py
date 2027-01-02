@@ -1100,6 +1100,12 @@ class AdminKnowledge:
         finally:
             _VIEW.reset(token)
 
+    @_once_per_view
+    def _items(self, generation: int) -> tuple[Any, ...]:
+        """The items of one generation for the page (parsing them takes half a second); read only."""
+        with self.store.reader_for(generation) as reader:
+            return tuple(reader.read_items())
+
     def waiting(self) -> int:
         return len(kb.read_draft(self.store))
 
@@ -1153,8 +1159,7 @@ class AdminKnowledge:
         if generation is None:
             return {"open": False, "fingerprint": "", "columns": [], "bindings": [], "undecided": [], "doubtful": []}
         review = src_review.read_reviews(self.store, generation).get(self.source_id) or {}
-        with self.store.reader_for(generation) as reader:
-            accepted = src_review.accepted(reader.read_items(), self.source_id)
+        accepted = src_review.accepted(self._items(generation), self.source_id)
         visible, places = src_review.on_page(review, kb.read_hidden_names(self.store, generation))
         tags = kref.read_column_tags(self.store, generation, self.source_id)
         waiting = set(review.get(src_review.NEW_KEY) or ()) - set(accepted.get("columns") or {})  # found by an update
@@ -1193,8 +1198,7 @@ class AdminKnowledge:
         hidden = kb.read_hidden_names(self.store, generation)
         build = self._build()
         draft = self._draft(gm.Q_MEASURE)
-        with self.store.reader_for(generation) as reader:
-            decided = {c.subject: c for c in kb.confirmations_from_items(reader.read_items()) if c.kind == gm.Q_MEASURE}
+        decided = {c.subject: c for c in kb.confirmations_from_items(self._items(generation)) if c.kind == gm.Q_MEASURE}
         decided.update(draft)
         visible = kb.allowed_tables(snapshot, hidden)
         listed = {p.subject: p for p in gm.list_proposals(build)}
@@ -1222,7 +1226,7 @@ class AdminKnowledge:
                 entries.append({"proposal": proposal, "type": str(column.type_name or ""),
                                 "words": tuple(decision.words) if decision is not None and choice else (),
                                 "time_column": decision.time_column if decision is not None and choice else "",
-                                "choice": choice, "waiting": subject in draft})
+                                "choice": choice, **({"waiting": True} if subject in draft else {})})
             # price times quantity of this table: offered beside its columns, only when both columns are listed
             names = {e["proposal"].column for e in entries}
             for proposal in listed.values():
@@ -1230,7 +1234,7 @@ class AdminKnowledge:
                         proposal.kind == gm.P_PRODUCT and set(proposal.column.split("*")) <= names)):
                     stored = proposal.decision
                     entries.append({"proposal": proposal, "type": "decimal", "words": (), "time_column": "", "choice": stored,
-                                    "waiting": proposal.subject in draft})
+                                    **({"waiting": True} if proposal.subject in draft else {})})
             if entries:
                 out["tables"].append((plan, entries))
         return out
@@ -1418,8 +1422,7 @@ class AdminKnowledge:
         if waiting is not None:
             return waiting
         generation = self.store.active_generation()
-        with self.store.reader_for(generation) as reader:
-            found = [c for c in kb.confirmations_from_items(reader.read_items())
+        found = [c for c in kb.confirmations_from_items(self._items(generation))
                      if c.kind == am.Q_COMPLETENESS and c.subject == "source" and c.choice == "complete_all"]
         return found[-1] if found else None
 
