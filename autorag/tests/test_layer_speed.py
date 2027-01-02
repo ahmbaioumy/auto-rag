@@ -11,9 +11,11 @@ from dataclasses import replace
 
 import pytest
 
+from autorag.engine import formula_ast as fa
 from autorag.engine import generated_measures as gm
 from autorag.engine import knowledge_build as kb
 from autorag.engine import knowledge_layer as kl
+from autorag.engine import knowledge_store as ks
 from autorag.engine import layer_publish
 from autorag.engine.config import ConfigService
 from autorag.engine.egress_guard import EgressGuard
@@ -102,6 +104,45 @@ def test_a_new_hidden_name_is_seen_at_once(published, monkeypatch):
     calls = _computed(monkeypatch)
     after = _model(store, served, hidden=("amount",))
     assert calls and not any(p.column == "amount" for p in gm.list_proposals(after))
+
+
+# ---- one saved decision does each piece of work once -------------------------------------------------------------------
+
+def test_one_saved_decision_reads_the_items_file_three_times(published, monkeypatch):
+    """By the save before it publishes, by the publish under its lock, and by the layer calculation of the new generation."""
+    store, served, _svc, _hidden = published
+    build = _model(store, served)
+    one = next(p for p in gm.list_proposals(build) if not p.decision and gm.OP_SUM in p.allowed)
+    reads = []
+    made = ks.Reader.read_items
+
+    def counted(self):
+        reads.append(self.gen_id)
+        return made(self)
+
+    monkeypatch.setattr(ks.Reader, "read_items", counted)
+    gm.confirm_one(store, build, one.subject, gm.OP_SUM, by="admin", config_service=served)
+    assert len(reads) == 3, reads
+
+
+def test_the_formula_files_are_read_once_for_all_formulas_of_a_model(published, monkeypatch):
+    store, served, _svc, _hidden = published
+    generation = store.active_generation()
+    reads = []
+    made = fa.shared_proof_config
+
+    def counted(path):
+        reads.append(path)
+        return made(path)
+
+    def model():
+        return kl.compute(store, generation, IDENT, config_service=served, pack={},
+                          hidden=kb.read_hidden_names(store, generation), confirm_groups=False)
+
+    formulas = len(model().generated)
+    monkeypatch.setattr(fa, "shared_proof_config", counted)
+    model()
+    assert formulas > 3 and len(reads) <= 3, (formulas, len(reads))
 
 
 # ---- the same result as before -----------------------------------------------------------------------------------------
