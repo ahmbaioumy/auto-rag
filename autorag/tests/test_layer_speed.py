@@ -246,6 +246,7 @@ def test_figures_and_links_of_one_click_are_published_together(published, monkey
 # Every field that may differ between two publishes of the same prepared data, one by one: the file, then the exact
 # field. "[]" stands for the position in a list, "<source>" for a source's id. Nothing else is left out.
 MAY_DIFFER = {
+    "items.json[]/version": "the number of the publish that wrote the items: one click publishes once where it did twice",
     "items.json[]/content/at": "when the admin gave a decision",
     "items.json[]/content_sha256": "only of an admin decision: a hash taken over that time",
     "items.json[]/provenance/item_sha256": "only of an admin decision: the same hash",
