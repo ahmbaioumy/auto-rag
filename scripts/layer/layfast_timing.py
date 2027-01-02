@@ -199,7 +199,14 @@ def clicks():
         say(f"answer: {answer}")
         one("the next page", lambda: admin.columns("admin"))
         one("the whole data page", whole_page)
-    one("use the recommended choices", lambda: admin.recommended(by="admin"))
+    if os.environ.get("LAYFAST_BUTTON"):  # the page's one button itself (the route calls accept_all)
+        offered = admin.recommendation()
+        say("offered: " + " ".join(f"{name} {len(offered[name])}" for name in ("columns", "links", "ways")))
+        generation = str(admin.store.active_generation())
+        answer = one("the page's one button", lambda: admin.accept_all(generation, offered["shown"], by="admin"))
+        say(f"answer: {answer}")
+    else:
+        one("use the recommended choices", lambda: admin.recommended(by="admin"))
 
 
 def only_the_clear_ones(module):
